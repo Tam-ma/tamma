@@ -182,12 +182,8 @@ public sealed class EngineFullStackFixture : IAsyncDisposable
 
             // Engine → API planes (LLM mediation, issues/git callbacks, events drain).
             psi.Environment["Tamma__ApiUrl"] = Stack.ApiBaseUrl;
-            psi.Environment["Tamma__ApiToken"] = "e2e-engine-token"; // dev-permissive API auth
+            psi.Environment["Tamma__ApiToken"] = Stack.EngineApiKey;
             psi.Environment["Engine__CallbackUrl"] = Stack.ApiBaseUrl;
-
-            // Single-user / dev mode: no SaaS signal, deployment mode "dev"
-            // (no prod-approval human gate in the deployment pipeline).
-            psi.Environment["Tamma__Mode"] = "single-user";
 
             // The scripted LLM provider: enabled + selected as THE chain, and
             // ALLOW-LISTED. All three are required: enablement registers it,

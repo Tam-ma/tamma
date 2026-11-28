@@ -11,7 +11,7 @@ namespace Tamma.Platforms.IntegrationTests;
 /// <summary>
 /// Epic 31 P5 M3 — the full-stack Gitea acceptance vehicle: real Gitea +
 /// real Postgres (containers) + the REAL production Tamma.Api binary as a
-/// host process in single-user mode, with ZERO GitHub configuration
+/// host process with a provisioned test tenant and ZERO GitHub configuration
 /// anywhere in the deployment (see <see cref="GiteaFullStackFixture"/> for
 /// the topology and the scrubbed-env guarantee).
 ///
@@ -71,7 +71,7 @@ public class GiteaFullStackE2ETests
         }
         else
         {
-            _api = new HttpClient { BaseAddress = new Uri(_stack.ApiBaseUrl), Timeout = TimeSpan.FromSeconds(60) };
+            _api = _stack.CreateEngineClient();
             _gitea = new HttpClient { BaseAddress = new Uri(_stack.Gitea.BaseUrl) };
             _gitea.DefaultRequestHeaders.Authorization =
                 new AuthenticationHeaderValue("token", _stack.Gitea.BotToken);
@@ -138,7 +138,7 @@ public class GiteaFullStackE2ETests
         await using var db = _stack.CreateDbContext();
 
         (await db.TenantPlatformInstallations.CountAsync()).Should().Be(0,
-            "single-user config-tier activation persists no installation rows");
+            "the configured Gitea driver needs no tenant installation row");
 
         var installs = await db.GitHubInstallations.ToListAsync();
         installs.Should().HaveCount(1);
@@ -290,13 +290,8 @@ public class GiteaFullStackE2ETests
         RequireReady();
         _prNumber.Should().BeGreaterThan(0, "runs after the cycle-surface test");
 
-        // Single-user (null-tenant) GIT.* events land on platform_events
-        // (Story 28-1 PR D moved domain_events off the control plane;
-        // EventRepository routes null-tenant appends to IPlatformEventRepository).
-        // Tags is jsonb — LIKE doesn't push down, so filter client-side over
-        // the recent GIT.* rows.
-        await using var db = _stack.CreateDbContext();
-        var rows = await db.PlatformEvents.AsNoTracking()
+        await using var db = _stack.CreateTenantDbContext();
+        var rows = await db.DomainEvents.AsNoTracking()
             .Where(e => e.Type.StartsWith("GIT."))
             .OrderByDescending(e => e.CreatedAt)
             .Take(500)

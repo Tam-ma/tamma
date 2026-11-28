@@ -29,10 +29,6 @@
       <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
     </PackageReference>
     <PackageReference Include="FluentAssertions" Version="6.12.0" />
-    <PackageReference Include="Microsoft.Extensions.DependencyInjection" Version="8.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Http" Version="8.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.0" />
-    <PackageReference Include="Microsoft.Extensions.Configuration" Version="8.0.0" />
     <!--
       Generic Testcontainers package — used for spinning up the
       gitea/gitea image. There is no Testcontainers.Gitea module
@@ -63,15 +59,9 @@
     <ProjectReference Include="..\..\src\Tamma.Data\Tamma.Data.csproj" />
   </ItemGroup>
 
-  <!-- Epic 31 P5 M3 — the full-stack E2E launches the REAL Tamma.Api as a
-       host process. The reference below only forces build ordering (the
-       fixture runs the app from the Api project's own bin directory, not
-       from this project's output); ReferenceOutputAssembly=false keeps the
-       exe and its dependency closure out of the test bin. -->
+  <!-- The fixture uses the API's production key and envelope formats to provision its tenant. -->
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Tamma.Api\Tamma.Api.csproj"
-                      ReferenceOutputAssembly="false"
-                      Private="false" />
+    <ProjectReference Include="..\..\src\Tamma.Api\Tamma.Api.csproj" />
   </ItemGroup>
 
 </Project>

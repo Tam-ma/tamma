@@ -1,6 +1,5 @@
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
-using Tamma.Api.Services.PromptStore;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -10,11 +9,9 @@ namespace Tamma.Api.Services.Security;
 /// Story 32-4 — the SaaS provider gate: composition step 1 of the call-LLM
 /// endpoint (<c>POST /api/v1/llm/call</c>). See <see cref="ISaaSProviderGate"/>.
 ///
-/// <para>Single-user mode ⇒ hard no-op (Allow, no lookup, no event, no metric).
-/// SaaS mode ⇒ classify via <see cref="IProviderAuthLookup"/> (fail-closed on
-/// unknown), deny <c>cli-token</c> / unknown (400), check entitlement for
-/// <c>api-key</c> (403 if not entitled), else allow. The gate touches provider
-/// NAMES and the mode only — it has NO credential / secret dependency.</para>
+/// <para>The gate classifies the provider using <see cref="IProviderAuthLookup"/>,
+/// rejects unknown and CLI-token providers, and checks the tenant's entitlement
+/// for API-key providers.</para>
 /// </summary>
 public sealed class SaaSProviderGate : ISaaSProviderGate
 {

@@ -92,7 +92,7 @@ public class GiteaEngineDrivenE2ETests
             return;
         }
 
-        _api = new HttpClient { BaseAddress = new Uri(_stack.ApiBaseUrl), Timeout = TimeSpan.FromSeconds(60) };
+        _api = _stack.Stack.CreateEngineClient();
         _gitea = new HttpClient { BaseAddress = new Uri(_stack.Gitea.BaseUrl) };
         _gitea.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("token", _stack.Gitea.BotToken);

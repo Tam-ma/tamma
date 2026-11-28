@@ -26,9 +26,7 @@ public enum ProviderGateOutcome
 
 /// <summary>
 /// Story 32-4 — the input to <see cref="ISaaSProviderGate.InspectAsync"/>. The
-/// gate is a pure function of <c>(mode, providerName, tenantEntitlement)</c>:
-/// it touches the provider NAME and the mode only — never a key, token, or
-/// secret.
+/// gate checks the provider name and tenant entitlement.
 /// </summary>
 /// <param name="ProviderName">The resolved provider key for the request.</param>
 /// <param name="Role">Optional role context (audit only).</param>
@@ -57,7 +55,7 @@ public sealed record ProviderGateDecision(
     ProviderAuthModel? AuthModel,
     int HttpStatusHint)
 {
-    /// <summary>An allow decision (single-user no-op, or SaaS api-key + entitled).</summary>
+    /// <summary>An allow decision for an entitled tenant and eligible provider.</summary>
     public static ProviderGateDecision Allow(ProviderAuthModel? model) =>
         new(true, ProviderGateOutcome.Allowed, null, model, 200);
 }
@@ -68,14 +66,10 @@ public sealed record ProviderGateDecision(
 /// <c>ManagedAgent.RunAsync</c> BEFORE agent resolution (step 2), credential
 /// resolution (step 3), and the provider call (step 5).
 ///
-/// <para>In single-user / self-hosted mode the gate is a hard no-op — every
-/// provider (including <c>cli-token</c> harness providers) ⇒ <c>Allowed</c>,
-/// with zero events and zero metric increments (harness providers are a
-/// legitimate local affordance). In SaaS mode it is load-bearing:
-/// <c>cli-token</c> and unknown providers ⇒ <see cref="ProviderGateOutcome.SaasProviderNotAllowed"/>
-/// (400, fail-closed); un-entitled tenants ⇒
-/// <see cref="ProviderGateOutcome.TenantNotEntitled"/> (403); only entitled
-/// <c>api-key</c> providers pass.</para>
+/// <para>Unknown providers and CLI-token providers receive
+/// <see cref="ProviderGateOutcome.SaasProviderNotAllowed"/> (400).
+/// Tenants without an entitlement receive
+/// <see cref="ProviderGateOutcome.TenantNotEntitled"/> (403).</para>
 /// </summary>
 public interface ISaaSProviderGate
 {

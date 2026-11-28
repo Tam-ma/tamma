@@ -56,8 +56,6 @@ public class ActionPolicyEndpointsTests
             "ConnectionStrings__DefaultConnection", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__TammaDb", ApiTestFixture.Postgres.GetConnectionString());
-        // SINGLE-USER mode, explicitly (a ControlPlane connection string would
-        // infer SaaS; none is set, and the explicit mode wins regardless).
 
         Environment.SetEnvironmentVariable(
             "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);

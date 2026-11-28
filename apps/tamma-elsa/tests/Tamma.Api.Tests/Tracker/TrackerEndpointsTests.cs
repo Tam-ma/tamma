@@ -861,12 +861,9 @@ public class TrackerEndpointsTests
     public async Task Preference_planes_never_join()
     {
         var userId = Guid.NewGuid();
-        var http = Context();
-        await Exec(
-            await TrackerEndpoints.PutPreferences(
-                new UpsertTrackerPreferencesRequest(null, "story", "priority"),
-                Service(), Principal(userId), _tenantContext, http),
-            http);
+        // Seed a historical user override directly, as the SaaS endpoint only writes tenants.
+        await Service().UpsertPreferencesAsync(
+            userId, new UpsertTrackerPreferencesRequest(null, "story", "priority"), userId);
 
         // The SaaS surface must not see the user-plane row, and vice versa.
         (await _preferences.GetByTenantAsync(_tenantId)).Should().BeNull();
@@ -946,8 +943,8 @@ public class TrackerEndpointsTests
         // (b) stale precondition — 409 retryable, and the row survives.
         //     A concurrent editor bumps the row to v2 while this caller still
         //     holds the v1 ETag; the reset must lose, not erase their save.
-        await Service().UpsertPreferencesAsync(
-            userId, new UpsertTrackerPreferencesRequest(null, "story", "status"), userId);
+        await Service().UpsertPreferencesForTenantAsync(
+            _tenantId, new UpsertTrackerPreferencesRequest(null, "story", "status"), userId);
 
         var stale = Context(ifMatch: "\"1\"");
         var (staleStatus, staleBody, _) = await Exec(
@@ -958,7 +955,7 @@ public class TrackerEndpointsTests
             "deleting the override discards the concurrent edit; a stale If-Match must refuse");
         staleBody.GetProperty("code").GetString().Should().Be("TRACKER.CONCURRENCY_CONFLICT");
         staleBody.GetProperty("retryable").GetBoolean().Should().BeTrue();
-        (await _preferences.GetAsync(userId)).Should().NotBeNull(
+        (await _preferences.GetByTenantAsync(_tenantId)).Should().NotBeNull(
             "the loser's delete must not have landed");
 
         // (c) current precondition — passes.
@@ -967,7 +964,7 @@ public class TrackerEndpointsTests
             await TrackerEndpoints.DeletePreferences(
                 Service(), Principal(userId), _tenantContext, current),
             current)).Status.Should().Be(StatusCodes.Status200OK);
-        (await _preferences.GetAsync(userId)).Should().BeNull();
+        (await _preferences.GetByTenantAsync(_tenantId)).Should().BeNull();
     }
 
     /// <summary>
@@ -984,10 +981,10 @@ public class TrackerEndpointsTests
         var svc = Service();
         foreach (var kind in new[] { "epic", "story", "task" })
         {
-            await svc.UpsertPreferencesAsync(
-                userId, new UpsertTrackerPreferencesRequest(null, kind, "status"), userId);
+            await svc.UpsertPreferencesForTenantAsync(
+            _tenantId, new UpsertTrackerPreferencesRequest(null, kind, "status"), userId);
         }
-        (await _preferences.GetAsync(userId))!.Version.Should().Be(3);
+        (await _preferences.GetByTenantAsync(_tenantId))!.Version.Should().Be(3);
 
         var none = Context();
         (await Exec(
@@ -995,12 +992,12 @@ public class TrackerEndpointsTests
                 Service(), Principal(userId), _tenantContext, none),
             none)).Status.Should().Be(StatusCodes.Status200OK,
             "an absent If-Match opts OUT of the precondition — that is the established semantics");
-        (await _preferences.GetAsync(userId)).Should().BeNull();
+        (await _preferences.GetByTenantAsync(_tenantId)).Should().BeNull();
 
         // `*` is "any current version", and there must be one: a second delete
         // has nothing left to remove, so it is a 404, not a 409.
-        await svc.UpsertPreferencesAsync(
-            userId, new UpsertTrackerPreferencesRequest(null, "spike", "status"), userId);
+        await svc.UpsertPreferencesForTenantAsync(
+            _tenantId, new UpsertTrackerPreferencesRequest(null, "spike", "status"), userId);
         var star = Context(ifMatch: "*");
         (await Exec(
             await TrackerEndpoints.DeletePreferences(
@@ -1153,8 +1150,8 @@ public class TrackerEndpointsTests
         var userId = Guid.NewGuid();
 
         // Seed the row so both writers have a v1 to assert against.
-        var seeded = await Service().UpsertPreferencesAsync(
-            userId, new UpsertTrackerPreferencesRequest(null, "task", "status"), userId);
+        var seeded = await Service().UpsertPreferencesForTenantAsync(
+            _tenantId, new UpsertTrackerPreferencesRequest(null, "task", "status"), userId);
         seeded.Version.Should().Be(1);
 
         async Task<(int Status, JsonElement Body, string? ETag)> Put(string groupBy)
@@ -1175,7 +1172,7 @@ public class TrackerEndpointsTests
         results.Single(r => r.Status != StatusCodes.Status200OK)
             .Body.GetProperty("code").GetString().Should().Be("TRACKER.CONCURRENCY_CONFLICT");
 
-        var stored = await _preferences.GetAsync(userId);
+        var stored = await _preferences.GetByTenantAsync(_tenantId);
         stored!.Version.Should().Be(2, "one winner, one version bump");
         stored.BoardGroupBy.Should().Be(
             results.Single(r => r.Status == StatusCodes.Status200OK)

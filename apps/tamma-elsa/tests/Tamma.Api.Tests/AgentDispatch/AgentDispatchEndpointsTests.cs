@@ -45,6 +45,7 @@ public class AgentDispatchEndpointsTests
     {
         _svc = new CapturingMediationService();
         _tenantContext = new StubTenantContext();
+        _tenantContext.SetTenantId(Guid.NewGuid());
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -53,7 +54,7 @@ public class AgentDispatchEndpointsTests
             builder.ConfigureTestServices(services =>
             {
                 // These endpoint contracts use a synthetic tenant with no policy database.
-                services.AddSingleton<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver, ShippedRules>();
+                services.AddSingleton<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver>(new TestAcceptanceRules(100));
                 services.RemoveAll<IAgentDispatchMediationService>();
                 services.AddSingleton<IAgentDispatchMediationService>(_svc);
 
@@ -159,7 +160,7 @@ public class AgentDispatchEndpointsTests
         using var client = AuthedClient();
         var resp = await client.PostAsJsonAsync(RunsRoute, DispatchBody());
 
-        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        resp.StatusCode.Should().Be(HttpStatusCode.OK, await resp.Content.ReadAsStringAsync());
         var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
         body.GetProperty("success").GetBoolean().Should().BeTrue();
         body.GetProperty("credentialSource").GetString().Should().Be("installation");

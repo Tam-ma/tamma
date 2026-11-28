@@ -44,6 +44,7 @@ public class CiEndpointsTests
     {
         _ci = new CapturingCiMediationService();
         _tenantContext = new StubTenantContext();
+        _tenantContext.SetTenantId(Guid.NewGuid());
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -52,7 +53,7 @@ public class CiEndpointsTests
             builder.ConfigureTestServices(services =>
             {
                 // These endpoint contracts use a synthetic tenant with no policy database.
-                services.AddSingleton<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver, ShippedRules>();
+                services.AddSingleton<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver>(new TestAcceptanceRules(100));
                 services.RemoveAll<ICiMediationService>();
                 services.AddSingleton<ICiMediationService>(_ci);
 

@@ -106,7 +106,7 @@ public class CallerKindSeamTests
         services.AddScoped<IAutonomyGate>(sp => new AutonomyGateService(
             sp.GetRequiredService<IGovernancePrincipalResolver>(),
             new CeilingSnapshots(action.ToWire()),
-            new Infrastructure.ShippedRules(),
+            new Infrastructure.TestAcceptanceRules(),
             sp.GetRequiredService<ActionGateEventsService>()));
 
         var http = new DefaultHttpContext

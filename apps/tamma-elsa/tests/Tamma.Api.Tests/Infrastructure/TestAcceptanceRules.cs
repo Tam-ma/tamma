@@ -3,10 +3,10 @@ using Tamma.Core.Documents.Policy;
 
 namespace Tamma.Api.Tests.Infrastructure;
 
-internal sealed class ShippedRules : IAcceptanceRulesResolver
+internal sealed class TestAcceptanceRules(int autonomyLevel = 70) : IAcceptanceRulesResolver
 {
-    private static ResolvedAcceptanceRules Resolved => new(
-        AcceptanceDefaults.Rules, AcceptanceRulesSource.SystemDefault, 1, "base",
+    private ResolvedAcceptanceRules Resolved => new(
+        AcceptanceDefaults.Rules with { AutonomyLevel = autonomyLevel }, AcceptanceRulesSource.SystemDefault, 1, "base",
         DateTimeOffset.UtcNow);
 
     public Task<ResolvedAcceptanceRules> ResolveAsync(

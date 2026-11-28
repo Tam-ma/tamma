@@ -26,6 +26,15 @@ public class SaasStartupTests
             foreach (var value in new string?[] { null, "   ", Canary })
                 yield return new TestCaseData(environment, key, value)
                     .SetName($"{environment}_{key}_{(value is null ? "Missing" : value == Canary ? "Malformed" : "Blank")}");
+            var shortKey = Convert.ToBase64String(new byte[16]);
+            yield return new TestCaseData(environment, "Cranl__EncryptionKey", shortKey)
+                .SetName($"{environment}_CranlKey_WrongLength");
+            yield return new TestCaseData(environment, "TAMMA_SECRET_STORE_KEK_PRIMARY", "1:" + shortKey)
+                .SetName($"{environment}_CabinetKey_WrongLength");
+            yield return new TestCaseData(environment, "TAMMA_SECRET_STORE_KEK_PRIMARY", "1:" + Canary)
+                .SetName($"{environment}_CabinetKey_InvalidBase64");
+            yield return new TestCaseData(environment, "ConnectionStrings__ControlPlane", "Password=" + Canary)
+                .SetName($"{environment}_ControlPlane_MissingHost");
             yield return new TestCaseData(environment, "Tamma__Mode", "single-user");
             yield return new TestCaseData(environment, "Tamma__Mode", Canary);
         }
@@ -68,6 +77,9 @@ public class SaasStartupTests
         Assert.That(process.ExitCode, Is.Not.Zero);
         Assert.That(output, Does.Contain(key.Replace("__", ":")));
         Assert.That(output, Does.Not.Contain(Canary));
+        foreach (var configuredValue in Valid.Values)
+            Assert.That(output.Contains(configuredValue, StringComparison.Ordinal), Is.False, "startup output exposed a configured value");
+        Assert.That(output, Does.Not.Contain("Wiping Tamma-managed"));
         Assert.That(output, Does.Not.Contain("Now listening"));
         if (key == "Tamma__Mode")
             Assert.That(output, Does.Contain("tamma export-local").And.Contain("TammaDesktop"));

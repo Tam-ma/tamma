@@ -3,6 +3,10 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using FluentAssertions;
 using NUnit.Framework;
+using Microsoft.Extensions.DependencyInjection;
+using Tamma.Api.Auth;
+using Tamma.Data;
+using Tamma.Data.Entities;
 
 namespace Tamma.Api.Tests.PromptStore;
 
@@ -17,9 +21,18 @@ public class PromptEndpointsIntegrationTests
     private HttpClient _client = null!;
 
     [OneTimeSetUp]
-    public void OneTimeSetUp()
+    public async Task OneTimeSetUp()
     {
+        using var scope = ApiTestFixture.Factory.Services.CreateScope();
+        var tenantId = Guid.NewGuid();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Prompt tests", Slug = $"prompts-{tenantId:N}" });
+        await db.SaveChangesAsync();
+        await ApiTestFixture.ProvisionTenantAsync(tenantId);
+        var user = new User { Id = Guid.NewGuid(), Email = "prompt-owner@example.test" };
+        var token = scope.ServiceProvider.GetRequiredService<IJwtService>().GenerateAccessToken(user, tenantId, "owner");
         _client = ApiTestFixture.CreateClient();
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", token);
     }
 
     [OneTimeTearDown]
