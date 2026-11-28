@@ -300,7 +300,7 @@ services:
       - tamma-net
 
   # ---------------------------------------------------------------------------
-  # Tamma Engine (autonomous issue processing)
+  # SaaS worker runner (GitHub App installation)
   # ---------------------------------------------------------------------------
   tamma-engine:
     build:
@@ -309,7 +309,6 @@ services:
       target: tamma-engine
     restart: unless-stopped
     environment:
-      DATABASE_URL: "postgresql://${POSTGRES_USER:-tamma}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-tamma}"
       TAMMA_GITHUB_AUTH_MODE: app
       TAMMA_GITHUB_INSTALLATION_ID: ${TAMMA_GITHUB_INSTALLATION_ID:-}
       TAMMA_GITHUB_OWNER: ${TAMMA_GITHUB_OWNER:-}

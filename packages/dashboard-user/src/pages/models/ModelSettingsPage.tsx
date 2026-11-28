@@ -10,11 +10,7 @@
  * NOT see the platform's config/descriptor internals; the mapping lives in
  * ./provenance.ts, the page's sole text map).
  *
- * RBAC (D2): the SERVER's AgentManage gate is the enforcement — member PUT/
- * DELETE 403s. The client's canEdit is cosmetic: derived from the auth
- * payload's role when present ('owner'/'admin' edit, 'member' read-only; the
- * single-user sole user carries no membership role → '' → optimistic edit),
- * and downgraded page-wide when any mutation actually 403s.
+ * Owners and admins can edit. A server 403 downgrades the page to read-only.
  *
  * The picker (TenantModelPicker) mounts only when a row is expanded —
  * fetch-on-open, so 15 provider lists are never fetched up front (46-2 D1).
@@ -41,9 +37,7 @@ export function ModelSettingsPage(): JSX.Element {
   const { user } = useAuth();
   const role = user?.role ?? '';
   // Mirrors the server's AgentManage policy (owner/admin write; member 403).
-  // '' = single-user sole user (no membership role) → optimistic edit; the
-  // server stays authoritative and a real 403 flips `forbidden` below.
-  const roleAllowsEdit = role === '' || role === 'owner' || role === 'admin';
+  const roleAllowsEdit = role === 'owner' || role === 'admin';
   const [forbidden, setForbidden] = useState(false);
   const canEdit = roleAllowsEdit && !forbidden;
 

@@ -1,5 +1,8 @@
 # Usage & Configuration
 
+> Historical reference for the pre-extraction architecture. For the current SaaS stack see [Installation](Installation). The local product and native CLI are maintained in [TammaDesktop](https://github.com/Tam-ma/tamma-desktop).
+
+
 How to run Tamma and configure its behaviour: the two operating modes and their entry points, the CLI commands, the per-repo `.tamma/config.json`, convention templates, the prompt-override store, provider/platform and KB/RAG configuration, and BYOK (bring-your-own-key).
 
 Related: [Installation & Setup](Installation) · [API Reference](API-Reference) · [Architecture](Architecture) · [Prompt Store (Epic 27)](Epics/Epic-27-Prompt-Store).

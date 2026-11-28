@@ -61,9 +61,6 @@ jobs:
       - name: Run dashboard-user tests (jsdom + jest-dom; own vitest config)
         run: pnpm --filter @tamma/dashboard-user test
 
-      - name: Verify CLI bundle builds
-        run: pnpm --filter @tamma/cli run build:bundle
-
       - name: Shellcheck shell scripts
         # install.sh plus the Tamma agent runner installer and the scripts it
         # copies into a customer repo (Epic 40-1). All clean today — this step is

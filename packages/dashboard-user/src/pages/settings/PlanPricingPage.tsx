@@ -7,13 +7,7 @@
  * an entitlement-delta preview. It NEVER shows platform cost or margin — only the
  * sell price (AC6/AC7).
  *
- * Per-mode gating (AC11): the change-plan control matches the SERVER, which
- * gates `POST /api/pricing/subscribe` with `SettingsManage` = `settings:manage`
- * = OWNER-ONLY (Permissions.cs). So `canMutate = role === 'owner' || role === ''`
- * — the SaaS `owner` and the single-user sole user (no membership role → `''`)
- * can change the plan; a SaaS `tenant_admin` (and `member`) get the plan/
- * entitlements READ-ONLY, because a `tenant_admin` subscribe would 403. The UI
- * gate is UX-only — the server stays authoritative.
+ * The subscribe endpoint requires the owner-only SettingsManage permission.
  *
  * Deferred (dependency endpoints not shipped): BYOK per-provider mode toggle
  * (34-3), credit balance + trial banner + promo redeem (34-7). They land with
@@ -34,11 +28,7 @@ import { UpgradePlanModal } from '../../components/pricing/UpgradePlanModal';
 
 export function PlanPricingPage(): JSX.Element {
   const { user } = useAuth();
-  const role = user?.role ?? '';
-  // Change-plan mirrors the server's owner-only SettingsManage on the subscribe
-  // route: only a SaaS owner or the single-user sole user (no role → '') may
-  // mutate. A tenant_admin (and member) are read-only — an admin subscribe 403s.
-  const canMutate = role === 'owner' || role === '';
+  const canMutate = user?.role === 'owner';
 
   const [entitlements, setEntitlements] = useState<ResolvedEntitlementsResponse | null>(null);
   const [plans, setPlans] = useState<PlanSnapshotDto[]>([]);
@@ -176,7 +166,7 @@ export function PlanPricingPage(): JSX.Element {
         )
       )}
 
-      {showUpgrade && (
+      {canMutate && showUpgrade && (
         <UpgradePlanModal
           plans={plans}
           currentEntitlements={entitlements?.limits ?? []}

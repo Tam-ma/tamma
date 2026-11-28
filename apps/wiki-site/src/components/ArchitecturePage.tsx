@@ -46,7 +46,7 @@ const techBadges: TechBadge[] = [
 const architectureHighlights = [
   {
     title: 'Dual-Stack Architecture',
-    description: 'TypeScript for AI/CLI/API, C# for ELSA workflow orchestration',
+    description: 'TypeScript for AI providers and dashboards, C# for ELSA workflow orchestration',
     iconPath: 'M4 7v10c0 2.21 3.582 4 8 4s8-1.79 8-4V7M4 7c0 2.21 3.582 4 8 4s8-1.79 8-4M4 7c0-2.21 3.582-4 8-4s8 1.79 8 4m0 5c0 2.21-3.582 4-8 4s-8-1.79-8-4',
     color: 'text-blue-400 bg-blue-500/10 border-blue-500/20',
   },
@@ -75,8 +75,8 @@ const architectureHighlights = [
     color: 'text-cyan-400 bg-cyan-500/10 border-cyan-500/20',
   },
   {
-    title: 'Three Deployment Modes',
-    description: 'CLI standalone, self-hosted server, multi-tenant SaaS',
+    title: 'Multi-tenant SaaS',
+    description: 'Tenant-scoped workflows, dashboards and distributed workers',
     iconPath: 'M3 15a4 4 0 004 4h9a5 5 0 10-.1-9.999 5.002 5.002 0 10-9.78 2.096A4.001 4.001 0 003 15z',
     color: 'text-sky-400 bg-sky-500/10 border-sky-500/20',
   },
@@ -131,8 +131,7 @@ function parseArchitectureDiagram(markdown: string): ArchLayer[] {
     {
       name: 'Tamma Engine (TypeScript)',
       components: [
-        { name: '@tamma/cli', description: 'CLI modes: start, server, api' },
-        { name: '@tamma/api', description: 'Fastify REST API, OAuth, webhooks' },
+        { name: '@tamma/worker-runner', description: 'SaaS worker service and Actions dispatch' },
         { name: '@tamma/orchestrator', description: 'Engine brain, ElsaClient bridge' },
         { name: '@tamma/dashboard', description: 'React SPA, admin panel' },
         { name: '@tamma/providers', description: 'AI providers, role resolver, chains' },

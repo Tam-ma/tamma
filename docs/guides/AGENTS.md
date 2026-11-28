@@ -1,7 +1,7 @@
 # Repository Guidelines
 
 ## Project Structure & Module Organization
-- `packages/` is the pnpm workspace root: `packages/orchestrator` (event store + scheduling), `packages/workers` (execution nodes), `packages/cli` (developer interface), `packages/shared` (DTOs/utilities), and `packages/config` (typed settings). Keep new services here and co-locate tests beside source files (`src/__tests__` or `feature.unit.test.ts`).
+- `packages/` is the pnpm workspace root: `packages/orchestrator` (event store + scheduling), `packages/workers` (execution nodes), `packages/worker-runner` (SaaS service and Actions entry points), `packages/shared` (DTOs/utilities), and `packages/config` (typed settings). Keep new services here and co-locate tests beside source files (`src/__tests__` or `feature.unit.test.ts`).
 - Specs and story briefs live in `docs/` (see `docs/stories/`) with supplemental notes in `wiki/`. Marketing assets reside in `marketing-site/`, while compiled output belongs in `dist/`.
 
 ## Build, Test, and Development Commands

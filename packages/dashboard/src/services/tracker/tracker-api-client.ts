@@ -104,7 +104,7 @@ export type IterationStatus = 'planned' | 'active' | 'closed';
 
 export type VisibilityMode = 'tenant' | 'per-user';
 
-export type AssignableSource = 'audience-resolver' | 'tenant-membership' | 'single-user';
+export type AssignableSource = 'audience-resolver' | 'tenant-membership';
 
 // === DTOs (keep in sync with Tamma.Api/Dtos/Tracker/TrackerDtos.cs) ===
 

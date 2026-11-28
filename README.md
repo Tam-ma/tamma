@@ -25,73 +25,14 @@ Tamma bridges the gap between AI coding assistants and fully autonomous developm
 - **Security-First**: Prompt injection detection, SSRF protection, action gating, and content sanitization baked in
 - **Platform Agnostic**: GitHub, GitLab, and self-hosted Git support
 - **Event Sourced**: Complete audit trail with time-travel debugging
-- **Hybrid Architecture**: Standalone CLI or distributed orchestrator/worker setup
+- **SaaS architecture**: Tenant-scoped orchestration and distributed workers
 - **Enterprise Ready**: Secure, scalable, and observable with circuit-breaker resilience
 
-## Quick Start
+## Getting started
 
-### Prerequisites
+This repository runs the multi-tenant SaaS API, Elsa workflows, dashboards and worker runner. Use the [customer dashboard](https://app.tamma.dev) to access your organization. For development, follow [Development Setup](#development-setup). The [Compose environment template](docker/.env.example) lists the control-plane database, authentication and encryption settings.
 
-- Node.js 22 LTS or later
-- pnpm 9.x or later
-- PostgreSQL 17 (for orchestrator mode)
-
-### Installation
-
-```bash
-# Install globally
-npm install -g tamma
-
-# Or run directly
-npx tamma init --mode standalone
-tamma run --issue "Add user authentication"
-```
-
-### Configuration
-
-Tamma is configured through a YAML or JSON file. The `agents` section controls which AI providers handle each workflow phase:
-
-```yaml
-agents:
-  defaults:
-    providerChain:
-      - provider: claude-code
-      - provider: openrouter
-        model: anthropic/claude-3-5-sonnet
-        apiKeyRef: OPENROUTER_API_KEY
-    maxBudgetUsd: 10
-    allowedTools:
-      - read
-      - write
-      - bash
-
-  roles:
-    implementer:
-      providerChain:
-        - provider: opencode
-        - provider: claude-code
-      maxBudgetUsd: 25
-      allowedTools:
-        - read
-        - write
-        - bash
-        - search
-    reviewer:
-      providerChain:
-        - provider: openrouter
-          model: openai/gpt-4o
-          apiKeyRef: OPENROUTER_API_KEY
-      maxBudgetUsd: 5
-
-security:
-  sanitizeContent: true
-  validateUrls: true
-  gateActions: true
-  maxFetchSizeBytes: 10485760
-  blockedCommandPatterns:
-    - "rm -rf"
-    - "DROP TABLE"
-```
+Local installations and the native CLI belong to [TammaDesktop](https://github.com/Tam-ma/tamma-desktop). Operators migrating an existing installation can find [earlier CLI releases](https://github.com/Tam-ma/tamma/releases), the [exporter source at Story 47-2](https://github.com/Tam-ma/tamma/tree/08b115a5c9092b4653ac9e4060803ed91a1410fa), the [signed export instructions](docs/stories/epic-47/story-47-2/local-export-v1-contract.md) and the [Desktop import specification](https://github.com/Tam-ma/tamma-desktop/tree/main/docs/stories/epic-D1/story-D1-3). Retain the source database and volumes until you verify the Desktop import.
 
 ## Features
 
@@ -204,13 +145,6 @@ Sanitization never throws and never blocks execution. Detected patterns are repo
 
 **Instrumented Providers**: Every provider returned from a `ProviderChain` is wrapped in `InstrumentedAgentProvider`, which emits `provider:call`, `provider:complete`, and `provider:error` events to the diagnostics queue. Token counts, latency, success/failure status, and cost data are captured automatically.
 
-### Deployment Modes
-
-- **Standalone**: Single-machine CLI for individual developers
-- **Orchestrator**: Centralized task queue and state management
-- **Worker**: Distributed execution for parallel processing
-- **Cloud Native**: Container-ready with Kubernetes support
-
 ### Event Sourcing and Audit Trail
 
 - **Complete Audit Trail**: Every decision and action recorded as an immutable event
@@ -304,7 +238,6 @@ SecureAgentProvider(provider, sanitizer)
 - **API Framework**: Fastify 5.x
 - **Package Manager**: pnpm with workspaces
 - **Testing**: Vitest 3.x (3864 tests passing)
-- **CLI**: Ink 5.x (React for terminals)
 - **Logging**: Pino (structured JSON)
 - **Date/Time**: dayjs (UTC)
 - **Security**: AES-256 encryption + OS keychain integration
@@ -348,7 +281,7 @@ tamma/
 │   │   └── src/
 │   │       └── interceptors.ts  # ToolInterceptorChain, sanitization interceptor,
 │   │                             # URL validation interceptor
-│   ├── cli/                   # Ink-based CLI interface
+│   ├── worker-runner/         # SaaS service and Actions worker
 │   ├── orchestrator/          # 14-step autonomous loop engine
 │   ├── workers/               # Background job workers
 │   ├── gates/                 # Quality gates (build, test, security)
@@ -495,7 +428,7 @@ pnpm test:coverage          # Coverage report
 
 ```bash
 pnpm dev                              # All packages
-pnpm dev --filter @tamma/cli         # CLI only
+pnpm --filter @tamma/dashboard dev   # Admin dashboard
 pnpm dev --filter @tamma/providers   # Providers only
 ```
 
@@ -513,7 +446,6 @@ We welcome contributions of all kinds.
 ### Good First Issues
 
 - [AI Provider Interface](https://github.com/meywd/tamma/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Aepic-1)
-- [CLI Commands](https://github.com/meywd/tamma/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Acli)
 - [Documentation](https://github.com/meywd/tamma/issues?q=is%3Aissue+is%3Aopen+label%3A%22good+first+issue%22+label%3Adocumentation)
 
 ### Contribution Areas

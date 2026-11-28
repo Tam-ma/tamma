@@ -2,7 +2,7 @@
 
 This page is the ground-truth setup guide for running Tamma. It re-bases the old "npm / standalone binary" framing onto how Tamma **actually** ships today: a **Docker Compose** stack (Postgres 17 → RabbitMQ → ELSA engine → APIs → dashboard/nginx) deployed to a Hetzner VPS via a `qa-*`-tag-gated GitHub Actions pipeline.
 
-> The CLI (`tamma start`, `tamma api`, …) is a separate, single-user / standalone entry point covered in [Usage & Configuration](Usage-and-Configuration). This page covers the container stack that runs the SaaS deployment and local full-stack dev.
+> This stack runs the tenant-scoped SaaS services. For local operation see [TammaDesktop](https://github.com/Tam-ma/tamma-desktop).
 
 Related: [Deployment](Deployment) (env-var reference, least-privilege runbook, Redis/Cranl activation) · [Architecture](Architecture) · [API Reference](API-Reference).
 
@@ -89,7 +89,7 @@ Copy `docker/.env.example` to `docker/.env` and fill it in. Config uses ASP.NET 
 | `JWT_SECRET` | JWT signing secret — generate with `openssl rand -base64 32`. |
 | `OAUTH2_PROXY_COOKIE_SECRET` | Required only when `oauth2-proxy` is enabled; leave empty to skip it. Generate a 32-byte urlsafe base64 value. |
 | `ELSA_ADMIN_API_KEY` | Presented as `Authorization: ApiKey <key>` to the ELSA engine. The engine's `AdminApiKeyProvider` accepts **only** the all-zero GUID `00000000-0000-0000-0000-000000000000`. |
-| `TAMMA_SERVICE_API_KEY` | Service-to-service key; generate via `POST /api/admin/service-keys` or `tamma admin create-service-key`. |
+| `TAMMA_SERVICE_API_KEY` | Service-to-service key; generate via `POST /api/admin/service-keys`. |
 
 **URLs:**
 
@@ -116,7 +116,8 @@ cd tamma/docker
 
 cp .env.example .env
 # edit .env — at minimum set POSTGRES_PASSWORD, GITHUB_APP_ID,
-# GITHUB_WEBHOOK_SECRET, JWT_SECRET
+# GITHUB_WEBHOOK_SECRET, JWT_SECRET, TAMMA_CONTROL_PLANE_CONNECTION_STRING,
+# CRANL_ENCRYPTION_KEY and TAMMA_SECRET_STORE_KEK_PRIMARY
 
 # dev: auto-loads docker-compose.override.yml (host ports exposed).
 # add --build the first time / after code changes to build images from source.

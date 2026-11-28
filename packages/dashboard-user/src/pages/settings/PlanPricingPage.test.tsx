@@ -121,14 +121,12 @@ describe('PlanPricingPage', () => {
     expect(screen.getByText(/read-only/i)).toBeInTheDocument();
   });
 
-  // Sole user (single-user mode) — no membership role → role resolves to ''.
-  // Owner-equivalent; the change-plan control is enabled.
-  it('renders the change-plan control for the single-user sole user (empty role)', async () => {
-    mockAuth.mockReturnValue({ user: { id: 'u4', email: 'solo@b', role: '', tenantId: null } });
+  it.each([null, { role: '' }, { role: null }])('keeps missing membership read-only (%j)', async (user) => {
+    mockAuth.mockReturnValue({ user });
     renderPage();
     await waitFor(() => expect(screen.getByText('Pro')).toBeInTheDocument());
-    expect(screen.getByRole('button', { name: 'Change plan' })).toBeInTheDocument();
-    expect(screen.queryByText(/read-only/i)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Change plan' })).toBeNull();
+    expect(screen.getByText(/read-only/i)).toBeInTheDocument();
   });
 
   it('renders an empty state when the tenant has no active plan (404)', async () => {

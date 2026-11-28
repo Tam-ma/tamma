@@ -37,7 +37,6 @@ if command -v rg >/dev/null 2>&1; then
            --glob '!**/CredentialRedactor.cs' \
            --glob '!**/CredentialRedactorTests.cs' \
            --glob '!**/common-passwords.txt' \
-           --glob '!**/init-fullstack.ts' \
            --glob '!**/config.ts' \
            --glob '!**/docker-compose*.yml' \
            --glob '!**/keys/**' \
@@ -60,8 +59,6 @@ else
               | grep -v 'CredentialRedactor\.cs' \
               | grep -v 'CredentialRedactorTests\.cs' \
               | grep -v 'common-passwords\.txt' \
-              | grep -v 'init-fullstack\.ts' \
-              | grep -v 'packages/cli/src/config\.ts' \
               | grep -v 'docker-compose.*\.yml' \
               | grep -v '/keys/' \
               | grep -v '/node_modules/' \

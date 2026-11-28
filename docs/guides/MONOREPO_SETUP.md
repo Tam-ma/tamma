@@ -1,5 +1,7 @@
 # Tamma Monorepo Setup - Initialization Complete
 
+> Historical workspace initialization record. See the [repository README](../../README.md) for current packages and development commands.
+
 ## Summary
 
 The Tamma monorepo has been successfully initialized with pnpm workspaces. All 12 packages are configured with proper dependencies, TypeScript settings, and build tooling.
