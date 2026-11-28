@@ -12,8 +12,6 @@
 #   SaaS (GitHub App):  this workflow runs in YOUR Actions, on YOUR runners, with
 #                       YOUR repo secrets. Tamma dispatches it and reads back only
 #                       the `tamma-result` artifact — it never sees your agent keys.
-#   Single-user:        this file is not used; the engine runs the agent locally
-#                       through LocalExecutor. See README.md § single-user.
 #
 # CONTRACT — do not rename inputs or result.json keys without changing Tamma:
 #   inputs        ← AgentDispatchService.BuildDispatchInputs (exactly these seven)
