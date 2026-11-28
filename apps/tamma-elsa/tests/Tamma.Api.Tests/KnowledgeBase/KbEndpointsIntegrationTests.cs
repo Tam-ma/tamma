@@ -60,6 +60,7 @@ public class KbEndpointsIntegrationTests
             }));
 
         _client = _factory.CreateClient();
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(_factory.Services, Guid.NewGuid()));
     }
 
     [TearDown]

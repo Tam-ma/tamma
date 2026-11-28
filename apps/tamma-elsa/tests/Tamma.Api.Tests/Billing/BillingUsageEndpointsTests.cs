@@ -1,9 +1,6 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
@@ -13,7 +10,6 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.IdentityModel.Tokens;
 using NUnit.Framework;
 using Tamma.Api.Extensions;
 using Tamma.Api.Services.Alerts;
@@ -38,8 +34,6 @@ namespace Tamma.Api.Tests.Billing;
 public class BillingUsageEndpointsTests
 {
     private const string JwtSecret = "billing-usage-test-secret-32-chars-min!!";
-    private static readonly SymmetricSecurityKey SigningKey =
-        new(Encoding.UTF8.GetBytes(JwtSecret));
 
     private WebApplicationFactory<Program> _saasFactory = null!;
 
@@ -90,26 +84,7 @@ public class BillingUsageEndpointsTests
         Environment.SetEnvironmentVariable("Cranl__EncryptionKey", null);
     }
 
-    private static string MintTenantJwt(Guid tenantId, string role = "member")
-    {
-        var jwt = new JwtSecurityToken(
-            issuer: "tamma",
-            audience: "tamma-api",
-            claims: new[]
-            {
-                new Claim(JwtRegisteredClaimNames.Sub, Guid.NewGuid().ToString()),
-                new Claim("tenantId", tenantId.ToString("D")),
-                new Claim("role", role),
-                new Claim("platformRole", "user"),
-                new Claim(JwtRegisteredClaimNames.Email, "member@example.com"),
-                new Claim("name", "Member"),
-                new Claim("authMethod", "email"),
-                new Claim("tenants", "[]"),
-            },
-            expires: DateTime.UtcNow.AddMinutes(15),
-            signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256));
-        return new JwtSecurityTokenHandler().WriteToken(jwt);
-    }
+
 
     [Test]
     public async Task GetUsage_Returns_Caller_Tenant_Rollup_And_Enforces_CrossTenant_Isolation()
@@ -170,7 +145,7 @@ public class BillingUsageEndpointsTests
         // Tenant A sees ONLY Tenant A's rollup.
         using var clientA = _saasFactory.CreateClient();
         clientA.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", MintTenantJwt(tenantA, "member"));
+            new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantA, "member"));
         var respA = await clientA.GetAsync("/api/v1/billing/usage");
         respA.StatusCode.Should().Be(HttpStatusCode.OK);
         var jsonA = await respA.Content.ReadFromJsonAsync<JsonElement>();
@@ -185,7 +160,7 @@ public class BillingUsageEndpointsTests
         // Tenant B sees ONLY Tenant B's rollup (never Tenant A's).
         using var clientB = _saasFactory.CreateClient();
         clientB.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", MintTenantJwt(tenantB, "member"));
+            new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantB, "member"));
         var respB = await clientB.GetAsync("/api/v1/billing/usage");
         respB.StatusCode.Should().Be(HttpStatusCode.OK);
         var jsonB = await respB.Content.ReadFromJsonAsync<JsonElement>();

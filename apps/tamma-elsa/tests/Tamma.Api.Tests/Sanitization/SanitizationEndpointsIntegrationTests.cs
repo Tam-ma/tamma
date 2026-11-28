@@ -37,6 +37,7 @@ public class SanitizationEndpointsIntegrationTests
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(b =>
             b.ConfigureTestServices(s => s.AddSanitizationServices()));
         _client = _factory.CreateClient();
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(_factory.Services, Guid.NewGuid()));
     }
 
     [TearDown]

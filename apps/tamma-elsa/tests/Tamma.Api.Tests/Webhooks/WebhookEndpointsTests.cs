@@ -86,6 +86,7 @@ public class WebhookEndpointsTests
                 new RecordingDispatcher(captured));
         });
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var bodyBytes = Encoding.UTF8.GetBytes(
             """{"action":"created","installation":{"id":42}}""");
@@ -118,6 +119,7 @@ public class WebhookEndpointsTests
                 new RecordingDispatcher(captured));
         });
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var req = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/github")
         {
@@ -137,6 +139,7 @@ public class WebhookEndpointsTests
     {
         using var factory = ConfigureFactory();
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var req = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/github")
         {
@@ -159,6 +162,7 @@ public class WebhookEndpointsTests
             ["GitHub:WebhookSecret"] = "",
         });
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var bodyBytes = Encoding.UTF8.GetBytes("""{"action":"created"}""");
         var req = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/github")
@@ -186,6 +190,7 @@ public class WebhookEndpointsTests
                 new RecordingDispatcher(captured));
         });
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var bodyBytes = Encoding.UTF8.GetBytes(
             """{"action":"opened","repository":{"id":99}}""");
@@ -216,6 +221,7 @@ public class WebhookEndpointsTests
                 new RecordingDispatcher(captured));
         });
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var req = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/gitlab")
         {
@@ -243,6 +249,7 @@ public class WebhookEndpointsTests
                 new RecordingDispatcher(captured));
         });
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var req = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/gitlab")
         {
@@ -268,6 +275,7 @@ public class WebhookEndpointsTests
                 new RecordingDispatcher(captured));
         });
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var bodyBytes = Encoding.UTF8.GetBytes(
             """{"action":"created","installation":{"id":42}}""");
@@ -384,6 +392,7 @@ public class WebhookEndpointsTests
         }
 
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         async Task PostFor(long installId)
         {
@@ -431,6 +440,7 @@ public class WebhookEndpointsTests
     {
         using var factory = ConfigureFactory();
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var req = new HttpRequestMessage(HttpMethod.Post, "/api/webhooks/notarealplatform")
         {
@@ -457,6 +467,7 @@ public class WebhookEndpointsTests
                 new RecordingDispatcher(captured));
         });
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var bodyBytes = Encoding.UTF8.GetBytes(
             """{"action":"created","installation":{"id":42}}""");
@@ -503,6 +514,7 @@ public class WebhookEndpointsTests
                 new RecordingDispatcher(captured));
         });
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var bodyBytes = Encoding.UTF8.GetBytes(
             "{\"action\":\"created\\r\\nFAKE LOG LINE\",\"installation\":{\"id\":42}}");
@@ -535,6 +547,7 @@ public class WebhookEndpointsTests
         // response bodies, so the same CWE-117 rule applies.
         using var factory = ConfigureFactory();
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         // URL path with disallowed chars URL-encoded so they reach the
         // server intact: %0D%0A == CRLF.

@@ -1,9 +1,6 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
@@ -11,7 +8,6 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.IdentityModel.Tokens;
 using NUnit.Framework;
 using Tamma.Api.Tests.Infrastructure;
 using Tamma.Data;
@@ -43,8 +39,6 @@ namespace Tamma.Api.Tests.Epic41;
 public class ScheduledTriggerEndpointsTests
 {
     private const string JwtSecret = "scheduled-trigger-test-secret-32-chars-x";
-    private static readonly SymmetricSecurityKey SigningKey =
-        new(Encoding.UTF8.GetBytes(JwtSecret));
 
     private WebApplicationFactory<Program> _factory = null!;
 
@@ -92,38 +86,11 @@ public class ScheduledTriggerEndpointsTests
     [SetUp]
     public Task SetUp() => ApiTestFixture.ResetDatabaseAsync();
 
-    private static string MintToken(string role, string platformRole, Guid tenantId) =>
-        new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
-            issuer: "tamma",
-            audience: "tamma-api",
-            claims: new[]
-            {
-                new Claim(JwtRegisteredClaimNames.Sub, Guid.NewGuid().ToString()),
-                new Claim("tenantId", tenantId.ToString()),
-                // SINGLE production claim shape — the bare "role" claim
-                // exactly as JwtService mints it. PermissionHandler now
-                // resolves roles via IsInRole (which honours the production
-                // JwtBearer RoleClaimType="role"), so these tokens exercise
-                // the real ScheduleManage policy pipeline end-to-end. The
-                // dual-claim workaround (an extra ClaimTypes.Role copy) that
-                // papered over the handler's FindFirst(ClaimTypes.Role)
-                // mismatch was removed when that bug was fixed — see
-                // .dev/bugs/2026-07-29-permission-handler-role-claim-mismatch.md.
-                new Claim("role", role),
-                new Claim("platformRole", platformRole),
-                new Claim(JwtRegisteredClaimNames.Email, "actor@example.com"),
-                new Claim("name", "Actor"),
-                new Claim("authMethod", "email"),
-                new Claim("tenants", "[]"),
-            },
-            expires: DateTime.UtcNow.AddMinutes(15),
-            signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256)));
-
-    private HttpClient Client(string role, string platformRole, Guid tenantId)
+    private async Task<HttpClient> ClientAsync(string role, string platformRole, Guid tenantId)
     {
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Bearer", MintToken(role, platformRole, tenantId));
+            "Bearer", await TenantTestSession.TokenAsync(_factory.Services, tenantId, role, platformRole));
         return client;
     }
 
@@ -154,7 +121,7 @@ public class ScheduledTriggerEndpointsTests
     {
         var tenant = Guid.NewGuid();
 
-        using (var admin = Client("admin", "user", tenant))
+        using (var admin = await ClientAsync("admin", "user", tenant))
         {
             var create = await admin.PostAsJsonAsync(
                 "/api/admin/scheduled-triggers/", ValidBody(tenant));
@@ -165,7 +132,7 @@ public class ScheduledTriggerEndpointsTests
                 + "PermissionHandler IsInRole fix");
         }
 
-        using (var member = Client("member", "user", tenant))
+        using (var member = await ClientAsync("member", "user", tenant))
         {
             var write = await member.PostAsJsonAsync(
                 "/api/admin/scheduled-triggers/", ValidBody(tenant, name: "member-write"));
@@ -180,7 +147,7 @@ public class ScheduledTriggerEndpointsTests
     public async Task MalformedCron_Returns400_WithTypedError_AndWritesNoRow()
     {
         var tenant = Guid.NewGuid();
-        using var client = Client("admin", "user", tenant);
+        using var client = await ClientAsync("admin", "user", tenant);
 
         var response = await client.PostAsJsonAsync("/api/admin/scheduled-triggers/", new
         {
@@ -205,7 +172,7 @@ public class ScheduledTriggerEndpointsTests
     public async Task DefinitionOutsideTheAllowlist_DeleteTenant_Returns400()
     {
         var tenant = Guid.NewGuid();
-        using var client = Client("admin", "user", tenant);
+        using var client = await ClientAsync("admin", "user", tenant);
 
         var response = await client.PostAsJsonAsync("/api/admin/scheduled-triggers/", new
         {
@@ -232,7 +199,7 @@ public class ScheduledTriggerEndpointsTests
     {
         var tenant = Guid.NewGuid();
 
-        using (var member = Client("member", "user", tenant))
+        using (var member = await ClientAsync("member", "user", tenant))
         {
             var write = await member.PostAsJsonAsync(
                 "/api/admin/scheduled-triggers/", ValidBody(tenant));
@@ -254,7 +221,7 @@ public class ScheduledTriggerEndpointsTests
         var tenantB = Guid.NewGuid();
 
         Guid createdId;
-        using (var adminA = Client("admin", "user", tenantA))
+        using (var adminA = await ClientAsync("admin", "user", tenantA))
         {
             var create = await adminA.PostAsJsonAsync(
                 "/api/admin/scheduled-triggers/", ValidBody(tenantA));
@@ -268,7 +235,7 @@ public class ScheduledTriggerEndpointsTests
             crossCreate.StatusCode.Should().Be(HttpStatusCode.NotFound);
         }
 
-        using (var adminB = Client("admin", "user", tenantB))
+        using (var adminB = await ClientAsync("admin", "user", tenantB))
         {
             // Updating tenant A's row from tenant B is a 404 too.
             var crossUpdate = await adminB.PutAsJsonAsync(
@@ -291,7 +258,7 @@ public class ScheduledTriggerEndpointsTests
     {
         var tenant = Guid.NewGuid();
 
-        using (var tenantOwner = Client("owner", "user", tenant))
+        using (var tenantOwner = await ClientAsync("owner", "user", tenant))
         {
             var forbidden = await tenantOwner.PostAsJsonAsync(
                 "/api/admin/scheduled-triggers/", ValidBody(tenantId: null));
@@ -301,7 +268,7 @@ public class ScheduledTriggerEndpointsTests
             body.GetProperty("error").GetString().Should().Be("platform_template_forbidden");
         }
 
-        using (var platformAdmin = Client("owner", "platform_admin", tenant))
+        using (var platformAdmin = await ClientAsync("owner", "platform_admin", tenant))
         {
             var created = await platformAdmin.PostAsJsonAsync(
                 "/api/admin/scheduled-triggers/", ValidBody(tenantId: null));
@@ -319,7 +286,7 @@ public class ScheduledTriggerEndpointsTests
     public async Task RunNow_ClaimsAManualWindow_AndRejects_Templates()
     {
         var tenant = Guid.NewGuid();
-        using var admin = Client("admin", "user", tenant);
+        using var admin = await ClientAsync("admin", "user", tenant);
 
         var create = await admin.PostAsJsonAsync(
             "/api/admin/scheduled-triggers/", ValidBody(tenant));
@@ -346,7 +313,7 @@ public class ScheduledTriggerEndpointsTests
     public async Task DuplicateSchedule_SameTenantDefinitionName_Returns409()
     {
         var tenant = Guid.NewGuid();
-        using var admin = Client("admin", "user", tenant);
+        using var admin = await ClientAsync("admin", "user", tenant);
 
         (await admin.PostAsJsonAsync("/api/admin/scheduled-triggers/", ValidBody(tenant)))
             .StatusCode.Should().Be(HttpStatusCode.Created);
@@ -361,7 +328,7 @@ public class ScheduledTriggerEndpointsTests
     public async Task RunNow_OnADisabledTrigger_Returns409_AndClaimsNothing()
     {
         var tenant = Guid.NewGuid();
-        using var admin = Client("admin", "user", tenant);
+        using var admin = await ClientAsync("admin", "user", tenant);
 
         var create = await admin.PostAsJsonAsync("/api/admin/scheduled-triggers/", new
         {
@@ -411,7 +378,7 @@ public class ScheduledTriggerEndpointsTests
         var tenant = Guid.NewGuid();
         using var client = pinned.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Bearer", MintToken("admin", "user", tenant));
+            "Bearer", await TenantTestSession.TokenAsync(pinned.Services, tenant, "admin"));
 
         var create = await client.PostAsJsonAsync(
             "/api/admin/scheduled-triggers/", ValidBody(tenant));

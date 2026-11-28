@@ -168,7 +168,7 @@ public class ProviderDiagnosticsDeepTests
         using var client = DiagnosticsTestHarness.CreateClient();
         // Tenant-scoped route — present the seeded tenant so the fail-closed
         // guard passes and the concrete-tenant path returns only its data.
-        client.DefaultRequestHeaders.Add(DiagnosticsTestHarness.TenantHeader, tenant.ToString());
+        client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(DiagnosticsTestHarness.Factory.Services, tenant));
         var fromStr = Uri.EscapeDataString(t.AddHours(-1).ToString("O"));
         var toStr = Uri.EscapeDataString(t.AddMinutes(1).ToString("O"));
 

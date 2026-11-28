@@ -94,6 +94,7 @@ public class ProviderHealthEndpointsIntegrationTests
         // tenant-resident provider_health table, so the tenant must exist
         // AND be provisioned before the first request.
         await EnsureTenantProvisionedAsync();
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(_factory.Services, Guid.Parse(Tenant)));
     }
 
     private async Task EnsureTenantProvisionedAsync()

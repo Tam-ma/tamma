@@ -36,15 +36,7 @@ public class SaaSEndpointsIntegrationTests
 #pragma warning disable NUnit1032 // shared by all tests; disposed by OneTimeTearDown
     private static CannedHandler _activeHandler = new(HttpStatusCode.OK, "{}");
 #pragma warning restore NUnit1032
-    /// <summary>
-    /// Story 28-1 PR D — workflow_instances + domain_events moved to the
-    /// per-tenant DB; <see cref="WorkflowRepository.UpdateInstanceAsync"/>
-    /// now requires an ambient tenant id. Dev-mode permissive auth doesn't
-    /// stamp a principal, so the middleware never resolves a tenant from
-    /// claims/membership. We replace the scoped <see cref="ITenantContext"/>
-    /// with a fixed-tenant stub used by every workflow seed + endpoint
-    /// invocation in this fixture.
-    /// </summary>
+    /// <summary>Tenant shared by the fixture data and its authenticated clients.</summary>
     private static readonly Guid TestTenantId =
         Guid.Parse("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
 
@@ -70,7 +62,7 @@ public class SaaSEndpointsIntegrationTests
             }
             """);
 
-        using var client = CreateClientWithCannedAnthropic(handler);
+        using var client = await CreateClientWithCannedAnthropicAsync(handler);
         var body = new
         {
             model = "claude-sonnet-4.5",
@@ -103,7 +95,7 @@ public class SaaSEndpointsIntegrationTests
     [Test]
     public async Task PostLlmChat_EmptyMessages_Returns400()
     {
-        using var client = CreateClientWithCannedAnthropic(
+        using var client = await CreateClientWithCannedAnthropicAsync(
             new CannedHandler(HttpStatusCode.OK, "{}"));
 
         var resp = await client.PostAsJsonAsync("/api/v1/llm/chat", new
@@ -119,7 +111,7 @@ public class SaaSEndpointsIntegrationTests
     {
         await EnsurePinnedTenantProvisionedAsync();
         var handler = new CannedHandler(HttpStatusCode.InternalServerError, "{\"error\":\"boom\"}");
-        using var client = CreateClientWithCannedAnthropic(handler);
+        using var client = await CreateClientWithCannedAnthropicAsync(handler);
 
         var resp = await client.PostAsJsonAsync("/api/v1/llm/chat", new
         {
@@ -147,7 +139,7 @@ public class SaaSEndpointsIntegrationTests
     {
         var (defId, instanceId) = await SeedWorkflowInstanceAsync();
 
-        using var client = CreateClientWithCannedAnthropic(
+        using var client = await CreateClientWithCannedAnthropicAsync(
             new CannedHandler(HttpStatusCode.OK, "{}"));
 
         var resp = await client.PostAsJsonAsync(
@@ -180,7 +172,7 @@ public class SaaSEndpointsIntegrationTests
     [Test]
     public async Task PostWorkflowStatus_UnknownInstance_Returns404()
     {
-        using var client = CreateClientWithCannedAnthropic(
+        using var client = await CreateClientWithCannedAnthropicAsync(
             new CannedHandler(HttpStatusCode.OK, "{}"));
 
         var resp = await client.PostAsJsonAsync(
@@ -197,7 +189,7 @@ public class SaaSEndpointsIntegrationTests
     {
         var (defId, instanceId) = await SeedWorkflowInstanceAsync();
 
-        using var client = CreateClientWithCannedAnthropic(
+        using var client = await CreateClientWithCannedAnthropicAsync(
             new CannedHandler(HttpStatusCode.OK, "{}"));
 
         // Audit finding 019: typed fields are now first-class on the DTO; the
@@ -239,7 +231,7 @@ public class SaaSEndpointsIntegrationTests
     {
         var (defId, instanceId) = await SeedWorkflowInstanceAsync();
 
-        using var client = CreateClientWithCannedAnthropic(
+        using var client = await CreateClientWithCannedAnthropicAsync(
             new CannedHandler(HttpStatusCode.OK, "{}"));
 
         var resp = await client.PostAsJsonAsync(
@@ -268,7 +260,7 @@ public class SaaSEndpointsIntegrationTests
     public async Task WorkerTerminalResult_PersistsDispatchCorrelation(string status)
     {
         var (_, id) = await SeedWorkflowInstanceAsync();
-        using var client = CreateClientWithCannedAnthropic(new CannedHandler(HttpStatusCode.OK, "{}"));
+        using var client = await CreateClientWithCannedAnthropicAsync(new CannedHandler(HttpStatusCode.OK, "{}"));
         var response = await client.PostAsJsonAsync($"/api/v1/workflows/{id}/result", new
         {
             status, duration = 42, result = new { issueNumber = 17, installationId = "123" }
@@ -291,7 +283,7 @@ public class SaaSEndpointsIntegrationTests
     [Test]
     public async Task PostRotateInstallationKey_Unauthenticated_Returns401()
     {
-        using var client = CreateClientWithCannedAnthropic(
+        using var client = await CreateClientWithCannedAnthropicAsync(
             new CannedHandler(HttpStatusCode.OK, "{}"));
 
         client.DefaultRequestHeaders.Authorization = null;
@@ -363,10 +355,12 @@ public class SaaSEndpointsIntegrationTests
 
     // ─── Harness ────────────────────────────────────────────────────────────
 
-    private static HttpClient CreateClientWithCannedAnthropic(CannedHandler handler)
+    private static async Task<HttpClient> CreateClientWithCannedAnthropicAsync(CannedHandler handler)
     {
         _activeHandler = handler;
-        return SharedFactory().CreateClient();
+        var client = SharedFactory().CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(SharedFactory().Services, TestTenantId));
+        return client;
     }
 
     /// <summary>
@@ -395,52 +389,14 @@ public class SaaSEndpointsIntegrationTests
                     services.AddHttpClient("anthropic")
                         .ConfigurePrimaryHttpMessageHandler(() => new DelegatingToCurrent());
 
-                    // Story 28-1 PR D — pin TenantContext to the test tenant
-                    // so WorkflowRepository (which now requires an ambient
-                    // tenant id) resolves to the seeded workflow instance.
-                    services.RemoveAll<ITenantContext>();
-                    services.AddScoped<ITenantContext>(_ =>
-                    {
-                        var ctx = new TenantContext();
-                        ctx.SetTenantId(TestTenantId);
-                        return ctx;
-                    });
                 });
             });
         }
         return _cachedFactory;
     }
 
-    /// <summary>
-    /// Make sure the pinned tenant exists on CP and is provisioned —
-    /// TenantContextMiddleware doesn't run for dev-mode permissive auth,
-    /// but every code path that touches the pinned tenant's data
-    /// (diagnostics, workflows, events) rides the unified resolver, which
-    /// requires a provisioned tenant (Phase 3).
-    /// </summary>
-    private static async Task EnsurePinnedTenantProvisionedAsync()
-    {
-        using var scope = SharedFactory().Services.CreateScope();
-        var cp = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
-        var tenantExists = await cp.Tenants.IgnoreQueryFilters()
-            .AnyAsync(t => t.Id == TestTenantId);
-        if (!tenantExists)
-        {
-            cp.Tenants.Add(new Tenant
-            {
-                Id = TestTenantId,
-                Name = "saas-test",
-                Slug = $"saas-{TestTenantId:N}",
-                Type = "personal",
-                CreatedAt = DateTime.UtcNow,
-                UpdatedAt = DateTime.UtcNow,
-            });
-            await cp.SaveChangesAsync();
-        }
-
-        await Infrastructure.TestTenantProvisioning.ProvisionAsync(
-            SharedFactory().Services, TestTenantId);
-    }
+    private static Task EnsurePinnedTenantProvisionedAsync() =>
+        TenantTestSession.EnsureTenantAsync(SharedFactory().Services, TestTenantId);
 
     private static async Task<(Guid DefinitionId, Guid InstanceId)> SeedWorkflowInstanceAsync()
     {

@@ -1,15 +1,11 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.IdentityModel.Tokens;
 using NUnit.Framework;
 using Tamma.Api.Auth;
 using Tamma.Api.Infrastructure;
@@ -47,8 +43,6 @@ namespace Tamma.Api.Tests.Tracker;
 public class TrackerRbacTests
 {
     private const string JwtSecret = "tracker-rbac-test-secret-32-characters";
-    private static readonly SymmetricSecurityKey SigningKey =
-        new(Encoding.UTF8.GetBytes(JwtSecret));
 
     private WebApplicationFactory<Program> _factory = null!;
 
@@ -88,29 +82,11 @@ public class TrackerRbacTests
         Environment.SetEnvironmentVariable("TAMMA_PRESERVE_DB", null);
     }
 
-    private static string MintToken(string role) =>
-        new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
-            issuer: "tamma",
-            audience: "tamma-api",
-            claims: new[]
-            {
-                new Claim(JwtRegisteredClaimNames.Sub, Guid.NewGuid().ToString()),
-                // SINGLE production claim shape — bare "role" only.
-                new Claim("role", role),
-                new Claim("platformRole", "user"),
-                new Claim(JwtRegisteredClaimNames.Email, "actor@example.com"),
-                new Claim("name", "Actor"),
-                new Claim("authMethod", "email"),
-                new Claim("tenants", "[]"),
-            },
-            expires: DateTime.UtcNow.AddMinutes(15),
-            signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256)));
-
-    private HttpClient Client(string role)
+    private async Task<HttpClient> ClientAsync(string role)
     {
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization =
-            new AuthenticationHeaderValue("Bearer", MintToken(role));
+            new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_factory.Services, Guid.NewGuid(), role));
         return client;
     }
 
@@ -119,7 +95,7 @@ public class TrackerRbacTests
     [Test]
     public async Task Member_may_create_and_move_a_work_item()
     {
-        using var member = Client("member");
+        using var member = await ClientAsync("member");
 
         var create = await member.PostAsJsonAsync("/api/work-items", new
         {
@@ -180,7 +156,7 @@ public class TrackerRbacTests
         // events at all (44-5 owns emission), so the loss would also be
         // unaudited. The recoverable writes stay at TrackerView; this one does
         // not. Deliberate tightening of AC4, recorded in the story amendment.
-        using var member = Client("member");
+        using var member = await ClientAsync("member");
 
         (await member.DeleteAsync($"/api/work-items/{Guid.NewGuid()}"))
             .StatusCode.Should().Be(HttpStatusCode.Forbidden,
@@ -192,7 +168,7 @@ public class TrackerRbacTests
     [Test]
     public async Task Member_may_not_create_or_delete_a_project()
     {
-        using var member = Client("member");
+        using var member = await ClientAsync("member");
 
         (await member.PostAsJsonAsync("/api/projects", new { key = "TAM", name = "p" }))
             .StatusCode.Should().Be(HttpStatusCode.Forbidden,
@@ -242,7 +218,7 @@ public class TrackerRbacTests
         // reusing it (as several specs casually suggest) would 403 every
         // tenant_admin on a surface they must administer. TrackerManage maps to
         // tracker:manage = ["admin","owner"] precisely to avoid that.
-        using var client = Client(role);
+        using var client = await ClientAsync(role);
 
         (await client.PostAsJsonAsync("/api/projects", new { key = "TAM", name = "p" }))
             .StatusCode.Should().NotBe(HttpStatusCode.Forbidden,

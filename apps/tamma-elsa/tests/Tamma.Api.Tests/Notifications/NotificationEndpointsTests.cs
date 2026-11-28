@@ -44,15 +44,14 @@ public class NotificationEndpointsTests
     private WebApplicationFactory<Program> _factory = null!;
     private CapturingSlackOutboxRepository _outbox = null!;
     private Mock<ISlackIntegrationService> _slack = null!;
-    private StubTenantContext _tenantContext = null!;
+    private Guid? _serviceTenantId;
 
     [SetUp]
     public void SetUp()
     {
         _outbox = new CapturingSlackOutboxRepository();
         _slack = new Mock<ISlackIntegrationService>(MockBehavior.Strict);
-        _tenantContext = new StubTenantContext();
-        _tenantContext.SetTenantId(Guid.NewGuid());
+        _serviceTenantId = Guid.NewGuid();
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -68,8 +67,8 @@ public class NotificationEndpointsTests
                 services.RemoveAll<ISlackIntegrationService>();
                 services.AddScoped<ISlackIntegrationService>(_ => _slack.Object);
 
-                services.RemoveAll<ITenantContext>();
-                services.AddScoped<ITenantContext>(_ => _tenantContext);
+                services.AddScoped(_ => new ServiceAuthPrincipal(
+                    Guid.NewGuid(), "tamma-engine", Array.Empty<string>(), _serviceTenantId));
 
                 services.AddAuthentication(TestEngineAuthHandler.SchemeName)
                     .AddScheme<AuthenticationSchemeOptions, TestEngineAuthHandler>(
@@ -98,8 +97,10 @@ public class NotificationEndpointsTests
     [TearDown]
     public void TearDown() => _factory?.Dispose();
 
-    private HttpClient AuthedClient()
+    private async Task<HttpClient> AuthedClientAsync()
     {
+        if (_serviceTenantId is Guid tenantId)
+            await TenantTestSession.EnsureTenantAsync(_factory.Services, tenantId);
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestBearer);
         return client;
@@ -155,9 +156,9 @@ public class NotificationEndpointsTests
     public async Task Post_ValidBearer_WritesPendingRow_Returns202_And_DoesNotCallSlack()
     {
         var tenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(tenant);
+        _serviceTenantId = tenant;
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
 
         var resp = await client.PostAsJsonAsync(Route, new
@@ -188,15 +189,13 @@ public class NotificationEndpointsTests
     }
 
     [Test]
-    public async Task Post_WithoutTenant_UsesPlatformPolicy_AndRequiresApproval()
+    public async Task Post_WithoutTenant_IsForbiddenBeforeEnqueue()
     {
-        _tenantContext.ClearTenantId();
-        using var client = AuthedClient();
+        _serviceTenantId = null;
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(Route, ChannelBody());
 
-        resp.StatusCode.Should().Be(HttpStatusCode.Conflict);
-        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
-        body.GetProperty("code").GetString().Should().Be("ACTION.GATE.REQUIRES_HUMAN");
+        resp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
         _outbox.Enqueued.Should().BeEmpty();
         _slack.VerifyNoOtherCalls();
     }
@@ -208,7 +207,7 @@ public class NotificationEndpointsTests
     [Test]
     public async Task Post_BothTargets_WritesTwoRows_OneChannelOnly_OneDmOnly()
     {
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
 
         var resp = await client.PostAsJsonAsync(Route, new
         {
@@ -240,7 +239,7 @@ public class NotificationEndpointsTests
     [Test]
     public async Task Post_NoChannelAndNoUser_Returns400_NoRowWritten()
     {
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
 
         var resp = await client.PostAsJsonAsync(Route, new
         {
@@ -260,7 +259,7 @@ public class NotificationEndpointsTests
     [Test]
     public async Task Post_OversizedMessage_TruncatesBodyToCap()
     {
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
 
         var resp = await client.PostAsJsonAsync(Route, new
         {
@@ -312,14 +311,6 @@ public class NotificationEndpointsTests
         public Task DeleteAsync(Guid id, CancellationToken ct = default) => Task.CompletedTask;
     }
 
-    private sealed class StubTenantContext : ITenantContext
-    {
-        private Guid? _tenantId;
-        public Guid? TenantId => _tenantId;
-        public void SetTenantId(Guid tenantId) => _tenantId = tenantId;
-        public void ClearTenantId() => _tenantId = null;
-    }
-
     private sealed class TestEngineAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
     {
         public const string SchemeName = "TestEngine";
@@ -343,9 +334,7 @@ public class NotificationEndpointsTests
 
             if (string.Equals(token, TestBearer, StringComparison.Ordinal))
             {
-                Context.SetAuthPrincipal(new ServiceAuthPrincipal(
-                    KeyId: Guid.NewGuid(), ServiceName: "tamma-engine",
-                    Permissions: Array.Empty<string>(), TenantId: null));
+                Context.SetAuthPrincipal(Context.RequestServices.GetRequiredService<ServiceAuthPrincipal>());
                 var identity = new ClaimsIdentity(
                     new[] { new Claim(ClaimTypes.NameIdentifier, "tamma-engine"), new Claim("scope", "service") },
                     SchemeName);
