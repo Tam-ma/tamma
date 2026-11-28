@@ -89,9 +89,7 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         if (alt is null)
         {
             // No alternative — cannot null because of prevent_tenant_id_change
-            // trigger (NULL → uuid only). Leave as-is; EnsurePersonalTenantMiddleware
-            // re-resolves on next request and will materialise a new personal
-            // tenant once the user has none.
+            // trigger (NULL → uuid only). Preserve the existing reference.
             return user.TenantId;
         }
 

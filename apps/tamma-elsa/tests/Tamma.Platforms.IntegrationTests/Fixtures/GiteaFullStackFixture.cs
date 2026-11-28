@@ -1,7 +1,11 @@
+using System.Net.Http.Json;
+using Microsoft.Extensions.Configuration;
 using System.Diagnostics;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using Tamma.Api.Auth;
+using Tamma.Api.Services.Secrets.Postgres;
+using Tamma.Api.Services.Secrets.Reveal;
 using Tamma.Api.Services.Secrets;
 using Tamma.Core.Documents.Policy;
 using Tamma.Data.Entities;
@@ -26,12 +30,11 @@ namespace Tamma.Platforms.IntegrationTests.Fixtures;
 ///   production API wants.</item>
 ///   <item><b>Tamma.Api</b> — the REAL production binary launched as a
 ///   HOST process (<c>dotnet Tamma.Api.dll</c>) with SaaS startup configuration:
-///   <c>Platform:</c> config-tier activation (kind=gitea + the fixture
-///   bot's PAT), <c>Tamma:PublicBaseUrl</c> pointing back through the
+///   a Gitea installation connected through the onboarding API, <c>Tamma:PublicBaseUrl</c> pointing back through the
 ///   container gateway, a tenant-bound engine API key, and every
 ///   <c>GitHub__*</c> variable scrubbed from the child environment.
 ///   The app self-migrates at startup (its wipe-and-recreate default),
-///   registers the Gitea webhook via the P4 startup validator, and
+///   registers the Gitea webhook during tenant onboarding, and
 ///   serves the governed mediation planes the engine's activities call.</item>
 /// </list>
 ///
@@ -49,7 +52,7 @@ namespace Tamma.Platforms.IntegrationTests.Fixtures;
 /// same way today). The fixture seeds the grant for the fixture repo
 /// through the real EF model after the API has migrated.</para>
 /// </summary>
-public sealed class GiteaFullStackFixture : IAsyncDisposable
+public sealed class GiteaFullStackFixture(int autonomyLevel = 100) : IAsyncDisposable
 {
     public GiteaContainerFixture Gitea { get; } = new();
 
@@ -57,6 +60,7 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
     public PostgreSqlContainer AppDb { get; private set; } = null!;
 
     private Process? _api;
+    private StreamWriter? _log;
     private string _apiLogPath = string.Empty;
 
     /// <summary>Host-side base URL of the running Tamma.Api.</summary>
@@ -66,9 +70,8 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
     /// host gateway → the API process).</summary>
     public string PublicBaseUrl { get; private set; } = string.Empty;
 
-    /// <summary>Config-tier webhook secret (Webhooks:Secrets:gitea).</summary>
-    public string WebhookSecret { get; } =
-        Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
+    public string OwnerToken { get; private set; } = string.Empty;
+    private readonly string _jwtSecret = Convert.ToBase64String(RandomNumberGenerator.GetBytes(32));
 
     public string EngineApiKey { get; } = ApiKeyHasher.NewKey();
     public Guid TenantId { get; } = Guid.NewGuid();
@@ -93,8 +96,7 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
     /// <summary>
     /// Engine-driven E2E (2026-08-13) — extra environment applied to the API
     /// child process AFTER the built-ins (so an entry here can also override).
-    /// The engine-full-stack fixture uses it to enable the scripted LLM
-    /// provider and to point the API's "elsa" client at the launched engine.
+    /// The engine fixture points the API's Elsa client at its launched engine.
     /// Populate BEFORE <see cref="StartAsync"/>.
     /// </summary>
     public IDictionary<string, string> ExtraApiEnvironment { get; } =
@@ -165,6 +167,7 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
                 psi.Environment.Remove(key);
             }
 
+            psi.Environment["TAMMA_PRESERVE_DB"] = "1";
             psi.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
             // 0.0.0.0 so the container-gateway leg (webhooks) can connect.
             psi.Environment["ASPNETCORE_URLS"] = $"http://0.0.0.0:{port}";
@@ -174,20 +177,11 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
             psi.Environment["OpenSearch__Enabled"] = "false";
             psi.Environment["TenantConnectionPool__MaxEntries"] = "8";
             psi.Environment["ConnectionStrings__ControlPlane"] = ControlPlaneDb.GetConnectionString();
-            psi.Environment["Jwt__Secret"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            psi.Environment["Jwt__Secret"] = _jwtSecret;
             psi.Environment["Cranl__EncryptionKey"] = Convert.ToBase64String(_tenantKek);
             psi.Environment["TAMMA_SECRET_STORE_KEK_PRIMARY"] = "1:" + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
-            // The fixture uses Gitea as its configured platform.
-            psi.Environment["Platform__Kind"] = "gitea";
-            psi.Environment["Platform__BaseUrl"] = Gitea.BaseUrl;
-            psi.Environment["Platform__Credential"] = Gitea.BotToken;
-
-            // P4 startup webhook registration: public callback through the
-            // container gateway + the config-tier receiver secret.
             psi.Environment["Tamma__PublicBaseUrl"] = PublicBaseUrl;
-            psi.Environment["Webhooks__RegisterOnStartup"] = "true";
-            psi.Environment["Webhooks__Secrets__gitea"] = WebhookSecret;
 
             // Engine-driven E2E (2026-08-13) — caller-supplied extras, applied
             // LAST so they may extend or override the built-ins above.
@@ -196,13 +190,7 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
                 psi.Environment[key] = value;
             }
 
-            _api = new Process { StartInfo = psi };
-            var log = new StreamWriter(_apiLogPath, append: false) { AutoFlush = true };
-            _api.OutputDataReceived += (_, e) => { if (e.Data is not null) { lock (log) log.WriteLine(e.Data); } };
-            _api.ErrorDataReceived += (_, e) => { if (e.Data is not null) { lock (log) log.WriteLine("[err] " + e.Data); } };
-            _api.Start();
-            _api.BeginOutputReadLine();
-            _api.BeginErrorReadLine();
+            _api = FixtureHost.Start(psi, _log = new StreamWriter(_apiLogPath) { AutoFlush = true });
 
             // Startup = self-migration (wipe + recreate) + seeds + Kestrel.
             await WaitForApiHealthyAsync(TimeSpan.FromMinutes(4), ct).ConfigureAwait(false);
@@ -247,6 +235,39 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
         }
     }
 
+    public async Task RestoreFixtureDatabasesAsync()
+    {
+        // Both callers are stopped. The two isolated containers retain their original
+        // databases under a checkpoint name until fixture teardown.
+        _api!.Kill(entireProcessTree: true);
+        await _api.WaitForExitAsync();
+        await Task.WhenAll(RestoreAsync(ControlPlaneDb, "tamma_e2e_cp"), RestoreAsync(AppDb, "tamma_e2e_app"));
+        var info = _api.StartInfo;
+        _api.Dispose();
+        _api = FixtureHost.Start(info, _log!);
+        await WaitForApiHealthyAsync(TimeSpan.FromMinutes(1), CancellationToken.None);
+    }
+
+    private static async Task RestoreAsync(PostgreSqlContainer container, string database)
+    {
+        async Task Run(params string[] args)
+        {
+            var result = await container.ExecAsync(args);
+            if (result.ExitCode != 0)
+                throw new InvalidOperationException($"Fixture database restore failed at {args[0]}: {result.Stderr}");
+        }
+
+        await Run("pg_dump", "-U", "tamma", "-Fc", "-f", "/tmp/checkpoint.dump", database);
+        await Run("createdb", "-U", "tamma", database + "_restored");
+        await Run("pg_restore", "-U", "tamma", "--exit-on-error", "-d", database + "_restored", "/tmp/checkpoint.dump");
+        // Preserve connection-string and encrypted route identity when switching copies.
+        await Run("psql", "-U", "tamma", "-d", "postgres", "-v", "ON_ERROR_STOP=1",
+            "-c", $"ALTER DATABASE {database} WITH ALLOW_CONNECTIONS false",
+            "-c", $"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname='{database}'",
+            "-c", $"ALTER DATABASE {database} RENAME TO {database}_checkpoint",
+            "-c", $"ALTER DATABASE {database}_restored RENAME TO {database}");
+    }
+
     public async ValueTask DisposeAsync()
     {
         try
@@ -257,6 +278,7 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
                 _api.WaitForExit(10_000);
             }
             _api?.Dispose();
+            _log?.Dispose();
         }
         catch { /* best effort */ }
 
@@ -300,6 +322,13 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
     private async Task SeedRepoGrantAsync(CancellationToken ct)
     {
         await using var db = CreateDbContext();
+        // The cabinet and reveal-token store have independent migration histories.
+        await using var cabinet = new SecretsDbContext(new DbContextOptionsBuilder<SecretsDbContext>()
+            .UseNpgsql(ControlPlaneDb.GetConnectionString(), pg => pg.MigrationsHistoryTable("__SecretStoreMigrationsHistory")).Options);
+        await cabinet.Database.MigrateAsync(ct);
+        await using var reveal = new SecretRevealDbContext(new DbContextOptionsBuilder<SecretRevealDbContext>()
+            .UseNpgsql(ControlPlaneDb.GetConnectionString(), pg => pg.MigrationsHistoryTable("__SecretRevealMigrationsHistory")).Options);
+        await reveal.Database.MigrateAsync(ct);
         var now = DateTime.UtcNow;
         var tenant = db.Tenants.Add(new Tenant
         {
@@ -311,11 +340,14 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
         tenant.Property("KekVersion").CurrentValue = (short)1;
         db.ApiKeys.Add(new ApiKey
         {
-            Id = Guid.NewGuid(), Scope = "service", OwnerId = "engine", Label = "fixture-engine",
+            Id = Guid.NewGuid(), TenantId = TenantId, Scope = "service", OwnerId = "engine", Label = "fixture-engine",
             KeyPrefix = ApiKeyHasher.Prefix(EngineApiKey),
             KeyHash = ApiKeyHasher.HashArgon2(EngineApiKey),
             CreatedAt = DateTime.UtcNow
         });
+        var owner = new User { Id = Guid.NewGuid(), Email = "owner@e2e.local" };
+        db.Users.Add(owner);
+        db.TenantMemberships.Add(new TenantMembership { UserId = owner.Id, TenantId = TenantId, Role = "owner" });
         var installationId = Guid.NewGuid();
         db.GitHubInstallations.Add(new Tamma.Data.Entities.GitHubInstallation
         {
@@ -342,11 +374,23 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
             UpdatedAt = DateTime.UtcNow,
         });
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(
+            new Dictionary<string, string?> { ["Jwt:Secret"] = _jwtSecret }).Build();
+        using var client = new HttpClient { BaseAddress = new Uri(ApiBaseUrl) };
+        OwnerToken = new JwtService(config).GenerateAccessToken(owner, TenantId, "owner");
+        client.DefaultRequestHeaders.Authorization = new("Bearer", OwnerToken);
+        using var install = await client.PostAsJsonAsync("/api/onboarding/install", new
+        {
+            kind = "gitea", baseUrl = Gitea.BaseUrl, credentialPlaintext = Gitea.BotToken,
+            externalId = "1" // The first repository on this fresh Gitea instance.
+        }, ct);
+        install.EnsureSuccessStatusCode();
+
         await using var appDb = CreateTenantDbContext();
         appDb.AcceptanceRulesOverrides.Add(new AcceptanceRulesOverride
         {
             Id = Guid.NewGuid(), TenantId = TenantId, CreatedAt = now, UpdatedAt = now,
-            RulesJson = AcceptanceRulesJson.Serialize(AcceptanceDefaults.Rules with { AutonomyLevel = 100 })
+            RulesJson = AcceptanceRulesJson.Serialize(AcceptanceDefaults.Rules with { AutonomyLevel = autonomyLevel })
         });
         await appDb.SaveChangesAsync(ct);
     }

@@ -7,10 +7,10 @@ namespace Tamma.Data.Audit;
 
 /// <summary>
 /// Story 37-1 — pure projection of a raw DCB event into a curated, redacted,
-/// per-mode-owned <see cref="AuditRecord"/>. No I/O: classification keys off
+/// tenant- or platform-scoped <see cref="AuditRecord"/>. No I/O: classification keys off
 /// <see cref="SensitiveActionCatalog"/>; the payload is redacted via
 /// <see cref="CredentialRedactor"/> BEFORE the row leaves this class (AC10);
-/// ownership is assigned per <see cref="AuditOwnershipMode"/> (AC11). The
+/// ownership is assigned from the event tenant (AC11). The
 /// background host does the reading + writing.
 /// </summary>
 public sealed class AuditProjector : IAuditProjector
@@ -62,8 +62,7 @@ public sealed class AuditProjector : IAuditProjector
     private const int MaxUserAgentLength = 512;
 
     /// <inheritdoc />
-    public AuditRecord? TryBuildRecord(
-        RawAuditEvent rawEvent, AuditOwnershipMode mode, Guid? singleUserOwnerId)
+    public AuditRecord? TryBuildRecord(RawAuditEvent rawEvent)
     {
         ArgumentNullException.ThrowIfNull(rawEvent);
 
@@ -87,6 +86,7 @@ public sealed class AuditProjector : IAuditProjector
             IpAddress = ResolveString(tags, data, IpKeys),
             UserAgent = ResolveString(tags, data, UserAgentKeys),
             OccurredAt = DateTime.SpecifyKind(rawEvent.CreatedAt, DateTimeKind.Utc),
+            TenantId = rawEvent.TenantId,
             SourceEventId = rawEvent.Id,
             SourceSequenceNumber = rawEvent.SequenceNumber,
             // AC10 — redact the projected payload BEFORE it ever becomes a row.
@@ -101,13 +101,11 @@ public sealed class AuditProjector : IAuditProjector
         };
 
         ClampToColumnLimits(record);
-        AssignOwnership(record, rawEvent, mode, singleUserOwnerId);
         return record;
     }
 
     /// <inheritdoc />
-    public AuditRecord BuildQuarantineRecord(
-        RawAuditEvent rawEvent, AuditOwnershipMode mode, Guid? singleUserOwnerId)
+    public AuditRecord BuildQuarantineRecord(RawAuditEvent rawEvent)
     {
         ArgumentNullException.ThrowIfNull(rawEvent);
 
@@ -156,6 +154,7 @@ public sealed class AuditProjector : IAuditProjector
             IpAddress = SafeResolveString(tags, data, IpKeys),
             UserAgent = SafeResolveString(tags, data, UserAgentKeys),
             OccurredAt = DateTime.SpecifyKind(rawEvent.CreatedAt, DateTimeKind.Utc),
+            TenantId = rawEvent.TenantId,
             SourceEventId = rawEvent.Id,
             SourceSequenceNumber = rawEvent.SequenceNumber,
             // SAFE placeholder — never the raw/un-redacted payload (C2).
@@ -165,7 +164,6 @@ public sealed class AuditProjector : IAuditProjector
         };
 
         ClampToColumnLimits(record);
-        AssignOwnership(record, rawEvent, mode, singleUserOwnerId);
         return record;
     }
 
@@ -222,39 +220,6 @@ public sealed class AuditProjector : IAuditProjector
     {
         try { return ResolveTargetType(tags, data, hint); }
         catch { return hint; }
-    }
-
-    /// <summary>
-    /// AC11 — per-mode ownership routing. single-user → key by <c>user_id</c>;
-    /// SaaS → key by <c>tenant_id</c> (null for platform-only actions, which the
-    /// host routes to the control plane). Exactly one of the two is set so the
-    /// XOR CHECK holds.
-    /// </summary>
-    private static void AssignOwnership(
-        AuditRecord record, RawAuditEvent rawEvent,
-        AuditOwnershipMode mode, Guid? singleUserOwnerId)
-    {
-        if (mode == AuditOwnershipMode.SingleUser)
-        {
-            // In single-user mode there is no tenant dimension; every row is
-            // keyed by the sole user. Prefer the explicit owner id; fall back to
-            // the event's actor so a self-hosted instance still keys the row.
-            record.TenantId = null;
-            record.UserId = singleUserOwnerId
-                ?? record.ActorUserId
-                ?? throw new InvalidOperationException(
-                    "single-user audit projection requires a user id to own the row " +
-                    $"(event {rawEvent.Id} '{rawEvent.Type}' carried no resolvable actor).");
-        }
-        else
-        {
-            // SaaS — key by tenant. A platform-only event (TenantId null) is a
-            // platform row: tenant_id stays null and the host writes it to the
-            // control-plane store (never a tenant's view). The XOR CHECK permits
-            // tenant_id null only with user_id null — exactly the platform case.
-            record.UserId = null;
-            record.TenantId = rawEvent.TenantId;
-        }
     }
 
     /// <summary>

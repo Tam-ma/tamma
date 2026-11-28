@@ -25,7 +25,7 @@ namespace Tamma.Api.Services.Audit;
 /// <c>WHERE SequenceNumber &gt; &lt;that tenant's own last&gt;</c> and advances
 /// ONLY that tenant's cursor row. The global CP <c>platform_events</c> stream
 /// uses the distinguished <see cref="AuditProjectorCursor.PlatformSentinel"/>
-/// row, which also carries the single-user / shared-DB <c>cp.domain_events</c>
+/// row, which also carries the shared-DB <c>cp.domain_events</c>
 /// fallback. The batch cap is applied PER TENANT (I1) so one busy tenant cannot
 /// starve the others.</para>
 ///
@@ -39,8 +39,7 @@ namespace Tamma.Api.Services.Audit;
 /// <para><b>Scope routing (AC11):</b> SaaS tenant-scoped events (TenantId set)
 /// materialize into the tenant schema keyed by <c>tenant_id</c>; SaaS
 /// platform-only events (TenantId null) materialize into the CP
-/// <c>audit_records</c> with <c>tenant_id</c> null. Single-user events all
-/// materialize into the single CP store keyed by <c>user_id</c>.</para>
+/// <c>audit_records</c> with <c>tenant_id</c> null.</para>
 /// </summary>
 public sealed class AuditProjectorBackgroundService : BackgroundService
 {
@@ -125,13 +124,7 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
         var projector = sp.GetRequiredService<IAuditProjector>();
         var repo = sp.GetRequiredService<IAuditRecordRepository>();
 
-        var mode = AuditOwnershipMode.SaaS;
-
         var factory = sp.GetService<ITenantDbContextFactory>();
-
-        Guid? singleUserOwnerId = mode == AuditOwnershipMode.SingleUser
-            ? await ResolveSingleUserOwnerAsync(cp, ct).ConfigureAwait(false)
-            : null;
 
         var inserted = 0;
         long totalScanned = 0;
@@ -146,7 +139,7 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
         // the batch cap is applied PER TENANT so one busy tenant can't starve others.
         if (factory is null)
         {
-            // Single-user / transitional shared-DB: one stream, tracked on the
+            // Transitional shared-DB: one stream, tracked on the
             // platform-sentinel row's domain field. No tenant fan-out.
             var sentinel = AuditProjectorCursor.PlatformSentinel;
             var cursor = await repo.LoadCursorAsync(cp, _options.ProjectorId, sentinel, ct)
@@ -160,7 +153,7 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
 
             var (insertedHere, maxSeq) = await ProjectStreamAsync(
                 domain.Select(RawAuditEvent.From), projector, repo, cp, factory,
-                mode, singleUserOwnerId, cursor.LastDomainSequenceNumber, ct)
+                cursor.LastDomainSequenceNumber, ct)
                 .ConfigureAwait(false);
             inserted += insertedHere;
             totalScanned += domain.Count;
@@ -211,7 +204,7 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
 
                     var (insertedHere, maxSeq) = await ProjectStreamAsync(
                         rows.Select(RawAuditEvent.From), projector, repo, cp, factory,
-                        mode, singleUserOwnerId, cursor.LastDomainSequenceNumber, ct)
+                        cursor.LastDomainSequenceNumber, ct)
                         .ConfigureAwait(false);
                     inserted += insertedHere;
                     totalScanned += rows.Count;
@@ -263,7 +256,7 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
 
         var (platInserted, maxPlatformSeq) = await ProjectStreamAsync(
             platform.Select(RawAuditEvent.From), projector, repo, cp, factory,
-            mode, singleUserOwnerId, platformCursor.LastPlatformSequenceNumber, ct)
+            platformCursor.LastPlatformSequenceNumber, ct)
             .ConfigureAwait(false);
         inserted += platInserted;
         totalScanned += platform.Count;
@@ -322,8 +315,6 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
         IAuditRecordRepository repo,
         ControlPlaneDbContext cp,
         ITenantDbContextFactory? factory,
-        AuditOwnershipMode mode,
-        Guid? singleUserOwnerId,
         long startSeq,
         CancellationToken ct)
     {
@@ -333,7 +324,7 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
         {
             if (ct.IsCancellationRequested) break;
             if (await ProjectOneAsync(
-                    raw, projector, repo, cp, factory, mode, singleUserOwnerId, ct)
+                    raw, projector, repo, cp, factory, ct)
                 .ConfigureAwait(false))
             {
                 inserted++;
@@ -349,14 +340,12 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
         IAuditRecordRepository repo,
         ControlPlaneDbContext cp,
         ITenantDbContextFactory? factory,
-        AuditOwnershipMode mode,
-        Guid? singleUserOwnerId,
         CancellationToken ct)
     {
         AuditRecord? record;
         try
         {
-            record = projector.TryBuildRecord(raw, mode, singleUserOwnerId);
+            record = projector.TryBuildRecord(raw);
         }
         catch (Exception ex)
         {
@@ -373,8 +362,8 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
             _metrics.RecordProjectionFailure();
             try
             {
-                var quarantine = projector.BuildQuarantineRecord(raw, mode, singleUserOwnerId);
-                return await InsertRoutedAsync(quarantine, mode, factory, repo, cp, raw, ct)
+                var quarantine = projector.BuildQuarantineRecord(raw);
+                return await InsertRoutedAsync(quarantine, factory, repo, cp, raw, ct)
                     .ConfigureAwait(false);
             }
             catch (Exception qex)
@@ -398,10 +387,10 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
         }
 
         // AC11 routing: SaaS tenant-scoped rows go to the tenant schema; SaaS
-        // platform rows + all single-user rows go to the CP store.
+        // platform rows go to the CP store.
         try
         {
-            return await InsertRoutedAsync(record, mode, factory, repo, cp, raw, ct)
+            return await InsertRoutedAsync(record, factory, repo, cp, raw, ct)
                 .ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -416,18 +405,17 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
     /// <summary>
     /// AC11 routing — write the record into the correct store. SaaS tenant-scoped
     /// rows (TenantId set) go to the tenant schema via the factory; SaaS platform
-    /// rows + all single-user rows go to the CP store.
+    /// rows go to the CP store.
     /// </summary>
     private static async Task<bool> InsertRoutedAsync(
         AuditRecord record,
-        AuditOwnershipMode mode,
         ITenantDbContextFactory? factory,
         IAuditRecordRepository repo,
         ControlPlaneDbContext cp,
         RawAuditEvent raw,
         CancellationToken ct)
     {
-        if (mode == AuditOwnershipMode.SaaS && record.TenantId is Guid tenantId && factory is not null)
+        if (record.TenantId is Guid tenantId && factory is not null)
         {
             await using var tenantCtx = await factory.CreateAsync(tenantId, ct).ConfigureAwait(false);
             return await repo.InsertIfAbsentAsync(tenantCtx, record, ct).ConfigureAwait(false);
@@ -436,35 +424,4 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
         return await repo.InsertIfAbsentAsync(cp, record, ct).ConfigureAwait(false);
     }
 
-    /// <summary>
-    /// Resolve the sole user's id in single-user mode. The first (oldest)
-    /// non-deleted user owns the instance. Returns null when no user exists yet
-    /// (a fresh instance) — the projector then falls back to the event actor.
-    /// </summary>
-    private async Task<Guid?> ResolveSingleUserOwnerAsync(
-        ControlPlaneDbContext cp, CancellationToken ct)
-    {
-        var owner = await cp.Users.AsNoTracking()
-            .OrderBy(u => u.CreatedAt)
-            .Select(u => (Guid?)u.Id)
-            .FirstOrDefaultAsync(ct)
-            .ConfigureAwait(false);
-
-        // M3 — the "oldest user owns the instance" heuristic is only safe when
-        // there is exactly one user. If somehow >1 exists in single-user mode,
-        // ownership attribution may be wrong; surface it so ops can investigate.
-        if (owner is not null)
-        {
-            var count = await cp.Users.AsNoTracking().CountAsync(ct).ConfigureAwait(false);
-            if (count > 1)
-            {
-                _logger.LogWarning(
-                    "AuditProjector single-user owner resolution found {Count} users; "
-                    + "attributing audit rows to the oldest ({OwnerId}) may mis-attribute. "
-                    + "single-user mode expects exactly one user.", count, owner);
-            }
-        }
-
-        return owner;
-    }
 }

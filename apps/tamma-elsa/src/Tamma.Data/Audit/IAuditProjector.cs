@@ -4,19 +4,6 @@ using Tamma.Data.Entities;
 namespace Tamma.Data.Audit;
 
 /// <summary>
-/// Determines whether audit records are attributed to a tenant or a local user.
-/// </summary>
-public enum AuditOwnershipMode
-{
-    /// <summary>Single-user — every curated row is keyed by <c>user_id</c>.</summary>
-    SingleUser,
-
-    /// <summary>SaaS — rows are keyed by <c>tenant_id</c> (platform-only rows by
-    /// neither, i.e. <c>tenant_id = null</c> in the control plane).</summary>
-    SaaS,
-}
-
-/// <summary>
 /// Story 37-1 — projects raw DCB events into curated <see cref="AuditRecord"/>
 /// rows. PURE classification + redaction + ownership routing — NO I/O. The
 /// background host owns reading the event streams (read-only) and writing the
@@ -30,28 +17,23 @@ public interface IAuditProjector
     /// Build a curated audit record from a raw event, or <c>null</c> when the
     /// event type is not in <see cref="SensitiveActionCatalog"/> (AC7 skip).
     /// The returned record's <c>PayloadJson</c> is already redacted (AC10) and
-    /// its ownership column is set per <paramref name="mode"/> (AC11).
+    /// its ownership column is set from the event tenant (AC11).
     /// </summary>
     /// <param name="rawEvent">The raw DCB event (a <see cref="DomainEvent"/> or
     /// a <see cref="PlatformEvent"/> projected into the same shape).</param>
-    /// <param name="mode">Process ownership mode.</param>
-    /// <param name="singleUserOwnerId">The sole user's id — required in
-    /// <see cref="AuditOwnershipMode.SingleUser"/> so the row can be keyed.</param>
-    AuditRecord? TryBuildRecord(
-        RawAuditEvent rawEvent, AuditOwnershipMode mode, Guid? singleUserOwnerId);
+    AuditRecord? TryBuildRecord(RawAuditEvent rawEvent);
 
     /// <summary>
     /// C2 — build a <b>quarantine</b> record for an event whose normal projection
     /// (redaction / build) FAILED. The row carries the known-safe classifiable
     /// fields (action_code / category / severity when resolvable, else a generic
     /// "unclassified" marker), the same <c>source_event_id</c> (so idempotency
-    /// holds), <c>outcome = "failure"</c>, correct per-mode ownership, and a SAFE
+    /// holds), <c>outcome = "failure"</c>, the event tenant, and a SAFE
     /// placeholder payload — NEVER the raw / un-redacted <c>Data</c>/<c>Tags</c>.
     /// Persisting this row lets the cursor advance past a poison-pill event so the
     /// audit trail progresses, while still recording that the action occurred.
     /// </summary>
-    AuditRecord BuildQuarantineRecord(
-        RawAuditEvent rawEvent, AuditOwnershipMode mode, Guid? singleUserOwnerId);
+    AuditRecord BuildQuarantineRecord(RawAuditEvent rawEvent);
 }
 
 /// <summary>

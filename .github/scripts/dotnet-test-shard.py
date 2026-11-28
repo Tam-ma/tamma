@@ -21,8 +21,8 @@ Usage:
   list    dotnet-test-shard.py filter  --tests TESTS.txt --shard I --total N
           -> prints the `dotnet test --filter` expression for shard I (1-based)
   check   dotnet-test-shard.py check   --tests TESTS.txt --total N
-          -> prints per-shard class counts and estimated seconds; exits 1 if
-             any listed test is matched by no shard's filter or by more than one
+          -> prints per-shard class counts and estimated seconds; exits 1 for
+             stale class weights or if any listed test is matched by no shard's filter or by more than one
   weigh   dotnet-test-shard.py weights --trx RESULTS.trx > dotnet-test-weights.json
           -> regenerate the weights file from a full local or CI .trx run
 
@@ -125,6 +125,9 @@ def cmd_check(a: argparse.Namespace) -> None:
     tests = load_tests(a.tests)
     classes = sorted({class_of(n) for n in tests})
     weights = load_weights()
+    stale = sorted(weights.keys() - set(classes))
+    if stale:
+        sys.exit("weights reference classes absent from API test discovery: " + ", ".join(stale))
     shards = partition(classes, a.total, weights)
     # Check the filter STRINGS each shard will run, not the partition they came
     # from: `~` is a substring match, so a class name that is a prefix of
@@ -189,7 +192,7 @@ def cmd_weights(a: argparse.Namespace) -> None:
     out = {
         "_comment": "Per-class test seconds used to balance CI shards. Regenerate with "
         "`.github/scripts/dotnet-test-shard.py weights --trx <run>.trx`. Approximate is fine: "
-        "an unknown or stale class still runs, it only balances less evenly.",
+        "a newly discovered class runs with the median weight.",
         "perClassOverheadSeconds": round(overhead, 3),
         "classes": {k: round(v, 2) for k, v in sorted(totals.items())},
     }

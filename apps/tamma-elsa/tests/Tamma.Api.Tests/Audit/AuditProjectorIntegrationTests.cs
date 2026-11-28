@@ -526,7 +526,7 @@ public class AuditProjectorIntegrationTests
         public int ThrowCount { get; private set; }
 
         public AuditRecord? TryBuildRecord(
-            RawAuditEvent rawEvent, AuditOwnershipMode mode, Guid? singleUserOwnerId)
+            RawAuditEvent rawEvent)
         {
             if (string.Equals(rawEvent.Type, failOnType, StringComparison.Ordinal))
             {
@@ -534,12 +534,12 @@ public class AuditProjectorIntegrationTests
                 throw new InvalidOperationException(
                     "simulated redaction failure (e.g. RegexMatchTimeoutException)");
             }
-            return _real.TryBuildRecord(rawEvent, mode, singleUserOwnerId);
+            return _real.TryBuildRecord(rawEvent);
         }
 
         public AuditRecord BuildQuarantineRecord(
-            RawAuditEvent rawEvent, AuditOwnershipMode mode, Guid? singleUserOwnerId) =>
-            _real.BuildQuarantineRecord(rawEvent, mode, singleUserOwnerId);
+            RawAuditEvent rawEvent) =>
+            _real.BuildQuarantineRecord(rawEvent);
     }
 
     /// <summary>A factory that builds a TenantDbContext bound to the tenant's

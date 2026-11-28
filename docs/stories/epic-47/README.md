@@ -25,7 +25,7 @@
 
 **Shared implementation.** Story 47-3 owns the buildable removal of the mode selector and the changes required to keep each caller on its existing SaaS path. Stories 47-4 through 47-8 own subsystem-specific deletions and regression tests. Coordinate changes in `Tamma.Api/Program.cs`, DI extensions and test fixtures as part of that sweep. Begin 47-8's legacy-wait inventory in S1 and clear any wait that needs the removed runtime paths before activating S2. Recheck both data planes and Elsa immediately before S4 removes the remaining inputs and bindings.
 
-**Rollback.** Pin the previous images and workflow revisions and preserve affected databases and Elsa state through S1–S3. Roll back on failed readiness, isolation or billing checks while old revisions still have compatible config and state. Before the S4 removals, verify the archived export, drain evidence and recoverable backups. After retirement, any recovery requiring legacy services uses the retained release and the rehearsed restore procedure described by 47-10.
+**Rollback.** Pin the previous images and workflow revisions and preserve affected databases and Elsa state through S1–S3. Roll back on failed readiness, isolation or billing checks while old revisions still have compatible config and state. Before the S4 removals, verify the archived export, drain evidence and recoverable backups. After retirement, any recovery requiring legacy services uses the retained release and the rehearsed restore procedure in the [operator runbook](story-47-10/operator-runbook.md).
 
 ## Stories
 

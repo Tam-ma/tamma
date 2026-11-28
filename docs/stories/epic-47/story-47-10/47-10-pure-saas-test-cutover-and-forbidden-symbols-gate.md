@@ -1,6 +1,6 @@
 # Story 47-10: Pure SaaS Test Cutover and Forbidden Symbols Gate
 
-Status: drafted
+Status: in review; deployment activation awaits D1 import and operator sign-off
 
 ## User Story
 
@@ -34,3 +34,5 @@ Reconcile the 74 matched baseline test files across the API, Activities and Plat
 The 74-file figure is the architecture audit result at `b37f1031`. Track each path's disposition and discover new callers from the delivery revision. `ci/check-forbidden-symbols.sh` currently scans `apps/` and `packages/`, with exclusions and a separate fallback path.
 
 [Implementation plan](./implementation-plan.md)
+
+[Baseline dispositions](baseline-disposition.md) · [Operator runbook and rehearsal record](operator-runbook.md)

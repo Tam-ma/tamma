@@ -1,11 +1,7 @@
 namespace Tamma.Data.Abstractions;
 
 /// <summary>
-/// Unified-tenancy Phase 2 — the ONE implementation of the tenant
-/// provisioning steps, shared by the SaaS CreateTenantWorkflow activities
-/// and the single-user EnsurePersonalTenantMiddleware (universal rule:
-/// one behavior, two scoping models). Steps are individually idempotent
-/// so the Elsa workflow can wrap each in its own activity with retries.
+/// Idempotent tenant provisioning steps. The Elsa workflow can wrap each in its own activity with retries.
 ///
 /// <para>Lives in Tamma.Data.Abstractions (implementation:
 /// <c>Tamma.Api/Services/Provisioning/TenantProvisioningService</c>) so

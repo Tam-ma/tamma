@@ -23,17 +23,8 @@ namespace Tamma.Platforms.IntegrationTests;
 /// squash-merge, with the PR observably MERGED in Gitea, the terminal
 /// GIT.* DCB events in the control-plane store, the degraded-not-failed
 /// guarantee on a capability Gitea lacks (issue lifecycle), and the P4
-/// startup webhook registration leaving a live hook whose merged-PR
+/// tenant webhook registration leaving a live hook whose merged-PR
 /// delivery crosses the container gateway back into the receiver.</para>
-///
-/// <para><b>What it does NOT yet prove</b> (recorded honestly, see the
-/// explicitly-Ignored headline test at the bottom): the cycle driven by
-/// the Tamma.ElsaServer engine process itself. The engine's LLM steps
-/// (plan/review/tasks) run through <c>POST /api/v1/llm/call</c>, and the
-/// codebase ships NO fake/echo LLM provider — a scripted no-LLM executor
-/// exists only for the AGENT plane (agent process's process seam). Until
-/// an LLM stub lands, a fully autonomous no-network-LLM cycle cannot
-/// execute anywhere, including nightly CI.</para>
 /// </summary>
 [TestFixture]
 [Category("Integration")]
@@ -114,7 +105,7 @@ public class GiteaFullStackE2ETests
         using var doc = JsonDocument.Parse(body);
         doc.RootElement.GetProperty("success").GetBoolean().Should().BeTrue(body);
         doc.RootElement.GetProperty("platformKind").GetString().Should().Be("gitea",
-            "the config-tier activation names Gitea and nothing else");
+            "the tenant installation names Gitea and nothing else");
         var caps = doc.RootElement.GetProperty("capabilities").EnumerateArray()
             .Select(c => c.GetString()).ToList();
         caps.Should().Contain("PrLifecycle",
@@ -127,18 +118,10 @@ public class GiteaFullStackE2ETests
     {
         RequireReady();
 
-        // (a) the API child process received no GitHub-shaped env keys —
-        //     the fixture scrubbed whatever the parent carried.
-        // (b) the driver plane persisted nothing GitHub: no tenant platform
-        //     installations at all (config-tier is in-memory by design) and
-        //     the only github_installations row is the fixture's repo-GRANT
-        //     row (AppId=0/InstallationId=0 — the guard registry, which is
-        //     GitHub-named but carries no GitHub semantics here; recorded as
-        //     an honest naming gap in the P5 report).
         await using var db = _stack.CreateDbContext();
-
-        (await db.TenantPlatformInstallations.CountAsync()).Should().Be(0,
-            "the configured Gitea driver needs no tenant installation row");
+        var installation = await db.TenantPlatformInstallations.SingleAsync();
+        installation.TenantId.Should().Be(_stack.TenantId);
+        installation.PlatformKind.Should().Be("gitea");
 
         var installs = await db.GitHubInstallations.ToListAsync();
         installs.Should().HaveCount(1);
@@ -350,7 +333,7 @@ public class GiteaFullStackE2ETests
         RequireReady();
         _prNumber.Should().BeGreaterThan(0, "runs after the cycle-surface test");
 
-        // (a) the P4 startup validator registered a hook pointing at the
+        // (a) the onboarding service registered a hook pointing at the
         //     container-resolvable callback URL.
         var hooks = await GetGiteaAsync($"/api/v1/repos/{Owner}/{Repo}/hooks");
         var hookUrls = hooks.EnumerateArray()
@@ -358,7 +341,7 @@ public class GiteaFullStackE2ETests
             .Where(u => u is not null)
             .ToList();
         hookUrls.Should().Contain(u => u!.StartsWith(_stack.PublicBaseUrl),
-            $"startup webhook registration must leave a live hook on the repo "
+            $"tenant webhook registration must leave a live hook on the repo "
             + $"(hooks found: [{string.Join(", ", hookUrls)}]; api log tail:\n{_stack.ApiLogTail(1500)})");
 
         // (b) the merge in the cycle-surface test made Gitea deliver at least
@@ -377,20 +360,6 @@ public class GiteaFullStackE2ETests
             "the merged-PR webhook must cross the container gateway and be verified + persisted "
             + $"by the receiver (api log tail:\n{_stack.ApiLogTail(1500)})");
     }
-
-    // ================================================================
-    // 7 — the engine-driven headline: UN-BLOCKED (2026-08-13)
-    // ================================================================
-    //
-    // The formerly-Ignored FullEngineCycle_SingleIssue_CompletesOnGitea now
-    // runs for real in GiteaEngineDrivenE2ETests: the scripted LLM provider
-    // (Llm:EnableScriptedProvider — the missing fake/echo provider this test
-    // was deferred on) plus the scripted agent executor join the REAL
-    // Tamma.ElsaServer process to this same topology, and the ACTUAL
-    // AdlOrchestrator/SingleIssueCycle workflows drive one seeded issue from
-    // selection to merged-in-Gitea + CYCLE.COMPLETED. This suite keeps proving
-    // the governed git SURFACE in isolation (faster, sharper failure
-    // localization); the engine-driven suite proves the cycle DRIVES it.
 
     // ── wire helpers ─────────────────────────────────────────────────
 

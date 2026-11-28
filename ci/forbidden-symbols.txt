@@ -1,6 +1,6 @@
 # Story 29-10 — forbidden-symbols guard.
 #
-# Ripgrep patterns that fail the build if they appear in production
+# Regular expressions that fail the build if they appear in production
 # code (apps/, packages/) outside of:
 #   - EF migration files (Migrations/)
 #   - test fixtures (tests/ and *.test.* / *.spec.*)
@@ -15,8 +15,7 @@
 #     placeholder values annotated with "xxx" / "_your_key_here"
 #   - docker-compose.yml bootstrap defaults
 #
-# The ci/check-forbidden-symbols.sh wrapper applies the exclusion
-# globs; keep this file focused on the patterns themselves.
+# ci/check-forbidden-symbols.py applies these exclusions to secret rules only.
 
 # ── Story 29-10: legacy protector + encrypted-column names ──────────────
 # Kept commented until tenant-scoped cabinet routing lands — see
