@@ -16,19 +16,16 @@ namespace Tamma.Api.Services.Billing;
 ///
 /// <para>Idempotency: every mutating Stripe call carries a deterministic
 /// <see cref="RequestOptions.IdempotencyKey"/> so a retry never double-applies
-/// proration or mints a duplicate schedule (AC10). Single-user short-circuits on
-/// <see cref="IBillingProvider.IsEnabled"/> — zero Stripe calls (AC11).</para>
+/// proration or mints a duplicate schedule (AC10).</para>
 /// </summary>
 public sealed class SubscriptionService : ISubscriptionService
 {
     /// <summary>Stable code for the seat-floor conflict (AC6) — surfaced as 409.</summary>
     public const string SeatsBelowActiveMembersCode = "seats_below_active_members";
 
-    public const string SaasOnlyCode = "BILLING.SUBSCRIPTION.SAAS_ONLY";
     public const string NoActiveSubscriptionCode = "BILLING.SUBSCRIPTION.NO_ACTIVE_SUBSCRIPTION";
     public const string NoCustomerCode = "BILLING.SUBSCRIPTION.NO_CUSTOMER";
 
-    private readonly IBillingProvider _provider;
     private readonly IStripeServicesFactory _stripeFactory;
     private readonly IBillingCatalog _catalog;
     private readonly IBillingSubscriptionRepository _repo;
@@ -39,7 +36,6 @@ public sealed class SubscriptionService : ISubscriptionService
     private readonly ILogger<SubscriptionService> _logger;
 
     public SubscriptionService(
-        IBillingProvider provider,
         IStripeServicesFactory stripeFactory,
         IBillingCatalog catalog,
         IBillingSubscriptionRepository repo,
@@ -49,7 +45,6 @@ public sealed class SubscriptionService : ISubscriptionService
         IOptions<BillingOptions> options,
         ILogger<SubscriptionService> logger)
     {
-        ArgumentNullException.ThrowIfNull(provider);
         ArgumentNullException.ThrowIfNull(stripeFactory);
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(repo);
@@ -59,7 +54,6 @@ public sealed class SubscriptionService : ISubscriptionService
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(logger);
 
-        _provider = provider;
         _stripeFactory = stripeFactory;
         _catalog = catalog;
         _repo = repo;
@@ -75,7 +69,6 @@ public sealed class SubscriptionService : ISubscriptionService
         Guid tenantId, string planSlug, int? seats, int? trialDays, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(planSlug);
-        EnsureSaas();
 
         var customer = await ResolveCustomerAsync(tenantId, ct).ConfigureAwait(false);
         var catalog = await _catalog.GetBySlugAsync(planSlug, ct).ConfigureAwait(false);
@@ -144,7 +137,6 @@ public sealed class SubscriptionService : ISubscriptionService
         Guid tenantId, string newPlanSlug, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(newPlanSlug);
-        EnsureSaas();
 
         var mirror = await ResolveActiveMirrorAsync(tenantId, ct).ConfigureAwait(false);
         var currentPlan = await GetActivePlanAsync(mirror.PlanSlug, ct).ConfigureAwait(false);
@@ -284,7 +276,6 @@ public sealed class SubscriptionService : ISubscriptionService
     public async Task<SubscriptionProjection> CancelAsync(
         Guid tenantId, bool atPeriodEnd, CancellationToken ct = default)
     {
-        EnsureSaas();
         var mirror = await ResolveActiveMirrorAsync(tenantId, ct).ConfigureAwait(false);
         var stripe = await _stripeFactory.CreateAsync(ct).ConfigureAwait(false);
         // Fold the PRE-CHANGE cancel-at-period-end flag into the key so a
@@ -319,7 +310,6 @@ public sealed class SubscriptionService : ISubscriptionService
     public async Task<SubscriptionProjection> ChangeSeatsAsync(
         Guid tenantId, int seats, CancellationToken ct = default)
     {
-        EnsureSaas();
         if (seats < 1)
         {
             throw new TammaError(
@@ -393,16 +383,6 @@ public sealed class SubscriptionService : ISubscriptionService
     }
 
     // ── helpers ──
-
-    private void EnsureSaas()
-    {
-        if (_provider.IsEnabled) return;
-        throw new TammaError(
-            SaasOnlyCode,
-            "Billing is a SaaS-only feature; subscription management is unavailable in single-user mode.",
-            new Dictionary<string, object?>(),
-            retryable: false, severity: TammaErrorSeverity.Low);
-    }
 
     private async Task<BillingCustomer> ResolveCustomerAsync(Guid tenantId, CancellationToken ct)
     {

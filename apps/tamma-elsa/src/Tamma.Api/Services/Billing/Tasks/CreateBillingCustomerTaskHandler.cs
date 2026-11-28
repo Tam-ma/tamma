@@ -49,15 +49,6 @@ public sealed class CreateBillingCustomerTaskHandler : IPlatformTaskHandler
     {
         ArgumentNullException.ThrowIfNull(task);
 
-        // Single-user safety: a disabled provider should never receive this
-        // task, but if it does, dead-letter cleanly rather than throw SaaS-only.
-        if (!_billing.IsEnabled)
-        {
-            throw new PlatformTaskTerminalException(
-                "Billing provider is disabled (single-user mode); "
-                + "billing.customer.create cannot run.");
-        }
-
         CreateBillingCustomerTaskPayload payload;
         try
         {

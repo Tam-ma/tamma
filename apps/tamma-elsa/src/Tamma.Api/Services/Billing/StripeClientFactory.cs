@@ -53,10 +53,9 @@ public sealed class StripeClientFactory : IStripeServicesFactory
         ArgumentNullException.ThrowIfNull(environment);
         ArgumentNullException.ThrowIfNull(logger);
 
-        // The runtime secret resolver is resolved lazily (see CreateAsync) so the
-        // DI graph validates even in hosts that don't wire the Epic 29 cabinet
-        // (e.g. test fixtures, single-user dev). Billing only needs it on the
-        // first real Stripe call (SaaS).
+        // The runtime secret resolver is resolved lazily (see CreateAsync) so
+        // lightweight test hosts can validate the graph. Billing needs it on the
+        // first real Stripe call.
         _serviceProvider = serviceProvider;
         _options = options.Value;
         _environment = environment;

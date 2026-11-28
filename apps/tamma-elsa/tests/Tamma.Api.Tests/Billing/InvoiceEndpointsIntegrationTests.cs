@@ -28,7 +28,7 @@ namespace Tamma.Api.Tests.Billing;
 /// PostgreSQL integration tests for <c>GET /api/v1/billing/invoices</c>,
 /// <c>GET /api/v1/billing/invoices/{id}</c>, RBAC, tenant isolation,
 /// <c>billing_suspended</c> 402 enforcement on <c>/api/v1/llm/chat</c>,
-/// single-user mode short-circuit, and EF model constraints.
+/// and EF model constraints.
 /// </summary>
 [TestFixture]
 public class InvoiceEndpointsIntegrationTests

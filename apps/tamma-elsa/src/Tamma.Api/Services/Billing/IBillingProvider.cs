@@ -4,26 +4,17 @@ using Tamma.Data.Entities;
 namespace Tamma.Api.Services.Billing;
 
 /// <summary>
-/// Story 35-1 — the single billing seam. In SaaS this is
-/// <see cref="StripeBillingProvider"/> (creates Stripe customers, syncs the
-/// catalog); in single-user it is <see cref="NullBillingProvider"/>
-/// (<see cref="IsEnabled"/> = false, no Stripe calls, no rows). The API registers the Stripe provider.
+/// Story 35-1 — the billing seam implemented by <see cref="StripeBillingProvider"/>
+/// for customer creation, catalog sync, and Stripe meter operations.
 /// </summary>
 public interface IBillingProvider
 {
-    /// <summary>
-    /// True only when billing is active (SaaS). The tenant-create hook and the
-    /// seed command short-circuit when this is false — single-user makes ZERO
-    /// Stripe calls.
-    /// </summary>
-    bool IsEnabled { get; }
-
     /// <summary>
     /// Create (or resolve the existing) Stripe customer for a tenant and
     /// persist the <see cref="BillingCustomer"/> mapping. Idempotent: a second
     /// call for the same tenant resolves the existing row (no duplicate Stripe
     /// customer) via the unique <c>TenantId</c> + a deterministic idempotency
-    /// key. Throws on a single-user (disabled) provider.
+    /// key.
     /// </summary>
     Task<BillingCustomer> CreateCustomerAsync(
         Guid tenantId, CustomerDescriptor descriptor, CancellationToken ct = default);
@@ -38,7 +29,7 @@ public interface IBillingProvider
     /// <summary>
     /// Story 35-3 — report one platform-token or seat meter event to Stripe
     /// Billing Meters with a deterministic idempotency key so retries never
-    /// double-bill. Throws on a single-user (disabled) provider.
+    /// double-bill.
     /// </summary>
     Task<MeterEventReportResult> ReportMeterEventAsync(
         MeterEventReportRequest request, CancellationToken ct = default);

@@ -69,12 +69,6 @@ public sealed class UsageReconciliationTaskHandler : IPlatformTaskHandler
     {
         ArgumentNullException.ThrowIfNull(task);
 
-        if (!_billing.IsEnabled)
-        {
-            throw new PlatformTaskTerminalException(
-                "Billing provider is disabled (single-user mode); billing.usage_reconcile cannot run.");
-        }
-
         if (!string.IsNullOrWhiteSpace(task.Payload))
         {
             try

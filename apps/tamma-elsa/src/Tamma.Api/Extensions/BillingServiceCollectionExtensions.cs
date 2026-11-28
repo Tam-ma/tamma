@@ -2,21 +2,14 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tamma.Api.Services.Billing;
 using Tamma.Api.Services.Billing.Tasks;
 using Tamma.Api.Services.PlatformTasks;
-using Tamma.Api.Services.PromptStore;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Extensions;
 
 /// <summary>
-/// Story 35-1 — mode-aware billing DI. Registers <see cref="IBillingProvider"/>
-/// as <see cref="StripeBillingProvider"/> in SaaS and
-/// <see cref="NullBillingProvider"/> in single-user, plus the catalog reader,
-/// Stripe client factory, options, and the customer-create retry handler.
-///
-
-/// time (process-stable), so the binding never varies per request. In
-/// single-user the Stripe-touching services are still registered but
-/// unreachable — the no-op provider short-circuits before any of them is used.</para>
+/// Story 35-1 — billing DI. Registers <see cref="IBillingProvider"/> as
+/// <see cref="StripeBillingProvider"/>, plus the catalog reader, Stripe client
+/// factory, options, and customer-create retry handler.
 /// </summary>
 public static class BillingServiceCollectionExtensions
 {
@@ -48,28 +41,21 @@ public static class BillingServiceCollectionExtensions
         services.TryAddSingleton<IBillingCatalog, BillingCatalog>();
         services.TryAddSingleton<IStripeServicesFactory, StripeClientFactory>();
 
-        // Mode-gated provider selection. Resolve the mode from the registered
-
         services.AddScoped<IBillingProvider, StripeBillingProvider>();
 
         // Story 35-8 (AC2, AC5, AC13) — invoice projection, dunning state machine,
-        // and scheduled dunning-advance task handler (SaaS-only; not registered in
-        // single-user mode).
+        // and scheduled dunning-advance task handler.
         services.TryAddScoped<IPlatformQueuedTaskRepository, PlatformQueuedTaskRepository>();
         services.AddScoped<IInvoiceService, InvoiceService>();
         services.AddScoped<IDunningStateMachine, DunningStateMachine>();
         services.AddPlatformTaskHandler<DunningAdvanceTaskHandler>();
 
-        // Retry handler for the non-blocking tenant-create hook. Registered in
-        // both modes — in single-user it dead-letters cleanly (handler guards on
-        // IsEnabled) but the hook never enqueues a task there anyway.
+        // Retry handler for the non-blocking tenant-create hook.
         services.AddPlatformTaskHandler<CreateBillingCustomerTaskHandler>();
 
-        // Story 35-4 — subscription lifecycle seam. Registered in BOTH modes so the
-        // service resolves the NullBillingProvider in single-user and short-circuits
-        // every mutating call (zero Stripe — AC11); the endpoints are mapped only in
-        // SaaS (Program.cs). The mirror updater is ALSO consumed by the 35-5 webhook
-        // handler (SubscriptionMirrorWebhookHandler) so the mirror logic lives once.
+        // Story 35-4 — subscription lifecycle seam. The mirror updater is also
+        // consumed by the 35-5 webhook handler (SubscriptionMirrorWebhookHandler),
+        // so the mirror logic lives once.
         services.AddScoped<IBillingSubscriptionRepository, BillingSubscriptionRepository>();
         services.AddScoped<SubscriptionMirrorUpdater>();
         services.AddScoped<ISubscriptionService, SubscriptionService>();

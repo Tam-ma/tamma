@@ -20,7 +20,6 @@ namespace Tamma.Api.Tests.Billing;
 internal sealed class SubscriptionHarness
 {
     public ControlPlaneDbContext Db { get; }
-    public Mock<IBillingProvider> Provider { get; }
     public Mock<IStripeServicesFactory> Factory { get; }
     public Mock<IStripeServices> Stripe { get; }
     public Mock<Stripe.SubscriptionService> Subscriptions { get; }
@@ -34,15 +33,12 @@ internal sealed class SubscriptionHarness
     public SubscriptionService Service { get; }
     public List<DomainEvent> Emitted { get; } = new();
 
-    private SubscriptionHarness(string dbName, bool enabled)
+    private SubscriptionHarness(string dbName)
     {
         Db = new ControlPlaneDbContext(
             new DbContextOptionsBuilder<ControlPlaneDbContext>()
                 .UseInMemoryDatabase(dbName)
                 .Options);
-
-        Provider = new Mock<IBillingProvider>();
-        Provider.SetupGet(p => p.IsEnabled).Returns(enabled);
 
         Subscriptions = new Mock<Stripe.SubscriptionService>();
         Schedules = new Mock<Stripe.SubscriptionScheduleService>();
@@ -72,13 +68,13 @@ internal sealed class SubscriptionHarness
             Db, Repo, Events.Object, TimeProvider.System,
             NullLogger<SubscriptionMirrorUpdater>.Instance);
         Service = new SubscriptionService(
-            Provider.Object, Factory.Object, Catalog.Object, Repo, Updater, Db,
+            Factory.Object, Catalog.Object, Repo, Updater, Db,
             Members.Object, Options.Create(new BillingOptions()),
             NullLogger<SubscriptionService>.Instance);
     }
 
-    public static SubscriptionHarness Create(string dbName, bool enabled = true)
-        => new(dbName, enabled);
+    public static SubscriptionHarness Create(string dbName)
+        => new(dbName);
 
     // ── seeding ──
 

@@ -125,7 +125,6 @@ public static class SubscriptionEndpoints
                 SubscriptionService.SeatsBelowActiveMembersCode => StatusCodes.Status409Conflict,
                 SubscriptionService.NoActiveSubscriptionCode => StatusCodes.Status409Conflict,
                 SubscriptionService.NoCustomerCode => StatusCodes.Status409Conflict,
-                SubscriptionService.SaasOnlyCode => StatusCodes.Status404NotFound,
                 _ => StatusCodes.Status400BadRequest,
             };
             return Results.Json(new { error = err.Code, message = err.Message }, statusCode: status);

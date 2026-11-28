@@ -17,12 +17,10 @@ namespace Tamma.Api.Services.Billing;
 ///
 /// <para>Behaviour:</para>
 /// <list type="bullet">
-///   <item>Single-user (<c>IBillingProvider.IsEnabled == false</c>): complete
-///     no-op — no row, no event, no Stripe call.</item>
-///   <item>SaaS happy path: creates the Stripe customer + <c>BillingCustomer</c>
+///   <item>Happy path: creates the Stripe customer + <c>BillingCustomer</c>
 ///     row and emits <c>BILLING.CUSTOMER.CREATED</c> (done inside the
 ///     provider).</item>
-///   <item>SaaS Stripe failure: tenant creation is NEVER blocked — a
+///   <item>Stripe failure: tenant creation is NEVER blocked — a
 ///     <c>billing.customer.create</c> <see cref="PlatformQueuedTask"/> is
 ///     enqueued for retry and a WARN is logged. The customer row is filled in by
 ///     the retry handler on a later attempt.</item>
@@ -62,12 +60,6 @@ public static class BillingTenantCreateHook
         ArgumentNullException.ThrowIfNull(platformTasks);
         ArgumentNullException.ThrowIfNull(loggerFactory);
         ArgumentNullException.ThrowIfNull(tenant);
-
-        if (!billing.IsEnabled)
-        {
-            // Single-user — billing is SaaS-only; nothing to do.
-            return;
-        }
 
         var logger = loggerFactory.CreateLogger(typeof(BillingTenantCreateHook).FullName!);
         try

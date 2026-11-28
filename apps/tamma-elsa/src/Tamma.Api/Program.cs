@@ -1542,29 +1542,24 @@ builder.Services.AddSingleton<
 // worker itself is hosted-service singleton + registry singleton.
 builder.Services.AddPlatformTaskWorker(builder.Configuration);
 
-// Story 35-1 — Epic 35 billing foundation. Mode-aware: StripeBillingProvider
-// in SaaS, NullBillingProvider in single-user. Registers the catalog reader,
-// the cabinet-resolving Stripe client factory, BillingOptions, and the
-// billing.customer.create retry handler (IPlatformTaskHandler). The Stripe key
-// resolves through the Epic 29 cabinet — never raw env in production (AC5).
+// Story 35-1 — Epic 35 billing foundation. Registers StripeBillingProvider,
+// the catalog reader, the cabinet-resolving Stripe client factory, BillingOptions,
+// and the billing.customer.create retry handler (IPlatformTaskHandler). The Stripe
+// key resolves through the Epic 29 cabinet — never raw env in production (AC5).
 builder.Services.AddTammaBilling(builder.Configuration);
 
-// Story 35-5 — Stripe webhook ingestion pipeline (SaaS only). Registers the
-// processor, the pluggable IBillingEventHandler registry + 35-5's default
-// DCB-emitting handlers, the cabinet-resolving signing-secret source, the
-// Stripe event verifier, and the fast-ack billing.webhook.followup task handler.
-// Single-user is a no-op (NullBillingProvider — zero Stripe surface); the routes
-// below are mapped only in SaaS mode.
+// Story 35-5 — Stripe webhook ingestion pipeline. Registers the processor,
+// the pluggable IBillingEventHandler registry + 35-5's default DCB-emitting
+// handlers, the cabinet-resolving signing-secret source, the Stripe event verifier,
+// and the fast-ack billing.webhook.followup task handler.
 builder.Services.AddBillingWebhookIngestion(builder.Configuration);
 
 // Story 35-3 — BYOK-aware usage metering + Stripe Billing Meter flush &
-// reconciliation handlers (SaaS only). Single-user registers no handlers and
-// leaves GET /api/v1/billing/usage unmapped (zero Stripe surface — AC12).
+// reconciliation handlers.
 builder.Services.AddBillingUsageMetering(builder.Configuration);
 
 // Story 35-6 — BYOK-aware plan quota & usage-limit enforcement. Registers
-// QuotaService (EF-backed + singleton QuotaCache) in SaaS and NullQuotaService
-// (always Allowed, zero DB/Stripe calls) in single-user mode (AC10).
+// QuotaService (EF-backed + singleton QuotaCache).
 builder.Services.AddTammaQuota(builder.Configuration);
 
 // Unified-tenancy Phase 4 — `tenant.move` platform-task handler. Drives
@@ -3607,12 +3602,10 @@ github.MapPost("/webhooks", GitHubEndpoints.Webhooks)
 app.MapPost("/api/webhooks/{platform}", WebhookEndpoints.Receive)
     .RequireRateLimiting("GitHubWebhook"); // reuse the 300/min budget
 
-// ── Story 35-5 — Stripe billing webhook (SaaS only; signature-gated, no JWT) ──
-// Mapped only in SaaS mode: single-user has no Stripe surface (NullBillingProvider,
-// 35-1 AC7 / 35-5 AC13), so the webhook + admin routes stay unmapped (→ 404). The
-// webhook route is anonymous at the app-auth layer (Stripe calls it) and gated by
-// the Stripe signature instead; the admin routes are PlatformOwnerAccess (a Stripe
-// webhook is a platform-operator concern, never a tenant-scoped route).
+// ── Story 35-5 — Stripe billing webhook (signature-gated, no JWT) ──
+// The webhook route is anonymous at the app-auth layer (Stripe calls it) and gated
+// by the Stripe signature instead; the admin routes are PlatformOwnerAccess (a
+// Stripe webhook is a platform-operator concern, never a tenant-scoped route).
 app.MapPost("/api/v1/billing/stripe/webhook",
         Tamma.Api.Endpoints.Billing.StripeWebhookEndpoint.Receive)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.BillingWebhookReceive.ToWire()))
@@ -3626,30 +3619,27 @@ app.MapPost("/api/v1/admin/billing/webhook-events/{id:guid}/replay",
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.BillingWebhookReplay.ToWire()))
     .RequireAuthorization("PlatformOwnerAccess");
 
-// ── Story 35-4 — tenant-scoped subscription lifecycle (SaaS only) ──
+// ── Story 35-4 — tenant-scoped subscription lifecycle ──
 // /api/v1/orgs/{tenantId}/billing/subscription/{checkout,change,cancel,seats}
 // + GET. Membership-gated (RequireTenantMembershipFilter); mutations require
-// tenant owner/admin (checked in-handler). Single-user leaves these unmapped
-// (NullBillingProvider, zero Stripe — AC11).
+// tenant owner/admin (checked in-handler).
 Tamma.Api.Endpoints.Billing.SubscriptionEndpoints.MapSubscriptionEndpoints(app);
 
-// ── Story 35-3 — current-period BYOK-aware usage read (SaaS only) ──
+// ── Story 35-3 — current-period BYOK-aware usage read ──
 // GET /api/v1/billing/usage reads from local control-plane BillingUsageRollup
-// for the caller's ambient ITenantContext (MemberAccess; single-user unmapped).
+// for the caller's ambient ITenantContext (MemberAccess).
 Tamma.Api.Endpoints.Billing.BillingUsageEndpoints.MapBillingUsageEndpoints(app);
 
-// ── Story 35-6 — read-only quota observability (SaaS only) ──
+// ── Story 35-6 — read-only quota observability ──
 // GET /api/v1/admin/quota/{tenantId} (PlatformOwnerAccess) and
 // GET /api/v1/orgs/{tenantId}/quota (MemberAccess + RequireTenantMembershipFilter).
 Tamma.Api.Endpoints.Billing.QuotaEndpoints.MapQuotaEndpoints(app);
 
 // Story 35-6 (AC4) — engine-callable token-quota gate (GET /api/v1/billing/quota/{tenantId}/token).
-// Mapped in both modes; in single-user NullQuotaService returns Allowed=true.
 Tamma.Api.Endpoints.Billing.QuotaEndpoints.MapEngineTokenQuotaEndpoint(app);
 
 // Story 35-8 (AC4, AC13) — tenant-scoped read-only invoice history & detail
 // (GET /api/v1/billing/invoices, GET /api/v1/billing/invoices/{id}).
-// Mapped in both modes; single-user short-circuits with "Billing is SaaS-only".
 Tamma.Api.Endpoints.Billing.InvoiceEndpoints.MapInvoiceEndpoints(app);
 
 // Story 34-10 (AC10, AC12) — platform-owner pricing backfill re-run trigger

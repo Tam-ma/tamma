@@ -35,9 +35,8 @@ public sealed class CabinetStripeSigningSecretSource : IStripeSigningSecretSourc
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(logger);
         // The runtime secret resolver is resolved lazily (mirrors 35-1's
-        // StripeClientFactory) so the DI graph validates in hosts that don't wire
-        // the Epic 29 cabinet (test fixtures, single-user dev). An absent resolver
-        // → null → the endpoint fails CLOSED with 503, never open.
+        // StripeClientFactory) so lightweight test hosts can validate the graph.
+        // An absent resolver → null → the endpoint fails CLOSED with 503.
         _serviceProvider = serviceProvider;
         _options = options.Value;
         _logger = logger;

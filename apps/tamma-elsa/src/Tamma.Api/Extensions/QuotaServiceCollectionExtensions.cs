@@ -1,14 +1,12 @@
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tamma.Api.Services.Billing;
-using Tamma.Api.Services.PromptStore;
 
 namespace Tamma.Api.Extensions;
 
 /// <summary>
-/// Story 35-6 (AC10) — mode-aware DI registration for plan quota enforcement.
-/// In SaaS mode wires <see cref="QuotaService"/> (backed by CP/tenant rollups +
-/// singleton <see cref="QuotaCache"/>); in single-user mode wires
-/// <see cref="NullQuotaService"/> (every check Allowed, zero DB/Stripe calls).
+/// Story 35-6 (AC10) — DI registration for plan quota enforcement. Wires
+/// <see cref="QuotaService"/> (backed by CP/tenant rollups + singleton
+/// <see cref="QuotaCache"/>).
 /// </summary>
 public static class QuotaServiceCollectionExtensions
 {
