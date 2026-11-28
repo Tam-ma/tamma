@@ -27,8 +27,8 @@ import { CostEstimateWidget } from '../../components/pricing/CostEstimateWidget'
 import { UpgradePlanModal } from '../../components/pricing/UpgradePlanModal';
 
 export function PlanPricingPage(): JSX.Element {
-  const { user } = useAuth();
-  const canMutate = user?.role === 'owner';
+  const { user, loading: membershipLoading } = useAuth();
+  const canMutate = !membershipLoading && user?.role === 'owner';
 
   const [entitlements, setEntitlements] = useState<ResolvedEntitlementsResponse | null>(null);
   const [plans, setPlans] = useState<PlanSnapshotDto[]>([]);

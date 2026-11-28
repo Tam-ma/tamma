@@ -121,8 +121,13 @@ describe('PlanPricingPage', () => {
     expect(screen.getByText(/read-only/i)).toBeInTheDocument();
   });
 
-  it.each([null, { role: '' }, { role: null }])('keeps missing membership read-only (%j)', async (user) => {
-    mockAuth.mockReturnValue({ user });
+  it.each([
+    { user: null, loading: true },
+    { user: { role: '' }, loading: false },
+    { user: { role: null }, loading: false },
+    { user: { role: 'owner' }, loading: true },
+  ])('keeps missing or refreshing membership read-only (%j)', async (auth) => {
+    mockAuth.mockReturnValue(auth);
     renderPage();
     await waitFor(() => expect(screen.getByText('Pro')).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Change plan' })).toBeNull();

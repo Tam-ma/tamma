@@ -34,12 +34,12 @@ import { provenanceLabel } from './provenance';
 import { TenantModelPicker } from './TenantModelPicker';
 
 export function ModelSettingsPage(): JSX.Element {
-  const { user } = useAuth();
+  const { user, loading: membershipLoading } = useAuth();
   const role = user?.role ?? '';
   // Mirrors the server's AgentManage policy (owner/admin write; member 403).
   const roleAllowsEdit = role === 'owner' || role === 'admin';
   const [forbidden, setForbidden] = useState(false);
-  const canEdit = roleAllowsEdit && !forbidden;
+  const canEdit = !membershipLoading && roleAllowsEdit && !forbidden;
 
   const [rows, setRows] = useState<TenantProviderRosterRow[]>([]);
   const [loading, setLoading] = useState(true);

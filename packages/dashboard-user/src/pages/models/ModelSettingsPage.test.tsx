@@ -373,8 +373,13 @@ describe('ModelSettingsPage — roles (client-side canEdit is cosmetic, D2)', ()
     await waitFor(() => expect(screen.getAllByRole('button', { name: 'Change model' })).toHaveLength(4));
   });
 
-  it.each([null, { role: '' }, { role: null }])('keeps missing membership read-only (%j)', async (user) => {
-    mockAuth.mockReturnValue({ user });
+  it.each([
+    { user: null, loading: true },
+    { user: { role: '' }, loading: false },
+    { user: { role: null }, loading: false },
+    { user: { role: 'admin' }, loading: true },
+  ])('keeps missing or refreshing membership read-only (%j)', async (auth) => {
+    mockAuth.mockReturnValue(auth);
     renderPage();
     await waitFor(() => expect(screen.getByText('Anthropic')).toBeInTheDocument());
     expect(screen.queryByRole('button', { name: 'Change model' })).toBeNull();
