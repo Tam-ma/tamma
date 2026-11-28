@@ -145,10 +145,6 @@ public static class WebhookServiceCollectionExtensions
                 sp.GetRequiredService<TimeProvider>(),
                 sp.GetRequiredService<ILogger<Registration.WebhookRegistrationService>>(),
                 sp.GetService<Tamma.Api.Services.Secrets.Reveal.ISecretRevealService>()));
-        // Single-user startup validation (automation:webhook-registration-startup):
-        // registers the config-tier installation's webhook at boot; every
-        // cannot-proceed state degrades to GIT.WEBHOOK_REGISTER.SKIPPED.
-        services.AddHostedService<Registration.WebhookRegistrationStartupService>();
 
         return services;
     }

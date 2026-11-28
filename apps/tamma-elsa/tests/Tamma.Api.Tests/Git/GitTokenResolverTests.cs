@@ -1,6 +1,5 @@
-using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging.Abstractions;
 using FluentAssertions;
+using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using NUnit.Framework;
 using Tamma.Api.Services.Git;
@@ -10,176 +9,98 @@ using Tamma.Platforms.Abstractions;
 
 namespace Tamma.Api.Tests.Git;
 
-/// <summary>
-/// Story 38-1 (AC3) + F1 — direct coverage of the per-tenant git-token resolver
-/// (tenant BYOK → platform default → fail-closed null). The token itself is
-/// load-bearing sensitive; these tests assert only the SOURCE label and the
-/// fail-closed contract (never an empty/default token).
-/// </summary>
 [TestFixture]
 public class GitTokenResolverTests
 {
     private const string Repo = "acme/widgets";
-    private const string ByokToken = "ghp-byok-SECRET-aaaa";
-    private const string PlatformToken = "ghp-platform-SECRET-bbbb";
+    private const string ByokToken = "ghs-byok-SECRET-aaaa";
+    private static readonly Guid Tenant = Guid.NewGuid();
 
     private Mock<ITenantPlatformInstallationRepository> _installations = null!;
     private Mock<IPlatformCredentialReader> _credentialReader = null!;
-    private static readonly Guid Tenant = Guid.NewGuid();
 
     [SetUp]
     public void SetUp()
     {
-        _installations = new Mock<ITenantPlatformInstallationRepository>();
-        _credentialReader = new Mock<IPlatformCredentialReader>();
+        _installations = new Mock<ITenantPlatformInstallationRepository>(MockBehavior.Strict);
+        _credentialReader = new Mock<IPlatformCredentialReader>(MockBehavior.Strict);
     }
 
-    private GitTokenResolver Build(params (string Key, string Value)[] config)
-    {
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(config.Select(c =>
-                new KeyValuePair<string, string?>(c.Key, c.Value)))
-            .Build();
+    private GitTokenResolver Build() => new(
+        _installations.Object, _credentialReader.Object, NullLogger<GitTokenResolver>.Instance);
 
-        return new GitTokenResolver(
-            _installations.Object, _credentialReader.Object, configuration,
-            NullLogger<GitTokenResolver>.Instance);
-    }
-
-    // Epic 31 P2 — the BYOK tier now resolves the tenant's PRIMARY installation
-    // of ANY kind (GetByTenantPrimaryAsync), not a hardcoded github row.
-    private void ByokInstallation()
+    private void ByokInstallation(string kind = "github")
         => _installations
             .Setup(r => r.GetByTenantPrimaryAsync(Tenant, It.IsAny<CancellationToken>()))
             .ReturnsAsync(new TenantPlatformInstallation
             {
-                TenantId = Tenant,
-                PlatformKind = "github",
-                CredentialSecretScope = "tenant",
-                CredentialSecretName = "github-installation",
+                Id = Guid.NewGuid(), TenantId = Tenant, PlatformKind = kind,
+                CredentialSecretScope = "tenant", CredentialSecretName = $"{kind}/installation",
             });
 
-    // ── BYOK (tenant tier) ──────────────────────────────────────────────
-
     [Test]
-    public async Task Byok_Present_ReturnsByokSource()
+    public async Task Persisted_installation_with_bearer_credential_resolves_byok()
     {
         ByokInstallation();
         _credentialReader
-            .Setup(c => c.ReadActivePlaintextAsync("tenant", Tenant, "github-installation", It.IsAny<CancellationToken>()))
+            .Setup(c => c.ReadActivePlaintextAsync("tenant", Tenant, "github/installation", It.IsAny<CancellationToken>()))
             .ReturnsAsync(ByokToken);
 
-        var result = await Build(("GitHub:Token", PlatformToken)).ResolveAsync(Tenant, Repo);
+        var result = await Build().ResolveAsync(Tenant, Repo);
 
         result.Should().NotBeNull();
         result!.Source.Should().Be(GitCredentialSources.Byok);
-        result.Token.Should().Be(ByokToken, "BYOK wins over the platform default when present");
+        result.Token.Should().Be(ByokToken);
     }
 
-    // ── platform (system tier) ──────────────────────────────────────────
-
     [Test]
-    public async Task ByokAbsent_PlatformTokenSet_ReturnsPlatformSource()
+    public async Task Missing_installation_fails_closed()
     {
-        // No BYOK installation for the tenant → falls to the platform default.
         _installations
             .Setup(r => r.GetByTenantPrimaryAsync(Tenant, It.IsAny<CancellationToken>()))
             .ReturnsAsync((TenantPlatformInstallation?)null);
 
-        var result = await Build(("GitHub:Token", PlatformToken)).ResolveAsync(Tenant, Repo);
+        var result = await Build().ResolveAsync(Tenant, Repo);
 
-        result.Should().NotBeNull();
-        result!.Source.Should().Be(GitCredentialSources.Platform);
-        result.Token.Should().Be(PlatformToken);
+        result.Should().BeNull("a local PAT must never replace the tenant installation");
+        _credentialReader.VerifyNoOtherCalls();
     }
 
     [Test]
-    public async Task NullTenant_PlatformTokenSet_ReturnsPlatformSource()
+    public async Task Missing_tenant_fails_closed_without_a_repository_lookup()
     {
-        // A null acting tenant skips the BYOK tier entirely and uses the platform
-        // default (system tier).
-        var result = await Build(("GitHub:Token", PlatformToken)).ResolveAsync(null, Repo);
+        var result = await Build().ResolveAsync(null, Repo);
 
-        result.Should().NotBeNull();
-        result!.Source.Should().Be(GitCredentialSources.Platform);
-        _installations.Verify(
-            r => r.GetByTenantPrimaryAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
-            Times.Never, "a null tenant has no BYOK tier to consult");
+        result.Should().BeNull();
+        _installations.VerifyNoOtherCalls();
+        _credentialReader.VerifyNoOtherCalls();
     }
 
-    // ── error tier (fail-closed) ────────────────────────────────────────
-
-    [Test]
-    public async Task Neither_ReturnsNull_FailClosed()
+    [TestCase("   ")]
+    [TestCase("{\"kind\":\"app\",\"appId\":1}")]
+    public async Task Missing_or_non_bearer_installation_secret_fails_closed(string secret)
     {
-        // No BYOK, no platform GitHub:Token → null ⇒ the caller returns 503
-        // GIT_TOKEN_UNAVAILABLE, never an empty/default token.
-        _installations
-            .Setup(r => r.GetByTenantPrimaryAsync(Tenant, It.IsAny<CancellationToken>()))
-            .ReturnsAsync((TenantPlatformInstallation?)null);
-
-        var result = await Build(/* no GitHub:Token */).ResolveAsync(Tenant, Repo);
-
-        result.Should().BeNull("neither tier resolvable ⇒ fail-closed null");
-    }
-
-    [Test]
-    public async Task Byok_InstallationPresent_ButBlankSecret_FallsBackToPlatform()
-    {
-        // An installation row whose credential read yields blank is NOT a valid
-        // BYOK token → fall through to the platform tier (never a blank token).
         ByokInstallation();
         _credentialReader
-            .Setup(c => c.ReadActivePlaintextAsync("tenant", Tenant, "github-installation", It.IsAny<CancellationToken>()))
-            .ReturnsAsync("   ");
+            .Setup(c => c.ReadActivePlaintextAsync("tenant", Tenant, "github/installation", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(secret);
 
-        var result = await Build(("GitHub:Token", PlatformToken)).ResolveAsync(Tenant, Repo);
+        var result = await Build().ResolveAsync(Tenant, Repo);
 
-        result.Should().NotBeNull();
-        result!.Source.Should().Be(GitCredentialSources.Platform);
+        result.Should().BeNull();
     }
 
-    // ── Epic 31 P2 — BYOK-of-any-kind + JSON-credential guard ───────────
-
     [Test]
-    public async Task Byok_NonGitHubKind_ResolvesUsableCredential()
+    public async Task Non_github_installation_resolves_its_own_credential()
     {
-        // A Gitea-only tenant's primary installation now feeds the BYOK tier.
-        _installations
-            .Setup(r => r.GetByTenantPrimaryAsync(Tenant, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new TenantPlatformInstallation
-            {
-                TenantId = Tenant,
-                PlatformKind = "gitea",
-                CredentialSecretScope = "tenant",
-                CredentialSecretName = "gitea/install-1",
-            });
+        ByokInstallation("gitea");
         _credentialReader
-            .Setup(c => c.ReadActivePlaintextAsync("tenant", Tenant, "gitea/install-1", It.IsAny<CancellationToken>()))
+            .Setup(c => c.ReadActivePlaintextAsync("tenant", Tenant, "gitea/installation", It.IsAny<CancellationToken>()))
             .ReturnsAsync(ByokToken);
 
-        var result = await Build(("GitHub:Token", PlatformToken)).ResolveAsync(Tenant, Repo);
+        var result = await Build().ResolveAsync(Tenant, Repo);
 
-        result.Should().NotBeNull();
-        result!.Source.Should().Be(GitCredentialSources.Byok);
-        result.Token.Should().Be(ByokToken, "a non-GitHub tenant resolves its own credential");
-    }
-
-    [Test]
-    public async Task Byok_JsonAppReference_IsNotABearer_FallsBackToPlatform()
-    {
-        // The P2 registry bridge stores {"kind":"app",...} REFERENCES — a JSON
-        // credential must never be used as a bearer token; raw-git/CI callers
-        // fall back to the platform tier.
-        ByokInstallation();
-        _credentialReader
-            .Setup(c => c.ReadActivePlaintextAsync("tenant", Tenant, "github-installation", It.IsAny<CancellationToken>()))
-            .ReturnsAsync("{\"kind\":\"app\",\"appId\":1,\"privateKeyPem\":\"pem\"}");
-
-        var result = await Build(("GitHub:Token", PlatformToken)).ResolveAsync(Tenant, Repo);
-
-        result.Should().NotBeNull();
-        result!.Source.Should().Be(GitCredentialSources.Platform);
-        result.Token.Should().Be(PlatformToken);
+        result!.Token.Should().Be(ByokToken);
+        result.Source.Should().Be(GitCredentialSources.Byok);
     }
 }

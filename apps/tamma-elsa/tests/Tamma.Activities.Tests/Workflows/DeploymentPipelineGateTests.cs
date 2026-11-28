@@ -302,18 +302,16 @@ public class DeploymentPipelineGateTests
         // reads it (owner directive 2026-08-18: the dial decides, mode is
         // audit/event context) — keeping it lets the mode-independence sweep
         // prove that claim against the real delegate instead of assuming it.
-        var modeVar = (Variable<string>)variables.Single(v => v.Name == "Mode");
         var flagVar = (Variable<bool>)variables.Single(v => v.Name == "RequireProdApproval");
         var gateVar = (Variable<string>)variables.Single(v => v.Name == "ProdGateOutcome");
         var enforcedVar = (Variable<bool>)variables.Single(v => v.Name == "ProdGateEnforced");
 
         var register = new MemoryRegister();
-        register.Declare(new MemoryBlockReference[] { modeVar, flagVar, gateVar, enforcedVar });
+        register.Declare(new MemoryBlockReference[] { flagVar, gateVar, enforcedVar });
 
         using var services = new ServiceCollection().BuildServiceProvider();
         var context = new ExpressionExecutionContext(services, register);
 
-        modeVar.Set(context, mode);
         flagVar.Set(context, requireProdApproval);
         gateVar.Set(context, gateOutcome);
         enforcedVar.Set(context, enforced);

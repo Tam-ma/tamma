@@ -110,7 +110,11 @@ public class AdlLoopStoppedSignalTests
         using var scope = provider.CreateScope();
         var runner = scope.ServiceProvider.GetRequiredService<IWorkflowRunner>();
 
-        var activity = new DispatchAdlActivity { ConfigJson = new Input<string>(configJson) };
+        var activity = new DispatchAdlActivity
+        {
+            ConfigJson = new Input<string>(configJson),
+            TenantId = new Input<string>("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
+        };
         return await runner.RunAsync(
             new SingleActivityWorkflow(activity), new RunWorkflowOptions(), CancellationToken.None);
     }

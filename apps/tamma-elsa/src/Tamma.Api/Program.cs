@@ -148,9 +148,6 @@ builder.Services.AddHttpClient("github", client =>
     client.BaseAddress = new Uri(baseUrl);
     client.DefaultRequestHeaders.Add("User-Agent", "Tamma-ELSA");
     client.DefaultRequestHeaders.Add("Accept", "application/vnd.github+json");
-    var token = builder.Configuration["GitHub:Token"];
-    if (!string.IsNullOrEmpty(token))
-        client.DefaultRequestHeaders.Add("Authorization", $"Bearer {token}");
 });
 // Integration BYOK — the credential-bound JIRA client (JiraApiClient) rides this
 // named client. It carries NO base address (each call targets the per-tenant
@@ -899,34 +896,6 @@ else
         Tamma.Api.Services.Tools.Secrets.IToolSecretProvider,
         Tamma.Api.Services.Tools.Secrets.NullToolSecretProvider>();
 }
-// Epic 31 P2 — the Platform: config section (single-user activation; the SaaS
-// deployment-level system tier). Bound once at startup; when the section is
-// absent but a legacy GitHub:Token is configured, the options synthesize a
-// github-kind PAT tier so pre-P2 single-user deployments keep resolving a
-// working driver with zero config changes.
-builder.Services.AddSingleton(sp =>
-{
-    var cfg = sp.GetRequiredService<IConfiguration>();
-    var options = new Tamma.Platforms.SingleUserPlatformOptions();
-    cfg.GetSection(Tamma.Platforms.SingleUserPlatformOptions.SectionName).Bind(options);
-    if (!options.IsConfigured)
-    {
-        var legacyToken = cfg["GitHub:Token"];
-        if (!string.IsNullOrWhiteSpace(legacyToken))
-        {
-            options.Kind = "github";
-            options.Credential = legacyToken;
-            // Epic 31 review (F-high) — carry the legacy GitHub:ApiBaseUrl
-            // too: without it a pre-P2 GHES deployment (GitHub:Token +
-            // GitHub:ApiBaseUrl) silently resolved a driver pointed at
-            // public api.github.com, failing every call AND transmitting
-            // the enterprise PAT to an unintended host. Empty/absent keeps
-            // the driver default (api.github.com), unchanged.
-            options.BaseUrl = cfg["GitHub:ApiBaseUrl"];
-        }
-    }
-    return options;
-});
 builder.Services.AddScoped<
     Tamma.Platforms.Abstractions.IPlatformResolver,
     Tamma.Platforms.PlatformResolver>();
@@ -1080,6 +1049,10 @@ builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunWaitRecorde
         sp.GetRequiredService<Tamma.Data.Repositories.IAgentRunWaitRepository>(),
         sp.GetRequiredService<Tamma.Data.Repositories.IInstallationRepository>(),
         sp.GetRequiredService<ILogger<Tamma.Api.Services.AgentDispatch.AgentRunWaitRecorder>>()));
+builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunEngineInventoryReader,
+    Tamma.Api.Services.AgentDispatch.ElsaAgentRunEngineInventoryReader>();
+builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunWaitReconciliationService,
+    Tamma.Api.Services.AgentDispatch.AgentRunWaitReconciliationService>();
 builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunResumer>(sp =>
     new Tamma.Api.Services.AgentDispatch.AgentRunResumer(
         sp.GetRequiredService<Tamma.Data.Repositories.IAgentRunWaitRepository>(),
@@ -1112,14 +1085,8 @@ builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentResultCollectorS
 builder.Services.AddSingleton<Tamma.Activities.AgentDispatch.IWebhookSignalRegistry,
     Tamma.Activities.AgentDispatch.WebhookSignalRegistry>();
 
-// Executors — LocalExecutor only needs the process runner (singleton-safe);
-// GitHubActionsExecutor composes the three scoped services so itself must
-// be scoped.
 builder.Services.AddSingleton<Tamma.Activities.AgentDispatch.IProcessRunner,
     Tamma.Activities.AgentDispatch.DefaultProcessRunner>();
-builder.Services.AddSingleton(_ =>
-    Tamma.Activities.AgentDispatch.LocalExecutorOptions.FromConfiguration(builder.Configuration));
-builder.Services.AddScoped<Tamma.Activities.AgentDispatch.LocalExecutor>();
 builder.Services.AddScoped<Tamma.Activities.AgentDispatch.GitHubActionsExecutor>();
 
 // Story 28-5 AC4 — optional pre-drop tenant backup (pg_dump), disabled by
@@ -1139,8 +1106,6 @@ builder.Services.AddOptions<Tamma.Api.Services.Provisioning.TenantMoveOptions>()
             .GetSection(Tamma.Api.Services.Provisioning.TenantMoveOptions.SectionName)
             .Bind(opts));
 
-// Factory + activity wrapper.
-builder.Services.AddScoped<Tamma.Activities.AgentDispatch.AgentExecutorFactory>();
 // Story 40-2 — early-completion buffer for WaitForAgentRunActivity: a completion
 // signal that finds no committed bookmark yet is recorded here and consumed by the
 // wait (before/after registering, and on its post-commit reconcile timer).
@@ -2108,6 +2073,9 @@ admin.MapGet("/tenants/{tenantId:guid}/events/stream",
 // Story 28-R2 / C1: PlatformOwnerAccess (cross-tenant infra state).
 admin.MapGet("/diagnostics/platform-queues",
         Tamma.Api.Endpoints.Admin.PlatformQueuesAdminEndpoints.GetDiagnostics)
+    .RequireAuthorization("PlatformOwnerAccess");
+admin.MapGet("/diagnostics/agent-run-wait-reconciliation",
+        Tamma.Api.Endpoints.Admin.AgentRunWaitReconciliationEndpoints.GetReport)
     .RequireAuthorization("PlatformOwnerAccess");
 
 // Story 23-8 — Infrastructure Monitor. Live system/host metrics (runtime, CPU,

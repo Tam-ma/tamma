@@ -6,12 +6,9 @@ namespace Tamma.Api.Services.Runner;
 /// The SaaS half of what <c>install-runner.sh</c> does self-serve, with the same
 /// four states and the same no-clobber rule.
 ///
-/// <para><b>Per mode (AC10).</b> SaaS: the tenant owns the installed runner; it
-/// runs on the tenant's CI with the tenant's repo-secret agent keys; results land
-/// in the tenant's <c>tamma-result</c> artifact. Single-user: a no-op — the engine
-/// runs the agent locally (<c>LocalExecutor</c>) with the sole user's keys, so
-/// both calls answer <see cref="RunnerScaffoldModes.SingleUser"/> and write
-/// nothing.</para>
+/// <para>The tenant owns the installed runner; it runs on the tenant's CI with
+/// repo-secret agent keys, and results land in the tenant's <c>tamma-result</c>
+/// artifact.</para>
 ///
 /// <para>Both calls never throw on platform errors: they return a typed failure
 /// code (see <see cref="RunnerScaffoldFailureCodes"/>). The tenant↔repo guard
@@ -67,9 +64,6 @@ public static class RunnerScaffoldModes
 {
     /// <summary>SaaS / GitHub App — the scaffold path is live.</summary>
     public const string SaaS = "saas";
-
-    /// <summary>Self-hosted single user — the scaffold is a no-op; the local runner is used.</summary>
-    public const string SingleUser = "single-user";
 }
 
 /// <summary>Typed, key-free failure codes.</summary>

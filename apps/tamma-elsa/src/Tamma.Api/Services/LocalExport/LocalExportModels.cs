@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using System.Text.Json.Serialization;
 
 namespace Tamma.Api.Services.LocalExport;
 
@@ -64,7 +65,8 @@ internal sealed class LocalExportSourceDescriptor
 internal sealed class LocalExportCaptureDescriptor
 {
     public string CapturedAtUtc { get; set; } = string.Empty;
-    public string DeploymentMode { get; set; } = "single-user";
+    [JsonPropertyName("deploymentMode")]
+    public string LegacyMode { get; set; } = "single-user";
     public string UserId { get; set; } = string.Empty;
     public string TenantId { get; set; } = string.Empty;
 }

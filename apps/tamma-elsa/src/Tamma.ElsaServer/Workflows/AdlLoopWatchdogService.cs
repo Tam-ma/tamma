@@ -55,6 +55,8 @@ public sealed class AdlLoopWatchdogOptions
     /// against the DEFAULT repository is worse than leaving it down for a human.
     /// </summary>
     public string? ConfigJson { get; set; }
+
+    public string? TenantId { get; set; }
 }
 
 /// <summary>
@@ -291,9 +293,15 @@ public sealed class AdlLoopWatchdogService : BackgroundService
                 scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionService>(), DefinitionId, ct)
                 .ConfigureAwait(false);
 
+            var tenantId = TenantRunScope.Require(
+                _configCache?.LastTenantId ?? opts.TenantId).ToString("D");
             var request = new DispatchWorkflowDefinitionRequest(definitionVersionId)
             {
-                Input = new Dictionary<string, object> { ["configJson"] = configJson! },
+                Input = new Dictionary<string, object>
+                {
+                    ["configJson"] = configJson!,
+                    ["tenantId"] = tenantId,
+                },
             };
 
             // Resolved from the per-tick scope, never held: see the ctor doc.
@@ -342,8 +350,11 @@ public sealed class AdlLoopWatchdogService : BackgroundService
                      ?? (string.IsNullOrWhiteSpace(opts.ConfigJson) ? null : opts.ConfigJson)
                      ?? _configuration?.GetValue<string?>("Adl:ConfigJson");
 
-        return string.IsNullOrWhiteSpace(configJson)
-            ? "no config seed — set Adl:Watchdog:ConfigJson so the loop can be restarted with its real repository"
+        if (string.IsNullOrWhiteSpace(configJson))
+            return "no config seed — set Adl:Watchdog:ConfigJson so the loop can be restarted with its real repository";
+
+        return !Guid.TryParse(_configCache?.LastTenantId ?? opts.TenantId, out var tenantId) || tenantId == Guid.Empty
+            ? "no tenant seed — set Adl:Watchdog:TenantId so the loop can be restarted in its verified tenant scope"
             : null;
     }
 

@@ -31,7 +31,7 @@ namespace Tamma.Platforms.IntegrationTests;
 /// the Tamma.ElsaServer engine process itself. The engine's LLM steps
 /// (plan/review/tasks) run through <c>POST /api/v1/llm/call</c>, and the
 /// codebase ships NO fake/echo LLM provider — a scripted no-LLM executor
-/// exists only for the AGENT plane (LocalExecutor's process seam). Until
+/// exists only for the AGENT plane (agent process's process seam). Until
 /// an LLM stub lands, a fully autonomous no-network-LLM cycle cannot
 /// execute anywhere, including nightly CI.</para>
 /// </summary>

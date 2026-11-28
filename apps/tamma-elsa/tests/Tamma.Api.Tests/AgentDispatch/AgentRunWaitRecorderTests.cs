@@ -111,6 +111,18 @@ public class AgentRunWaitRecorderTests
     }
 
     [Test]
+    public async Task SaaS_without_a_persisted_installation_fails_closed()
+    {
+        _installations.Setup(i => i.GetByRepoFullNameAsync(Repo))
+            .ReturnsAsync((GitHubInstallation?)null);
+
+        var written = await Sut().RecordAsync(_tenantId, Repo, Body(_tenantId.ToString()), At);
+
+        written.Should().BeFalse("a local credential must never substitute for the tenant's installation");
+        _waits.VerifyNoOtherCalls();
+    }
+
+    [Test]
     public async Task SaaS_does_not_record_another_tenants_installation_id()
     {
         _installations.Setup(i => i.GetByRepoFullNameAsync(Repo))

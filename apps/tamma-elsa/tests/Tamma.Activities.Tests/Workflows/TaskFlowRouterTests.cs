@@ -340,7 +340,6 @@ public sealed class TaskFlowRouterTests
         {
             ["Tamma:ApiUrl"] = "http://tamma.test",
             ["Engine:CallbackUrl"] = "http://engine.test",
-            ["Agent:ExecutorMode"] = "github_actions",
         }).Build();
         services.AddSingleton<IConfiguration>(config);
 
@@ -349,7 +348,6 @@ public sealed class TaskFlowRouterTests
         services.AddSingleton(_ => new Tamma.Activities.LlmCall.TammaApiClient(
             new HttpClient(handler), NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance, config));
 
-        services.AddScoped<AgentExecutorFactory>();
         services.AddSingleton<IAgentDispatchService>(new RecordingDispatch());
         services.AddSingleton<IAgentResultCollectorService>(Mock.Of<IAgentResultCollectorService>());
         services.AddSingleton<PendingAgentRunCompletionBuffer>();

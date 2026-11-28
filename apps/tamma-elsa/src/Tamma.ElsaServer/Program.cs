@@ -350,7 +350,7 @@ builder.Services.AddHttpClient();
 // the internal /api/v1/git/{owner}/{repo}/... endpoints in Tamma.Api (via
 // TammaApiClient), where the per-tenant token lives, the tenant↔repo guard runs,
 // and the platform call + audit happen. So there is deliberately NO
-// IGitHubIntegrationService registration and NO "github" HttpClient / GitHub:Token
+// IGitHubIntegrationService registration and no config-credentialed GitHub client
 // in the engine process (the highest-blast-radius rule-1 violation is closed).
 
 // Story 9-11: Tamma API client — used by simplified activities to delegate
@@ -453,11 +453,7 @@ builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentResultCollectorS
     Tamma.Activities.AgentDispatch.AgentResultCollectorService>();
 builder.Services.AddSingleton<Tamma.Activities.AgentDispatch.IProcessRunner,
     Tamma.Activities.AgentDispatch.DefaultProcessRunner>();
-builder.Services.AddSingleton(_ =>
-    Tamma.Activities.AgentDispatch.LocalExecutorOptions.FromConfiguration(builder.Configuration));
-builder.Services.AddScoped<Tamma.Activities.AgentDispatch.LocalExecutor>();
 builder.Services.AddScoped<Tamma.Activities.AgentDispatch.GitHubActionsExecutor>();
-builder.Services.AddScoped<Tamma.Activities.AgentDispatch.AgentExecutorFactory>();
 // Story 40-2 — early-completion buffer for WaitForAgentRunActivity: a completion
 // signal that finds no committed bookmark yet is recorded here and consumed by the
 // wait (before/after registering, and on its post-commit reconcile timer).
@@ -695,6 +691,9 @@ app.MapPost("/elsa/api/adl/pr-merged/resume",
 // ungoverned-route accounting as the pr-merged / CI-wait resume seams above.
 app.MapPost("/elsa/api/agent-runs/resume",
     Tamma.ElsaServer.Endpoints.AgentRunResumeEndpoint.Resume)
+    .RequireAuthorization();
+app.MapGet("/elsa/api/agent-runs/reconciliation-inventory",
+    Tamma.ElsaServer.Endpoints.AgentRunReconciliationEndpoint.GetInventory)
     .RequireAuthorization();
 
 app.UseSerilogRequestLogging();

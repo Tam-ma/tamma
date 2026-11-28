@@ -67,7 +67,9 @@ public sealed class AgentRunWaitRecorder(
                 return Refuse(repo, "bookmark is folded with a different tenant than the dispatching one");
 
             var install = await installations.GetByRepoFullNameAsync(repo).ConfigureAwait(false);
-            if (install is not null && install.TenantId != tid)
+            if (install is null)
+                return Refuse(repo, "no persisted installation grants access to the repository");
+            if (install.TenantId != tid)
                 return Refuse(repo, "installation does not belong to the dispatching tenant");
             await waits.UpsertPendingByTenantAsync(tid,
                 Registration(repo, body, install?.InstallationId, bookmarkTenant, dispatchedAt), ct).ConfigureAwait(false);

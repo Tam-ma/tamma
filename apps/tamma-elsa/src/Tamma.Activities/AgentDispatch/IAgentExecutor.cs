@@ -3,13 +3,7 @@ using Tamma.Activities.AgentDispatch.Models;
 namespace Tamma.Activities.AgentDispatch;
 
 /// <summary>
-/// Abstraction for executing an AI agent to perform a development task.
-/// Implementations handle the execution environment (local process,
-/// GitHub Actions runner, etc.).
-///
-/// <para>Story 19-5 AC-1 — single-method interface, same input and output
-/// regardless of mode. The implementation (Local vs GitHubActions) is a
-/// configuration choice, not a code change for the workflow.</para>
+/// Abstraction for executing an AI agent on a supported cloud runner.
 /// </summary>
 public interface IAgentExecutor
 {
@@ -23,8 +17,7 @@ public interface IAgentExecutor
         CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The execution mode this executor operates in
-    /// (<c>"local"</c> or <c>"github_actions"</c>).
+    /// The execution mode recorded on results and historic events.
     /// </summary>
     string Mode { get; }
 }

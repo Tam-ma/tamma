@@ -42,11 +42,6 @@ namespace Tamma.Activities.AgentDispatch;
 /// is 40-3's <c>agent_run_waits</c> row, written API-side from the bookmark name + instance id this
 /// activity sends on the dispatch; <c>Timeout</c> is the last resort.</para>
 ///
-/// <para><b>Local mode (D5).</b> There is no webhook for a local run, so the activity runs the
-/// executor to completion inside <c>ExecuteAsync</c> under the same hard deadline and takes
-/// <c>Received</c> (or <c>Timeout</c>) without creating an external bookmark. Same outputs and
-/// edges in both modes, so the workflow definition stays mode-agnostic.</para>
-///
 /// <para>Outputs and the <c>LastAgentExecutionResult</c> variable match
 /// <see cref="ExecuteAgentActivity"/> exactly.</para>
 /// </summary>
@@ -74,7 +69,6 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     private const string DispatchedAtProperty = "Tamma:AgentRunDispatchedAt";
 
     private readonly ILogger<WaitForAgentRunActivity>? _logger;
-    private readonly AgentExecutorFactory? _factory;
 
     public string? EventType => "AGENT.EXECUTION";
 
@@ -87,7 +81,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         ["task"] = Task.Get(context),
         ["agentProvider"] = AgentProvider.Get(context),
         ["timeoutMinutes"] = TimeoutMinutes.Get(context),
-        ["mode"] = context.GetVariable<string>("AgentExecutionMode") ?? "auto",
+        ["mode"] = ExecutionModeNames.GitHubActions,
     };
 
     public Dictionary<string, object?> BuildEndData(ActivityExecutionContext context)
@@ -144,8 +138,6 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Input(Description = "Agent timeout in minutes (the wait deadline adds a safety margin)")]
     public Input<int> TimeoutMinutes { get; set; } = new(30);
 
-    [Input(Description = "Override the execution mode (local, github_actions)")]
-    public Input<string?> ModeOverride { get; set; } = default!;
 
     [Input(Description = "Owning tenant id (folded into the bookmark name; empty in single-user mode)")]
     public Input<string?> TenantId { get; set; } = default!;
@@ -160,7 +152,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "Whether the agent completed successfully")]
     public Output<bool> Success { get; set; } = default!;
 
-    [Output(Description = "Execution mode used (local / github_actions)")]
+    [Output(Description = "Execution mode recorded on the result")]
     public Output<string> ExecutionMode { get; set; } = default!;
 
     [Output(Description = "PR number if created")]
@@ -199,12 +191,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [JsonConstructor]
     public WaitForAgentRunActivity() { }
 
-    public WaitForAgentRunActivity(
-        ILogger<WaitForAgentRunActivity> logger,
-        AgentExecutorFactory factory)
+    public WaitForAgentRunActivity(ILogger<WaitForAgentRunActivity> logger)
     {
         _logger = logger;
-        _factory = factory;
     }
 
     /// <summary>
@@ -230,39 +219,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         BookmarkName.Set(context, bookmarkName);
         var waitMinutes = EffectiveWaitTimeoutMinutes(request.TimeoutMinutes);
 
-        // Store-rehydrated activities come from the [JsonConstructor] with null ctor members
-        // (engine E2E run 38) — fall back to the container, and fail LOUD when it is not there.
-        var factory = _factory ?? context.GetService<AgentExecutorFactory>();
-        if (factory is null)
-        {
-            await FailAsync(context, request, startedAt, "unknown",
-                "AgentExecutorFactory not registered — WaitForAgentRunActivity requires DI.");
-            return;
-        }
-
-        string mode;
-        try
-        {
-            mode = factory.ResolveMode(ModeOverride.GetOrDefault(context));
-        }
-        catch (Exception ex)
-        {
-            await FailAsync(context, request, startedAt, "unknown", $"Could not resolve agent execution mode: {ex.Message}");
-            return;
-        }
+        const string mode = ExecutionModeNames.GitHubActions;
         context.SetVariable("AgentExecutionMode", mode);
-
-        if (mode == ExecutionModeNames.Local)
-        {
-            await RunLocalAsync(context, factory, request, startedAt, waitMinutes);
-            return;
-        }
-
-        if (mode != ExecutionModeNames.GitHubActions)
-        {
-            await FailAsync(context, request, startedAt, mode, $"Unknown agent execution mode: {mode}");
-            return;
-        }
 
         // ── GitHub Actions: dispatch, then suspend ────────────────────────
         var dispatch = context.GetService<IAgentDispatchService>();
@@ -432,41 +390,6 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
     }
 
-    private async ValueTask RunLocalAsync(
-        ActivityExecutionContext context, AgentExecutorFactory factory, AgentExecutionRequest request,
-        DateTime startedAt, int waitMinutes)
-    {
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.CancellationToken);
-        deadline.CancelAfter(TimeSpan.FromMinutes(waitMinutes));
-
-        AgentExecutionResult result;
-        try
-        {
-            var executor = factory.Create(ExecutionModeNames.Local);
-            result = await executor.ExecuteAsync(request, deadline.Token);
-        }
-        catch (OperationCanceledException) when (!context.CancellationToken.IsCancellationRequested)
-        {
-            var sentinel = AgentExecutionResult.Failed(
-                $"Agent run timed out after {waitMinutes} minutes", request.AgentProvider, ExecutionModeNames.Local);
-            SetResult(context, sentinel);
-            TammaEventEmitter.EmitFailure(context, this, this, _logger, DateTime.UtcNow - startedAt, sentinel.ErrorMessage!);
-            EmitWait(context, AgentRunWaitEventTypes.TimedOut, new() { ["deadlineMinutes"] = waitMinutes }, sentinel.ErrorMessage);
-            await context.CompleteActivityWithOutcomesAsync(OutcomeTimeout);
-            return;
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError(ex, "Local agent execution failed for {Repository}/{Branch}", request.Repository, request.BranchName);
-            result = AgentExecutionResult.Failed($"Execute error: {ex.Message}", request.AgentProvider, ExecutionModeNames.Local);
-        }
-
-        SetResult(context, result);
-        EmitEnd(context, result, DateTime.UtcNow - startedAt);
-        EmitReceived(context, result, AgentRunWaitEventTypes.WakePaths.Local, workflowRunId: null, conclusion: null);
-        await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
-    }
-
     private async ValueTask FailAsync(
         ActivityExecutionContext context, AgentExecutionRequest request, DateTime startedAt, string mode, string message)
     {
@@ -584,7 +507,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             AgentConfigJson: AgentConfigJson.GetOrDefault(context),
             WorkflowFileName: "tamma-agent.yml",
             TimeoutMinutes: TimeoutMinutes.Get(context),
-            TenantId: Guid.TryParse(tenantRaw, out var tid) && tid != Guid.Empty ? tid : null);
+            TenantId: TenantRunScope.Require(tenantRaw));
     }
 
     private void SetResult(ActivityExecutionContext context, AgentExecutionResult r)

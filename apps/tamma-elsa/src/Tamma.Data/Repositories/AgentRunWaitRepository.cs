@@ -77,6 +77,26 @@ public sealed class AgentRunWaitRepository(
             .FirstOrDefaultAsync(w => w.Id == waitId && w.TenantId == tenantId && w.UserId == default(Guid?), ct);
     }
 
+    public async Task<IReadOnlyList<AgentRunWait>> ListPendingForReconciliationAsync(CancellationToken ct = default)
+    {
+        var result = await cpDb.AgentRunWaits.AsNoTracking()
+            .Where(w => w.Status == AgentRunWaitStatus.Pending)
+            .OrderBy(w => w.DispatchedAt).ThenBy(w => w.Id)
+            .ToListAsync(ct);
+        var tenants = await cpDb.Tenants.AsNoTracking()
+            .Where(t => t.DeletedAt == null).OrderBy(t => t.Id).Select(t => t.Id)
+            .ToListAsync(ct);
+        foreach (var tenantId in tenants)
+        {
+            await using var db = await tenantDbFactory.CreateAsync(tenantId, ct);
+            result.AddRange(await db.AgentRunWaits.AsNoTracking().IgnoreQueryFilters()
+                .Where(w => w.TenantId == tenantId && w.Status == AgentRunWaitStatus.Pending)
+                .OrderBy(w => w.DispatchedAt).ThenBy(w => w.Id)
+                .ToListAsync(ct));
+        }
+        return result;
+    }
+
     // ───────────────────────── Story 40-3b: reconciler ──────────────────
 
     public async Task<IReadOnlyList<AgentRunWait>> ListStalePendingByUserAsync(

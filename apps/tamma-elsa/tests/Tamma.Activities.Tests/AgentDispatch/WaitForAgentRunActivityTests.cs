@@ -102,17 +102,6 @@ public class WaitForAgentRunActivityTests
     }
 
     [Test]
-    public async Task MissingFactory_FailsLoud()
-    {
-        await using var sp = BuildProvider("github_actions", registerFactory: false);
-
-        var (result, _) = await RunAsync(sp);
-
-        Terminal(result).Should().Be("Failed");
-        Output(result, "error").Should().Contain("AgentExecutorFactory not registered");
-    }
-
-    [Test]
     public async Task Gha_MissingDispatchService_FailsLoud()
     {
         await using var sp = BuildProvider("github_actions", registerDispatch: false);
@@ -187,8 +176,8 @@ public class WaitForAgentRunActivityTests
     {
         await using var sp = BuildProvider("github_actions");
 
-        var (a, _) = await RunAsync(sp, tenant: "tenant-a");
-        var (b, _) = await RunAsync(sp, tenant: "tenant-b");
+        var (a, _) = await RunAsync(sp, tenant: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+        var (b, _) = await RunAsync(sp, tenant: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb");
 
         var nameA = a.WorkflowState.Bookmarks.Single(x => x.Name.StartsWith("agent-run-")).Name;
         var nameB = b.WorkflowState.Bookmarks.Single(x => x.Name.StartsWith("agent-run-")).Name;
@@ -394,22 +383,6 @@ public class WaitForAgentRunActivityTests
         input.Should().BeEquivalentTo(snapshot);
     }
 
-    // ── AC8: local mode runs to completion, no external bookmark ───────────
-
-    [Test]
-    public async Task Local_RunsToCompletion_TakesReceived_WithNoBookmark()
-    {
-        await using var sp = BuildProvider("local");
-
-        var (result, _) = await RunAsync(sp);
-
-        Terminal(result).Should().Be("Received");
-        Output(result, "success").Should().Be("True");
-        Output(result, "commitSha").Should().Be("local-sha");
-        result.WorkflowState.Bookmarks.Should().BeEmpty("local mode has no webhook to resume an external bookmark");
-        _dispatch.Verify(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
     // ── Story 40-6: the AGENT_RUN.* wait events ─────────────────────────
 
     [Test]
@@ -520,18 +493,6 @@ public class WaitForAgentRunActivityTests
     }
 
     [Test]
-    public async Task Local_EmitsReceived_ViaLocal()
-    {
-        await using var sp = BuildProvider("local");
-
-        await RunAsync(sp);
-
-        var e = WaitEvents().Should().ContainSingle().Subject;
-        Type(e).Should().Be(AgentRunWaitEventTypes.Received);
-        e.GetProperty("data").GetProperty("wakePath").GetString().Should().Be(AgentRunWaitEventTypes.WakePaths.Local);
-    }
-
-    [Test]
     public async Task FailedDispatch_EmitsNoWaitEvent()
     {
         _dispatch.Setup(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()))
@@ -594,7 +555,6 @@ public class WaitForAgentRunActivityTests
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Agent:ExecutorMode"] = mode,
                 ["Tamma:ApiUrl"] = "http://tamma.test",
             })
             .Build();
@@ -603,17 +563,9 @@ public class WaitForAgentRunActivityTests
         services.AddSingleton(_ => new Tamma.Activities.LlmCall.TammaApiClient(
             new HttpClient(capture), NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance, config));
 
-        if (registerFactory) services.AddScoped<AgentExecutorFactory>();
         if (registerDispatch) services.AddSingleton(_dispatch.Object);
         if (registerCollector) services.AddSingleton(_collector.Object);
         services.AddSingleton(_buffer);
-
-        var workDir = _localWorkDir;
-        services.AddSingleton(new LocalExecutor(new ResultWritingRunner(), new LocalExecutorOptions
-        {
-            WorkingDirectory = workDir,
-            CleanupAfterRun = false,
-        }));
         return services.BuildServiceProvider();
     }
 
@@ -651,7 +603,6 @@ public class WaitForAgentRunActivityTests
             TenantId = new Input<string?>(_ => tenant),
             TaskIndex = new Input<int?>(_ => TaskIndexValue),
             TaskId = new Input<string?>(_ => TaskIdValue),
-            ModeOverride = new Input<string?>(_ => null),
             AgentConfigJson = new Input<string?>(_ => null),
             Success = new Output<bool>(success),
             ErrorMessage = new Output<string?>(error),
@@ -711,20 +662,4 @@ public class WaitForAgentRunActivityTests
         }
     }
 
-    /// <summary>Stub process runner: plays the local CLI by writing a successful result file.</summary>
-    private sealed class ResultWritingRunner : IProcessRunner
-    {
-        public Task<ProcessRunResult> RunAsync(ProcessRunRequest request, CancellationToken cancellationToken = default)
-        {
-            var args = request.Arguments.ToList();
-            var resultPath = args[args.IndexOf("--output") + 1];
-            File.WriteAllText(resultPath, @"{
-                ""success"": true, ""task"": ""implement"", ""issue_number"": 42,
-                ""branch_name"": ""tamma/issue-42"", ""tamma_session_id"": ""adl-42-task-0"",
-                ""files_changed"": [""a.cs""], ""commit_sha"": ""local-sha"",
-                ""tokens_used"": 1, ""duration_seconds"": 1, ""agent_provider"": ""claude-code""
-            }");
-            return Task.FromResult(new ProcessRunResult(0, "ok", "", false, 1));
-        }
-    }
 }

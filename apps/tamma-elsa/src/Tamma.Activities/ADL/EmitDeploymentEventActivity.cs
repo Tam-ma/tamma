@@ -55,10 +55,7 @@ public class EmitDeploymentEventActivity : Activity
     [Input(Description = "Deploy stage — qa | uat | production (empty for pipeline-level events)")]
     public Input<string?> Stage { get; set; } = new((string?)null);
 
-    [Input(Description = "Deployment mode (dev | business) — audit/event context; since 2026-08-18 the prod approval gate routes on the autonomy dial, not mode")]
-    public Input<string?> Mode { get; set; } = new((string?)null);
-
-    [Input(Description = "Tenant id (empty / single-user → platform-scope event)")]
+    [Input(Description = "Verified tenant id")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
     [Input(Description = "Event data payload as JSON (status, reason, completedStages, rollbackStatus, durationMs, approver)")]
@@ -79,11 +76,10 @@ public class EmitDeploymentEventActivity : Activity
         var repository = Repository.GetOrDefault(context) ?? "";
         var mergeSha = MergeSha.GetOrDefault(context) ?? "";
         var stage = Stage.GetOrDefault(context) ?? "";
-        var mode = Mode.GetOrDefault(context) ?? "";
         var tenantId = DeployEvents.ParseTenantId(TenantId.GetOrDefault(context));
         var data = ParseData(DataJson.GetOrDefault(context));
 
-        var evt = BuildTammaEvent(type, issueNumber, repository, mergeSha, stage, mode, tenantId, data);
+        var evt = BuildTammaEvent(type, issueNumber, repository, mergeSha, stage, tenantId, data);
         TammaEventEmitter.Emit(context, this, _logger, evt);
 
         _logger?.LogInformation(
@@ -98,7 +94,7 @@ public class EmitDeploymentEventActivity : Activity
     /// Map the deploy event inputs onto a <see cref="TammaEvent"/> expressed as the
     /// engine's transient-list event so the merged drain persists it. Tags carry
     /// the queryable DCB index keys (<c>issueId</c>/<c>issueNumber</c>/
-    /// <c>repository</c>/<c>mergeSha</c>/<c>stage</c>/<c>mode</c>/<c>tenantId</c>);
+    /// <c>repository</c>/<c>mergeSha</c>/<c>stage</c>/<c>tenantId</c>);
     /// <c>Data</c> carries the operation payload (status / reason / completedStages
     /// / rollbackStatus). Pure (no Elsa context) — exposed for unit testing.
     /// </summary>
@@ -108,7 +104,6 @@ public class EmitDeploymentEventActivity : Activity
         string repository,
         string mergeSha,
         string stage,
-        string mode,
         Guid? tenantId,
         IReadOnlyDictionary<string, object?>? data)
     {
@@ -120,7 +115,6 @@ public class EmitDeploymentEventActivity : Activity
         if (!string.IsNullOrWhiteSpace(repository)) tags["repository"] = repository;
         if (!string.IsNullOrWhiteSpace(mergeSha)) tags["mergeSha"] = mergeSha;
         if (!string.IsNullOrWhiteSpace(stage)) tags["stage"] = stage;
-        if (!string.IsNullOrWhiteSpace(mode)) tags["mode"] = mode;
         if (tenantId is not null) tags["tenantId"] = tenantId.Value.ToString("D");
 
         return new TammaEvent

@@ -882,13 +882,6 @@ public static partial class ActionCatalog
         // never-completed rows timed_out.
         Automation(BackgroundActor.AgentRunWaitReconciler, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Agent-run wait reconciler", "Recovers agent-run waits whose completion webhook never arrived: polls the run through the mediated discover call and resumes finished ones exactly once (Story 40-3b); marks waits with no completion past the limit timed_out.",
             "Tamma.Api.Services.AgentDispatch.AgentRunWaitReconciler"),
-        // Epic 31 P4 M3 — single-user startup validation for webhook ingress
-        // (the git.webhook.register caller in config-tier mode). Mutating: it
-        // registers repo webhooks; degradation (no public URL / no secret /
-        // capability unsupported) is a GIT.WEBHOOK_REGISTER.SKIPPED audit
-        // event, never a startup failure.
-        Automation(BackgroundActor.WebhookRegistrationStartup, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Webhook registration startup validator", "Single-user-mode startup pass that registers the platform webhook (Tamma:PublicBaseUrl + configured secret) on the config-tier installation's accessible repos; skips-with-audit when registration cannot proceed (Epic 31 P4 M3).",
-            "Tamma.Api.Services.Webhooks.Registration.WebhookRegistrationStartupService"),
         // Story 39-17 — Orchestrator Agent host (Enabled=false by default until explicitly turned on).
         Automation(BackgroundActor.OrchestratorAgentHost, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Orchestrator agent host", "Manages long-running per-tenant orchestrator agent instances (start-on-demand, idle eviction, graceful shutdown; ships Enabled=false by default — Story 39-17).",
             "Tamma.Api.Services.Orchestrator.OrchestratorAgentHost"),

@@ -196,6 +196,7 @@ public class AdlLoopWatchdogTests
                 Enabled = enabled,
                 StallThreshold = TimeSpan.FromMinutes(10),
                 ConfigJson = seedConfigJson,
+                TenantId = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
             };
 
             var store = new Mock<IWorkflowInstanceStore>();

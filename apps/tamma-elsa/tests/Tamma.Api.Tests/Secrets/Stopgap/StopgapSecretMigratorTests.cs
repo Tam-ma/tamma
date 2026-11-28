@@ -56,7 +56,6 @@ public class StopgapSecretMigratorTests
     public async Task RunAsync_ImportsEntriesWithSourceValue()
     {
         var cfg = Cfg(("Anthropic:ApiKey", "sk-ant-abc"),
-                      ("GitHub:Token", "ghp_xyz"),
                       ("Cranl:ApiKey", "cranl_sk_123"));
 
         var migrator = NewMigrator(cfg);
@@ -70,14 +69,13 @@ public class StopgapSecretMigratorTests
             .Should().BeEquivalentTo(new[]
             {
                 StopgapSecretMap.PlatformAnthropicApiKey,
-                StopgapSecretMap.PlatformGitHubToken,
                 StopgapSecretMap.PlatformCranlApiKey,
             });
 
         // Parent rows exist in the cabinet DB.
         await using var ctx = await _factory.CreateDbContextAsync();
         var rows = await ctx.Secrets.AsNoTracking().ToListAsync();
-        rows.Should().HaveCount(3);
+        rows.Should().HaveCount(2);
         rows.Should().OnlyContain(r => r.Scope == "platform"
                                        && r.ActiveVersionNumber == 1);
 
@@ -120,34 +118,28 @@ public class StopgapSecretMigratorTests
     [Test]
     public async Task RunAsync_IsIdempotent()
     {
-        var cfg = Cfg(("Anthropic:ApiKey", "sk-ant-1"),
-                      ("GitHub:Token", "ghp_1"));
+        var cfg = Cfg(("Anthropic:ApiKey", "sk-ant-1"));
 
         var migrator = NewMigrator(cfg);
 
         var first = await migrator.RunAsync(OperatorId);
         var second = await migrator.RunAsync(OperatorId);
 
-        first.ImportedCount.Should().Be(2);
-        // Second run: no new imports. The two already-present rows
-        // roll to Skipped; the rest stay NoSourceValue.
+        first.ImportedCount.Should().Be(1);
+        // Second run: no new imports. The already-present row rolls to Skipped.
         second.ImportedCount.Should().Be(0);
-        second.SkippedCount.Should().Be(2);
+        second.SkippedCount.Should().Be(1);
 
         // DB still has exactly one row per imported secret.
         await using var ctx = await _factory.CreateDbContextAsync();
         (await ctx.Secrets.AsNoTracking().CountAsync())
-            .Should().Be(2);
+            .Should().Be(1);
 
         // Second run emitted Skipped audit events for the already-present rows.
         _auditor.Events
             .Where(e => e.EventType == SecretAuditEventTypes.MigratedSkipped)
             .Select(e => e.Reference.Name)
-            .Should().BeEquivalentTo(new[]
-            {
-                StopgapSecretMap.PlatformAnthropicApiKey,
-                StopgapSecretMap.PlatformGitHubToken,
-            });
+            .Should().BeEquivalentTo(new[] { StopgapSecretMap.PlatformAnthropicApiKey });
     }
 
     [Test]

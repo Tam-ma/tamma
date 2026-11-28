@@ -162,7 +162,7 @@ public class DeploymentActivityTests
         var data = new Dictionary<string, object?> { ["status"] = "started" };
         var evt = EmitDeploymentEventActivity.BuildTammaEvent(
             DeployEvents.StageStarted, issueNumber: 12, repository: "acme/app",
-            mergeSha: "abc1234", stage: "qa", mode: "business", tenantId: null, data: data);
+            mergeSha: "abc1234", stage: "qa", tenantId: null, data: data);
 
         evt.EventType.Should().Be("DEPLOY.STAGE.STARTED");
         evt.Status.Should().Be("success");
@@ -172,7 +172,7 @@ public class DeploymentActivityTests
         evt.Tags["repository"].Should().Be("acme/app");
         evt.Tags["mergeSha"].Should().Be("abc1234");
         evt.Tags["stage"].Should().Be("qa");
-        evt.Tags["mode"].Should().Be("business");
+        evt.Tags.Should().NotContainKey("mode");
         evt.Tags.Should().NotContainKey("tenantId");
         evt.Data["status"].Should().Be("started");
     }
@@ -182,7 +182,7 @@ public class DeploymentActivityTests
     {
         var evt = EmitDeploymentEventActivity.BuildTammaEvent(
             DeployEvents.StageFailed, issueNumber: 7, repository: "acme/app",
-            mergeSha: "", stage: "production", mode: "", tenantId: null, data: null);
+            mergeSha: "", stage: "production", tenantId: null, data: null);
 
         evt.EventType.Should().Be("DEPLOY.STAGE.FAILED");
         evt.Status.Should().Be("error", "a failed deploy stage is a loud audit row, not a false success");
@@ -196,7 +196,7 @@ public class DeploymentActivityTests
     {
         var evt = EmitDeploymentEventActivity.BuildTammaEvent(
             DeployEvents.ProductionRejected, issueNumber: 9, repository: "acme/app",
-            mergeSha: "sha", stage: "production", mode: "business", tenantId: null, data: null);
+            mergeSha: "sha", stage: "production", tenantId: null, data: null);
         evt.Status.Should().Be("error", "a rejected production deploy is a loud row, never a silent promote");
     }
 
@@ -206,7 +206,7 @@ public class DeploymentActivityTests
         var tenant = Guid.Parse("22222222-2222-2222-2222-222222222222");
         var evt = EmitDeploymentEventActivity.BuildTammaEvent(
             DeployEvents.PipelineSuccess, issueNumber: 1, repository: "acme/app",
-            mergeSha: "sha", stage: "", mode: "", tenantId: tenant, data: null);
+            mergeSha: "sha", stage: "", tenantId: tenant, data: null);
         evt.Tags!["tenantId"].Should().Be(tenant.ToString("D"));
         // pipeline-level events carry no stage tag.
         evt.Tags.Should().NotContainKey("stage");

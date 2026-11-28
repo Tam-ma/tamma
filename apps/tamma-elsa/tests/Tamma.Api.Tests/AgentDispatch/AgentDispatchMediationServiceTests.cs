@@ -556,7 +556,7 @@ public class AgentDispatchMediationServiceTests
         Allow();
         _installations
             .Setup(i => i.GetByRepoFullNameAsync(Repo))
-            .ReturnsAsync(new GitHubInstallation { InstallationId = 4242 });
+            .ReturnsAsync(new GitHubInstallation { InstallationId = 4242, TenantId = _tenant });
 
         var result = await _sut.ResolveInstallationAsync(_tenant, Repo, "wf-1");
 
