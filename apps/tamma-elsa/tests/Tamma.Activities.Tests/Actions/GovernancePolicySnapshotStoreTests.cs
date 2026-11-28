@@ -94,11 +94,6 @@ public class GovernancePolicySnapshotStoreTests
             => Task.FromResult(Rows.RemoveAll(r => r.TenantId == tenantId && r.UserId == userId));
     }
 
-    private sealed class FixedMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
-
     private static ActionAssignment Row(
         Guid? tenantId, Guid? userId, string kind, string key, int? min,
         bool? enabled = null, DateTime? updatedAt = null) => new()
@@ -114,8 +109,8 @@ public class GovernancePolicySnapshotStoreTests
     };
 
     private static GovernancePolicySnapshotStore Store(
-        FakeRepository? repo, TammaMode mode = TammaMode.SaaS, TimeProvider? time = null)
-        => new(repo, new FixedMode(mode),
+        FakeRepository? repo, TimeProvider? time = null)
+        => new(repo,
             NullLogger<GovernancePolicySnapshotStore>.Instance, time);
 
     [Test]
@@ -174,24 +169,6 @@ public class GovernancePolicySnapshotStoreTests
             .PrincipalActionRows.Should().ContainKey("tool:file_write");
         store.GetSnapshot(GovernancePrincipal.ForTenant(b))
             .PrincipalActionRows.Should().BeEmpty("another tenant's rows must never leak");
-    }
-
-    [Test]
-    public async Task SingleUserAmbient_UsesCollapsedUserRows()
-    {
-        var repo = new FakeRepository();
-        var uid = Guid.NewGuid();
-        repo.Rows.Add(Row(null, uid, "group", "code-write", 95));
-        var store = Store(repo, TammaMode.SingleUser);
-        await store.RefreshAsync();
-
-        var ambient = store.GetSnapshotForAmbient(tenantId: null);
-        ambient.PrincipalGroupRows.Should().ContainKey("code-write",
-            "the sync tool-loop gate has no resolved user id; the sole user's rows apply");
-
-        // The exact per-user projection agrees.
-        store.GetSnapshot(GovernancePrincipal.ForUser(uid))
-            .PrincipalGroupRows.Should().ContainKey("code-write");
     }
 
     [Test]

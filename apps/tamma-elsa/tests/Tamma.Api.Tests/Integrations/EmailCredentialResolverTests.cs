@@ -25,12 +25,10 @@ public class EmailCredentialResolverTests
     [SetUp]
     public void SetUp() => _cabinet = new FakeCabinetReader();
 
-    private EmailCredentialResolver Build(TammaMode mode, IConfiguration? config = null)
+    private EmailCredentialResolver Build(IConfiguration? config = null)
     {
-        var modeProvider = new Mock<ITammaModeProvider>();
-        modeProvider.SetupGet(m => m.Mode).Returns(mode);
         return new EmailCredentialResolver(
-            _cabinet, config ?? Empty(), modeProvider.Object,
+            _cabinet, config ?? Empty(),
             NullLogger<EmailCredentialResolver>.Instance);
     }
 
@@ -57,7 +55,7 @@ public class EmailCredentialResolverTests
         var bundle = EmailCredentialCodec.Serialize(new EmailCredential(
             EmailCredential.TransportResend, "team@tenant.example.com", ResendApiKey: FakeResendKey));
         _cabinet.Set(Tenant, IntegrationCabinetNames.EmailConfig, bundle);
-        var sut = Build(TammaMode.SaaS);
+        var sut = Build();
 
         var res = await sut.ResolveAsync(Tenant);
 
@@ -71,7 +69,7 @@ public class EmailCredentialResolverTests
     [Test]
     public async Task Saas_NoBundle_FailsLoud_NoConfigFallback()
     {
-        var sut = Build(TammaMode.SaaS, ResendConfig());
+        var sut = Build(ResendConfig());
 
         var res = await sut.ResolveAsync(Tenant);
 
@@ -85,44 +83,9 @@ public class EmailCredentialResolverTests
         var bundle = EmailCredentialCodec.Serialize(new EmailCredential(
             EmailCredential.TransportResend, "team@tenant.example.com", ResendApiKey: null));
         _cabinet.Set(Tenant, IntegrationCabinetNames.EmailConfig, bundle);
-        var sut = Build(TammaMode.SaaS);
+        var sut = Build();
 
         (await sut.ResolveAsync(Tenant)).Should().BeNull();
-    }
-
-    [Test]
-    public async Task SingleUser_ResendConfig_ResolvesSystemTier()
-    {
-        var sut = Build(TammaMode.SingleUser, ResendConfig());
-
-        var res = await sut.ResolveAsync(tenantId: null);
-
-        res.Should().NotBeNull();
-        res!.Source.Should().Be(IntegrationCredentialSource.System);
-        res.Credential.Transport.Should().Be(EmailCredential.TransportResend);
-        res.Credential.From.Should().Be("noreply@sys.example.com");
-    }
-
-    [Test]
-    public async Task SingleUser_SmtpFromOnlyConfig_ResolvesSystemTier()
-    {
-        // SMTP tier: from-present is sufficient (the outbox host is supplied at the
-        // sender). Default provider = smtp when Email:Provider is unset.
-        var sut = Build(TammaMode.SingleUser, SmtpFromOnlyConfig());
-
-        var res = await sut.ResolveAsync(tenantId: null);
-
-        res.Should().NotBeNull();
-        res!.Source.Should().Be(IntegrationCredentialSource.System);
-        res.Credential.Transport.Should().Be(EmailCredential.TransportSmtp);
-    }
-
-    [Test]
-    public async Task SingleUser_NoFrom_FailsLoud()
-    {
-        var sut = Build(TammaMode.SingleUser, Empty());
-
-        (await sut.ResolveAsync(tenantId: null)).Should().BeNull();
     }
 
     private sealed class FakeCabinetReader : ITenantProviderKeyReader

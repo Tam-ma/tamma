@@ -82,7 +82,7 @@ public sealed class AgentRunResumer : IAgentRunResumer
 
     private readonly IAgentRunWaitRepository _waits;
     private readonly IInstallationRepository _installations;
-    private readonly ITammaModeProvider _mode;
+
     private readonly ISoleUserProvider? _soleUser;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IEventRepository _events;
@@ -91,7 +91,6 @@ public sealed class AgentRunResumer : IAgentRunResumer
     public AgentRunResumer(
         IAgentRunWaitRepository waits,
         IInstallationRepository installations,
-        ITammaModeProvider mode,
         ISoleUserProvider? soleUser,
         IHttpClientFactory httpClientFactory,
         IEventRepository events,
@@ -99,7 +98,7 @@ public sealed class AgentRunResumer : IAgentRunResumer
     {
         _waits = waits ?? throw new ArgumentNullException(nameof(waits));
         _installations = installations ?? throw new ArgumentNullException(nameof(installations));
-        _mode = mode ?? throw new ArgumentNullException(nameof(mode));
+
         _soleUser = soleUser;
         _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
         _events = events ?? throw new ArgumentNullException(nameof(events));
@@ -267,20 +266,6 @@ public sealed class AgentRunResumer : IAgentRunResumer
 
     private async Task<Principal?> ResolvePrincipalAsync(long? installationId, CancellationToken ct)
     {
-        if (_mode.Mode == TammaMode.SingleUser)
-        {
-            if (_soleUser is null) return null;
-            try
-            {
-                return new Principal(null, await _soleUser.GetSoleUserIdAsync(ct).ConfigureAwait(false));
-            }
-            catch (Exception ex) when (ex is not OperationCanceledException)
-            {
-                _logger.LogWarning(ex, "workflow_run resume: no sole user resolvable (pre-setup deployment) — skipping");
-                return null;
-            }
-        }
-
         if (installationId is not { } iid) return null;
         var install = await _installations.GetByInstallationIdAsync(iid).ConfigureAwait(false);
         return install?.TenantId is { } tid && tid != Guid.Empty ? new Principal(tid, null) : null;

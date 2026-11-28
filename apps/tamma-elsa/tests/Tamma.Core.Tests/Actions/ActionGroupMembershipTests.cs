@@ -314,6 +314,12 @@ public class ActionGroupMembershipTests
             "effect:orchestrator.config.set",
             "effect:orchestrator.config.delete",
             "effect:pricing.backfill.run",
+            "effect:billing.webhook.receive",
+            "effect:billing.webhook.replay",
+            "effect:billing.subscription.checkout",
+            "effect:billing.subscription.change",
+            "effect:billing.subscription.cancel",
+            "effect:billing.subscription.seats",
         };
         // The 29 automation members outside the secrets group (Epic 31 P2 added
         // the driver-cache invalidator + the installation-bridge backfill; 41-30 added
@@ -339,7 +345,7 @@ public class ActionGroupMembershipTests
         // 68 → 70 (Story 35-3: + platform-task:billing.{meter_flush,usage_reconcile}).
         // 70 → 71 (Story 35-8: + platform-task:billing.dunning.advance).
         // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
-        expected.Should().HaveCount(72, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 35 automation + 11 platform tasks");
+        expected.Should().HaveCount(78, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 6 billing effects + 35 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
@@ -398,7 +404,7 @@ public class ActionGroupMembershipTests
             // 68 → 70 (Story 35-3: + platform-task:billing.{meter_flush,usage_reconcile}).
             // 70 → 71 (Story 35-8: + platform-task:billing.dunning.advance).
             // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
-            [ActionGroup.PlatformAutomation] = 72,
+            [ActionGroup.PlatformAutomation] = 78,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -421,7 +427,7 @@ public class ActionGroupMembershipTests
         // 262 → 264 (Story 35-3): platform-automation 68 → 70 (+platform-task:billing.{meter_flush,usage_reconcile}).
         // 264 → 265 (Story 35-8): platform-automation 70 → 71 (+platform-task:billing.dunning.advance).
         // 265 → 266 (Story 34-10): platform-automation 71 → 72 (+effect:pricing.backfill.run).
-        counts.Values.Sum().Should().Be(266);
+        counts.Values.Sum().Should().Be(272);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

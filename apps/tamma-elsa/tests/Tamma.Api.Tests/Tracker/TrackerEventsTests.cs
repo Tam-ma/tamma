@@ -126,7 +126,6 @@ public class TrackerEventsTests
         _workItems,
         _preferences,
         new InitiatorOnlyTaskAudienceResolver(),
-        new FixedModeProvider(TammaMode.SingleUser),
         _tenantContext,
         events);
 
@@ -576,11 +575,6 @@ public class TrackerEventsTests
             .Where(f => f.IsLiteral && !f.IsInitOnly && f.FieldType == typeof(string))
             .Select(f => (string)f.GetRawConstantValue()!)
             .ToHashSet(StringComparer.Ordinal);
-    }
-
-    private sealed class FixedModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     private sealed class FailingEventRepository : IEventRepository

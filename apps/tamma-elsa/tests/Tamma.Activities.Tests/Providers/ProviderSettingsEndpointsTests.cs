@@ -133,11 +133,6 @@ public class ProviderSettingsEndpointsTests
         }
     }
 
-    private sealed class FixedMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
-
     private sealed class FakePricing : IProviderPricingService
     {
         public bool Known { get; init; } = true;
@@ -198,12 +193,11 @@ public class ProviderSettingsEndpointsTests
             new Claim(ClaimTypes.NameIdentifier, Actor.ToString()),
         }, "test"));
 
-    private static HttpContext Http(RecordingEmitter? emitter = null, TammaMode? mode = null)
+    private static HttpContext Http(RecordingEmitter? emitter = null)
     {
         var context = new DefaultHttpContext();
         var services = new ServiceCollection();
         if (emitter is not null) services.AddSingleton<ISensitiveActionEmitter>(emitter);
-        if (mode is TammaMode m) services.AddSingleton<ITammaModeProvider>(new FixedMode(m));
         context.RequestServices = services.BuildServiceProvider();
         return context;
     }
@@ -236,7 +230,7 @@ public class ProviderSettingsEndpointsTests
         var result = await ProviderAdminEndpoints.PutProviderSettings(
             "openai", new PutProviderSettingsRequest("gpt-4o-mini", null),
             Principal(), store, Runner(store), new FakePricing(),
-            Http(emitter, TammaMode.SaaS));
+            Http(emitter));
 
         var body = result
             .Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults
@@ -274,7 +268,7 @@ public class ProviderSettingsEndpointsTests
         var result = await ProviderAdminEndpoints.PutProviderSettings(
             "groq", new PutProviderSettingsRequest(null, enabled),
             Principal(), store, Runner(store), new FakePricing(),
-            Http(emitter, TammaMode.SaaS));
+            Http(emitter));
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults
             .Ok<PutProviderSettingsResponse>>();
@@ -300,7 +294,7 @@ public class ProviderSettingsEndpointsTests
         var emitter = new RecordingEmitter();
 
         var result = await ProviderAdminEndpoints.DeleteProviderSettings(
-            "openai", Principal(), store, Runner(store), Http(emitter, TammaMode.SaaS));
+            "openai", Principal(), store, Runner(store), Http(emitter));
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
         store.PlatformModels.Should().NotContainKey("openai");
@@ -321,111 +315,13 @@ public class ProviderSettingsEndpointsTests
         var emitter = new RecordingEmitter();
 
         var result = await ProviderAdminEndpoints.DeleteProviderSettings(
-            "openai", Principal(), store, Runner(store), Http(emitter, TammaMode.SaaS));
+            "openai", Principal(), store, Runner(store), Http(emitter));
 
         result.GetType().Name.Should().Contain("NotFound");
         emitter.Emitted.Should().BeEmpty("no mutation happened — nothing to audit");
     }
 
     // ── F4: single-user platform surface reports platform-layer values ──────
-
-    [Test]
-    public async Task SingleUser_PlatformPut_AuditsThePlatformValueAsPrevious_NotTheUsersOverride()
-    {
-        var store = new WritableSettingsStore
-        {
-            SingleUserMode = true,
-            UserModels = { ["openai"] = "sole-users-override" },
-            PlatformModels = { ["openai"] = "platform-model" },
-        };
-        var emitter = new RecordingEmitter();
-
-        await ProviderAdminEndpoints.PutProviderSettings(
-            "openai", new PutProviderSettingsRequest("new-platform-model", null),
-            Principal(), store, Runner(store), new FakePricing(),
-            Http(emitter, TammaMode.SingleUser));
-
-        var action = emitter.Emitted.Should().ContainSingle().Subject;
-        action.Data["previousModel"].Should().Be("platform-model",
-            "F4 — a PLATFORM mutation's audit must record the platform-layer previous value; "
-            + "the principal-inclusive resolve would have recorded the sole user's override");
-        action.Data["model"].Should().Be("new-platform-model");
-        action.Tags["mode"].Should().Be("single-user");
-    }
-
-    [Test]
-    public async Task SingleUser_PlatformDelete_AuditsThePlatformValueAsPrevious()
-    {
-        var store = new WritableSettingsStore
-        {
-            SingleUserMode = true,
-            UserModels = { ["openai"] = "sole-users-override" },
-            PlatformModels = { ["openai"] = "platform-model" },
-        };
-        var emitter = new RecordingEmitter();
-
-        await ProviderAdminEndpoints.DeleteProviderSettings(
-            "openai", Principal(), store, Runner(store), Http(emitter, TammaMode.SingleUser));
-
-        emitter.Emitted.Should().ContainSingle()
-            .Which.Data["previousModel"].Should().Be("platform-model", "F4 (see the PUT test)");
-    }
-
-    [Test]
-    public async Task SingleUser_AdminRoster_ShowsThePlatformValueAndSource()
-    {
-        var store = new WritableSettingsStore
-        {
-            SingleUserMode = true,
-            UserModels = { ["openai"] = "sole-users-override" },
-            PlatformModels = { ["openai"] = "platform-model" },
-        };
-
-        var result = await ProviderAdminEndpoints.ListProviderStatus(
-            new PlainHttpClientFactory(), new ThrowingResolver(), Runner(store), store,
-            Http());
-
-        var value = result.GetType().GetProperty("Value")!.GetValue(result);
-        using var doc = JsonDocument.Parse(JsonSerializer.Serialize(value));
-        var openai = doc.RootElement.GetProperty("providers").EnumerateArray()
-            .Single(p => p.GetProperty("Key").GetString() == "openai");
-
-        openai.GetProperty("CurrentModel").GetString().Should().Be("platform-model",
-            "F4 — the ADMIN roster is the platform surface; in single-user mode the "
-            + "principal-inclusive resolve would have shown the sole user's override");
-        openai.GetProperty("Source").GetString().Should().Be("platform-db",
-            "and its provenance must be the platform layer, not tenant-override");
-    }
-
-    [Test]
-    public async Task SingleUser_AdminModelsRoute_CurrentPin_IsThePlatformModel()
-    {
-        var store = new WritableSettingsStore
-        {
-            SingleUserMode = true,
-            UserModels = { ["openai"] = "sole-users-override" },
-            PlatformModels = { ["openai"] = "platform-model" },
-        };
-        var catalog = new FakeCatalog
-        {
-            List = new ProviderModelList(
-                new[]
-                {
-                    new ProviderModelInfo("platform-model", null, false),
-                    new ProviderModelInfo("sole-users-override", null, false),
-                },
-                DateTimeOffset.UtcNow, Stale: false, ErrorCode: null),
-        };
-
-        var result = await ProviderAdminEndpoints.GetProviderModels(
-            "openai", catalog, Runner(store), Http());
-
-        var body = result
-            .Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults
-                .Ok<ProviderModelsResponse>>().Subject.Value!;
-        body.Models.Single(m => m.Current).Id.Should().Be("platform-model",
-            "F4 — the admin models list pins the PLATFORM-layer current model");
-    }
 
     // ── F6: tenant PUT / DELETE ─────────────────────────────────────────────
 
@@ -440,8 +336,8 @@ public class ProviderSettingsEndpointsTests
 
         var result = await ProviderCredentialEndpoints.PutTenantProviderModel(
             "openai", new PutTenantProviderModelRequest("tenant-model"),
-            Principal(), new StubTenantContext(Tenant), new FixedMode(TammaMode.SaaS),
-            store, Runner(store), new FakePricing(), Http(emitter, TammaMode.SaaS));
+            Principal(), new StubTenantContext(Tenant),
+            store, Runner(store), new FakePricing(), Http(emitter));
 
         var body = result
             .Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults
@@ -474,8 +370,8 @@ public class ProviderSettingsEndpointsTests
 
         var result = await ProviderCredentialEndpoints.PutTenantProviderModel(
             "openai", new PutTenantProviderModelRequest("tenant-model"),
-            Principal(), new StubTenantContext(Tenant), new FixedMode(TammaMode.SaaS),
-            store, Runner(store), new FakePricing(), Http(emitter, TammaMode.SaaS));
+            Principal(), new StubTenantContext(Tenant),
+            store, Runner(store), new FakePricing(), Http(emitter));
 
         result.GetType().Name.Should().Contain("Conflict", "the platform off switch wins");
         store.TenantModels.Should().BeEmpty("no override may be written for a disabled provider");
@@ -493,8 +389,8 @@ public class ProviderSettingsEndpointsTests
         var emitter = new RecordingEmitter();
 
         var result = await ProviderCredentialEndpoints.DeleteTenantProviderModel(
-            "openai", Principal(), new StubTenantContext(Tenant), new FixedMode(TammaMode.SaaS),
-            store, Runner(store), Http(emitter, TammaMode.SaaS));
+            "openai", Principal(), new StubTenantContext(Tenant),
+            store, Runner(store), Http(emitter));
 
         result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults.NoContent>();
         store.TenantModels.Should().BeEmpty();
@@ -516,34 +412,11 @@ public class ProviderSettingsEndpointsTests
         var emitter = new RecordingEmitter();
 
         var result = await ProviderCredentialEndpoints.DeleteTenantProviderModel(
-            "openai", Principal(), new StubTenantContext(Tenant), new FixedMode(TammaMode.SaaS),
-            store, Runner(store), Http(emitter, TammaMode.SaaS));
+            "openai", Principal(), new StubTenantContext(Tenant),
+            store, Runner(store), Http(emitter));
 
         result.GetType().Name.Should().Contain("NotFound");
         emitter.Emitted.Should().BeEmpty();
-    }
-
-    [Test]
-    public async Task SingleUser_TenantPut_WritesTheUserRow_EmitsUserScopeAndMode()
-    {
-        var store = new WritableSettingsStore { SingleUserMode = true };
-        var emitter = new RecordingEmitter();
-
-        var result = await ProviderCredentialEndpoints.PutTenantProviderModel(
-            "anthropic", new PutTenantProviderModelRequest("sole-user-pick"),
-            Principal(), new StubTenantContext(null), new FixedMode(TammaMode.SingleUser),
-            store, Runner(store), new FakePricing(), Http(emitter, TammaMode.SingleUser));
-
-        result.Should().BeOfType<Microsoft.AspNetCore.Http.HttpResults
-            .Ok<PutTenantProviderModelResponse>>();
-        store.UserModels["anthropic"].Should().Be("sole-user-pick",
-            "single-user overrides are USER-keyed (plan D3)");
-
-        var action = emitter.Emitted.Should().ContainSingle().Subject;
-        action.Tags["scope"].Should().Be("user");
-        action.Tags["mode"].Should().Be("single-user", "F9");
-        action.Data["model"].Should().Be("sole-user-pick");
-        AssertNoKeyMaterial(action);
     }
 
     // ── F11: disabled provider 404s on the tenant read routes ───────────────
@@ -562,11 +435,10 @@ public class ProviderSettingsEndpointsTests
         var catalog = new FakeCatalog();
 
         var disabled = await ProviderCredentialEndpoints.GetTenantProviderModels(
-            "openai", new StubTenantContext(Tenant), new FixedMode(TammaMode.SaaS),
+            "openai", new StubTenantContext(Tenant),
             store, catalog, Runner(store), Http());
         var unknown = await ProviderCredentialEndpoints.GetTenantProviderModels(
-            "definitely-not-a-provider", new StubTenantContext(Tenant),
-            new FixedMode(TammaMode.SaaS), store, catalog, Runner(store), Http());
+            "definitely-not-a-provider", new StubTenantContext(Tenant), store, catalog, Runner(store), Http());
 
         NotFoundBodyJson(disabled).Should().Be(NotFoundBodyJson(unknown),
             "F11 — a disabled provider must be indistinguishable from an unknown one "

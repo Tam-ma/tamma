@@ -36,7 +36,7 @@ public interface ICostAnalyticsService
     /// the <c>NULL</c> dimension surfaced as <c>"unattributed"</c>. Only Provider
     /// and Agent are valid here (the endpoint rejects other dimensions with 400).
     /// </param>
-    /// <param name="mode">Process <c>ITammaModeProvider</c> value, carried only as an event tag.</param>
+    /// <param name="mode">Deployment label carried as an event tag.</param>
     Task<CostAnalyticsResponse> GetCostAsync(
         Guid tenantId,
         AnalyticsWindow window,

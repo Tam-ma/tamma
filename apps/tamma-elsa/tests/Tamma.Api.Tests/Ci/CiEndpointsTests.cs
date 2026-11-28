@@ -51,6 +51,8 @@ public class CiEndpointsTests
             builder.DisableAlertHostedServices();
             builder.ConfigureTestServices(services =>
             {
+                // These endpoint contracts use a synthetic tenant with no policy database.
+                services.AddSingleton<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver, ShippedRules>();
                 services.RemoveAll<ICiMediationService>();
                 services.AddSingleton<ICiMediationService>(_ci);
 

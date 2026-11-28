@@ -25,27 +25,11 @@ public static class QuotaServiceCollectionExtensions
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
         services.TryAddSingleton<QuotaCache>();
 
-        var mode = ResolveMode(services, configuration);
-        if (mode == TammaMode.SaaS)
-        {
-            services.TryAddScoped<QuotaResolver>();
-            services.TryAddScoped<QuotaNotifier>();
-            services.AddScoped<IQuotaService, QuotaService>();
-        }
-        else
-        {
-            services.AddSingleton<IQuotaService, NullQuotaService>();
-        }
+        services.TryAddScoped<QuotaResolver>();
+        services.TryAddScoped<QuotaNotifier>();
+        services.AddScoped<IQuotaService, QuotaService>();
 
         return services;
     }
 
-    private static TammaMode ResolveMode(
-        IServiceCollection services, IConfiguration configuration)
-    {
-        var registered = services
-            .FirstOrDefault(d => d.ServiceType == typeof(ITammaModeProvider))?
-            .ImplementationInstance as ITammaModeProvider;
-        return registered?.Mode ?? TammaModeProvider.Resolve(configuration);
-    }
 }

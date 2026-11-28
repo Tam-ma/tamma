@@ -70,7 +70,7 @@ public class ProviderSessionSetUpFixture
         Environment.SetEnvironmentVariable("Jwt__Issuer", null);
         Environment.SetEnvironmentVariable("Jwt__Audience", null);
 
-        Factory = new WebApplicationFactory<Program>()
+        Factory = new SaasTestFactory(authenticatedClient: true, controlPlane: Postgres.GetConnectionString())
             .WithWebHostBuilder(builder =>
             {
                 builder.UseEnvironment("Development");

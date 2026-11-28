@@ -7,9 +7,7 @@ namespace Tamma.Api.Services.Agents;
 /// implementation (<see cref="TenantAgentEnablementService"/>) implements both
 /// interfaces; 32-18 depends only on the reader and never sees these methods.
 ///
-/// <para>The write methods derive the principal from the ambient request
-/// (<c>ITammaModeProvider</c> + <c>ITenantContext</c>/<c>ClaimsPrincipal</c>):
-/// SaaS ⇒ <c>TenantId</c>; single-user ⇒ <c>UserId</c>. They validate the target
+/// <para>The write methods derive the tenant principal from the ambient request. They validate the target
 /// is in (public ∪ own-private) and emit exactly one DCB event per successful
 /// write.</para>
 /// </summary>

@@ -107,29 +107,7 @@ public class BackgroundActorRegistrationSweepTests
     /// configuration branch responsible. Seeded from the sweep itself.
     /// </summary>
     private static readonly IReadOnlyDictionary<BackgroundActor, string> ActorsNotRegisteredInTheTestHost =
-        new Dictionary<BackgroundActor, string>
-        {
-            // SEEDED 2026-07-29 from the sweep itself. All four sit inside a
-            // configuration branch that the Development/single-user test host does
-            // not take. This is a REAL LIMIT on what this harness proves, not a
-            // formality: in a deployment where these branches are on, four
-            // background actors run that this sweep never examined.
-            [BackgroundActor.SecretAutoRotationScheduler] =
-                "conditional registration: inside Program.cs's secret-cabinet block, which the test "
-                + "host does not enter (no cabinet wiring configured)",
-            [BackgroundActor.RetireSweep] =
-                "conditional registration: same secret-cabinet block as the auto-rotation scheduler",
-            [BackgroundActor.RevealTokenSweeper] =
-                "conditional registration: registered by AddSecretReveal, reached only from the "
-                + "secret-cabinet block the test host does not enter",
-            [BackgroundActor.TenantStatusInvalidationListener] =
-                "conditional registration: Program.cs registers it (via the FACTORY overload) only "
-                + "when a control-plane connection string is configured; the single-user test host "
-                + "has none, so the null-ImplementationType descriptor is ABSENT here and the "
-                + "factory-shape handling is proven by "
-                + "Discrimination_aFactoryRegisteredHostedServiceHasNullImplementationType_andStillResolves "
-                + "rather than by the live host",
-        };
+        new Dictionary<BackgroundActor, string>();
 
     /// <summary>
     /// Hosted services the FRAMEWORK registers. They are not Tamma capabilities and
@@ -238,20 +216,6 @@ public class BackgroundActorRegistrationSweepTests
     [Test]
     public void FactoryOverloadRegistrations_areResolvedNotSkipped()
     {
-        // Story 43-8 calls the factory overload out because a naive sweep misses
-        // exactly it. MEASURED 2026-07-29: this host has ZERO factory-registered
-        // hosted services — the one production instance
-        // (TenantStatusInvalidationListener) sits behind a control-plane
-        // connection-string branch the single-user test host does not take, so it is
-        // in ActorsNotRegisteredInTheTestHost.
-        //
-        // That is stated rather than papered over, and it is WHY the handling of the
-        // shape is proven against a synthetic ServiceCollection in
-        // Discrimination_aFactoryRegisteredHostedServiceHasNullImplementationType_andStillResolves
-        // instead of against the live host. Asserting NotBeEmpty here would be a
-        // pin on a thing that does not exist; asserting nothing would leave the
-        // shape unexercised. The assertion that IS meaningful over the live host is
-        // that any such descriptor resolves.
         var factoryRegistrations = HostedServiceDescriptors()
             .Select((d, i) => (Descriptor: d, Ordinal: i))
             .Where(x => x.Descriptor.ImplementationType is null && x.Descriptor.ImplementationFactory is not null)
@@ -263,14 +227,7 @@ public class BackgroundActorRegistrationSweepTests
                 $"factory-registered descriptor #{ordinal} must be mapped to a type, never skipped");
         }
 
-        // Pin the measured fact, so the day a factory registration DOES appear in
-        // this host, someone reads this comment instead of assuming it was always
-        // covered.
-        factoryRegistrations.Should().HaveCount(0,
-            "measured 2026-07-29: the single-user Development test host registers no hosted service "
-            + "through the factory overload. If this fails, the live host now exercises the "
-            + "null-ImplementationType path — good; confirm ResolveImplementationType handled it and "
-            + "update this pin.");
+        factoryRegistrations.Should().ContainSingle("the control-plane listener uses a factory");
     }
 
     [Test]
@@ -385,9 +342,7 @@ public class BackgroundActorRegistrationSweepTests
             + string.Join(", ", JustificationKeywords) + "]):"
             + Environment.NewLine + string.Join(Environment.NewLine, unclassified));
 
-        ActorsNotRegisteredInTheTestHost.Should().HaveCount(4,
-            "the un-swept set may only SHRINK; a new entry is a new blind spot and must be a "
-            + "deliberate, reviewed addition");
+        ActorsNotRegisteredInTheTestHost.Should().BeEmpty();
     }
 
     [Test]

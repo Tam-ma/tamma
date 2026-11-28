@@ -109,7 +109,7 @@ public class ActionVocabularyCountTests
         // 74 -> 85 (Story 39-20: + effect:access.{team,repo}.* — the eleven new tenant-admin team & repo-access routes, all born .Governs-bound as machinery).
         // 85 -> 87 (Story 39-17: + effect:orchestrator.config.{set,delete} — principal orchestrator config upsert/delete routes, born .Governs-bound as machinery).
         // 87 -> 88 (Story 34-10: + effect:pricing.backfill.run — admin pricing backfill re-run trigger, born .Governs-bound as machinery).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(88);
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(94);
     }
 
     [Test]
@@ -220,7 +220,7 @@ public class ActionVocabularyCountTests
         // 262 → 264 — platform-task 8 → 10 (+billing.meter_flush, +billing.usage_reconcile) (Story 35-3).
         // 264 → 265 — platform-task 10 → 11 (+billing.dunning.advance) (Story 35-8).
         // 265 → 266 — effect 87 → 88 (+pricing.backfill.run) (Story 34-10).
-        ActionCatalog.All.Should().HaveCount(266);
-        ActionCatalog.ByKey.Should().HaveCount(266);
+        ActionCatalog.All.Should().HaveCount(272);
+        ActionCatalog.ByKey.Should().HaveCount(272);
     }
 }

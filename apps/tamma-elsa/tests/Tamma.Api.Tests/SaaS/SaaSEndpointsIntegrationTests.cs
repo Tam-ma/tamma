@@ -288,18 +288,13 @@ public class SaaSEndpointsIntegrationTests
 
     // ─── Key rotation ───────────────────────────────────────────────────────
     //
-    // Dev-mode auth is permissive (no principal is stamped onto the request),
-    // so the endpoint's "TryGetUserId -> null" guard fires on every HTTP call
-    // without a real token. The happy-path / forbidden-path / not-found cases
-    // are therefore exercised by invoking the service directly through the
-    // boot-scoped DI container. The HTTP surface is still covered: we assert
-    // that an unauthenticated call returns 401.
-
     [Test]
     public async Task PostRotateInstallationKey_Unauthenticated_Returns401()
     {
         using var client = CreateClientWithCannedAnthropic(
             new CannedHandler(HttpStatusCode.OK, "{}"));
+
+        client.DefaultRequestHeaders.Authorization = null;
 
         // Audit finding 020 — route param is now `long` (the GitHub-issued
         // installation id), not the internal Guid.

@@ -110,7 +110,13 @@ public class ActionWirePinTests
             // Story 39-17: principal orchestrator agent config writes (machinery).
             "orchestrator.config.set", "orchestrator.config.delete",
             // Story 34-10: admin pricing backfill re-run trigger (machinery).
-            "pricing.backfill.run");
+            "pricing.backfill.run",
+            "billing.webhook.receive",
+            "billing.webhook.replay",
+            "billing.subscription.checkout",
+            "billing.subscription.change",
+            "billing.subscription.cancel",
+            "billing.subscription.seats");
     }
 
     [Test]

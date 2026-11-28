@@ -45,9 +45,9 @@ public class BillingWebhookRoutesTests
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__ControlPlane", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
 
-        _factory = new WebApplicationFactory<Program>()
+        _factory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");
@@ -154,35 +154,5 @@ public class BillingWebhookRoutesTests
         var resp = await client.PostAsync(
             $"/api/v1/admin/billing/webhook-events/{Guid.NewGuid()}/replay", content: null);
         resp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
-    }
-}
-
-/// <summary>
-/// Story 35-5 (AC13) — in single-user mode the webhook + admin routes are NOT
-/// mapped. The shared <see cref="ApiTestFixture"/> boots without a ControlPlane
-/// connection string / TenantSharedSecret ⇒ SingleUser ⇒ the routes 404.
-/// </summary>
-[TestFixture]
-public class BillingWebhookSingleUserModeTests
-{
-    [Test]
-    public async Task Webhook_Route_Is_Unmapped_In_SingleUser()
-    {
-        using var client = ApiTestFixture.CreateClient();
-        var resp = await client.PostAsync(
-            "/api/v1/billing/stripe/webhook",
-            new StringContent("{}", Encoding.UTF8, "application/json"));
-
-        resp.StatusCode.Should().Be(HttpStatusCode.NotFound,
-            "single-user mode maps no Stripe surface (NullBillingProvider)");
-    }
-
-    [Test]
-    public async Task Admin_List_Route_Is_Unmapped_In_SingleUser()
-    {
-        using var client = ApiTestFixture.CreateClient();
-        var resp = await client.GetAsync("/api/v1/admin/billing/webhook-events");
-
-        resp.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 }

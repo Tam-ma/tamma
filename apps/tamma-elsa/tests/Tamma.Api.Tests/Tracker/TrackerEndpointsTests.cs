@@ -97,15 +97,9 @@ public class TrackerEndpointsTests
         new NpgsqlConnectionStringBuilder(_baseConnectionString) { SearchPath = schema }.ConnectionString;
 
     private TrackerService Service(
-        ITaskAudienceResolver? resolver = null, TammaMode mode = TammaMode.SingleUser) =>
+        ITaskAudienceResolver? resolver = null) =>
         new(_projects, _workItems, _preferences,
-            resolver ?? new InitiatorOnlyTaskAudienceResolver(),
-            new StubModeProvider(mode), _tenantContext);
-
-    private sealed class StubModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
+            resolver ?? new InitiatorOnlyTaskAudienceResolver(), _tenantContext);
 
     private static ClaimsPrincipal Principal(Guid userId) =>
         new(new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())], "Test"));
@@ -773,10 +767,7 @@ public class TrackerEndpointsTests
         var memberA = Guid.NewGuid();
         var memberB = Guid.NewGuid();
         var resolver = new TrackerAssigneeResolver(
-            // The REAL shipped stub — not a fake. This test fails the day
-            // someone removes the fallback and trusts EligibleAudienceAsync.
             new InitiatorOnlyTaskAudienceResolver(),
-            new StubModeProvider(TammaMode.SaaS),
             new FakeMemberships([(memberA, "owner"), (memberB, "member")]),
             new FakeSoleUser(Guid.NewGuid()));
 
@@ -794,7 +785,6 @@ public class TrackerEndpointsTests
         var eligible = Guid.NewGuid();
         var resolver = new TrackerAssigneeResolver(
             new FakeAudienceResolver(audience: [new AudienceMember(eligible, "member")]),
-            new StubModeProvider(TammaMode.SaaS),
             new FakeMemberships([(Guid.NewGuid(), "owner")]),
             new FakeSoleUser(Guid.NewGuid()));
 
@@ -803,22 +793,6 @@ public class TrackerEndpointsTests
         result.Source.Should().Be("audience-resolver",
             "when 39-20's real resolver answers, its answer wins with no code change here");
         result.Members.Should().ContainSingle().Which.UserId.Should().Be(eligible);
-    }
-
-    [Test]
-    public async Task Single_user_mode_returns_the_sole_user()
-    {
-        var sole = Guid.NewGuid();
-        var resolver = new TrackerAssigneeResolver(
-            new InitiatorOnlyTaskAudienceResolver(),
-            new StubModeProvider(TammaMode.SingleUser),
-            new FakeMemberships([]),
-            new FakeSoleUser(sole));
-
-        var result = await resolver.ResolveAsync(tenantId: null, callerUserId: null);
-
-        result.Source.Should().Be("single-user");
-        result.Members.Should().ContainSingle().Which.UserId.Should().Be(sole);
     }
 
     // ══════════════════ AC7 — visibility, both branches ═════════════════════
@@ -831,7 +805,7 @@ public class TrackerEndpointsTests
 
         // SaaS + the REAL shipped stub. Applying CanSeeAsync here would empty
         // the list, because the stub keys entirely on InitiatorUserId.
-        var page = await Service(new InitiatorOnlyTaskAudienceResolver(), TammaMode.SaaS)
+        var page = await Service(new InitiatorOnlyTaskAudienceResolver())
             .ListWorkItemsAsync(new WorkItemListQuery(), Guid.NewGuid());
 
         page.VisibilityMode.Should().Be("tenant");
@@ -857,7 +831,7 @@ public class TrackerEndpointsTests
         // A fake "real" resolver: the initiator-matches rule, but a DIFFERENT
         // type, so the stub check does not fire. This is the branch that lights
         // up the day 39-20 swaps the DI registration.
-        var page = await Service(new FakeAudienceResolver(audience: []), TammaMode.SaaS)
+        var page = await Service(new FakeAudienceResolver(audience: []))
             .ListWorkItemsAsync(new WorkItemListQuery(), viewer);
 
         page.VisibilityMode.Should().Be("per-user");
@@ -867,36 +841,13 @@ public class TrackerEndpointsTests
     // ══════════════════ AC8 — preferences, both modes ═══════════════════════
 
     [Test]
-    public async Task SingleUser_preferences_key_on_user_id()
-    {
-        var userId = Guid.NewGuid();
-        var http = Context();
-        var (status, body, _) = await Exec(
-            await TrackerEndpoints.PutPreferences(
-                new UpsertTrackerPreferencesRequest(null, "story", "priority"),
-                Service(), Principal(userId), _tenantContext,
-                new StubModeProvider(TammaMode.SingleUser), http),
-            http);
-
-        status.Should().Be(StatusCodes.Status200OK);
-        body.GetProperty("source").GetString().Should().Be("principal-override");
-
-        var stored = await _preferences.GetAsync(userId);
-        stored.Should().NotBeNull();
-        stored!.UserId.Should().Be(userId);
-        stored.TenantId.Should().BeNull("the strong XOR permits exactly one principal key");
-        stored.DefaultKind.Should().Be("story");
-    }
-
-    [Test]
     public async Task SaaS_preferences_key_on_tenant_id()
     {
         var http = Context();
         await Exec(
             await TrackerEndpoints.PutPreferences(
                 new UpsertTrackerPreferencesRequest(null, "spike", "assignee"),
-                Service(), Principal(Guid.NewGuid()), _tenantContext,
-                new StubModeProvider(TammaMode.SaaS), http),
+                Service(), Principal(Guid.NewGuid()), _tenantContext, http),
             http);
 
         var stored = await _preferences.GetByTenantAsync(_tenantId);
@@ -914,8 +865,7 @@ public class TrackerEndpointsTests
         await Exec(
             await TrackerEndpoints.PutPreferences(
                 new UpsertTrackerPreferencesRequest(null, "story", "priority"),
-                Service(), Principal(userId), _tenantContext,
-                new StubModeProvider(TammaMode.SingleUser), http),
+                Service(), Principal(userId), _tenantContext, http),
             http);
 
         // The SaaS surface must not see the user-plane row, and vice versa.
@@ -924,8 +874,7 @@ public class TrackerEndpointsTests
         var saasRead = Context();
         var (_, saasBody, _) = await Exec(
             await TrackerEndpoints.GetPreferences(
-                Service(), Principal(userId), _tenantContext,
-                new StubModeProvider(TammaMode.SaaS), saasRead),
+                Service(), Principal(userId), _tenantContext, saasRead),
             saasRead);
         saasBody.GetProperty("source").GetString().Should().Be("system-default",
             "a user-plane row is invisible to the tenant surface — the planes are parallel, never joined");
@@ -935,11 +884,10 @@ public class TrackerEndpointsTests
     public async Task Get_preferences_resolves_defaults_and_delete_falls_back_to_them()
     {
         var userId = Guid.NewGuid();
-        var mode = new StubModeProvider(TammaMode.SingleUser);
 
         var initial = Context();
         var (_, defaults, _) = await Exec(
-            await TrackerEndpoints.GetPreferences(Service(), Principal(userId), _tenantContext, mode, initial),
+            await TrackerEndpoints.GetPreferences(Service(), Principal(userId), _tenantContext, initial),
             initial);
         defaults.GetProperty("source").GetString().Should().Be("system-default");
         defaults.GetProperty("defaultKind").GetString().Should().Be(TrackerPreferenceDefaults.DefaultKind);
@@ -949,18 +897,18 @@ public class TrackerEndpointsTests
         await Exec(
             await TrackerEndpoints.PutPreferences(
                 new UpsertTrackerPreferencesRequest(null, "epic", "kind"),
-                Service(), Principal(userId), _tenantContext, mode, put),
+                Service(), Principal(userId), _tenantContext, put),
             put);
 
         var del = Context();
         var (deleteStatus, _, _) = await Exec(
-            await TrackerEndpoints.DeletePreferences(Service(), Principal(userId), _tenantContext, mode, del),
+            await TrackerEndpoints.DeletePreferences(Service(), Principal(userId), _tenantContext, del),
             del);
         deleteStatus.Should().Be(StatusCodes.Status200OK);
 
         var after = Context();
         var (_, resolvedAgain, _) = await Exec(
-            await TrackerEndpoints.GetPreferences(Service(), Principal(userId), _tenantContext, mode, after),
+            await TrackerEndpoints.GetPreferences(Service(), Principal(userId), _tenantContext, after),
             after);
         resolvedAgain.GetProperty("source").GetString().Should().Be("system-default",
             "DELETE removes the row so the shipped defaults take over (the AcceptanceRulesService posture)");
@@ -977,13 +925,12 @@ public class TrackerEndpointsTests
     public async Task Delete_preferences_honours_if_match()
     {
         var userId = Guid.NewGuid();
-        var mode = new StubModeProvider(TammaMode.SingleUser);
 
         var put = Context();
         var (_, _, etag) = await Exec(
             await TrackerEndpoints.PutPreferences(
                 new UpsertTrackerPreferencesRequest(null, "epic", "kind"),
-                Service(), Principal(userId), _tenantContext, mode, put),
+                Service(), Principal(userId), _tenantContext, put),
             put);
         etag.Should().Be("\"1\"");
 
@@ -991,7 +938,7 @@ public class TrackerEndpointsTests
         var junk = Context(ifMatch: "\"not-a-version\"");
         var (junkStatus, junkBody, _) = await Exec(
             await TrackerEndpoints.DeletePreferences(
-                Service(), Principal(userId), _tenantContext, mode, junk),
+                Service(), Principal(userId), _tenantContext, junk),
             junk);
         junkStatus.Should().Be(StatusCodes.Status400BadRequest);
         junkBody.GetProperty("code").GetString().Should().Be("TRACKER.INVALID_IF_MATCH");
@@ -1005,7 +952,7 @@ public class TrackerEndpointsTests
         var stale = Context(ifMatch: "\"1\"");
         var (staleStatus, staleBody, _) = await Exec(
             await TrackerEndpoints.DeletePreferences(
-                Service(), Principal(userId), _tenantContext, mode, stale),
+                Service(), Principal(userId), _tenantContext, stale),
             stale);
         staleStatus.Should().Be(StatusCodes.Status409Conflict,
             "deleting the override discards the concurrent edit; a stale If-Match must refuse");
@@ -1018,7 +965,7 @@ public class TrackerEndpointsTests
         var current = Context(ifMatch: "\"2\"");
         (await Exec(
             await TrackerEndpoints.DeletePreferences(
-                Service(), Principal(userId), _tenantContext, mode, current),
+                Service(), Principal(userId), _tenantContext, current),
             current)).Status.Should().Be(StatusCodes.Status200OK);
         (await _preferences.GetAsync(userId)).Should().BeNull();
     }
@@ -1032,7 +979,6 @@ public class TrackerEndpointsTests
     public async Task Delete_preferences_without_if_match_still_opts_out()
     {
         var userId = Guid.NewGuid();
-        var mode = new StubModeProvider(TammaMode.SingleUser);
 
         // Drive the row to v3 so an accidental "expected 1" default would fail.
         var svc = Service();
@@ -1046,7 +992,7 @@ public class TrackerEndpointsTests
         var none = Context();
         (await Exec(
             await TrackerEndpoints.DeletePreferences(
-                Service(), Principal(userId), _tenantContext, mode, none),
+                Service(), Principal(userId), _tenantContext, none),
             none)).Status.Should().Be(StatusCodes.Status200OK,
             "an absent If-Match opts OUT of the precondition — that is the established semantics");
         (await _preferences.GetAsync(userId)).Should().BeNull();
@@ -1058,13 +1004,13 @@ public class TrackerEndpointsTests
         var star = Context(ifMatch: "*");
         (await Exec(
             await TrackerEndpoints.DeletePreferences(
-                Service(), Principal(userId), _tenantContext, mode, star),
+                Service(), Principal(userId), _tenantContext, star),
             star)).Status.Should().Be(StatusCodes.Status200OK);
 
         var gone = Context(ifMatch: "*");
         (await Exec(
             await TrackerEndpoints.DeletePreferences(
-                Service(), Principal(userId), _tenantContext, mode, gone),
+                Service(), Principal(userId), _tenantContext, gone),
             gone)).Status.Should().Be(StatusCodes.Status404NotFound,
             "no override to delete is a 404, unchanged by the precondition");
     }
@@ -1076,14 +1022,12 @@ public class TrackerEndpointsTests
         var (status, body, _) = await Exec(
             await TrackerEndpoints.PutPreferences(
                 new UpsertTrackerPreferencesRequest(null, "Epic", null),
-                Service(), Principal(Guid.NewGuid()), _tenantContext,
-                new StubModeProvider(TammaMode.SingleUser), http),
+                Service(), Principal(Guid.NewGuid()), _tenantContext, http),
             http);
 
         status.Should().Be(StatusCodes.Status400BadRequest);
         body.GetProperty("code").GetString().Should().Be("TRACKER.UNKNOWN_KIND");
     }
-
 
     // ══════════════ AC9 — concurrency, PROVED CONCURRENTLY ══════════════════
     // Review MAJOR-2 / MODERATE-3 / MINOR-7 (2026-07-29). `Lost_update_is_409`
@@ -1219,8 +1163,7 @@ public class TrackerEndpointsTests
             return await Exec(
                 await TrackerEndpoints.PutPreferences(
                     new UpsertTrackerPreferencesRequest(null, "task", groupBy),
-                    Service(), Principal(userId), _tenantContext,
-                    new StubModeProvider(TammaMode.SingleUser), http),
+                    Service(), Principal(userId), _tenantContext, http),
                 http);
         }
 
@@ -1412,7 +1355,7 @@ public class TrackerEndpointsTests
              "assigneeUserId":"{{viewer}}"}
             """, Json)!, someoneElse);
 
-        var page = await Service(new FakeAudienceResolver([]), TammaMode.SaaS)
+        var page = await Service(new FakeAudienceResolver([]))
             .ListWorkItemsAsync(new WorkItemListQuery { ProjectId = project.Id }, viewer);
 
         page.VisibilityMode.Should().Be(TrackerService.VisibilityPerUser,

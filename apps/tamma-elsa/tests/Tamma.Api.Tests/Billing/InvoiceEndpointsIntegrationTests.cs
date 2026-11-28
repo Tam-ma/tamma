@@ -53,13 +53,13 @@ public class InvoiceEndpointsIntegrationTests
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__ControlPlane", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
 
-        _saasFactory = new WebApplicationFactory<Program>()
+        _saasFactory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");
-                b.UseSetting("Tamma:Mode", "saas");
+
                 b.DisableAlertHostedServices();
             });
     }
@@ -278,33 +278,5 @@ public class InvoiceEndpointsIntegrationTests
         dun!.GetTableName().Should().Be("billing_dunning_states");
         dun.GetCheckConstraints().Should().Contain(c => c.Name == "ck_billing_dunning_states_stage");
         dun.GetIndexes().Should().Contain(i => i.GetDatabaseName() == "IX_billing_dunning_states_tenant_id" && i.IsUnique);
-    }
-}
-
-/// <summary>
-/// Story 35-8 (AC13) — verifies single-user mode short-circuits
-/// <c>InvoiceEndpoints</c> with a "Billing is SaaS-only" response and does NOT
-/// register <see cref="IDunningStateMachine"/> or <see cref="DunningAdvanceTaskHandler"/>.
-/// </summary>
-[TestFixture]
-public class InvoiceSingleUserModeTests
-{
-    [Test]
-    public async Task SingleUser_ShortCircuits_InvoiceEndpoints_And_Skips_Dunning_Registration()
-    {
-        await using var scope = ApiTestFixture.Factory.Services.CreateAsyncScope();
-        scope.ServiceProvider.GetRequiredService<ITammaModeProvider>().Mode.Should().Be(TammaMode.SingleUser);
-        scope.ServiceProvider.GetService<IDunningStateMachine>().Should().BeNull();
-        scope.ServiceProvider.GetServices<IPlatformTaskHandler>()
-            .Should().NotContain(h => h is DunningAdvanceTaskHandler);
-
-        var client = ApiTestFixture.CreateClient();
-        var listResp = await client.GetAsync("/api/v1/billing/invoices");
-        listResp.StatusCode.Should().Be(HttpStatusCode.NotFound);
-        (await listResp.Content.ReadAsStringAsync()).Should().Contain("billing_saas_only");
-
-        var detailResp = await client.GetAsync($"/api/v1/billing/invoices/{Guid.NewGuid():D}");
-        detailResp.StatusCode.Should().Be(HttpStatusCode.NotFound);
-        (await detailResp.Content.ReadAsStringAsync()).Should().Contain("billing_saas_only");
     }
 }

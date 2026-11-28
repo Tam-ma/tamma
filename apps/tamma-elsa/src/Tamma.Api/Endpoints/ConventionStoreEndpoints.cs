@@ -47,10 +47,9 @@ public static class ConventionStoreEndpoints
     public static async Task<IResult> ListAll(
         IConventionStore store,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct)
     {
-        var tenantId = TenantScope(tenantContext, modeProvider);
+        var tenantId = TenantScope(tenantContext);
         var summaries = await store.ListAsync(tenantId, ct);
         var response = summaries.Select(ToResponse).ToList();
         return Results.Ok(response);
@@ -69,7 +68,6 @@ public static class ConventionStoreEndpoints
         ResolveConventionRequest req,
         IConventionStore store,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct)
     {
         if (!TryParsePair(req?.Role, req?.Action, out var role, out var action, out var error))
@@ -77,7 +75,7 @@ public static class ConventionStoreEndpoints
             return error;
         }
 
-        var tenantId = TenantScope(tenantContext, modeProvider);
+        var tenantId = TenantScope(tenantContext);
         ConventionResolution resolved;
         try
         {
@@ -212,7 +210,6 @@ public static class ConventionStoreEndpoints
         string action,
         IConventionStore store,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct)
     {
         if (!TryParsePair(role, action, out var parsedRole, out var parsedAction, out var error))
@@ -220,7 +217,7 @@ public static class ConventionStoreEndpoints
             return error;
         }
 
-        var tenantId = TenantScope(tenantContext, modeProvider);
+        var tenantId = TenantScope(tenantContext);
         ConventionResolution resolved;
         try
         {
@@ -259,7 +256,6 @@ public static class ConventionStoreEndpoints
         IConventionStore store,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct)
     {
         if (!TryParsePair(role, action, out var parsedRole, out var parsedAction, out var error))
@@ -275,7 +271,7 @@ public static class ConventionStoreEndpoints
             return bodyError;
         }
 
-        var tenantId = TenantScope(tenantContext, modeProvider);
+        var tenantId = TenantScope(tenantContext);
         if (tenantId is null)
         {
             return Results.BadRequest(new { error = "No ambient tenant — cannot write a tenant override.", code = "TENANT_REQUIRED" });
@@ -323,7 +319,6 @@ public static class ConventionStoreEndpoints
         IConventionStore store,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct)
     {
         if (!TryParsePair(role, action, out var parsedRole, out var parsedAction, out var error))
@@ -331,7 +326,7 @@ public static class ConventionStoreEndpoints
             return error;
         }
 
-        var tenantId = TenantScope(tenantContext, modeProvider);
+        var tenantId = TenantScope(tenantContext);
         if (tenantId is null)
         {
             return Results.BadRequest(new { error = "No ambient tenant — cannot delete a tenant override.", code = "TENANT_REQUIRED" });
@@ -525,7 +520,7 @@ public static class ConventionStoreEndpoints
     /// the ambient context and the parameter is unused.</para>
     /// </summary>
     private static Guid? TenantScope(
-        ITenantContext tenantContext, ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
         => tenantContext.TenantId;
 
     private static string SourceLabel(ConventionSource source) => source switch

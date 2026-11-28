@@ -332,10 +332,6 @@ public sealed class PromptStoreService
     // (CLAUDE.md "Prompt Store Architecture / Resolution Order — SaaS mode").
     // The two surfaces are PARALLEL, not layered.
     //
-    // Mode is settled at process startup (Tamma:Mode env or the entry-point
-    // binary); request handlers pick the right method by inspecting whether
-    // tenant_admin context is present, NOT by inspecting both keys per
-    // request.
     // =======================================================================
 
     /// <summary>

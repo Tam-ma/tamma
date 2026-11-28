@@ -57,8 +57,7 @@ public class PromptEndpointsUpsertConflictTests
                 MaxTokens: 4096),
             store: store,
             principal: PrincipalWith(Guid.Parse("11111111-1111-1111-1111-111111111111")),
-            tenantContext: tenantContext,
-            modeProvider: new StubModeProvider(TammaMode.SingleUser));
+            tenantContext: tenantContext);
 
         await AssertIsConflict(result);
     }
@@ -83,8 +82,7 @@ public class PromptEndpointsUpsertConflictTests
                 MaxTokens: 4096),
             store: store,
             principal: PrincipalWith(Guid.Parse("22222222-2222-2222-2222-222222222222")),
-            tenantContext: tenantContext,
-            modeProvider: new StubModeProvider(TammaMode.SingleUser));
+            tenantContext: tenantContext);
 
         await AssertIsConflict(result);
     }
@@ -119,11 +117,6 @@ public class PromptEndpointsUpsertConflictTests
     {
         var claims = new[] { new Claim(ClaimTypes.NameIdentifier, userId.ToString()) };
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"));
-    }
-
-    private sealed class StubModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     private static async Task AssertIsConflict(IResult result)

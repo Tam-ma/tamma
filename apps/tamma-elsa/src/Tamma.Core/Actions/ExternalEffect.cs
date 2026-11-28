@@ -548,6 +548,14 @@ public enum ExternalEffect
     // ── Story 34-10 — idempotent pricing backfill admin re-run trigger (machinery) ──
     /// <summary><c>POST /api/admin/pricing/backfill</c> — <c>AdminPricingBackfillEndpoint.Run</c>.</summary>
     [Wire("pricing.backfill.run")] PricingBackfillRun,
+
+    [Wire("billing.webhook.receive")] BillingWebhookReceive,
+    [Wire("billing.webhook.replay")] BillingWebhookReplay,
+    [Wire("billing.subscription.checkout")] BillingSubscriptionCheckout,
+    [Wire("billing.subscription.change")] BillingSubscriptionChangePlan,
+    [Wire("billing.subscription.cancel")] BillingSubscriptionCancel,
+    [Wire("billing.subscription.seats")] BillingSubscriptionChangeSeats,
+
 }
 
 /// <summary><see cref="ExternalEffect"/> wire helper.</summary>

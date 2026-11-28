@@ -25,7 +25,7 @@ public static class PromptStoreServiceCollectionExtensions
         // surfaces on PromptStoreService. Singleton because the value is
         // resolved from configuration once at startup and never changes
         // (CLAUDE.md "Operating Modes / Mode detection").
-        services.TryAddSingleton<ITammaModeProvider, TammaModeProvider>();
+
         return services;
     }
 }

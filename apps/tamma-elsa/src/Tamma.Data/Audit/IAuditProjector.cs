@@ -4,10 +4,7 @@ using Tamma.Data.Entities;
 namespace Tamma.Data.Audit;
 
 /// <summary>
-/// Story 37-1 — the operating mode that drives per-record ownership routing
-/// (Story 37-1 AC11). Mirrors <c>Tamma.Api.Services.PromptStore.TammaMode</c>
-/// without taking a dependency on the Api layer (the projector lives in
-/// <c>Tamma.Data</c>).
+/// Determines whether audit records are attributed to a tenant or a local user.
 /// </summary>
 public enum AuditOwnershipMode
 {

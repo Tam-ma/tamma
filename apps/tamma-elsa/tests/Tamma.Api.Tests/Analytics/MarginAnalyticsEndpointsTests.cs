@@ -45,7 +45,6 @@ public class MarginAnalyticsEndpointsTests
     private static readonly DateTimeOffset June15 = new(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
 
     private WebApplicationFactory<Program> _saasFactory = null!;
-    private WebApplicationFactory<Program> _singleUserFactory = null!;
 
     [OneTimeSetUp]
     public void OneTimeSetUp()
@@ -61,21 +60,13 @@ public class MarginAnalyticsEndpointsTests
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__ControlPlane", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
 
-        _saasFactory = new WebApplicationFactory<Program>()
+        _saasFactory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");
-                b.UseSetting("Tamma:Mode", "saas");
-                b.DisableAlertHostedServices();
-            });
 
-        _singleUserFactory = new WebApplicationFactory<Program>()
-            .WithWebHostBuilder(b =>
-            {
-                b.UseEnvironment("Production");
-                b.UseSetting("Tamma:Mode", "single-user");
                 b.DisableAlertHostedServices();
             });
     }
@@ -95,7 +86,6 @@ public class MarginAnalyticsEndpointsTests
     public void OneTimeTearDown()
     {
         _saasFactory?.Dispose();
-        _singleUserFactory?.Dispose();
         Environment.SetEnvironmentVariable("Jwt__Secret", null);
         Environment.SetEnvironmentVariable("Jwt__Issuer", null);
         Environment.SetEnvironmentVariable("Jwt__Audience", null);
@@ -193,42 +183,6 @@ public class MarginAnalyticsEndpointsTests
             $"/api/v1/orgs/{tenantA:D}/analytics/margin");
         adminOwnReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantA, "owner", "platform_admin"));
         (await client.SendAsync(adminOwnReq)).StatusCode.Should().Be(HttpStatusCode.OK);
-    }
-
-    [Test]
-    public async Task SingleUserMode_SoleUserCanReadBothTenantAndPlatformMargin()
-    {
-        var soleTenantId = Guid.NewGuid();
-        await using (var scope = _singleUserFactory.Services.CreateAsyncScope())
-        {
-            var cp = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
-            cp.Tenants.Add(new Tenant
-            {
-                Id = soleTenantId,
-                Name = "Sole Workspace",
-                Slug = $"sole-{soleTenantId:N}"[..16],
-                Plan = "free",
-            });
-            await cp.SaveChangesAsync();
-        }
-
-        await TestTenantProvisioning.ProvisionAsync(_singleUserFactory.Services, soleTenantId);
-
-        var client = _singleUserFactory.CreateClient();
-        var token = MintJwt(soleTenantId, role: "owner", platformRole: "platform_admin");
-
-        // In single-user mode, the sole user is both the tenant user and platform owner (AC10).
-        using var adminReq = new HttpRequestMessage(HttpMethod.Get, "/api/admin/analytics/margin?grain=day");
-        adminReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        var adminResp = await client.SendAsync(adminReq);
-        adminResp.StatusCode.Should().Be(HttpStatusCode.OK);
-
-        using var tenantReq = new HttpRequestMessage(
-            HttpMethod.Get,
-            $"/api/v1/orgs/{soleTenantId:D}/analytics/margin?grain=day");
-        tenantReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-        var tenantResp = await client.SendAsync(tenantReq);
-        tenantResp.StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
     // ───────────────────── Direct handler validation tests (400s) ─────────────────────

@@ -142,7 +142,7 @@ public sealed class EnvKekProvider : IKekProvider
         if (!byte.TryParse(slotPart, out var slotId))
         {
             throw new InvalidOperationException(
-                $"{sourceName}: slot id '{slotPart}' is not a byte (0..255).");
+                $"{sourceName}: slot id is not a byte (0..255).");
         }
 
         byte[] keyBytes;

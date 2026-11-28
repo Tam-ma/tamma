@@ -27,11 +27,6 @@ namespace Tamma.Api.Tests.Pricing;
 [TestFixture]
 public class EntitlementEndpointsTests
 {
-    private sealed class FakeMode : ITammaModeProvider
-    {
-        public TammaMode Mode { get; init; }
-    }
-
     private static ResolvedEntitlements ResolvedFor(Guid tenantId, long? seatLimit = 10) =>
         new(tenantId, Guid.NewGuid(), 1, false,
             EntitlementDefaults.AllMetrics.ToDictionary(
@@ -88,7 +83,6 @@ public class EntitlementEndpointsTests
         var result = await PricingEndpoints.GetEntitlements(
             UserPrincipal(Guid.NewGuid()),
             tenantContext,
-            new FakeMode { Mode = TammaMode.SaaS },
             svc.Object, usage.Object, NullLoggerFactory.Instance, CancellationToken.None);
 
         StatusOf(result).Should().Be(StatusCodes.Status200OK);
@@ -105,25 +99,6 @@ public class EntitlementEndpointsTests
     }
 
     [Test]
-    public async Task Member_SingleUser_ResolvesByUserPrincipal()
-    {
-        var user = Guid.NewGuid();
-        var tenant = Guid.NewGuid();
-        var (svc, usage) = Mocks(tenant);
-
-        var result = await PricingEndpoints.GetEntitlements(
-            UserPrincipal(user),
-            new TenantContext(),
-            new FakeMode { Mode = TammaMode.SingleUser },
-            svc.Object, usage.Object, NullLoggerFactory.Instance, CancellationToken.None);
-
-        StatusOf(result).Should().Be(StatusCodes.Status200OK);
-        svc.Verify(s => s.ResolveAsync(
-            It.Is<EntitlementPrincipal>(p => p.UserId == user && p.TenantId == null),
-            It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Test]
     public async Task Member_NoAssignment_Returns404()
     {
         var tenant = Guid.NewGuid();
@@ -136,7 +111,6 @@ public class EntitlementEndpointsTests
         var result = await PricingEndpoints.GetEntitlements(
             UserPrincipal(Guid.NewGuid()),
             tenantContext,
-            new FakeMode { Mode = TammaMode.SaaS },
             svc.Object, Mock.Of<IEntitlementUsageReader>(),
             NullLoggerFactory.Instance, CancellationToken.None);
 
@@ -148,8 +122,7 @@ public class EntitlementEndpointsTests
     {
         var result = await PricingEndpoints.GetEntitlements(
             UserPrincipal(Guid.NewGuid()),
-            new TenantContext(), // no tenant set
-            new FakeMode { Mode = TammaMode.SaaS },
+            new TenantContext(),
             Mock.Of<IEntitlementService>(), Mock.Of<IEntitlementUsageReader>(),
             NullLoggerFactory.Instance, CancellationToken.None);
 
@@ -203,7 +176,6 @@ public class EntitlementEndpointsTests
         var result = await PricingEndpoints.GetEntitlements(
             UserPrincipal(Guid.NewGuid()),
             tenantContext,
-            new FakeMode { Mode = TammaMode.SaaS },
             svc.Object, Mock.Of<IEntitlementUsageReader>(),
             NullLoggerFactory.Instance, CancellationToken.None);
 
@@ -237,10 +209,10 @@ public class EntitlementEndpointsTests
         var ctxB = new TenantContext(); ctxB.SetTenantId(b);
 
         var resA = await PricingEndpoints.GetEntitlements(
-            UserPrincipal(Guid.NewGuid()), ctxA, new FakeMode { Mode = TammaMode.SaaS },
+            UserPrincipal(Guid.NewGuid()), ctxA,
             svcA.Object, usageA.Object, NullLoggerFactory.Instance, CancellationToken.None);
         var resB = await PricingEndpoints.GetEntitlements(
-            UserPrincipal(Guid.NewGuid()), ctxB, new FakeMode { Mode = TammaMode.SaaS },
+            UserPrincipal(Guid.NewGuid()), ctxB,
             svcB.Object, usageB.Object, NullLoggerFactory.Instance, CancellationToken.None);
 
         DtoOf(resA).TenantId.Should().Be(a.ToString());

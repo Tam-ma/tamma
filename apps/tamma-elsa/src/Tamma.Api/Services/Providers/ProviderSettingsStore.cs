@@ -27,7 +27,7 @@ namespace Tamma.Api.Services.Providers;
 /// carry a <c>TenantId</c> — <see cref="TryGetModel"/> reads the tenant-keyed
 /// row for it. Single-user installs key their override row by <c>user_id</c>;
 /// rather than teach the egress path a new principal type, the store resolves
-/// the sole user's row INTERNALLY when <c>ITammaModeProvider</c> reports
+
 /// single-user mode (46-1 plan D3) — call sites stay one optional-Guid wide,
 /// the same shape as <c>IProviderCredentialResolver.ResolveAsync</c>. Any
 /// future scoping change (e.g. per-user rows in SaaS) lands here, in the
@@ -125,7 +125,7 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
     public static readonly TimeSpan RefreshTtl = TimeSpan.FromSeconds(60);
 
     private readonly IProviderSettingsRepository? _repository;
-    private readonly ITammaModeProvider _mode;
+
     private readonly ILogger<ProviderSettingsStore> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -145,14 +145,12 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
 
     public ProviderSettingsStore(
         IProviderSettingsRepository? repository,
-        ITammaModeProvider mode,
         ILogger<ProviderSettingsStore> logger,
         TimeProvider? timeProvider = null)
     {
-        ArgumentNullException.ThrowIfNull(mode);
         ArgumentNullException.ThrowIfNull(logger);
         _repository = repository;
-        _mode = mode;
+
         _logger = logger;
         _timeProvider = timeProvider ?? TimeProvider.System;
     }
@@ -161,16 +159,6 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
     public string? TryGetModel(string providerKey, Guid? tenantId)
     {
         var snapshot = CurrentSnapshot();
-
-        if (_mode.Mode == TammaMode.SingleUser)
-        {
-            // Single-user: the override row is USER-keyed (the sole user owns
-            // it). The egress path may carry the personal-tenant id or null —
-            // either way the sole user's row is the principal leg (plan D3).
-            return snapshot.UserModelByProvider.TryGetValue(Canonical(providerKey), out var m)
-                ? m
-                : null;
-        }
 
         if (tenantId is not Guid tid)
         {
@@ -280,7 +268,6 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
         try
         {
             var rows = await _repository.LoadAllAsync(ct).ConfigureAwait(false);
-            WarnOnCollapsedSingleUserRows(rows); // F7
             var snapshot = Snapshot.Build(rows);
             lock (_installLock)
             {
@@ -305,33 +292,6 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
     }
 
     // ─────────────────────────────────────────────────────────────────────
-
-    /// <summary>Review F7 — single-user mode collapses user-keyed rows to one
-    /// provider→model map (last write wins). More than one distinct user id
-    /// among those rows means someone's overrides are being shadowed; warn so
-    /// the operator can clean the stray rows up.</summary>
-    private void WarnOnCollapsedSingleUserRows(IReadOnlyList<ProviderSetting> rows)
-    {
-        if (_mode.Mode != TammaMode.SingleUser)
-        {
-            return;
-        }
-
-        var distinctUsers = rows
-            .Where(r => r.UserId is not null)
-            .Select(r => r.UserId!.Value)
-            .Distinct()
-            .Count();
-        if (distinctUsers > 1)
-        {
-            _logger.LogWarning(
-                "provider_settings holds rows for {DistinctUserCount} distinct user ids in "
-                + "single-user mode; the snapshot collapses them last-write-wins per provider, "
-                + "so all but the most recently updated user's overrides are shadowed. "
-                + "A single-user install should carry rows for exactly one user id.",
-                distinctUsers);
-        }
-    }
 
     private Snapshot CurrentSnapshot()
     {

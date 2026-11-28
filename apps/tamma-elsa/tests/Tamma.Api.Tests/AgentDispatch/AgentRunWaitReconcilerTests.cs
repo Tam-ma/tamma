@@ -31,7 +31,6 @@ public class AgentRunWaitReconcilerTests
     private Mock<IAgentRunResumer> _resumer = null!;
     private Mock<IEventRepository> _events = null!;
     private FakeLock _lock = null!;
-    private TammaMode _mode;
     private List<AgentRunCompletion> _resumed = null!;
 
     [SetUp]
@@ -51,7 +50,6 @@ public class AgentRunWaitReconcilerTests
         _events = new Mock<IEventRepository>();
         _events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>())).ReturnsAsync((DomainEvent e) => e);
         _lock = new FakeLock();
-        _mode = TammaMode.SaaS;
     }
 
     // ── The decision ──────────────────────────────────────────────────────
@@ -272,40 +270,6 @@ public class AgentRunWaitReconcilerTests
     }
 
     [Test]
-    public async Task Single_user_rereads_the_rows_under_the_lock()
-    {
-        _mode = TammaMode.SingleUser;
-        var wait = Wait(null, minutesAgo: 90, user: SoleUser);
-        // Another server closes the wait between the first read and the lock.
-        _waits.SetupSequence(w => w.ListStalePendingByUserAsync(It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { wait })
-            .ReturnsAsync(Array.Empty<AgentRunWait>());
-
-        var result = await Sut().SweepOnceAsync(CancellationToken.None);
-
-        _lock.Acquired.Should().Equal($"user:{SoleUser:D}");
-        result.TimedOut.Should().BeEmpty("the row was gone by the time the lock was held");
-        _waits.Verify(w => w.TryMarkTimedOutByUserAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
-        _mediation.Verify(m => m.DiscoverRunAsync(It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Test]
-    public async Task Single_user_sweeps_the_user_plane()
-    {
-        _mode = TammaMode.SingleUser;
-        var wait = Wait(null, minutesAgo: 90, user: SoleUser);
-        _waits.Setup(w => w.ListStalePendingByUserAsync(Now.AddMinutes(-Options.StaleAfterMinutes), Options.BatchPerPrincipal, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { wait });
-
-        var result = await Sut().SweepOnceAsync(CancellationToken.None);
-
-        result.TimedOut.Should().Equal(wait.Id);
-        _waits.Verify(w => w.TryMarkTimedOutByUserAsync(SoleUser, wait.Id, It.IsAny<CancellationToken>()), Times.Once);
-        _waits.Verify(w => w.ListTenantsWithStalePendingAsync(It.IsAny<DateTime>(), It.IsAny<CancellationToken>()), Times.Never);
-        _lock.Acquired.Should().Equal($"user:{SoleUser:D}");
-    }
-
-    [Test]
     public async Task Only_waits_older_than_the_stale_threshold_are_read()
     {
         Tenants();
@@ -322,7 +286,7 @@ public class AgentRunWaitReconcilerTests
         {
             InstallationId = 4242, TenantId = TenantA, AccountLogin = "acme", AccountType = "Organization",
         });
-        return new AgentRunResumer(_waits.Object, installations.Object, new StubMode(_mode), null,
+        return new AgentRunResumer(_waits.Object, installations.Object, null,
             new AgentRunResumerTests.StubHttpClientFactory(engine), _events.Object, NullLogger<AgentRunResumer>.Instance);
     }
 
@@ -333,7 +297,7 @@ public class AgentRunWaitReconcilerTests
         services.AddSingleton(_mediation.Object);
         services.AddSingleton(resumer ?? _resumer.Object);
         services.AddSingleton(_events.Object);
-        services.AddSingleton<ITammaModeProvider>(new StubMode(_mode));
+
         return new AgentRunWaitReconciler(
             services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>(),
             _lock, Options, NullLogger<AgentRunWaitReconciler>.Instance, () => Now);
@@ -374,11 +338,6 @@ public class AgentRunWaitReconcilerTests
         WorkflowRunUrl = "https://gh.test/run", ArtifactsUrl = "https://gh.test/run/artifacts",
         CreatedAt = Now.AddMinutes(-14), UpdatedAt = Now.AddMinutes(-5),
     };
-
-    private sealed class StubMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode => mode;
-    }
 
     private sealed class FakeLock : IAgentRunSweepLock
     {

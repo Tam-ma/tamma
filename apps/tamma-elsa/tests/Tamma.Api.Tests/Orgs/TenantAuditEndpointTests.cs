@@ -30,7 +30,6 @@ public class TenantAuditEndpointTests
     private ITenantRepository _tenantRepo = null!;
     private IUserRepository _userRepo = null!;
     private IAuditQueryService _auditQuery = null!;
-    private ITammaModeProvider _mode = null!;
     private static readonly ILoggerFactory _loggerFactory = NullLoggerFactory.Instance;
 
     [SetUp]
@@ -41,7 +40,6 @@ public class TenantAuditEndpointTests
         _tenantRepo = _scope.ServiceProvider.GetRequiredService<ITenantRepository>();
         _userRepo = _scope.ServiceProvider.GetRequiredService<IUserRepository>();
         _auditQuery = _scope.ServiceProvider.GetRequiredService<IAuditQueryService>();
-        _mode = _scope.ServiceProvider.GetRequiredService<ITammaModeProvider>();
     }
 
     [TearDown]
@@ -100,7 +98,7 @@ public class TenantAuditEndpointTests
     public async Task ListPlatformAudit_Returns200_OnValidQuery()
     {
         var result = await AdminEndpoints.ListPlatformAudit(
-            _auditQuery, _mode, EmptyPrincipal(), _loggerFactory,
+            _auditQuery, EmptyPrincipal(), _loggerFactory,
             category: null, action: null, actorUserId: null, targetType: null, targetId: null,
             severity: null, outcome: null, ipAddress: null, from: null, to: null, q: null,
             limit: null, cursor: null, type: null, offset: null, ct: default);
@@ -111,7 +109,7 @@ public class TenantAuditEndpointTests
     public async Task ListPlatformAudit_Returns400_OnInvalidFilterValue()
     {
         var result = await AdminEndpoints.ListPlatformAudit(
-            _auditQuery, _mode, EmptyPrincipal(), _loggerFactory,
+            _auditQuery, EmptyPrincipal(), _loggerFactory,
             category: "not-a-category", action: null, actorUserId: null, targetType: null, targetId: null,
             severity: null, outcome: null, ipAddress: null, from: null, to: null, q: null,
             limit: null, cursor: null, type: null, offset: null, ct: default);
@@ -124,7 +122,7 @@ public class TenantAuditEndpointTests
         Guid tenantId, HttpContext ctx, string? severity = null, int? limit = null,
         string? type = null, int? offset = null)
         => OrgEndpoints.ListTenantAudit(
-            tenantId, _auditQuery, _mode, EmptyPrincipal(), ctx, _loggerFactory,
+            tenantId, _auditQuery, EmptyPrincipal(), ctx, _loggerFactory,
             category: null, action: null, actorUserId: null, targetType: null, targetId: null,
             severity: severity, outcome: null, ipAddress: null, from: null, to: null, q: null,
             limit: limit, cursor: null, type: type, offset: offset, ct: default);

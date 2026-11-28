@@ -18,7 +18,6 @@ namespace Tamma.Api.Services.Security;
 /// </summary>
 public sealed class SaaSProviderGate : ISaaSProviderGate
 {
-    private readonly ITammaModeProvider _mode;
     private readonly IProviderAuthLookup _authLookup;
     private readonly ITenantProviderEntitlement _entitlement;
     private readonly IEventRepository _events;
@@ -26,14 +25,12 @@ public sealed class SaaSProviderGate : ISaaSProviderGate
     private readonly ILogger<SaaSProviderGate> _logger;
 
     public SaaSProviderGate(
-        ITammaModeProvider mode,
         IProviderAuthLookup authLookup,
         ITenantProviderEntitlement entitlement,
         IEventRepository events,
         ProviderGatingMetrics metrics,
         ILogger<SaaSProviderGate> logger)
     {
-        _mode = mode ?? throw new ArgumentNullException(nameof(mode));
         _authLookup = authLookup ?? throw new ArgumentNullException(nameof(authLookup));
         _entitlement = entitlement ?? throw new ArgumentNullException(nameof(entitlement));
         _events = events ?? throw new ArgumentNullException(nameof(events));
@@ -48,18 +45,7 @@ public sealed class SaaSProviderGate : ISaaSProviderGate
         // Contract violation — the ONLY case the gate may throw.
         ArgumentNullException.ThrowIfNull(ctx);
 
-        // 1. single-user / self-hosted: hard no-op. Harness providers are a
-        //    legitimate local affordance — no lookup, no event, no metric.
-        if (_mode.Mode != TammaMode.SaaS)
-        {
-            _logger.LogDebug(
-                "SaaS provider gate no-op (single-user mode): provider={Provider}",
-                ctx.ProviderName);
-            return ProviderGateDecision.Allow(model: null);
-        }
-
-        // 2. SaaS: classify the provider (fail-closed on unknown).
-        //    AC4: eligibility that CANNOT be determined (the entity read throws —
+        // AC4: eligibility that CANNOT be determined (the entity read throws —
         //    a transient Npgsql/DbException, the future Epic-34 lookup, etc.) ⇒
         //    DENY, never a leaked 500 and never a silent allow. Cancellation is
         //    NOT a denial — it must propagate.

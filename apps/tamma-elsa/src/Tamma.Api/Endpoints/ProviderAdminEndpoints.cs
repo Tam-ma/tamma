@@ -401,29 +401,13 @@ public static class ProviderAdminEndpoints
         catch { emitter = null; }
         if (emitter is null) return;
 
-        // Review F9 — the documented `mode` tag (single-user|saas) was never
-        // actually emitted. Resolved best-effort like the emitter itself so
-        // the handler signatures stay stable for the direct-call tests.
-        Tamma.Api.Services.PromptStore.ITammaModeProvider? modeProvider;
-        try
-        {
-            modeProvider = http.RequestServices?
-                .GetService<Tamma.Api.Services.PromptStore.ITammaModeProvider>();
-        }
-        catch { modeProvider = null; }
-
         var tags = new Dictionary<string, string?>
         {
             ["provider"] = provider,
             ["scope"] = scope,
             ["operation"] = operation,
         };
-        if (modeProvider is not null)
-        {
-            tags["mode"] = modeProvider.Mode == Tamma.Api.Services.PromptStore.TammaMode.SingleUser
-                ? "single-user"
-                : "saas";
-        }
+        tags["mode"] = "saas";
         var data = new Dictionary<string, object?>
         {
             ["provider"] = provider,

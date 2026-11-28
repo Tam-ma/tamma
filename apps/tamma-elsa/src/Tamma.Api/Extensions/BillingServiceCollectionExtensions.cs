@@ -13,7 +13,7 @@ namespace Tamma.Api.Extensions;
 /// <see cref="NullBillingProvider"/> in single-user, plus the catalog reader,
 /// Stripe client factory, options, and the customer-create retry handler.
 ///
-/// <para>Mode is read once from <see cref="ITammaModeProvider"/> at composition
+
 /// time (process-stable), so the binding never varies per request. In
 /// single-user the Stripe-touching services are still registered but
 /// unreachable — the no-op provider short-circuits before any of them is used.</para>
@@ -49,24 +49,16 @@ public static class BillingServiceCollectionExtensions
         services.TryAddSingleton<IStripeServicesFactory, StripeClientFactory>();
 
         // Mode-gated provider selection. Resolve the mode from the registered
-        // ITammaModeProvider so detection stays in one place.
-        var mode = ResolveMode(services, configuration);
-        if (mode == TammaMode.SaaS)
-        {
-            services.AddScoped<IBillingProvider, StripeBillingProvider>();
 
-            // Story 35-8 (AC2, AC5, AC13) — invoice projection, dunning state machine,
-            // and scheduled dunning-advance task handler (SaaS-only; not registered in
-            // single-user mode).
-            services.TryAddScoped<IPlatformQueuedTaskRepository, PlatformQueuedTaskRepository>();
-            services.AddScoped<IInvoiceService, InvoiceService>();
-            services.AddScoped<IDunningStateMachine, DunningStateMachine>();
-            services.AddPlatformTaskHandler<DunningAdvanceTaskHandler>();
-        }
-        else
-        {
-            services.AddScoped<IBillingProvider, NullBillingProvider>();
-        }
+        services.AddScoped<IBillingProvider, StripeBillingProvider>();
+
+        // Story 35-8 (AC2, AC5, AC13) — invoice projection, dunning state machine,
+        // and scheduled dunning-advance task handler (SaaS-only; not registered in
+        // single-user mode).
+        services.TryAddScoped<IPlatformQueuedTaskRepository, PlatformQueuedTaskRepository>();
+        services.AddScoped<IInvoiceService, InvoiceService>();
+        services.AddScoped<IDunningStateMachine, DunningStateMachine>();
+        services.AddPlatformTaskHandler<DunningAdvanceTaskHandler>();
 
         // Retry handler for the non-blocking tenant-create hook. Registered in
         // both modes — in single-user it dead-letters cleanly (handler guards on
@@ -85,14 +77,4 @@ public static class BillingServiceCollectionExtensions
         return services;
     }
 
-    private static TammaMode ResolveMode(
-        IServiceCollection services, IConfiguration configuration)
-    {
-        // Prefer an already-registered provider so a test/host override wins;
-        // fall back to the pure config-driven resolver otherwise.
-        var registered = services
-            .FirstOrDefault(d => d.ServiceType == typeof(ITammaModeProvider))?
-            .ImplementationInstance as ITammaModeProvider;
-        return registered?.Mode ?? TammaModeProvider.Resolve(configuration);
-    }
 }

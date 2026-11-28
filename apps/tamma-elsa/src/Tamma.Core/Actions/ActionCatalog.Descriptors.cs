@@ -766,6 +766,19 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.PricingBackfillRun, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Run pricing backfill", "Run the idempotent pricing catalog and tenant-plan-assignment backfill (Story 34-10).",
             "POST /api/admin/pricing/backfill — AdminPricingBackfillEndpoint.Run", machinery: true),
 
+        Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
+            "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),
+        Effect(ExternalEffect.BillingWebhookReplay, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Replay billing event", "Replay a stored billing event as a platform operator.",
+            "POST /api/v1/admin/billing/webhook-events/{id:guid}/replay — Replay", machinery: true),
+        Effect(ExternalEffect.BillingSubscriptionCheckout, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Create a subscription checkout session", "Create a subscription checkout session for the member tenant.",
+            "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/checkout — Checkout", machinery: true),
+        Effect(ExternalEffect.BillingSubscriptionChangePlan, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Change the subscription plan", "Change the subscription plan for the member tenant.",
+            "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/change — ChangePlan", machinery: true),
+        Effect(ExternalEffect.BillingSubscriptionCancel, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Cancel the subscription", "Cancel the subscription for the member tenant.",
+            "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/cancel — Cancel", machinery: true),
+        Effect(ExternalEffect.BillingSubscriptionChangeSeats, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Update the subscription seat count", "Update the subscription seat count for the member tenant.",
+            "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/seats — ChangeSeats", machinery: true),
+
         // ── automation (27) — EscalatableToHuman=false for the whole plane ────
 
         Automation(BackgroundActor.HourlyAnalyticsRollupScheduler, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Hourly analytics rollup", "Rolls up analytics hourly.",

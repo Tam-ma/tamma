@@ -64,7 +64,7 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
 
     private readonly IActionAssignmentRepository? _repository;
     private readonly IActionLevelOverrideRepository? _levelOverrideRepository;
-    private readonly PromptStore.ITammaModeProvider _mode;
+
     private readonly ILogger<GovernancePolicySnapshotStore> _logger;
     private readonly TimeProvider _timeProvider;
 
@@ -92,16 +92,14 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
 
     public GovernancePolicySnapshotStore(
         IActionAssignmentRepository? repository,
-        PromptStore.ITammaModeProvider mode,
         ILogger<GovernancePolicySnapshotStore> logger,
         TimeProvider? timeProvider = null,
         IActionLevelOverrideRepository? levelOverrideRepository = null)
     {
-        ArgumentNullException.ThrowIfNull(mode);
         ArgumentNullException.ThrowIfNull(logger);
         _repository = repository;
         _levelOverrideRepository = levelOverrideRepository;
-        _mode = mode;
+
         _logger = logger;
         _timeProvider = timeProvider ?? TimeProvider.System;
         if (repository is null && levelOverrideRepository is null)
@@ -165,10 +163,7 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
     public GovernancePolicySnapshot GetSnapshotForAmbient(Guid? tenantId)
     {
         var s = CurrentSnapshot();
-        if (_mode.Mode == PromptStore.TammaMode.SingleUser)
-        {
-            return Project(s, s.CollapsedUserRows);
-        }
+
         return tenantId is Guid tid
             ? Project(s, s.TenantRows.GetValueOrDefault(tid))
             : Project(s, principalRows: null);
@@ -192,7 +187,6 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
                 ? await _levelOverrideRepository.LoadAllAsync(ct).ConfigureAwait(false)
                 : Array.Empty<ActionLevelOverride>();
 
-            WarnOnCollapsedSingleUserRows(rows);
             var stranded = ActionLevelOverrideValidator.FindStrandedOverrides(
                 levelRows.Select(r => r.ActionKey));
             if (stranded.Count > 0)
@@ -244,27 +238,6 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
     }
 
     // ─────────────────────────────────────────────────────────────────────
-
-    private void WarnOnCollapsedSingleUserRows(IReadOnlyList<ActionAssignment> rows)
-    {
-        if (_mode.Mode != PromptStore.TammaMode.SingleUser)
-        {
-            return;
-        }
-        var distinctUsers = rows
-            .Where(r => r.UserId is not null)
-            .Select(r => r.UserId!.Value)
-            .Distinct()
-            .Count();
-        if (distinctUsers > 1)
-        {
-            _logger.LogWarning(
-                "action_assignments holds rows for {DistinctUserCount} distinct user ids in "
-                + "single-user mode; the ambient projection collapses them last-write-wins per "
-                + "target, so all but the most recently updated user's rows are shadowed.",
-                distinctUsers);
-        }
-    }
 
     private FullSnapshot CurrentSnapshot()
     {

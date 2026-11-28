@@ -17,11 +17,6 @@ namespace Tamma.Activities.Tests.Actions;
 [TestFixture]
 public class GovernancePrincipalResolverTests
 {
-    private sealed class FixedMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
-
     private sealed class FixedTenantContext(Guid? tenantId) : ITenantContext
     {
         public Guid? TenantId { get; private set; } = tenantId;
@@ -59,8 +54,7 @@ public class GovernancePrincipalResolverTests
     public async Task Saas_WithTenantContext_ResolvesTheTenant()
     {
         var tid = Guid.NewGuid();
-        var resolver = new GovernancePrincipalResolver(
-            new FixedMode(TammaMode.SaaS), new FixedTenantContext(tid), new FixedSoleUser(null));
+        var resolver = new GovernancePrincipalResolver(new FixedTenantContext(tid), new FixedSoleUser(null));
 
         var principal = await resolver.ResolveAsync();
 
@@ -71,8 +65,7 @@ public class GovernancePrincipalResolverTests
     public async Task Saas_WithoutTenant_ResolvesPlatformOnly_AndNeverConsultsAUserRow()
     {
         var soleUser = new FixedSoleUser(Guid.NewGuid());
-        var resolver = new GovernancePrincipalResolver(
-            new FixedMode(TammaMode.SaaS), new FixedTenantContext(null), soleUser);
+        var resolver = new GovernancePrincipalResolver(new FixedTenantContext(null), soleUser);
 
         // Even an authenticated caller with a user id: in SaaS a user row is
         // not a legal principal at all.
@@ -85,47 +78,6 @@ public class GovernancePrincipalResolverTests
     // ── Single-user ─────────────────────────────────────────────────────────
 
     [Test]
-    public async Task SingleUser_HumanPlane_UsesTheAuthenticatedClaims()
-    {
-        var uid = Guid.NewGuid();
-        var soleUser = new FixedSoleUser(Guid.NewGuid());
-        var resolver = new GovernancePrincipalResolver(
-            new FixedMode(TammaMode.SingleUser), new FixedTenantContext(null), soleUser);
-
-        var principal = await resolver.ResolveAsync(Claims(uid));
-
-        principal.Should().Be(GovernancePrincipal.ForUser(uid));
-        soleUser.Calls.Should().Be(0);
-    }
-
-    [Test]
-    public async Task SingleUser_EnginePlane_UsesTheSoleUserProvider()
-    {
-        var sole = Guid.NewGuid();
-        var resolver = new GovernancePrincipalResolver(
-            new FixedMode(TammaMode.SingleUser), new FixedTenantContext(null),
-            new FixedSoleUser(sole));
-
-        var principal = await resolver.ResolveAsync(caller: null);
-
-        principal.Should().Be(GovernancePrincipal.ForUser(sole));
-    }
-
-    [Test]
-    public async Task SingleUser_EmptyUsers_FailsLoud()
-    {
-        var resolver = new GovernancePrincipalResolver(
-            new FixedMode(TammaMode.SingleUser), new FixedTenantContext(null),
-            new FixedSoleUser(null));
-
-        var act = () => resolver.ResolveAsync(caller: null);
-
-        (await act.Should().ThrowAsync<TammaError>())
-            .Which.Code.Should().Be("GOVERNANCE.PRINCIPAL.NO_SOLE_USER",
-                "guessing a principal would silently apply the wrong policy");
-    }
-
-    [Test]
     public async Task EnginePlane_NeverReadsPrincipalFromTheWireBody()
     {
         // The resolver's surface admits NO request payload at all — identity
@@ -134,8 +86,7 @@ public class GovernancePrincipalResolverTests
         // by resolving with a tenant context that DISAGREES with what any
         // body might have said, and asserting the ambient context wins.
         var ambient = Guid.NewGuid();
-        var resolver = new GovernancePrincipalResolver(
-            new FixedMode(TammaMode.SaaS), new FixedTenantContext(ambient),
+        var resolver = new GovernancePrincipalResolver(new FixedTenantContext(ambient),
             new FixedSoleUser(null));
 
         var principal = await resolver.ResolveAsync(Claims(Guid.NewGuid()));

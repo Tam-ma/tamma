@@ -34,6 +34,8 @@ if (Tamma.Api.Services.LocalExport.LocalExportCommand.ShouldRun(args))
     return await Tamma.Api.Services.LocalExport.LocalExportCommand.RunAsync(builder.Configuration, args);
 }
 
+var startup = SaasStartupConfiguration.Validate(builder.Configuration);
+
 // Story 42-10 (AC3, D4) — compose the shell execution PROFILE before any catalog
 // access. The catalog freezes the shell/process.spawn shipped level (80
 // unsandboxed / 40 sandboxed) at first touch, so this MUST precede Validate()
@@ -186,7 +188,7 @@ builder.Services.AddHttpClient(Tamma.Api.Services.Integrations.JiraApiClient.Htt
 // each fallback branch — see ConnectionStringResolverTests.
 var connectionString = ConnectionStringResolver.ResolveAdmin(builder.Configuration);
 var appConnectionString = ConnectionStringResolver.ResolveApp(builder.Configuration);
-var controlPlaneConnectionString = ConnectionStringResolver.ResolveControlPlane(builder.Configuration);
+var controlPlaneConnectionString = startup.ControlPlane;
 if (appConnectionString is null)
 {
     Log.Warning(
@@ -195,17 +197,6 @@ if (appConnectionString is null)
         + "tamma_app role is bypassed until the app-role connection is wired. "
         + "This is expected for local development; production deployments "
         + "must set this explicitly.");
-}
-if (controlPlaneConnectionString is null)
-{
-    // Story 28-2: ControlPlane connection falls back to the admin connection
-    // for local dev. Production must set ConnectionStrings:ControlPlane to
-    // point at the new tamma_control database (created by the Story 28-5
-    // bootstrap script).
-    Log.Information(
-        "ConnectionStrings:ControlPlane not configured — ControlPlaneDbContext "
-        + "will share the admin connection. Acceptable for local dev; production "
-        + "must point at the dedicated tamma_control database (Story 28-1).");
 }
 
 // ── Story 28-12: AES-GCM connection-string decryptor + KEK cabinet ──
@@ -522,68 +513,10 @@ builder.Services.AddSaaSServices();
 // by default). See docs/vendors/cranl/README.md for the provisioning flow.
 builder.Services.AddTenantProvisioning(builder.Configuration);
 
-// Platform secret cabinet (Epic 29). Backend selection (Story 29-2):
-//   • KEK configured (TAMMA_SECRET_STORE_KEK_PRIMARY) + a secret-store
-//     connection string → the PERSISTENT Postgres envelope-encrypted
-//     backend (AddTammaPostgresSecrets). This is the REQUIRED production
-//     wiring: BYOK ciphertext survives restart. It ALSO registers
-//     IKekProvider (which the reveal + rotation writers require) and the
-//     Story 29-1 ISecretStore facade.
-//   • KEK absent → the VOLATILE in-memory placeholder, which is safe
-//     ONLY for dev/test. In Production we FAIL LOUD rather than silently
-//     backing real (tenant BYOK) secrets with volatile memory — a
-//     persistent secret whose ciphertext evaporates on restart is the
-//     exact silent failure this project forbids. The fail-closed backend
-//     lets startup succeed (health answers) but throws on any secret
-//     WRITE with a clear remediation message. Mirrors
-//     TenantSecretProtector's env-gated production hard-fail.
-// Resolve the secret-store connection the SAME way the ControlPlane
-// DbContext binds at runtime (SecretStore → ControlPlane → admin fallback,
-// empty strings coerced to null). The raw GetConnectionString guard this
-// replaces was a no-op on the VPS: both keys ship as "" there and the CP
-// DbContext only works via the admin-connection fallback, so
-// IsNullOrWhiteSpace("") == true skipped the whole guard and Production
-// silently used the volatile in-memory backend for real secrets.
-var secretStoreConnString =
-    Tamma.Api.Infrastructure.ConnectionStringResolver.ResolveSecretStore(builder.Configuration);
-var secretStoreKekConfigured = !string.IsNullOrWhiteSpace(
-    Environment.GetEnvironmentVariable(
-        Tamma.Api.Services.Secrets.Postgres.EnvKekProvider.PrimaryEnvVar));
-
-var secretCabinetBackend = builder.Services.AddTammaSecretCabinet(
-    builder.Configuration,
-    builder.Environment.IsProduction(),
-    secretStoreKekConfigured,
-    secretStoreConnString);
-
-var kekEnvVar = Tamma.Api.Services.Secrets.Postgres.EnvKekProvider.PrimaryEnvVar;
-switch (secretCabinetBackend)
-{
-    case SecretCabinetBackend.PersistentPostgres:
-        Log.Information(
-            "Secret cabinet: persistent Postgres envelope-encrypted backend wired ({KekEnv} present).",
-            kekEnvVar);
-        break;
-    case SecretCabinetBackend.FailClosed:
-        // Production with no persistent backend (KEK absent OR no resolvable
-        // connection). Secret WRITES fail closed; startup stays up so the
-        // operator sees the cause at the first write, not a crash loop.
-        Log.Error(
-            "Secret cabinet MISCONFIGURED: Production has no persistent secret backend " +
-            "({KekEnv} unset or no resolvable connection). Secret WRITES will FAIL CLOSED " +
-            "(no plaintext is persisted to volatile memory). Set {KekEnv} (and, if a " +
-            "dedicated secrets DB is wanted, ConnectionStrings:SecretStore) to enable the " +
-            "persistent Postgres envelope-encrypted backend.",
-            kekEnvVar, kekEnvVar);
-        break;
-    case SecretCabinetBackend.VolatileInMemory:
-        Log.Warning(
-            "Secret cabinet: {KekEnv} not set — using the VOLATILE in-memory backend. " +
-            "Secret ciphertext will NOT survive a restart. Acceptable for dev/test only; " +
-            "set {KekEnv} for any persistent deployment.",
-            kekEnvVar, kekEnvVar);
-        break;
-}
+// Bind the validated key ring to the persistent cabinet.
+builder.Services.AddSingleton<Tamma.Api.Services.Secrets.Postgres.IKekProvider>(startup.CabinetKeys);
+var secretStoreConnection = ConnectionStringResolver.ResolveSecretStore(builder.Configuration);
+builder.Services.AddTammaPostgresSecrets(builder.Configuration, secretStoreConnection);
 
 // Story 29-9 / 29-10: runtime resolver + stopgap migrator. The
 // resolver is the read-path abstraction over the cabinet + the
@@ -593,94 +526,74 @@ switch (secretCabinetBackend)
 // silently falling back to IConfiguration. Default during the
 // coexistence window is fallback=on.
 //
-// Only wired when the secrets DbContext factory is itself wired —
-// the resolver and migrator both depend on it for cabinet reads /
-// writes. Tests that do not exercise the secrets pipeline therefore
-// do not need to provide a Postgres connection string.
-if (!string.IsNullOrWhiteSpace(
-        builder.Configuration.GetConnectionString("SecretStore"))
-    || !string.IsNullOrWhiteSpace(
-        builder.Configuration.GetConnectionString("ControlPlane")))
-{
-    var stopgapFailFast = string.Equals(
-        Environment.GetEnvironmentVariable("TAMMA_STOPGAP_FAIL_FAST"),
-        "true", StringComparison.OrdinalIgnoreCase);
-    builder.Services.AddTammaSecretStopgapMigrator(
-        allowEnvFallback: !stopgapFailFast);
-}
+var stopgapFailFast = string.Equals(
+    Environment.GetEnvironmentVariable("TAMMA_STOPGAP_FAIL_FAST"),
+    "true", StringComparison.OrdinalIgnoreCase);
+builder.Services.AddTammaSecretStopgapMigrator(
+    allowEnvFallback: !stopgapFailFast);
 
 // Story 29-3 reveal-once pipeline. Registers:
 //   • IDbContextFactory<SecretRevealDbContext> on the secret-store
 //     connection string (falls back to ControlPlane).
 //   • ISecretRevealService — issues + consumes reveal tokens.
 //   • RevealTokenSweeper — 30s background sweep for expired rows.
-// Only wired when the secret-store schema is actually reachable
-// (i.e. the same ConnectionStrings:SecretStore / ControlPlane is
-// available); the extension throws on missing config so a mis-
-// configured host fails fast instead of returning 500s at runtime.
-if (!string.IsNullOrWhiteSpace(
-        builder.Configuration.GetConnectionString("SecretStore"))
-    || !string.IsNullOrWhiteSpace(
-        builder.Configuration.GetConnectionString("ControlPlane")))
-{
-    builder.Services.AddTammaSecretReveal(builder.Configuration);
+builder.Services.AddTammaSecretReveal(builder.Configuration, secretStoreConnection);
 
-    // Story 29-6 — rotation saga ports (gateway / handler registry /
-    // audit emitter / retire executor + scheduler / trigger service) +
-    // the postgres / cranl / generic-http handlers. Wired here (inside
-    // the cabinet-present guard) because the gateway depends on the
-    // IDbContextFactory<SecretsDbContext> AddTammaSecretReveal just
-    // registered. Without this call the rotate-secret workflow's ports
-    // resolve to nothing and a dispatch 500s.
-    builder.Services
-        .AddTammaSecretRotation(); // Tamma.Api.Services.Secrets.Rotation
+// Story 29-6 — rotation saga ports (gateway / handler registry /
+// audit emitter / retire executor + scheduler / trigger service) +
+// the postgres / cranl / generic-http handlers. Wired here (inside
+// the cabinet-present guard) because the gateway depends on the
+// IDbContextFactory<SecretsDbContext> AddTammaSecretReveal just
+// registered. Without this call the rotate-secret workflow's ports
+// resolve to nothing and a dispatch 500s.
+builder.Services
+    .AddTammaSecretRotation(); // Tamma.Api.Services.Secrets.Rotation
 
-    // Story 29-6 (review fix) — bind the rotation gateway options
-    // (stale-pending TTL: a pending marker older than this is treated as an
-    // abandoned/crashed saga and reclaimed so a crash can't wedge the secret).
-    builder.Services
-        .AddOptions<Tamma.Api.Services.Secrets.Rotation.SecretRotationGatewayOptions>()
-        .Configure(opts => builder.Configuration
-            .GetSection(Tamma.Api.Services.Secrets.Rotation.SecretRotationGatewayOptions.SectionName)
-            .Bind(opts));
+// Story 29-6 (review fix) — bind the rotation gateway options
+// (stale-pending TTL: a pending marker older than this is treated as an
+// abandoned/crashed saga and reclaimed so a crash can't wedge the secret).
+builder.Services
+    .AddOptions<Tamma.Api.Services.Secrets.Rotation.SecretRotationGatewayOptions>()
+    .Configure(opts => builder.Configuration
+        .GetSection(Tamma.Api.Services.Secrets.Rotation.SecretRotationGatewayOptions.SectionName)
+        .Bind(opts));
 
-    // Story 29-6 AC8 — the RETIRE_SECRET_VERSION platform-task handler.
-    // This is the AC8-specified PlatformTaskWorker drain route for the
-    // retire tail. Registering it makes the type HANDLED, which is the
-    // fix for the type-blind dead-letter hazard (we deliberately do NOT
-    // flip PlatformTaskWorker:RunOnStartup).
-    builder.Services
-        .AddPlatformTaskHandler<
-            Tamma.Api.Services.Secrets.Rotation.RetireSecretVersionTaskHandler>();
+// Story 29-6 AC8 — the RETIRE_SECRET_VERSION platform-task handler.
+// This is the AC8-specified PlatformTaskWorker drain route for the
+// retire tail. Registering it makes the type HANDLED, which is the
+// fix for the type-blind dead-letter hazard (we deliberately do NOT
+// flip PlatformTaskWorker:RunOnStartup).
+builder.Services
+    .AddPlatformTaskHandler<
+        Tamma.Api.Services.Secrets.Rotation.RetireSecretVersionTaskHandler>();
 
-    // Story 29-6 (audit gap #2b) — scheduled auto-rotation. Gated off by
-    // default (SecretAutoRotation:Enabled=false); an operator opts in
-    // once the Elsa engine + rotation handlers are deployed.
-    builder.Services
-        .AddOptions<Tamma.Api.Services.Secrets.Rotation.SecretAutoRotationSchedulerOptions>()
-        .Configure(opts => builder.Configuration
-            .GetSection(Tamma.Api.Services.Secrets.Rotation.SecretAutoRotationSchedulerOptions.SectionName)
-            .Bind(opts));
-    builder.Services
-        .AddHostedService<Tamma.Api.Services.Secrets.Rotation.SecretAutoRotationScheduler>();
+// Story 29-6 (audit gap #2b) — scheduled auto-rotation. Gated off by
+// default (SecretAutoRotation:Enabled=false); an operator opts in
+// once the Elsa engine + rotation handlers are deployed.
+builder.Services
+    .AddOptions<Tamma.Api.Services.Secrets.Rotation.SecretAutoRotationSchedulerOptions>()
+    .Configure(opts => builder.Configuration
+        .GetSection(Tamma.Api.Services.Secrets.Rotation.SecretAutoRotationSchedulerOptions.SectionName)
+        .Bind(opts));
+builder.Services
+    .AddHostedService<Tamma.Api.Services.Secrets.Rotation.SecretAutoRotationScheduler>();
 
-    // Story 29-6 (review fix) — the ACTIVE retire-tail drainer. Because
-    // PlatformTaskWorker:RunOnStartup stays false (the generic worker is not
-    // yet safe for every platform-task type), the AC8 per-task handler would
-    // never run — nothing would drain RETIRE_SECRET_VERSION rows. This
-    // dedicated sweeper periodically reserves ONLY due retire rows (the
-    // VisibleAt guard leaves not-due rows untouched) and routes them through
-    // the same IRetireTaskExecutor body, so the old credential reliably
-    // reaches Revoked. Always on once the cabinet is wired — draining a
-    // scheduled retirement is a correctness requirement, not an opt-in.
-    builder.Services
-        .AddOptions<Tamma.Api.Services.Secrets.Rotation.RetireSweepOptions>()
-        .Configure(opts => builder.Configuration
-            .GetSection(Tamma.Api.Services.Secrets.Rotation.RetireSweepOptions.SectionName)
-            .Bind(opts));
-    builder.Services
-        .AddHostedService<Tamma.Api.Services.Secrets.Rotation.RetireSweepHostedService>();
-}
+// Story 29-6 (review fix) — the ACTIVE retire-tail drainer. Because
+// PlatformTaskWorker:RunOnStartup stays false (the generic worker is not
+// yet safe for every platform-task type), the AC8 per-task handler would
+// never run — nothing would drain RETIRE_SECRET_VERSION rows. This
+// dedicated sweeper periodically reserves ONLY due retire rows (the
+// VisibleAt guard leaves not-due rows untouched) and routes them through
+// the same IRetireTaskExecutor body, so the old credential reliably
+// reaches Revoked. Always on once the cabinet is wired — draining a
+// scheduled retirement is a correctness requirement, not an opt-in.
+builder.Services
+    .AddOptions<Tamma.Api.Services.Secrets.Rotation.RetireSweepOptions>()
+    .Configure(opts => builder.Configuration
+        .GetSection(Tamma.Api.Services.Secrets.Rotation.RetireSweepOptions.SectionName)
+        .Bind(opts));
+builder.Services
+    .AddHostedService<Tamma.Api.Services.Secrets.Rotation.RetireSweepHostedService>();
 
 // Story 32-3 — BYOK→platform provider-credential resolver + cache invalidator.
 // Registered AFTER the secrets wiring so the cabinet-backed BYOK reader is
@@ -1051,7 +964,7 @@ builder.Services.Configure<Tamma.Api.Services.AgentDispatch.AgentRunWaitReconcil
     builder.Configuration.GetSection(Tamma.Api.Services.AgentDispatch.AgentRunWaitReconcilerOptions.Section));
 builder.Services.AddSingleton<Tamma.Api.Services.AgentDispatch.IAgentRunSweepLock>(_ =>
     new Tamma.Api.Services.AgentDispatch.PostgresAgentRunSweepLock(
-        controlPlaneConnectionString ?? connectionString));
+        controlPlaneConnectionString));
 builder.Services.AddHostedService<Tamma.Api.Services.AgentDispatch.AgentRunWaitReconciler>();
 
 // Story 31-9 — onboarding platform picker connect service. Composes
@@ -1166,14 +1079,12 @@ builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunWaitRecorde
     new Tamma.Api.Services.AgentDispatch.AgentRunWaitRecorder(
         sp.GetRequiredService<Tamma.Data.Repositories.IAgentRunWaitRepository>(),
         sp.GetRequiredService<Tamma.Data.Repositories.IInstallationRepository>(),
-        sp.GetRequiredService<Tamma.Api.Services.PromptStore.ITammaModeProvider>(),
         sp.GetService<Tamma.Api.Services.Actions.ISoleUserProvider>(),
         sp.GetRequiredService<ILogger<Tamma.Api.Services.AgentDispatch.AgentRunWaitRecorder>>()));
 builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunResumer>(sp =>
     new Tamma.Api.Services.AgentDispatch.AgentRunResumer(
         sp.GetRequiredService<Tamma.Data.Repositories.IAgentRunWaitRepository>(),
         sp.GetRequiredService<Tamma.Data.Repositories.IInstallationRepository>(),
-        sp.GetRequiredService<Tamma.Api.Services.PromptStore.ITammaModeProvider>(),
         sp.GetService<Tamma.Api.Services.Actions.ISoleUserProvider>(),
         sp.GetRequiredService<IHttpClientFactory>(),
         sp.GetRequiredService<Tamma.Data.Repositories.IEventRepository>(),
@@ -1410,7 +1321,7 @@ builder.Services.AddCors(options =>
 // KekProvider.RetainedHistorySize behind the active primary — those
 // rows would be undecryptable on the next rotation.
 builder.Services.AddHealthChecks()
-    .AddNpgSql(connectionString, tags: new[] { "ready" })
+    .AddNpgSql(controlPlaneConnectionString, tags: new[] { "ready" })
     .AddCheck<Tamma.Api.Services.Secrets.KekCabinetHealthCheck>(
         name: "kek-cabinet",
         failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy,
@@ -1613,27 +1524,9 @@ builder.Services.AddSingleton<Tamma.Data.Abstractions.ITenantStatusProbe>(
 // the singleton CP NpgsqlDataSource. Here we register the subscribe
 // side: a BackgroundService that LISTENs on the channel and
 // dispatches into ITenantStatusCache + ITenantConnectionResolver.
-//
-// In environments without a CP connection string (test fixtures,
-// single-pod dev), AddTenantStatusInvalidation registered the
-// NullTenantStatusInvalidationBus and skipped the data source — so
-// the listener registration is gated on the same condition.
-if (!string.IsNullOrWhiteSpace(controlPlaneConnectionString))
-{
-    builder.Services.AddSingleton<
-        Tamma.Api.Services.TenantStatus.TenantStatusInvalidationListener>();
-    builder.Services.AddHostedService(sp =>
-        sp.GetRequiredService<
-            Tamma.Api.Services.TenantStatus.TenantStatusInvalidationListener>());
-}
-else
-{
-    // Make sure the bus is registered as Null even when
-    // AddTenantConnectionPool was skipped (it's the one that wires
-    // AddTenantStatusInvalidation today). Keeps the admin endpoints'
-    // `bus.PublishAsync` calls compile-time + runtime safe.
-    builder.Services.AddTenantStatusInvalidation(controlPlaneConnectionString: null);
-}
+builder.Services.AddSingleton<Tamma.Api.Services.TenantStatus.TenantStatusInvalidationListener>();
+builder.Services.AddHostedService(sp =>
+    sp.GetRequiredService<Tamma.Api.Services.TenantStatus.TenantStatusInvalidationListener>());
 
 // M1 — IErrorRedactor scrubs sensitive material from exception messages
 // before they cross the long-lived storage boundary (event store +
@@ -1685,8 +1578,7 @@ builder.Services
 // ────────────────────────────────────────────────────────────────────────────
 // Authentication + Authorization
 // ────────────────────────────────────────────────────────────────────────────
-var jwtSecret = builder.Configuration["Jwt:Secret"];
-if (!string.IsNullOrEmpty(jwtSecret))
+var jwtSecret = startup.JwtSecret;
 {
     builder.Services.AddSingleton<IJwtService, JwtService>();
 
@@ -2016,51 +1908,6 @@ if (!string.IsNullOrEmpty(jwtSecret))
         });
     });
 }
-else if (builder.Environment.IsDevelopment())
-{
-    Log.Warning("JWT secret not configured. Using permissive authorization in Development mode.");
-    builder.Services.AddSingleton<IJwtService, JwtService>(sp =>
-    {
-        // Provide a temporary dev-only secret
-        var config = sp.GetRequiredService<IConfiguration>();
-        var tempConfig = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Jwt:Secret"] = "dev-secret-at-least-32-characters-long-for-hmac",
-                ["Jwt:Issuer"] = config["Jwt:Issuer"] ?? "tamma",
-                ["Jwt:Audience"] = config["Jwt:Audience"] ?? "tamma-api"
-            })
-            .Build();
-        return new JwtService(tempConfig);
-    });
-    builder.Services.AddAuthentication()
-        .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthHandler>("ApiKey", null);
-    builder.Services.AddAuthorization(options =>
-    {
-        options.DefaultPolicy = new AuthorizationPolicyBuilder()
-            .AddRequirements(new Tamma.Api.Infrastructure.AllowAnonymousRequirement())
-            .Build();
-        // Register all named policies with permissive default
-        foreach (var name in new[] { "AdminAccess", "OwnerAccess", "PlatformOwnerAccess", "ActionLevelsAdmin", "MemberAccess", "SettingsView",
-            "SettingsManage", "PromptManage", "ConventionManage", "PlatformsManage", "AgentManage", "PricingManage", "AcceptanceRulesManage", "OrchestratorManage", "ScheduleManage", "ActionsManage",
-            // Story 44-2 — the tracker pair. THIS array is the third of the
-            // three RBAC places (Permissions.Matrix, the AddAuthorization block,
-            // and here); it is the one that gets forgotten, and a policy missing
-            // from it throws at Development startup rather than 403ing quietly.
-            "TrackerView", "TrackerManage",
-            "WorkflowsView", "WorkflowsManage", "WorkflowsDelete", "DashboardView", "ApiKeysManage",
-            "SelfOrApiKeysManage", "SelfOrUsersView", "AuthenticatedAny", "EngineServiceOnly", "OrchestratorChannel" })
-        {
-            options.AddPolicy(name, p => p.AddRequirements(new Tamma.Api.Infrastructure.AllowAnonymousRequirement()));
-        }
-    });
-    builder.Services.AddSingleton<IAuthorizationHandler, Tamma.Api.Infrastructure.AllowAnonymousHandler>();
-}
-else
-{
-    throw new InvalidOperationException(
-        "JWT secret (Jwt:Secret) must be configured in non-Development environments.");
-}
 
 var app = builder.Build();
 
@@ -2134,7 +1981,6 @@ app.UseRateLimiter();
 // token blows up here, not after the request has bound a tenant).
 app.UseMiddleware<ImpersonationContextMiddleware>();
 app.UseMiddleware<TenantContextMiddleware>();
-app.UseMiddleware<EnsurePersonalTenantMiddleware>();
 
 // Existing MVC controllers
 app.MapControllers();
@@ -3767,37 +3613,35 @@ app.MapPost("/api/webhooks/{platform}", WebhookEndpoints.Receive)
 // webhook route is anonymous at the app-auth layer (Stripe calls it) and gated by
 // the Stripe signature instead; the admin routes are PlatformOwnerAccess (a Stripe
 // webhook is a platform-operator concern, never a tenant-scoped route).
-if (app.Services.GetRequiredService<Tamma.Api.Services.PromptStore.ITammaModeProvider>()
-        .Mode == Tamma.Api.Services.PromptStore.TammaMode.SaaS)
-{
-    app.MapPost("/api/v1/billing/stripe/webhook",
-            Tamma.Api.Endpoints.Billing.StripeWebhookEndpoint.Receive)
-        .RequireRateLimiting("GitHubWebhook"); // reuse the 300/min webhook budget
+app.MapPost("/api/v1/billing/stripe/webhook",
+        Tamma.Api.Endpoints.Billing.StripeWebhookEndpoint.Receive)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.BillingWebhookReceive.ToWire()))
+    .RequireRateLimiting("GitHubWebhook"); // reuse the 300/min webhook budget
 
-    app.MapGet("/api/v1/admin/billing/webhook-events",
-            Tamma.Api.Endpoints.Billing.BillingWebhookAdminEndpoints.List)
-        .RequireAuthorization("PlatformOwnerAccess");
-    app.MapPost("/api/v1/admin/billing/webhook-events/{id:guid}/replay",
-            Tamma.Api.Endpoints.Billing.BillingWebhookAdminEndpoints.Replay)
-        .RequireAuthorization("PlatformOwnerAccess");
+app.MapGet("/api/v1/admin/billing/webhook-events",
+        Tamma.Api.Endpoints.Billing.BillingWebhookAdminEndpoints.List)
+    .RequireAuthorization("PlatformOwnerAccess");
+app.MapPost("/api/v1/admin/billing/webhook-events/{id:guid}/replay",
+        Tamma.Api.Endpoints.Billing.BillingWebhookAdminEndpoints.Replay)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.BillingWebhookReplay.ToWire()))
+    .RequireAuthorization("PlatformOwnerAccess");
 
-    // ── Story 35-4 — tenant-scoped subscription lifecycle (SaaS only) ──
-    // /api/v1/orgs/{tenantId}/billing/subscription/{checkout,change,cancel,seats}
-    // + GET. Membership-gated (RequireTenantMembershipFilter); mutations require
-    // tenant owner/admin (checked in-handler). Single-user leaves these unmapped
-    // (NullBillingProvider, zero Stripe — AC11).
-    Tamma.Api.Endpoints.Billing.SubscriptionEndpoints.MapSubscriptionEndpoints(app);
+// ── Story 35-4 — tenant-scoped subscription lifecycle (SaaS only) ──
+// /api/v1/orgs/{tenantId}/billing/subscription/{checkout,change,cancel,seats}
+// + GET. Membership-gated (RequireTenantMembershipFilter); mutations require
+// tenant owner/admin (checked in-handler). Single-user leaves these unmapped
+// (NullBillingProvider, zero Stripe — AC11).
+Tamma.Api.Endpoints.Billing.SubscriptionEndpoints.MapSubscriptionEndpoints(app);
 
-    // ── Story 35-3 — current-period BYOK-aware usage read (SaaS only) ──
-    // GET /api/v1/billing/usage reads from local control-plane BillingUsageRollup
-    // for the caller's ambient ITenantContext (MemberAccess; single-user unmapped).
-    Tamma.Api.Endpoints.Billing.BillingUsageEndpoints.MapBillingUsageEndpoints(app);
+// ── Story 35-3 — current-period BYOK-aware usage read (SaaS only) ──
+// GET /api/v1/billing/usage reads from local control-plane BillingUsageRollup
+// for the caller's ambient ITenantContext (MemberAccess; single-user unmapped).
+Tamma.Api.Endpoints.Billing.BillingUsageEndpoints.MapBillingUsageEndpoints(app);
 
-    // ── Story 35-6 — read-only quota observability (SaaS only) ──
-    // GET /api/v1/admin/quota/{tenantId} (PlatformOwnerAccess) and
-    // GET /api/v1/orgs/{tenantId}/quota (MemberAccess + RequireTenantMembershipFilter).
-    Tamma.Api.Endpoints.Billing.QuotaEndpoints.MapQuotaEndpoints(app);
-}
+// ── Story 35-6 — read-only quota observability (SaaS only) ──
+// GET /api/v1/admin/quota/{tenantId} (PlatformOwnerAccess) and
+// GET /api/v1/orgs/{tenantId}/quota (MemberAccess + RequireTenantMembershipFilter).
+Tamma.Api.Endpoints.Billing.QuotaEndpoints.MapQuotaEndpoints(app);
 
 // Story 35-6 (AC4) — engine-callable token-quota gate (GET /api/v1/billing/quota/{tenantId}/token).
 // Mapped in both modes; in single-user NullQuotaService returns Allowed=true.

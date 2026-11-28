@@ -63,12 +63,12 @@ public class TrackerRbacTests
             "ConnectionStrings__DefaultConnection", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__TammaDb", ApiTestFixture.Postgres.GetConnectionString());
-        Environment.SetEnvironmentVariable("Tamma__Mode", "single-user");
+
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
         Environment.SetEnvironmentVariable("TAMMA_PRESERVE_DB", "1");
 
-        _factory = new WebApplicationFactory<Program>()
+        _factory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");
@@ -83,7 +83,7 @@ public class TrackerRbacTests
         Environment.SetEnvironmentVariable("Jwt__Secret", null);
         Environment.SetEnvironmentVariable("Jwt__Issuer", null);
         Environment.SetEnvironmentVariable("Jwt__Audience", null);
-        Environment.SetEnvironmentVariable("Tamma__Mode", null);
+
         Environment.SetEnvironmentVariable("Cranl__EncryptionKey", null);
         Environment.SetEnvironmentVariable("TAMMA_PRESERVE_DB", null);
     }

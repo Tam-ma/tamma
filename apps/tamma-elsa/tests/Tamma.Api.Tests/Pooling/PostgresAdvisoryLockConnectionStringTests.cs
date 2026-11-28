@@ -316,7 +316,7 @@ public class PostgresAdvisoryLockConnectionStringTests
             ("ConnectionStrings:TammaDb", admin),
             ("ConnectionStrings:DefaultConnection", legacy));
         PostgresAdvisoryLock.FromConfiguration(all).Should().Be(cp);
-        ConnectionStringResolver.ResolveControlPlane(all).Should().Be(cp);
+
 
         var noCp = Config(
             ("ConnectionStrings:TammaDb", admin),
@@ -346,7 +346,7 @@ public class PostgresAdvisoryLockConnectionStringTests
         services.AddLogging();
         services.AddSingleton<IConfiguration>(
             Config(("ConnectionStrings:ControlPlane", _cs)));
-        services.AddSingleton(NpgsqlDataSource.Create(_cs));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(_cs));
         services.AddDbContextFactory<ControlPlaneDbContext>(o => o.UseNpgsql(_cs));
         return services.BuildServiceProvider();
     }

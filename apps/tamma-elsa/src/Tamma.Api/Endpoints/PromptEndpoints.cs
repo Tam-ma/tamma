@@ -27,13 +27,12 @@ public static class PromptEndpoints
         PromptStoreService store,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         ILoggerFactory loggerFactory)
     {
         // Story 27-2 — SaaS mode lists tenant overrides; single-user mode
         // lists the caller's user-scoped overrides. The two surfaces are
         // disjoint thanks to the principal_xor CHECK on prompt_overrides.
-        if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+        if (tenantContext.TenantId is Guid tenantId)
         {
             var tenantOverrides = await store.ListTenantOverridesAsync(tenantId);
             var tenantResponse = tenantOverrides.Select(p => new PromptResponse(
@@ -165,8 +164,7 @@ public static class PromptEndpoints
         string action,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (!RoleActionParsing.TryParsePair(role, action, out _, out _, out var parseError))
         {
@@ -185,7 +183,7 @@ public static class PromptEndpoints
         ResolvedPrompt resolved;
         try
         {
-            if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+            if (tenantContext.TenantId is Guid tenantId)
             {
                 resolved = await store.ResolveRoleActionForTenantAsync(tenantId, role, action);
             }
@@ -224,8 +222,7 @@ public static class PromptEndpoints
         UpsertPromptRequest req,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (!RoleActionParsing.TryParsePair(role, action, out _, out _, out var parseError))
         {
@@ -249,7 +246,7 @@ public static class PromptEndpoints
         PromptOverride saved;
         try
         {
-            if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+            if (tenantContext.TenantId is Guid tenantId)
             {
                 (saved, _) = await store.UpsertRoleActionForTenantAsync(
                     tenantId, userId, role, action, input);
@@ -267,7 +264,7 @@ public static class PromptEndpoints
             return Conflict();
         }
 
-        var sourceLabel = modeProvider.Mode == TammaMode.SaaS ? "tenant" : "user";
+        var sourceLabel = "tenant";
         return Results.Ok(new PromptResponse(
             saved.Role,
             saved.Action,
@@ -290,8 +287,7 @@ public static class PromptEndpoints
         string action,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (!RoleActionParsing.TryParsePair(role, action, out _, out _, out var parseError))
         {
@@ -301,7 +297,7 @@ public static class PromptEndpoints
         var userId = TryGetUserId(principal);
         // IMP-2: DCB RESET event is emitted inside the store method.
         bool deleted;
-        if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+        if (tenantContext.TenantId is Guid tenantId)
         {
             deleted = await store.DeleteRoleActionForTenantAsync(tenantId, role, action);
         }
@@ -333,8 +329,7 @@ public static class PromptEndpoints
         UpsertPromptRequest req,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var userId = TryGetUserId(principal);
         var input = new UpsertPromptInput(
@@ -346,7 +341,7 @@ public static class PromptEndpoints
 
         try
         {
-            if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+            if (tenantContext.TenantId is Guid tenantId)
             {
                 await store.UpsertRoleSystemForTenantAsync(tenantId, userId, role, input);
             }
@@ -368,13 +363,12 @@ public static class PromptEndpoints
         string role,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var userId = TryGetUserId(principal);
         // IMP-2: DCB RESET event is emitted inside the store method.
         bool deleted;
-        if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+        if (tenantContext.TenantId is Guid tenantId)
         {
             deleted = await store.DeleteRoleSystemForTenantAsync(tenantId, role);
         }
@@ -403,8 +397,7 @@ public static class PromptEndpoints
         RenderPromptRequest req,
         PromptStoreService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (!RoleActionParsing.TryParsePair(role, action, out _, out _, out var parseError))
         {
@@ -434,7 +427,7 @@ public static class PromptEndpoints
         RenderedPromptPair rendered;
         try
         {
-            var tenantId = modeProvider.Mode == TammaMode.SaaS ? tenantContext.TenantId : null;
+            var tenantId = tenantContext.TenantId;
             (resolved, rendered) = await store.RenderRoleActionAsync(
                 userId, tenantId, role, action, variables);
         }

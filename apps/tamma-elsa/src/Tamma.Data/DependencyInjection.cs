@@ -74,7 +74,7 @@ public static class DependencyInjection
         // that conflicted with the pooled factory.)
         services.AddDbContextFactory<ControlPlaneDbContext>(options =>
         {
-            options.UseNpgsql(adminConnectionString, npgsql =>
+            options.UseNpgsql(controlPlaneConnectionString ?? adminConnectionString, npgsql =>
                 // Must match ControlPlaneDesignTimeDbContextFactory — one history table
                 // for design-time and runtime (unified-tenancy Phase 0 reconciliation).
                 npgsql.MigrationsHistoryTable("__ControlPlaneMigrationsHistory"));

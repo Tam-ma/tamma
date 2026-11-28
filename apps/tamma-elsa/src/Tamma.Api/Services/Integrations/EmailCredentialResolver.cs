@@ -35,7 +35,7 @@ public sealed class EmailCredentialResolver : IEmailCredentialResolver
 
     private readonly ITenantProviderKeyReader _cabinet;
     private readonly IConfiguration _configuration;
-    private readonly ITammaModeProvider _mode;
+
     private readonly ILogger<EmailCredentialResolver> _logger;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _cacheTtl;
@@ -45,14 +45,13 @@ public sealed class EmailCredentialResolver : IEmailCredentialResolver
     public EmailCredentialResolver(
         ITenantProviderKeyReader cabinet,
         IConfiguration configuration,
-        ITammaModeProvider mode,
         ILogger<EmailCredentialResolver> logger,
         TimeProvider? timeProvider = null,
         TimeSpan? cacheTtl = null)
     {
         _cabinet = cabinet ?? throw new ArgumentNullException(nameof(cabinet));
         _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-        _mode = mode ?? throw new ArgumentNullException(nameof(mode));
+
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _cacheTtl = cacheTtl ?? DefaultCacheTtl;
@@ -80,20 +79,12 @@ public sealed class EmailCredentialResolver : IEmailCredentialResolver
         }
 
         // ── system tier (single-user config) ──
-        if (_mode.Mode == TammaMode.SingleUser)
-        {
-            var system = TryReadSystemConfig();
-            if (system is not null)
-            {
-                return new EmailCredentialResolution(system, IntegrationCredentialSource.System);
-            }
-        }
 
         // ── fail-loud tier ──
         _logger.LogWarning(
             "Email credential unresolvable for tenant {TenantId} (mode {Mode}): no tenant BYOK bundle" +
             " and no single-user Email:* config — failing loud (EMAIL_CREDENTIAL_UNAVAILABLE).",
-            tenantId, _mode.Mode);
+            tenantId, "SaaS");
         return null;
     }
 

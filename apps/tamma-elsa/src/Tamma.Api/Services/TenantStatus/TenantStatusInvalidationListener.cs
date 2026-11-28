@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using System.Collections.Concurrent;
 using System.Diagnostics.Metrics;
 using Microsoft.Extensions.Hosting;
@@ -113,7 +114,7 @@ public sealed class TenantStatusInvalidationListener : BackgroundService
     private static readonly TimeSpan _maxBackoff = TimeSpan.FromSeconds(30);
 
     public TenantStatusInvalidationListener(
-        NpgsqlDataSource dataSource,
+        [FromKeyedServices(TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey)] NpgsqlDataSource dataSource,
         ITenantStatusCache cache,
         ITenantConnectionResolver resolver,
         ILogger<TenantStatusInvalidationListener> logger)

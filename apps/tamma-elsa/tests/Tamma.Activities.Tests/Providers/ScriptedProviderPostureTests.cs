@@ -71,24 +71,12 @@ public class ScriptedProviderPostureTests
 
     [TestCase("Tamma:TenantSharedSecret", "secret")]
     [TestCase("ConnectionStrings:ControlPlane", "Host=cp")]
-    [TestCase("Tamma:Mode", "saas")]
     public void FlagOn_ProductionSignal_Throws(string key, string value)
     {
         var config = Build(("Llm:EnableScriptedProvider", "true"), (key, value));
         var act = () => ScriptedProviderPosture.AssertAllowed(config);
         act.Should().Throw<InvalidOperationException>()
             .WithMessage("*refused*", "the guard is structural — the host must not start");
-    }
-
-    [Test]
-    public void ProductionSignal_MirrorsTammaModeDetection_ExplicitSingleUserIsClean()
-    {
-        // An explicit single-user mode is NOT a production signal (mirrors
-        // TammaModeProvider.Resolve: only saas / the SaaS-only config keys are).
-        var config = Build(
-            ("Llm:EnableScriptedProvider", "true"),
-            ("Tamma:Mode", "single-user"));
-        ScriptedProviderPosture.AssertAllowed(config).Should().BeTrue();
     }
 
     private static IConfiguration Build(params (string Key, string Value)[] pairs) =>

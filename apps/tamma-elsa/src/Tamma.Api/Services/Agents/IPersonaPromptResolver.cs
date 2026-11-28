@@ -5,7 +5,6 @@ namespace Tamma.Api.Services.Agents;
 /// exactly one of <see cref="TenantId"/> (SaaS) XOR <see cref="UserId"/>
 /// (single-user) is set, mirroring the <c>prompt_overrides</c> /
 /// <c>AgentRoleSelection</c> principal model. Derived from
-/// <c>ITammaModeProvider</c> + <c>ITenantContext</c> /
 /// <see cref="IAgentRegistryService.ResolvePrincipal"/>.
 /// </summary>
 public readonly record struct Principal(Guid? TenantId, Guid? UserId)

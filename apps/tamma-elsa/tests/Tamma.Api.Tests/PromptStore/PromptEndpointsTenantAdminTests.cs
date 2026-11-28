@@ -28,7 +28,7 @@ namespace Tamma.Api.Tests.PromptStore;
 /// asserting the permission matrix directly (see
 /// <see cref="PromptManagePermissionTests"/> below) and pin the dispatch
 /// branches by direct method invocation against constructed
-/// <see cref="ClaimsPrincipal"/> + <see cref="ITammaModeProvider"/> stubs.</para>
+
 /// </summary>
 [TestFixture]
 public class PromptEndpointsTenantAdminTests
@@ -67,13 +67,6 @@ public class PromptEndpointsTenantAdminTests
         var claims = new List<Claim> { new(ClaimTypes.NameIdentifier, userId.ToString()) };
         if (role is not null) claims.Add(new Claim(ClaimTypes.Role, role));
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"));
-    }
-
-    private static ITammaModeProvider Mode(TammaMode mode) => new StubModeProvider(mode);
-
-    private sealed class StubModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     /// <summary>
@@ -121,7 +114,7 @@ public class PromptEndpointsTenantAdminTests
             MaxTokens: null);
 
         var result = await PromptEndpoints.UpsertPrompt(
-            "developer", "plan-implementation", req, _store, principal, tc, Mode(TammaMode.SaaS));
+            "developer", "plan-implementation", req, _store, principal, tc);
 
         result.Should().NotBeNull();
 
@@ -160,7 +153,7 @@ public class PromptEndpointsTenantAdminTests
         // IResult unwrapping but still covers the dispatch path).
         var memberPrincipal = PrincipalWithUserId(Guid.NewGuid(), "member");
         var result = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", _store, memberPrincipal, tc, Mode(TammaMode.SaaS));
+            "developer", "plan-implementation", _store, memberPrincipal, tc);
         result.Should().NotBeNull();
         await AssertOkAsync(result);
 
@@ -183,7 +176,7 @@ public class PromptEndpointsTenantAdminTests
 
         var admin = PrincipalWithUserId(Guid.NewGuid(), "owner");
         var result = await PromptEndpoints.DeletePrompt(
-            "developer", "plan-implementation", _store, admin, tc, Mode(TammaMode.SaaS));
+            "developer", "plan-implementation", _store, admin, tc);
 
         result.Should().NotBeNull();
 
@@ -227,7 +220,7 @@ public class PromptEndpointsTenantAdminTests
         var principal = PrincipalWithUserId(userId, "owner");
 
         var result = await PromptEndpoints.GetPrompt(
-            "developer", "deploy", _store, principal, tc, Mode(TammaMode.SingleUser));
+            "developer", "deploy", _store, principal, tc);
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest, "ineligible pair → 400 INELIGIBLE_ROLE_ACTION");
@@ -241,7 +234,7 @@ public class PromptEndpointsTenantAdminTests
         var principal = PrincipalWithUserId(Guid.NewGuid(), "owner");
 
         var result = await PromptEndpoints.GetPrompt(
-            "not-a-role", "plan-implementation", _store, principal, tc, Mode(TammaMode.SingleUser));
+            "not-a-role", "plan-implementation", _store, principal, tc);
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -258,7 +251,7 @@ public class PromptEndpointsTenantAdminTests
         var req = new RenderPromptRequest(new Dictionary<string, System.Text.Json.JsonElement>());
 
         var result = await PromptEndpoints.RenderPrompt(
-            "developer", "deploy", req, _store, principal, tc, Mode(TammaMode.SingleUser));
+            "developer", "deploy", req, _store, principal, tc);
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -274,7 +267,7 @@ public class PromptEndpointsTenantAdminTests
         var req = new UpsertPromptRequest(Template: "X", SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null);
 
         var result = await PromptEndpoints.UpsertPrompt(
-            "developer", "deploy", req, _store, principal, tc, Mode(TammaMode.SingleUser));
+            "developer", "deploy", req, _store, principal, tc);
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -289,7 +282,7 @@ public class PromptEndpointsTenantAdminTests
         var principal = PrincipalWithUserId(userId, "admin");
 
         var result = await PromptEndpoints.DeletePrompt(
-            "developer", "deploy", _store, principal, tc, Mode(TammaMode.SingleUser));
+            "developer", "deploy", _store, principal, tc);
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -306,7 +299,7 @@ public class PromptEndpointsTenantAdminTests
         var principal = PrincipalWithUserId(Guid.NewGuid(), "member");
 
         var result = await PromptEndpoints.GetPrompt(
-            "developer", "deploy", _store, principal, tc, Mode(TammaMode.SaaS));
+            "developer", "deploy", _store, principal, tc);
 
         var (status, body) = await ExecuteAsync(result);
         status.Should().Be(StatusCodes.Status400BadRequest);
@@ -334,23 +327,23 @@ public class PromptEndpointsTenantAdminTests
         await PromptEndpoints.UpsertPrompt(
             "developer", "plan-implementation",
             new UpsertPromptRequest(Template: "ACME-PROMPT", SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null),
-            _store, adminA, tcA, Mode(TammaMode.SaaS));
+            _store, adminA, tcA);
 
         await PromptEndpoints.UpsertPrompt(
             "developer", "plan-implementation",
             new UpsertPromptRequest(Template: "GLOBEX-PROMPT", SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null),
-            _store, adminG, tcG, Mode(TammaMode.SaaS));
+            _store, adminG, tcG);
 
         // Acme's GET sees Acme's row only
         var acmeMember = PrincipalWithUserId(Guid.NewGuid(), "member");
         var acmeRes = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", _store, acmeMember, tcA, Mode(TammaMode.SaaS));
+            "developer", "plan-implementation", _store, acmeMember, tcA);
         await AssertOkAsync(acmeRes);
 
         // Globex's GET sees Globex's row only
         var globexMember = PrincipalWithUserId(Guid.NewGuid(), "member");
         var globexRes = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", _store, globexMember, tcG, Mode(TammaMode.SaaS));
+            "developer", "plan-implementation", _store, globexMember, tcG);
         await AssertOkAsync(globexRes);
 
         // Verify the persisted rows via the service surface — the GET path
@@ -397,7 +390,7 @@ public class PromptEndpointsTenantAdminTests
 
         var memberPrincipal = PrincipalWithUserId(memberUserId, "member");
         var result = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", _store, memberPrincipal, tc, Mode(TammaMode.SaaS));
+            "developer", "plan-implementation", _store, memberPrincipal, tc);
         await AssertOkAsync(result);
 
         var resolved = await _store.ResolveRoleActionForTenantAsync(
@@ -409,48 +402,6 @@ public class PromptEndpointsTenantAdminTests
     // ------------------------------------------------------------------
     // Single-user mode regression — the legacy user-scoped path keeps working.
     // ------------------------------------------------------------------
-
-    [Test]
-    public async Task UpsertPrompt_SingleUserMode_PersistsAsUserOverride()
-    {
-        var userId = Guid.NewGuid();
-        var tc = new TenantContext(); // no ambient tenant — SaaS-mode would refuse
-        var principal = PrincipalWithUserId(userId, "owner");
-
-        var req = new UpsertPromptRequest(
-            Template: "MY-PERSONAL-PROMPT",
-            SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null);
-
-        await PromptEndpoints.UpsertPrompt(
-            "developer", "plan-implementation", req, _store, principal, tc, Mode(TammaMode.SingleUser));
-
-        var rows = await _store.ListUserOverridesAsync(userId);
-        rows.Should().HaveCount(1);
-        rows[0].UserId.Should().Be(userId);
-        rows[0].TenantId.Should().BeNull();
-        rows[0].Template.Should().Be("MY-PERSONAL-PROMPT");
-    }
-
-    [Test]
-    public async Task GetPrompt_SingleUserMode_ResolvesThroughUserPath()
-    {
-        var userId = Guid.NewGuid();
-        var tc = new TenantContext();
-        var principal = PrincipalWithUserId(userId, "owner");
-
-        await _store.UpsertRoleActionAsync(
-            userId, tenantId: null, "developer", "plan-implementation",
-            new UpsertPromptInput(Template: "USER-LEVEL"));
-
-        var result = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", _store, principal, tc, Mode(TammaMode.SingleUser));
-        await AssertOkAsync(result);
-
-        // The user-scoped resolver returns the user override.
-        var resolved = await _store.ResolveRoleActionAsync(userId, "developer", "plan-implementation");
-        resolved!.Template.Should().Be("USER-LEVEL");
-        resolved.Source.Should().Be(PromptSource.UserOverride);
-    }
 
     // ------------------------------------------------------------------
     // Mode/ambient-tenant interaction — SaaS mode without an ambient tenant
@@ -472,7 +423,7 @@ public class PromptEndpointsTenantAdminTests
             SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null);
 
         await PromptEndpoints.UpsertPrompt(
-            "developer", "plan-implementation", req, _store, principal, tc, Mode(TammaMode.SaaS));
+            "developer", "plan-implementation", req, _store, principal, tc);
 
         // Wrote to the user surface, not the tenant surface.
         var userRows = await _store.ListUserOverridesAsync(userId);

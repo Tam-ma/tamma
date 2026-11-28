@@ -772,16 +772,9 @@ public class AdminTenantsTests
         return new Tamma.Api.Services.Pricing.PlanAssignmentService(
             _db, catalog, usage, _publisher,
             new RecordingPlatformQueuedTaskRepository(),
-            new FakeModeProvider(Tamma.Api.Services.PromptStore.TammaMode.SaaS),
             _timeProvider,
             Microsoft.Extensions.Logging.Abstractions.NullLogger<
                 Tamma.Api.Services.Pricing.PlanAssignmentService>.Instance);
-    }
-
-    private sealed class FakeModeProvider : Tamma.Api.Services.PromptStore.ITammaModeProvider
-    {
-        public FakeModeProvider(Tamma.Api.Services.PromptStore.TammaMode mode) => Mode = mode;
-        public Tamma.Api.Services.PromptStore.TammaMode Mode { get; }
     }
 
     [Test]

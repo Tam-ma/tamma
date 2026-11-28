@@ -4,8 +4,7 @@ using Tamma.Data.Entities;
 namespace Tamma.Api.Services.Billing;
 
 /// <summary>
-/// Story 35-1 (AC9) — the single-user no-op billing provider. Registered when
-/// <c>ITammaModeProvider.Mode == TammaMode.SingleUser</c>. Reports
+/// Story 35-1 (AC9) — the single-user no-op billing provider. Reports
 /// <see cref="IsEnabled"/> = false so the tenant-create hook and the seed
 /// command short-circuit before touching Stripe. The mutating methods throw a
 /// clear "billing is SaaS-only" error if a caller ignores <see cref="IsEnabled"/>

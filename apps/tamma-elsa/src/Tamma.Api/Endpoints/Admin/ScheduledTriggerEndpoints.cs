@@ -97,12 +97,11 @@ public static class ScheduledTriggerEndpoints
         ControlPlaneDbContext db,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct = default)
     {
         var query = db.ScheduledTriggers.AsNoTracking();
 
-        if (modeProvider.Mode == TammaMode.SaaS && !IsPlatformAdmin(principal))
+        if (!IsPlatformAdmin(principal))
         {
             var tenantId = CallerTenantId(principal, tenantContext);
             query = query.Where(t => t.TenantId == null || t.TenantId == tenantId);
@@ -121,12 +120,11 @@ public static class ScheduledTriggerEndpoints
         ControlPlaneDbContext db,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct = default)
     {
         var row = await db.ScheduledTriggers.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (row is null || !CanRead(row, principal, tenantContext, modeProvider))
+        if (row is null || !CanRead(row, principal, tenantContext))
             return NotFound();
         return Results.Ok(ToResponse(row));
     }
@@ -138,13 +136,12 @@ public static class ScheduledTriggerEndpoints
         ControlPlaneDbContext db,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IPlatformEventPublisher events,
         TimeProvider timeProvider,
         CancellationToken ct = default)
     {
         if (Validate(req, requireAll: true) is { } invalid) return invalid;
-        if (WriteGate(req.TenantId, principal, tenantContext, modeProvider) is { } forbidden)
+        if (WriteGate(req.TenantId, principal, tenantContext) is { } forbidden)
             return forbidden;
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
@@ -190,15 +187,14 @@ public static class ScheduledTriggerEndpoints
         ControlPlaneDbContext db,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IPlatformEventPublisher events,
         TimeProvider timeProvider,
         CancellationToken ct = default)
     {
         var row = await db.ScheduledTriggers.FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (row is null || !CanRead(row, principal, tenantContext, modeProvider))
+        if (row is null || !CanRead(row, principal, tenantContext))
             return NotFound();
-        if (WriteGate(row.TenantId, principal, tenantContext, modeProvider) is { } forbidden)
+        if (WriteGate(row.TenantId, principal, tenantContext) is { } forbidden)
             return forbidden;
         if (Validate(req, requireAll: false) is { } invalid) return invalid;
 
@@ -223,14 +219,13 @@ public static class ScheduledTriggerEndpoints
         ControlPlaneDbContext db,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IPlatformEventPublisher events,
         CancellationToken ct = default)
     {
         var row = await db.ScheduledTriggers.FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (row is null || !CanRead(row, principal, tenantContext, modeProvider))
+        if (row is null || !CanRead(row, principal, tenantContext))
             return NotFound();
-        if (WriteGate(row.TenantId, principal, tenantContext, modeProvider) is { } forbidden)
+        if (WriteGate(row.TenantId, principal, tenantContext) is { } forbidden)
             return forbidden;
 
         db.ScheduledTriggers.Remove(row);
@@ -253,16 +248,15 @@ public static class ScheduledTriggerEndpoints
         ControlPlaneDbContext db,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IPlatformEventPublisher events,
         TimeProvider timeProvider,
         CancellationToken ct = default)
     {
         var row = await db.ScheduledTriggers.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (row is null || !CanRead(row, principal, tenantContext, modeProvider))
+        if (row is null || !CanRead(row, principal, tenantContext))
             return NotFound();
-        if (WriteGate(row.TenantId, principal, tenantContext, modeProvider) is { } forbidden)
+        if (WriteGate(row.TenantId, principal, tenantContext) is { } forbidden)
             return forbidden;
         if (row.TenantId is null)
         {
@@ -367,10 +361,8 @@ public static class ScheduledTriggerEndpoints
     private static bool CanRead(
         ScheduledTrigger row,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
-        if (modeProvider.Mode != TammaMode.SaaS) return true;
         if (IsPlatformAdmin(principal)) return true;
         return row.TenantId is null || row.TenantId == CallerTenantId(principal, tenantContext);
     }
@@ -384,10 +376,8 @@ public static class ScheduledTriggerEndpoints
     private static IResult? WriteGate(
         Guid? rowTenantId,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
-        if (modeProvider.Mode != TammaMode.SaaS) return null;
         if (IsPlatformAdmin(principal)) return null;
 
         if (rowTenantId is null)

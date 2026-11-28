@@ -1,3 +1,5 @@
+using Tamma.Core.Actions;
+using Tamma.Api.Infrastructure;
 using Microsoft.AspNetCore.Http;
 using Tamma.Api.Authorization;
 using Tamma.Api.Services.Billing;
@@ -27,10 +29,14 @@ public static class SubscriptionEndpoints
             .AddEndpointFilter<RequireTenantMembershipFilter>();
 
         group.MapGet("/", GetSubscription);
-        group.MapPost("/checkout", Checkout);
-        group.MapPost("/change", ChangePlan);
-        group.MapPost("/cancel", Cancel);
-        group.MapPost("/seats", ChangeSeats);
+        group.MapPost("/checkout", Checkout)
+            .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.BillingSubscriptionCheckout.ToWire()));
+        group.MapPost("/change", ChangePlan)
+            .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.BillingSubscriptionChangePlan.ToWire()));
+        group.MapPost("/cancel", Cancel)
+            .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.BillingSubscriptionCancel.ToWire()));
+        group.MapPost("/seats", ChangeSeats)
+            .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.BillingSubscriptionChangeSeats.ToWire()));
         return app;
     }
 

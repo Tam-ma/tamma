@@ -17,7 +17,6 @@ public sealed class TrackerService(
     IWorkItemRepository workItems,
     ITrackerPreferenceRepository preferences,
     ITaskAudienceResolver audienceResolver,
-    ITammaModeProvider modeProvider,
     ITenantContext tenantContext,
     ITrackerEventsService? events = null) : ITrackerService
 {
@@ -30,7 +29,6 @@ public sealed class TrackerService(
 
     /// <summary>AC7's discriminator when a real resolver filtered the page.</summary>
     public const string VisibilityPerUser = "per-user";
-
 
     /// <summary>
     /// Fail-loud tenant guard. Every tracker table is tenant-schema resident
@@ -261,7 +259,7 @@ public sealed class TrackerService(
         // stays tenant-scoped and SAYS SO on the wire. The check is on the
         // registered TYPE, so it self-clears the moment Story 39-20 swaps the DI
         // registration — no code change here.
-        if (IsStubResolver || modeProvider.Mode != TammaMode.SaaS || viewerUserId is not Guid viewer)
+        if (IsStubResolver || viewerUserId is not Guid viewer)
             return new WorkItemPage(page, nextCursor, VisibilityTenant, rollups);
 
         var tenantId = tenantContext.TenantId ?? Guid.Empty;

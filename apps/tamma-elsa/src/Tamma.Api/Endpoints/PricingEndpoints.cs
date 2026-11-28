@@ -35,7 +35,6 @@ public static class PricingEndpoints
         int inputTokens,
         int outputTokens,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IPlanCatalogService planCatalog,
         ITenantProviderPricingModeResolver modeResolver,
         IMarginPolicyResolver policyResolver,
@@ -58,7 +57,7 @@ public static class PricingEndpoints
         // Resolve the caller's tenant strictly — SaaS uses the ambient tenant;
         // single-user has no tenant (the sole user's instance uses the global
         // policy, no per-tenant plan tier).
-        var tenantId = modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tid
+        var tenantId = tenantContext.TenantId is Guid tid
             ? tid
             : (Guid?)null;
 
@@ -128,7 +127,6 @@ public static class PricingEndpoints
     public static async Task<IResult> GetEntitlements(
         ClaimsPrincipal user,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IEntitlementService entitlements,
         IEntitlementUsageReader usageReader,
         ILoggerFactory loggerFactory,
@@ -140,24 +138,12 @@ public static class PricingEndpoints
         //  - single-user → the sole user → their personal tenant (ForUser)
         //  - SaaS        → the caller's ambient tenant (ForTenant)
         EntitlementPrincipal principal;
-        if (modeProvider.Mode == TammaMode.SingleUser)
+        if (tenantContext.TenantId is not Guid tenantId)
         {
-            if (user.GetUserId() is not Guid userId)
-            {
-                return Results.Unauthorized();
-            }
-
-            principal = EntitlementPrincipal.ForUser(userId);
+            return Results.NotFound(new { error = "no_active_tenant" });
         }
-        else
-        {
-            if (tenantContext.TenantId is not Guid tenantId)
-            {
-                return Results.NotFound(new { error = "no_active_tenant" });
-            }
 
-            principal = EntitlementPrincipal.ForTenant(tenantId);
-        }
+        principal = EntitlementPrincipal.ForTenant(tenantId);
 
         try
         {
@@ -241,7 +227,6 @@ public static class PricingEndpoints
         SubscribeRequest? req,
         ClaimsPrincipal user,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IPlanCatalogService planCatalog,
         IPlanAssignmentService assignments,
         ILoggerFactory loggerFactory,
@@ -284,7 +269,7 @@ public static class PricingEndpoints
 
             logger.LogInformation(
                 "Tenant {TenantId} subscribed to plan {Slug} v{Version} (mode={Mode})",
-                tenantId, snapshot.Slug, snapshot.Version, modeProvider.Mode);
+                tenantId, snapshot.Slug, snapshot.Version, "SaaS");
 
             return Results.Ok(
                 Tamma.Api.Endpoints.Admin.AdminTenantsEndpoints.ToPlanAssignmentResponse(tenantId, result));
@@ -322,7 +307,6 @@ public static class PricingEndpoints
         EnableByokRequest? body,
         ClaimsPrincipal user,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IProviderAuthLookup authLookup,
         [FromServices] ITenantProviderBillingService billing,
         ILoggerFactory loggerFactory,
@@ -372,16 +356,13 @@ public static class PricingEndpoints
         // provider IDENTITY the auth lookup classifies (github-copilot ≠ openai) — the
         // same handle 34-3 persists and 32-3 reads, so eligibility and the credential
         // read never diverge.
-        if (modeProvider.Mode == TammaMode.SaaS)
+        var authModel = await authLookup.AuthModelAsync(normalized, ct).ConfigureAwait(false);
+        if (authModel != ProviderAuthModel.ApiKey)
         {
-            var authModel = await authLookup.AuthModelAsync(normalized, ct).ConfigureAwait(false);
-            if (authModel != ProviderAuthModel.ApiKey)
-            {
-                logger.LogWarning(
-                    "BYOK enable rejected — provider not SaaS-eligible: tenantId={TenantId} provider={Provider}",
-                    tid, normalized);
-                return Results.UnprocessableEntity(new { error = "CLI providers are single-user only" });
-            }
+            logger.LogWarning(
+                "BYOK enable rejected — provider not SaaS-eligible: tenantId={TenantId} provider={Provider}",
+                tid, normalized);
+            return Results.UnprocessableEntity(new { error = "CLI providers are single-user only" });
         }
 
         try

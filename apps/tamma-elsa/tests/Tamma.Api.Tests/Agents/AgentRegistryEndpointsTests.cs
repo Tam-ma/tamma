@@ -74,8 +74,7 @@ public class AgentRegistryEndpointsTests
 
     private const string Cfg = """{ "provider": "anthropic", "model": "claude-sonnet-4" }""";
 
-    private Stack BuildStack(
-        TammaMode mode, Guid? tenantId, Guid? userId, bool platformAdmin = false,
+    private Stack BuildStack(Guid? tenantId, Guid? userId, bool platformAdmin = false,
         string defaultPersonaName = "tamma-developer")
     {
         var cpCtx = NewContext();
@@ -87,7 +86,7 @@ public class AgentRegistryEndpointsTests
 
         var factory = new SameDbTenantFactory(_connectionString);
         var selectionRepo = new AgentSelectionRepository(cpCtx, factory, tenantContext);
-        var modeProvider = new StubMode(mode);
+
         var principal = Principal(userId, platformAdmin);
         var httpAccessor = new HttpContextAccessor
         {
@@ -100,14 +99,14 @@ public class AgentRegistryEndpointsTests
             new DefaultPersonaOptions { DefaultPersonaName = defaultPersonaName });
 
         var registry = new AgentRegistryService(
-            agentRepo, selectionRepo, events, modeProvider, tenantContext, httpAccessor,
+            agentRepo, selectionRepo, events, tenantContext, httpAccessor,
             personaOptions, enablement: null, NullLogger<AgentRegistryService>.Instance);
         var resolver = new AgentResolverService(
             new AgentConfigRepository(factory), null, NullLogger<AgentResolverService>.Instance,
             registry, agentRepo, events, null, new StubPersonaPrompts());
 
         return new Stack(
-            agentRepo, registry, resolver, principal, tenantContext, modeProvider, cpCtx);
+            agentRepo, registry, resolver, principal, tenantContext, cpCtx);
     }
 
     private sealed record Stack(
@@ -116,7 +115,6 @@ public class AgentRegistryEndpointsTests
         AgentResolverService Resolver,
         ClaimsPrincipal Principal,
         TenantContext TenantContext,
-        ITammaModeProvider Mode,
         ControlPlaneDbContext Ctx);
 
     private static ClaimsPrincipal Principal(Guid? userId, bool platformAdmin = false)
@@ -164,7 +162,7 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task Resolve_NoRole_Returns400()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             var (status, _) = await ExecuteAsync(await AgentEndpoints.Resolve(null, null, s.Resolver));
@@ -175,7 +173,7 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task Resolve_BadRole_Returns400()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             var (status, _) = await ExecuteAsync(await AgentEndpoints.Resolve("wizard", null, s.Resolver));
@@ -186,7 +184,7 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task Resolve_Unresolvable_Returns404_NoBlankConfig()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             // No agent seeded — fail-loud path → 404 with code, no config body.
@@ -199,7 +197,7 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task Resolve_SystemDefault_ReturnsEnrichedConfig()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             var pub = await SeedPublicAsync(s.Agents, "developer", "tamma-developer");
@@ -216,7 +214,7 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task SelectForRole_Persists_And_RespectedByResolve()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             await SeedPublicAsync(s.Agents, "developer", "tamma-developer");
@@ -241,7 +239,7 @@ public class AgentRegistryEndpointsTests
         // Review follow-up (32-2 #2): a principal SELECTING a public agent must
         // store the SAME provenance the resolver stamps for it — "tenant-public"
         // — so GET /role-selections and Resolve agree (not "system-public").
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             var pub = await SeedPublicAsync(s.Agents, "developer", "tamma-developer");
@@ -384,7 +382,7 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task SelectForRole_BadRole_Returns400()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             var sel = await AgentEndpoints.SelectForRole(
@@ -397,7 +395,7 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task SelectForRole_CrossTenantPrivateTarget_Returns404()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             // Agent owned by TenantB; TenantA's principal must get 404, not 403.
@@ -430,7 +428,7 @@ public class AgentRegistryEndpointsTests
         var personaOptions = Microsoft.Extensions.Options.Options.Create(
             new DefaultPersonaOptions { DefaultPersonaName = "claude" });
         var registry = new AgentRegistryService(
-            agentRepo, selectionRepo, events, new StubMode(TammaMode.SaaS),
+            agentRepo, selectionRepo, events,
             tenantContext, new HttpContextAccessor { HttpContext = new DefaultHttpContext() },
             personaOptions, enablement: null, loggerFactory.CreateLogger<AgentRegistryService>());
 
@@ -469,7 +467,7 @@ public class AgentRegistryEndpointsTests
         var personaOptions = Microsoft.Extensions.Options.Options.Create(
             new DefaultPersonaOptions { DefaultPersonaName = "claude" });
         var registry = new AgentRegistryService(
-            agentRepo, selectionRepo, events, new StubMode(TammaMode.SaaS),
+            agentRepo, selectionRepo, events,
             tenantContext, new HttpContextAccessor { HttpContext = new DefaultHttpContext() },
             personaOptions, enablement: null, NullLogger<AgentRegistryService>.Instance);
 
@@ -487,7 +485,7 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task Rollback_RepointsActiveVersion_ResolvesPrior()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             var priv = await s.Agents.CreateAsync(
@@ -496,7 +494,7 @@ public class AgentRegistryEndpointsTests
             await s.Agents.PublishVersionAsync(priv.Id, """{ "provider": "openai", "model": "v2" }""", "v2", null);
 
             var rb = await AgentEndpoints.RollbackVersion(
-                priv.Id, new RollbackVersionRequest(1), s.Agents, s.Principal, s.TenantContext, s.Mode);
+                priv.Id, new RollbackVersionRequest(1), s.Agents, s.Principal, s.TenantContext);
             var (status, body) = await ExecuteAsync(rb);
             status.Should().Be(StatusCodes.Status200OK);
             body.GetProperty("version").GetInt32().Should().Be(1);
@@ -509,12 +507,12 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task Rollback_UnknownVersion_Returns404()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             var priv = await SeedTenantPrivateAsync(s.Agents, TenantA, "developer", "atlas");
             var rb = await AgentEndpoints.RollbackVersion(
-                priv.Id, new RollbackVersionRequest(99), s.Agents, s.Principal, s.TenantContext, s.Mode);
+                priv.Id, new RollbackVersionRequest(99), s.Agents, s.Principal, s.TenantContext);
             var (status, _) = await ExecuteAsync(rb);
             status.Should().Be(StatusCodes.Status404NotFound);
         }
@@ -523,14 +521,14 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task Rollback_PublicAgent_AsNonPlatformAdmin_Returns403()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             var pub = await SeedPublicAsync(s.Agents, "developer", "tamma-developer");
             await s.Agents.PublishVersionAsync(pub.Id, Cfg, "v2", null);
             // Caller is a tenant admin (no platformRole claim) — public write forbidden.
             var rb = await AgentEndpoints.RollbackVersion(
-                pub.Id, new RollbackVersionRequest(1), s.Agents, s.Principal, s.TenantContext, s.Mode);
+                pub.Id, new RollbackVersionRequest(1), s.Agents, s.Principal, s.TenantContext);
             var (status, _) = await ExecuteAsync(rb);
             status.Should().Be(StatusCodes.Status403Forbidden);
         }
@@ -541,13 +539,13 @@ public class AgentRegistryEndpointsTests
     [Test]
     public async Task Create_PublicAsTenantAdmin_Returns403_NoRow()
     {
-        var s = BuildStack(TammaMode.SaaS, TenantA, null);
+        var s = BuildStack(TenantA, null);
         await using (s.Ctx)
         {
             var req = new CreateAgentRequest("tamma-architect", "architect", "public",
                 JsonDocument.Parse(Cfg).RootElement.Clone(), null);
             var create = await AgentEndpoints.CreateAgent(
-                req, s.Agents, s.Principal, s.TenantContext, s.Mode);
+                req, s.Agents, s.Principal, s.TenantContext);
             var (status, body) = await ExecuteAsync(create);
             status.Should().Be(StatusCodes.Status403Forbidden);
             body.GetProperty("error").GetString().Should().Be("forbidden");
@@ -556,11 +554,6 @@ public class AgentRegistryEndpointsTests
     }
 
     // ── test doubles ──
-
-    private sealed class StubMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
 
     /// <summary>Story 32-15 — supplies the PUBLIC branch's system prompt so
     /// persona resolution succeeds without the full Epic 27 store.</summary>

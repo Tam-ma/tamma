@@ -282,7 +282,6 @@ public class ScriptedLlmProviderTests
 
     [TestCase("Tamma:TenantSharedSecret", "hmac-secret")]
     [TestCase("ConnectionStrings:ControlPlane", "Host=cp;Database=t")]
-    [TestCase("Tamma:Mode", "saas")]
     public void AddScriptedLlmProvider_FlagOnWithProductionSignal_RefusesToStart(
         string key, string value)
     {

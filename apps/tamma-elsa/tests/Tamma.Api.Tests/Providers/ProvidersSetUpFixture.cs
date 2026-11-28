@@ -67,13 +67,11 @@ public class ProvidersSetUpFixture
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__TammaAppDb", TenantPostgres.GetConnectionString());
         Environment.SetEnvironmentVariable("OpenSearch__Enabled", "false");
-        // Intentionally leave Jwt:Secret unset so Program.cs takes the
-        // Development-mode branch that registers permissive policies.
         Environment.SetEnvironmentVariable("Jwt__Secret", null);
         Environment.SetEnvironmentVariable("Jwt__Issuer", null);
         Environment.SetEnvironmentVariable("Jwt__Audience", null);
 
-        Factory = new WebApplicationFactory<Program>()
+        Factory = new SaasTestFactory(authenticatedClient: true, controlPlane: Postgres.GetConnectionString())
             .WithWebHostBuilder(builder =>
             {
                 builder.UseEnvironment("Development");

@@ -30,26 +30,25 @@ public sealed class PricingBackfillService : IPricingBackfillService
 
     private readonly ControlPlaneDbContext _cp;
     private readonly IPlatformEventPublisher _events;
-    private readonly ITammaModeProvider _modeProvider;
+
     private readonly TimeProvider _clock;
     private readonly ILogger<PricingBackfillService> _logger;
 
     public PricingBackfillService(
         ControlPlaneDbContext cp,
         IPlatformEventPublisher events,
-        ITammaModeProvider modeProvider,
         TimeProvider clock,
         ILogger<PricingBackfillService> logger)
     {
         ArgumentNullException.ThrowIfNull(cp);
         ArgumentNullException.ThrowIfNull(events);
-        ArgumentNullException.ThrowIfNull(modeProvider);
+
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(logger);
 
         _cp = cp;
         _events = events;
-        _modeProvider = modeProvider;
+
         _clock = clock;
         _logger = logger;
     }
@@ -70,7 +69,7 @@ public sealed class PricingBackfillService : IPricingBackfillService
         var runId = Guid.NewGuid();
         var now = _clock.GetUtcNow().UtcDateTime;
         var source = trigger == BackfillTrigger.Admin ? "admin" : "startup";
-        var mode = _modeProvider.Mode == TammaMode.SaaS ? "saas" : "single-user";
+        var mode = "saas";
 
         try
         {

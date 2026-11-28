@@ -1,3 +1,4 @@
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Npgsql;
 using Tamma.Data.Abstractions;
@@ -45,7 +46,7 @@ public sealed class PostgresTenantStatusInvalidationBus : ITenantStatusInvalidat
     private readonly ILogger<PostgresTenantStatusInvalidationBus> _logger;
 
     public PostgresTenantStatusInvalidationBus(
-        NpgsqlDataSource dataSource,
+        [FromKeyedServices(TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey)] NpgsqlDataSource dataSource,
         ILogger<PostgresTenantStatusInvalidationBus> logger)
     {
         ArgumentNullException.ThrowIfNull(dataSource);

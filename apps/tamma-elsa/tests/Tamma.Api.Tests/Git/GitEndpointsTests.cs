@@ -54,6 +54,8 @@ public class GitEndpointsTests
             builder.DisableAlertHostedServices();
             builder.ConfigureTestServices(services =>
             {
+                // These endpoint contracts use a synthetic tenant with no policy database.
+                services.AddSingleton<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver, ShippedRules>();
                 services.RemoveAll<IGitMediationService>();
                 services.AddSingleton<IGitMediationService>(_git);
 

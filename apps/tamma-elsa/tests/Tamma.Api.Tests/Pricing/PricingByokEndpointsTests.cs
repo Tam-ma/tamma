@@ -48,8 +48,7 @@ public class PricingByokEndpointsTests
     public async Task Enable_SaaS_ApiKeyProvider_Ok_RevealSafe_CallsService()
     {
         var result = await PricingEndpoints.EnableByok(
-            "anthropic", new EnableByokRequest(Key), Principal(), TenantCtx(Tenant),
-            new StubMode(TammaMode.SaaS), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
+            "anthropic", new EnableByokRequest(Key), Principal(), TenantCtx(Tenant), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
 
         result.GetType().Name.Should().Contain("Ok");
         JsonSerializer.Serialize(Value(result)).Should().Contain("byok").And.NotContain(Key);
@@ -63,8 +62,7 @@ public class PricingByokEndpointsTests
     public async Task Enable_SaaS_CliTokenProvider_422_NotCalled()
     {
         var result = await PricingEndpoints.EnableByok(
-            "claude-code", new EnableByokRequest(Key), Principal(), TenantCtx(Tenant),
-            new StubMode(TammaMode.SaaS), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
+            "claude-code", new EnableByokRequest(Key), Principal(), TenantCtx(Tenant), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
 
         result.GetType().Name.Should().Contain("UnprocessableEntity");
         JsonSerializer.Serialize(Value(result)).Should().Contain("CLI providers are single-user only");
@@ -75,33 +73,17 @@ public class PricingByokEndpointsTests
     public async Task Enable_SaaS_UnknownProvider_422_FailClosed()
     {
         var result = await PricingEndpoints.EnableByok(
-            "totally-unknown", new EnableByokRequest(Key), Principal(), TenantCtx(Tenant),
-            new StubMode(TammaMode.SaaS), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
+            "totally-unknown", new EnableByokRequest(Key), Principal(), TenantCtx(Tenant), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
 
         result.GetType().Name.Should().Contain("UnprocessableEntity");
         _service.EnableCalls.Should().BeEmpty("an unknown provider fails closed in SaaS");
     }
 
     [Test]
-    public async Task Enable_SingleUser_CliTokenProvider_Allowed_NoLookup()
-    {
-        var lookup = FakeAuthLookup.Default();
-        var result = await PricingEndpoints.EnableByok(
-            "claude-code", new EnableByokRequest(Key), Principal(), TenantCtx(Tenant),
-            new StubMode(TammaMode.SingleUser), lookup, _service, Lf, CancellationToken.None);
-
-        // "CLI providers are single-user only" — the sole user may BYOK a CLI provider.
-        result.GetType().Name.Should().Contain("Ok");
-        _service.EnableCalls.Should().ContainSingle();
-        lookup.Calls.Should().BeEmpty("the SaaS eligibility gate is a hard no-op in single-user");
-    }
-
-    [Test]
     public async Task Enable_MissingKey_BadRequest_NotCalled()
     {
         var result = await PricingEndpoints.EnableByok(
-            "anthropic", new EnableByokRequest("  "), Principal(), TenantCtx(Tenant),
-            new StubMode(TammaMode.SaaS), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
+            "anthropic", new EnableByokRequest("  "), Principal(), TenantCtx(Tenant), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
 
         result.GetType().Name.Should().Contain("BadRequest");
         _service.EnableCalls.Should().BeEmpty();
@@ -111,8 +93,7 @@ public class PricingByokEndpointsTests
     public async Task Enable_NoTenantContext_BadRequest_NotCalled()
     {
         var result = await PricingEndpoints.EnableByok(
-            "anthropic", new EnableByokRequest(Key), Principal(), TenantCtx(null),
-            new StubMode(TammaMode.SaaS), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
+            "anthropic", new EnableByokRequest(Key), Principal(), TenantCtx(null), FakeAuthLookup.Default(), _service, Lf, CancellationToken.None);
 
         result.GetType().Name.Should().Contain("BadRequest");
         _service.EnableCalls.Should().BeEmpty();

@@ -116,13 +116,12 @@ public class AuditProjectorIntegrationTests
 
     // ── Build a DI scope wired with the projector + a per-test mode ──
 
-    private ServiceProvider BuildServices(
-        TammaMode mode, bool runOnStartup = false, Guid? singleUserId = null,
+    private ServiceProvider BuildServices(bool runOnStartup = false, Guid? singleUserId = null,
         IAuditProjector? projectorOverride = null)
     {
         var services = new ServiceCollection();
         services.AddDbContext<ControlPlaneDbContext>(o => o.UseNpgsql(_cs));
-        services.AddSingleton<ITammaModeProvider>(new FixedModeProvider(mode));
+
         services.AddSingleton<ITenantDbContextFactory>(new SearchPathTenantFactory(_cs));
         if (projectorOverride is not null)
             services.AddSingleton(projectorOverride);
@@ -195,7 +194,7 @@ public class AuditProjectorIntegrationTests
     {
         await SeedDomainEvent("WORKFLOW.STEP_COMPLETED", _tenantA);
 
-        await using var sp = BuildServices(TammaMode.SaaS);
+        await using var sp = BuildServices();
         var inserted = await Svc(sp).ProcessOnceAsync(default);
 
         inserted.Should().Be(0);
@@ -210,7 +209,7 @@ public class AuditProjectorIntegrationTests
     {
         await SeedDomainEvent("SECRET.REVEAL", _tenantA);
 
-        await using var sp = BuildServices(TammaMode.SaaS);
+        await using var sp = BuildServices();
         await Svc(sp).ProcessOnceAsync(default);
 
         (await CountTenant(_tenantA, _schemaA)).Should().Be(1, "tenant-A's event lands in schema A");
@@ -230,7 +229,7 @@ public class AuditProjectorIntegrationTests
         // Impersonation against the platform — TenantId null on the platform event.
         await SeedPlatformEvent("IMPERSONATION.STARTED", tenantId: null);
 
-        await using var sp = BuildServices(TammaMode.SaaS);
+        await using var sp = BuildServices();
         await Svc(sp).ProcessOnceAsync(default);
 
         (await CountCp()).Should().Be(1, "platform-only events materialize into the CP store");
@@ -245,25 +244,6 @@ public class AuditProjectorIntegrationTests
 
     // ════════════════════ AC11 — single-user keys by user_id ════════════════════
 
-    [Test]
-    public async Task SingleUser_Event_Keys_UserId_In_ControlPlane()
-    {
-        var ownerId = Guid.NewGuid();
-        await SeedUser(ownerId, "owner@example.com");
-        // Even though the raw event carries a TenantId (the personal tenant),
-        // single-user mode keys every row by the sole user.
-        await SeedDomainEvent("SECRET.REVEAL", _tenantA);
-
-        await using var sp = BuildServices(TammaMode.SingleUser);
-        await Svc(sp).ProcessOnceAsync(default);
-
-        (await CountCp()).Should().Be(1);
-        await using var cp = NewCp();
-        var row = await cp.AuditRecords.SingleAsync();
-        row.UserId.Should().Be(ownerId);
-        row.TenantId.Should().BeNull("single-user rows have no tenant dimension");
-    }
-
     // ════════════════════ AC8 — idempotency + replay ════════════════════
 
     [Test]
@@ -273,7 +253,7 @@ public class AuditProjectorIntegrationTests
         await SeedDomainEvent("WORKFLOW.STEP_COMPLETED", _tenantA); // non-catalog
         await SeedPlatformEvent("IMPERSONATION.STARTED", tenantId: null);
 
-        await using var sp = BuildServices(TammaMode.SaaS);
+        await using var sp = BuildServices();
         var svc = Svc(sp);
 
         var first = await svc.ProcessOnceAsync(default);
@@ -292,7 +272,7 @@ public class AuditProjectorIntegrationTests
         await SeedDomainEvent("SECRET.REVEAL", _tenantA);
         await SeedPlatformEvent("IMPERSONATION.STARTED", tenantId: null);
 
-        await using var sp = BuildServices(TammaMode.SaaS);
+        await using var sp = BuildServices();
         await Svc(sp).ProcessOnceAsync(default);
 
         var tenantBefore = await SnapshotTenant(_tenantA, _schemaA);
@@ -306,7 +286,7 @@ public class AuditProjectorIntegrationTests
             await Exec(conn, $"TRUNCATE \"{_schemaA}\".audit_records RESTART IDENTITY;");
         }
 
-        await using var sp2 = BuildServices(TammaMode.SaaS);
+        await using var sp2 = BuildServices();
         await Svc(sp2).ProcessOnceAsync(default);
 
         (await SnapshotTenant(_tenantA, _schemaA)).Should().BeEquivalentTo(tenantBefore);
@@ -322,7 +302,7 @@ public class AuditProjectorIntegrationTests
         await SeedDomainEvent("SECRET.WRITE", _tenantA,
             data: new { apiKey = plaintext, header = "Bearer zzzzzzzzzzzzzzzzzzzz" });
 
-        await using var sp = BuildServices(TammaMode.SaaS);
+        await using var sp = BuildServices();
         await Svc(sp).ProcessOnceAsync(default);
 
         await using var ta = NewTenant(_tenantA, _schemaA);
@@ -342,7 +322,7 @@ public class AuditProjectorIntegrationTests
 
         var (domBefore, platBefore) = await RawCounts();
 
-        await using var sp = BuildServices(TammaMode.SaaS);
+        await using var sp = BuildServices();
         await Svc(sp).ProcessOnceAsync(default);
 
         var (domAfter, platAfter) = await RawCounts();
@@ -359,7 +339,7 @@ public class AuditProjectorIntegrationTests
         await SeedDomainEvent("WORKFLOW.STEP_COMPLETED", _tenantA); // still raw lag
         await SeedPlatformEvent("IMPERSONATION.STARTED", tenantId: null);
 
-        await using var sp = BuildServices(TammaMode.SaaS);
+        await using var sp = BuildServices();
         var metrics = sp.GetRequiredService<AuditProjectionMetrics>();
 
         await Svc(sp).ProcessOnceAsync(default);
@@ -386,7 +366,7 @@ public class AuditProjectorIntegrationTests
         for (var i = 0; i < 5; i++)
             await SeedDomainEvent("SECRET.REVEAL", _tenantA);
 
-        await using (var sp1 = BuildServices(TammaMode.SaaS))
+        await using (var sp1 = BuildServices())
             await Svc(sp1).ProcessOnceAsync(default);
 
         (await CountTenant(_tenantA, _schemaA)).Should().Be(5, "tenant-A's five events projected");
@@ -394,7 +374,7 @@ public class AuditProjectorIntegrationTests
         // Now tenant B emits its FIRST event (sequence 1 in B's schema).
         await SeedDomainEvent("SECRET.REVEAL", _tenantB);
 
-        await using (var sp2 = BuildServices(TammaMode.SaaS))
+        await using (var sp2 = BuildServices())
             await Svc(sp2).ProcessOnceAsync(default);
 
         (await CountTenant(_tenantB, _schemaB)).Should().Be(1,
@@ -432,7 +412,7 @@ public class AuditProjectorIntegrationTests
         // delegates the quarantine build to the REAL projector so the safe-payload
         // path is exercised end to end).
         var failing = new FailingOnTypeProjector("SECRET.REVEAL");
-        await using var sp = BuildServices(TammaMode.SaaS, projectorOverride: failing);
+        await using var sp = BuildServices(projectorOverride: failing);
 
         var inserted = await Svc(sp).ProcessOnceAsync(default);
 
@@ -476,7 +456,7 @@ public class AuditProjectorIntegrationTests
         await SeedPlatformEvent("AUTH.LOGIN.FAILURE", tenantId: null,
             data: new { actorEmail = longEmail, reason = "bad_credentials" });
 
-        await using var sp = BuildServices(TammaMode.SaaS);
+        await using var sp = BuildServices();
         var inserted = await Svc(sp).ProcessOnceAsync(default);
 
         inserted.Should().Be(1,
@@ -536,11 +516,6 @@ public class AuditProjectorIntegrationTests
     }
 
     // ── test doubles ──
-
-    private sealed class FixedModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
 
     /// <summary>A projector that throws on a chosen event type to force the C2
     /// quarantine path; everything else (including the quarantine build) delegates

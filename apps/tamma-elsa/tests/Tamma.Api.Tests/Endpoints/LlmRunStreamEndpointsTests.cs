@@ -43,7 +43,7 @@ public class LlmRunStreamEndpointsTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
 
         await LlmRunStreamEndpoints.StreamRun(
-            "  ", new LlmRunStreamBus(), Tenant(null), Mode(TammaMode.SingleUser),
+            "  ", new LlmRunStreamBus(), Tenant(null),
             Repo(), NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
 
         http.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
@@ -59,8 +59,7 @@ public class LlmRunStreamEndpointsTests
         // can never match a real run and is rejected before any stream/DB work — this
         // also closes the SSE-line-injection nit (raw value echoed into `: stream-open`).
         await LlmRunStreamEndpoints.StreamRun(
-            "not-a-guid\ninjected", new LlmRunStreamBus(), Tenant(null),
-            Mode(TammaMode.SingleUser), Repo(), NullLoggerFactory.Instance,
+            "not-a-guid\ninjected", new LlmRunStreamBus(), Tenant(null), Repo(), NullLoggerFactory.Instance,
             TimeProvider.System, http, cts.Token);
 
         http.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
@@ -76,8 +75,7 @@ public class LlmRunStreamEndpointsTests
         // The caller's tenant store has NO event carrying this correlationId — the
         // run belongs to another tenant. No cross-tenant existence oracle ⇒ 404.
         await LlmRunStreamEndpoints.StreamRun(
-            NewCorr(), new LlmRunStreamBus(), Tenant(Guid.NewGuid()),
-            Mode(TammaMode.SaaS), Repo(/* empty */), NullLoggerFactory.Instance,
+            NewCorr(), new LlmRunStreamBus(), Tenant(Guid.NewGuid()), Repo(/* empty */), NullLoggerFactory.Instance,
             TimeProvider.System, http, cts.Token);
 
         http.Response.StatusCode.Should().Be(StatusCodes.Status404NotFound);
@@ -98,7 +96,7 @@ public class LlmRunStreamEndpointsTests
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var task = LlmRunStreamEndpoints.StreamRun(
-            corr, bus, Tenant(tenantId), Mode(TammaMode.SaaS), repo,
+            corr, bus, Tenant(tenantId), repo,
             NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
 
         await WaitUntilAsync(() => bus.SubscriberCount(corr) > 0, cts.Token);
@@ -120,31 +118,6 @@ public class LlmRunStreamEndpointsTests
     }
 
     [Test]
-    public async Task SingleUser_AnyLocalRun_Streams_WithoutOwnershipCheck()
-    {
-        var http = BuildContext();
-        var bus = new LlmRunStreamBus();
-        var corr = NewCorr();
-
-        // Single-user: tenantId is null and the ownership guard is skipped — the
-        // sole user taps any local run. The repo is empty and never consulted.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
-        var task = LlmRunStreamEndpoints.StreamRun(
-            corr, bus, Tenant(null), Mode(TammaMode.SingleUser), Repo(),
-            NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
-
-        await WaitUntilAsync(() => bus.SubscriberCount(corr) > 0, cts.Token);
-        await bus.PublishAsync(corr,
-            new RunStreamFrame(RunStreamFrameType.Final, corr, 0, new { success = true }));
-
-        await task;
-
-        var body = ReadBody(http);
-        body.Should().Contain("event: final");
-        body.Should().Contain("event: end");
-    }
-
-    [Test]
     public async Task Replay_CatchesUpFromDcbStore_ThenLiveTail()
     {
         var tenantId = Guid.NewGuid();
@@ -162,7 +135,7 @@ public class LlmRunStreamEndpointsTests
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var task = LlmRunStreamEndpoints.StreamRun(
-            corr, bus, Tenant(tenantId), Mode(TammaMode.SaaS), repo,
+            corr, bus, Tenant(tenantId), repo,
             NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
 
         await WaitUntilAsync(() => bus.SubscriberCount(corr) > 0, cts.Token);
@@ -205,7 +178,7 @@ public class LlmRunStreamEndpointsTests
 
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(15));
         var task = LlmRunStreamEndpoints.StreamRun(
-            corr, bus, Tenant(tenantId), Mode(TammaMode.SaaS), repo,
+            corr, bus, Tenant(tenantId), repo,
             NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
 
         await WaitUntilAsync(() => bus.SubscriberCount(corr) > 0, cts.Token);
@@ -246,7 +219,7 @@ public class LlmRunStreamEndpointsTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var sw = Stopwatch.StartNew();
         await LlmRunStreamEndpoints.StreamRun(
-            corr, bus, Tenant(tenantId), Mode(TammaMode.SaaS), repo,
+            corr, bus, Tenant(tenantId), repo,
             NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
         sw.Stop();
 
@@ -276,7 +249,7 @@ public class LlmRunStreamEndpointsTests
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         var sw = Stopwatch.StartNew();
         await LlmRunStreamEndpoints.StreamRun(
-            corr, bus, Tenant(tenantId), Mode(TammaMode.SaaS), repo,
+            corr, bus, Tenant(tenantId), repo,
             NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
         sw.Stop();
 
@@ -324,7 +297,6 @@ public class LlmRunStreamEndpointsTests
     }
 
     private static FakeTenantContext Tenant(Guid? id) => new(id);
-    private static FakeModeProvider Mode(TammaMode mode) => new(mode);
     private static StubEventRepository Repo(params DomainEvent[] events) => new(events);
 
     private static DomainEvent RunEvent(Guid tenantId, string correlationId, string type, long seq) => new()
@@ -345,12 +317,6 @@ public class LlmRunStreamEndpointsTests
         public Guid? TenantId { get; private set; }
         public void SetTenantId(Guid tenantId) => TenantId = tenantId;
         public void ClearTenantId() => TenantId = null;
-    }
-
-    private sealed class FakeModeProvider : ITammaModeProvider
-    {
-        public FakeModeProvider(TammaMode mode) => Mode = mode;
-        public TammaMode Mode { get; }
     }
 
     private sealed class StubEventRepository : IEventRepository

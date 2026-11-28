@@ -208,25 +208,8 @@ public sealed class AgentRunWaitReconciler : BackgroundService
         using var scope = _scopes.CreateScope();
         var sp = scope.ServiceProvider;
         var waits = sp.GetRequiredService<IAgentRunWaitRepository>();
-        var mode = sp.GetRequiredService<ITammaModeProvider>().Mode;
-        var staleBefore = _now() - TimeSpan.FromMinutes(_options.StaleAfterMinutes);
 
-        if (mode == TammaMode.SingleUser)
-        {
-            // This first read only finds which users have stale waits. Each user's rows are
-            // read again under that user's lock, as in SaaS.
-            var found = await waits.ListStalePendingByUserAsync(staleBefore, _options.BatchPerPrincipal, ct).ConfigureAwait(false);
-            foreach (var userId in found.Select(r => r.UserId!.Value).Distinct())
-            {
-                if (ct.IsCancellationRequested) break;
-                await SweepPrincipalAsync(sp, $"user:{userId:D}", async () =>
-                {
-                    var rows = await waits.ListStalePendingByUserAsync(staleBefore, _options.BatchPerPrincipal, ct).ConfigureAwait(false);
-                    return rows.Where(r => r.UserId == userId).ToList();
-                }, result, ct).ConfigureAwait(false);
-            }
-            return result;
-        }
+        var staleBefore = _now() - TimeSpan.FromMinutes(_options.StaleAfterMinutes);
 
         foreach (var tenantId in await waits.ListTenantsWithStalePendingAsync(staleBefore, ct).ConfigureAwait(false))
         {

@@ -42,16 +42,15 @@ namespace Tamma.Api.Services.Git;
 public sealed class GitRepoAuthorizer : IGitRepoAuthorizer
 {
     private readonly IInstallationRepository _installations;
-    private readonly ITammaModeProvider _mode;
+
     private readonly ILogger<GitRepoAuthorizer> _logger;
 
     public GitRepoAuthorizer(
         IInstallationRepository installations,
-        ITammaModeProvider mode,
         ILogger<GitRepoAuthorizer> logger)
     {
         _installations = installations ?? throw new ArgumentNullException(nameof(installations));
-        _mode = mode ?? throw new ArgumentNullException(nameof(mode));
+
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
 
@@ -84,17 +83,15 @@ public sealed class GitRepoAuthorizer : IGitRepoAuthorizer
         // that tenant carry TenantId=null. Strict equality made the sole user
         // "cross-tenant" against their own grant the moment the personal tenant
         // bound. The no-installation deny above still applies unchanged.
-        var authorized = _mode.Mode == TammaMode.SaaS
-            ? tenantId is { } actingTenant
+        var authorized = tenantId is { } actingTenant
                 && installation.TenantId is { } installTenant
-                && installTenant == actingTenant
-            : true;
+                && installTenant == actingTenant;
 
         if (!authorized)
         {
             _logger.LogWarning(
                 "git-mediation guard DENIED (cross-tenant): repo {Repo} is not owned by the acting tenant {TenantId} (mode {Mode})",
-                LogSanitizer.Clean(repo), tenantId, _mode.Mode);
+                LogSanitizer.Clean(repo), tenantId, "SaaS");
             return GitRepoAuthorization.Deny("the acting tenant is not authorized for this repository");
         }
 

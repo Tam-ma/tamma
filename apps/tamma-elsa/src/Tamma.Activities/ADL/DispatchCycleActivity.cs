@@ -19,7 +19,7 @@ namespace Tamma.Activities.ADL;
 ///
 /// <para><b>Deployment-mode threading (2026-06-22, re-scoped 2026-08-18).</b>
 /// This activity derives the real operating mode from configuration — mirroring
-/// <c>Tamma.Api.Services.PromptStore.TammaModeProvider</c>'s detection (the engine
+
 /// layer cannot reference <c>Tamma.Api</c> without a dependency cycle, so the
 /// shared, pure <see cref="DeploymentMode.Resolve"/> in Tamma.Core re-derives the
 /// SAME decision from the SAME config signals) — and forwards <c>mode</c> +
@@ -120,7 +120,7 @@ public class DispatchCycleActivity : TammaAsyncActivity
         // Resolve the deployment mode end-to-end so the pipeline's production
         // approval gate engages for business/SaaS deployments. An explicit Mode
         // input wins; otherwise derive it from configuration (mirrors
-        // TammaModeProvider's single-vs-SaaS detection). Fail-safe: an
+
         // absent/unknown mode resolves to "business" (REQUIRE approval).
         var mode = ResolveMode(Mode.Get(context), configuration);
 
@@ -198,7 +198,7 @@ public class DispatchCycleActivity : TammaAsyncActivity
     /// Resolve the deployment <c>mode</c> threaded to the cycle/pipeline. An
     /// explicit <paramref name="explicitInput"/> (the orchestrator's <c>Mode</c>
     /// input) wins; otherwise derive it from the same config signals
-    /// <c>TammaModeProvider</c> reads, via the shared, pure
+
     /// <see cref="DeploymentMode.Resolve"/>. Fail-safe to <c>business</c> (gate ON)
     /// when nothing can be determined — never a silent prod auto-deploy.
     ///
@@ -207,27 +207,7 @@ public class DispatchCycleActivity : TammaAsyncActivity
     /// </summary>
     public static string ResolveMode(string? explicitInput, IConfiguration? configuration)
     {
-        if (!string.IsNullOrWhiteSpace(explicitInput))
-        {
-            // Honour an explicit override but normalise it through the same
-            // resolver so "saas"/"single-user" aliases map to the wire tokens.
-            return DeploymentMode.Resolve(explicitInput, false, false);
-        }
-
-        // NO configuration at all is not the same as "configuration says
-        // self-hosted": with nothing to read we cannot see a SaaS signal that IS
-        // there, and reading that blindness as "dev" is what silently switched the
-        // production approval gate off. Unknown => gate ON, matching this method's
-        // documented fail-safe and DeploymentMode.Resolve's own unrecognised-mode
-        // arm.
-        if (configuration is null) return DeploymentMode.Business;
-
-        var tammaMode = configuration?["Tamma:Mode"];
-        var hasSharedSecret = !string.IsNullOrWhiteSpace(configuration?["Tamma:TenantSharedSecret"]);
-        var hasControlPlane =
-            !string.IsNullOrWhiteSpace(configuration?.GetConnectionString("ControlPlane"));
-
-        return DeploymentMode.Resolve(tammaMode, hasSharedSecret, hasControlPlane);
+        return DeploymentMode.Resolve(explicitInput);
     }
 
     public override Dictionary<string, object?> BuildStartData(ActivityExecutionContext context) => new()

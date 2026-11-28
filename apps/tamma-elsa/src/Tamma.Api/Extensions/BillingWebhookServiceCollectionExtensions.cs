@@ -8,7 +8,7 @@ namespace Tamma.Api.Extensions;
 
 /// <summary>
 /// Story 35-5 — mode-gated DI for the Stripe webhook ingestion pipeline. Wired
-/// only when <see cref="ITammaModeProvider.Mode"/> is <c>SaaS</c> (single-user's
+
 /// <c>NullBillingProvider</c> means zero Stripe surface — 35-1 AC7 / 35-5 AC13).
 ///
 /// <para>Registers the processor, the handler registry + the four default
@@ -25,13 +25,6 @@ public static class BillingWebhookServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(configuration);
-
-        var mode = ResolveMode(services, configuration);
-        if (mode != TammaMode.SaaS)
-        {
-            // Single-user: no Stripe surface. Route mapping is skipped in Program.cs.
-            return services;
-        }
 
         services.TryAddSingleton<TimeProvider>(TimeProvider.System);
 
@@ -82,12 +75,4 @@ public static class BillingWebhookServiceCollectionExtensions
         return services;
     }
 
-    private static TammaMode ResolveMode(
-        IServiceCollection services, IConfiguration configuration)
-    {
-        var registered = services
-            .FirstOrDefault(d => d.ServiceType == typeof(ITammaModeProvider))?
-            .ImplementationInstance as ITammaModeProvider;
-        return registered?.Mode ?? TammaModeProvider.Resolve(configuration);
-    }
 }

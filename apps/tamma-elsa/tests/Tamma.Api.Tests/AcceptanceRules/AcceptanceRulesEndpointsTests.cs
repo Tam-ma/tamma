@@ -50,9 +50,6 @@ public class AcceptanceRulesEndpointsTests
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"));
     }
 
-    private static ITammaModeProvider Mode(TammaMode mode) => new StubModeProvider(mode);
-    private sealed class StubModeProvider(TammaMode mode) : ITammaModeProvider { public TammaMode Mode { get; } = mode; }
-
     /// <summary>
     /// A body that does NOT mention <c>acceptorRequirement</c> — the exact shape the
     /// pre-Story-43-0 dashboard dialog sent (eight fields, no ninth). The DTO binds
@@ -102,7 +99,7 @@ public class AcceptanceRulesEndpointsTests
         var admin = Principal(Guid.NewGuid(), "admin");
 
         var result = await AcceptanceRulesEndpoints.Upsert(
-            "plan", Req(97), _store, admin, tc, Mode(TammaMode.SaaS));
+            "plan", Req(97), _store, admin, tc);
         (await Exec(result)).Status.Should().Be(StatusCodes.Status200OK);
 
         var resolved = await _store.ResolveForTenantAsync(tenantId, DocumentTypeKey.Plan);
@@ -111,23 +108,6 @@ public class AcceptanceRulesEndpointsTests
     }
 
     // ── single-user: sole user writes a user-keyed row ──
-
-    [Test]
-    public async Task Upsert_SingleUser_writes_user_keyed_row_and_resolves()
-    {
-        var userId = Guid.NewGuid();
-        var tc = new TenantContext();
-        tc.SetTenantId(Guid.NewGuid());
-        var user = Principal(userId, "owner");
-
-        var result = await AcceptanceRulesEndpoints.Upsert(
-            "design", Req(85), _store, user, tc, Mode(TammaMode.SingleUser));
-        (await Exec(result)).Status.Should().Be(StatusCodes.Status200OK);
-
-        var resolved = await _store.ResolveAsync(userId, DocumentTypeKey.Design);
-        resolved.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
-        resolved.Rules.AutonomyLevel.Should().Be(85);
-    }
 
     // ── the `base` dial row ──
 
@@ -140,10 +120,10 @@ public class AcceptanceRulesEndpointsTests
         var user = Principal(userId, "owner");
 
         await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "base", Req(80), _store, user, tc, Mode(TammaMode.SingleUser)));
+            "base", Req(80), _store, user, tc));
 
         // A type with no per-type override now resolves from the base row.
-        var resolved = await _store.ResolveAsync(userId, DocumentTypeKey.Findings);
+        var resolved = await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.Findings);
         resolved.Source.Should().Be(AcceptanceRulesSource.PrincipalDefault);
         resolved.Rules.AutonomyLevel.Should().Be(80);
     }
@@ -158,7 +138,7 @@ public class AcceptanceRulesEndpointsTests
         var user = Principal(Guid.NewGuid(), "owner");
 
         var (status, body) = await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "plan", Req(150), _store, user, tc, Mode(TammaMode.SingleUser)));
+            "plan", Req(150), _store, user, tc));
 
         status.Should().Be(StatusCodes.Status400BadRequest);
         body.Should().Contain("ACCEPTANCE_RULES.INVALID");
@@ -172,7 +152,7 @@ public class AcceptanceRulesEndpointsTests
         var user = Principal(Guid.NewGuid(), "owner");
 
         var (status, body) = await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "not-a-type", Req(), _store, user, tc, Mode(TammaMode.SingleUser)));
+            "not-a-type", Req(), _store, user, tc));
 
         status.Should().Be(StatusCodes.Status400BadRequest);
         body.Should().Contain("DOCUMENT.TYPE.UNKNOWN");
@@ -188,7 +168,7 @@ public class AcceptanceRulesEndpointsTests
         var member = Principal(Guid.NewGuid(), "member");
 
         var (status, _) = await Exec(await AcceptanceRulesEndpoints.GetResolved(
-            "review", _store, member, tc, Mode(TammaMode.SaaS)));
+            "review", _store, member, tc));
         status.Should().Be(StatusCodes.Status200OK);
     }
 
@@ -226,15 +206,15 @@ public class AcceptanceRulesEndpointsTests
 
         // Put the dial below design's level so its human floor is in force.
         (await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "base", Req(40), _store, user, tc, Mode(TammaMode.SingleUser))))
+            "base", Req(40), _store, user, tc)))
             .Status.Should().Be(StatusCodes.Status200OK);
 
         // An UNRELATED edit (autonomy only), body silent about acceptorRequirement.
         var result = await AcceptanceRulesEndpoints.Upsert(
-            "design", Req(85), _store, user, tc, Mode(TammaMode.SingleUser));
+            "design", Req(85), _store, user, tc);
         (await Exec(result)).Status.Should().Be(StatusCodes.Status200OK);
 
-        var resolved = await _store.ResolveAsync(userId, DocumentTypeKey.Design);
+        var resolved = await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.Design);
         resolved.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
         resolved.Rules.AutonomyLevel.Should().Be(85);
         resolved.Rules.AcceptorRequirement.Should().Be(
@@ -254,13 +234,13 @@ public class AcceptanceRulesEndpointsTests
         // `plan` ships `any`; an admin deliberately pins it to `human`.
         await Exec(await AcceptanceRulesEndpoints.Upsert(
             "plan", ReqWithAcceptor(AcceptorRequirement.Human, 90),
-            _store, admin, tc, Mode(TammaMode.SaaS)));
+            _store, admin, tc));
         (await _store.ResolveForTenantAsync(tenantId, DocumentTypeKey.Plan))
             .Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human);
 
         // A later edit that says nothing about the acceptor leaves it pinned.
         await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "plan", Req(96), _store, admin, tc, Mode(TammaMode.SaaS)));
+            "plan", Req(96), _store, admin, tc));
 
         var resolved = await _store.ResolveForTenantAsync(tenantId, DocumentTypeKey.Plan);
         resolved.Rules.AutonomyLevel.Should().Be(96);
@@ -278,9 +258,9 @@ public class AcceptanceRulesEndpointsTests
 
         await Exec(await AcceptanceRulesEndpoints.Upsert(
             "test-spec", ReqWithAcceptor(AcceptorRequirement.Human),
-            _store, user, tc, Mode(TammaMode.SingleUser)));
+            _store, user, tc));
 
-        (await _store.ResolveAsync(userId, DocumentTypeKey.TestSpec))
+        (await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.TestSpec))
             .Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human);
     }
 
@@ -303,9 +283,9 @@ public class AcceptanceRulesEndpointsTests
             .Should().Be(AcceptorRequirement.Any);
 
         await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "findings", Req(88), _store, user, tc, Mode(TammaMode.SingleUser)));
+            "findings", Req(88), _store, user, tc));
 
-        (await _store.ResolveAsync(userId, DocumentTypeKey.Findings))
+        (await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.Findings))
             .Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Any);
     }
 
@@ -323,9 +303,9 @@ public class AcceptanceRulesEndpointsTests
 
         await Exec(await AcceptanceRulesEndpoints.Upsert(
             "design", ReqWithAcceptor(AcceptorRequirement.Any, 85),
-            _store, user, tc, Mode(TammaMode.SingleUser)));
+            _store, user, tc));
 
-        (await _store.ResolveAsync(userId, DocumentTypeKey.Design))
+        (await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.Design))
             .Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Any);
     }
 
@@ -356,7 +336,7 @@ public class AcceptanceRulesEndpointsTests
         // three — the discriminating position where CD-1 is demonstrable.
         (await Exec(await AcceptanceRulesEndpoints.Upsert(
             "base", ReqWithAcceptor(AcceptorRequirement.Any, 40),
-            _store, user, tc, Mode(TammaMode.SingleUser))))
+            _store, user, tc)))
             .Status.Should().Be(StatusCodes.Status200OK);
 
         foreach (var type in new[]
@@ -364,7 +344,7 @@ public class AcceptanceRulesEndpointsTests
             DocumentTypeKey.Design, DocumentTypeKey.SprintPlan, DocumentTypeKey.ThreatModel,
         })
         {
-            var resolved = await _store.ResolveAsync(userId, type);
+            var resolved = await _store.ResolveForTenantAsync(tc.TenantId!.Value, type);
             resolved.Source.Should().Be(AcceptanceRulesSource.PrincipalDefault,
                 "the base row still supplies every OTHER field wholesale (39-5 D2 stands)");
             resolved.Rules.AutonomyLevel.Should().Be(40, "…including the dial it was written for");
@@ -377,7 +357,7 @@ public class AcceptanceRulesEndpointsTests
         }
 
         // A type with no shipped floor is untouched by any of this.
-        var findings = await _store.ResolveAsync(userId, DocumentTypeKey.Findings);
+        var findings = await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.Findings);
         findings.Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Any);
         findings.AcceptorRequirementFloored.Should().BeFalse();
     }
@@ -401,21 +381,21 @@ public class AcceptanceRulesEndpointsTests
         // in force (Story 43-16) — the value preserve-on-absent must carry forward.
         await Exec(await AcceptanceRulesEndpoints.Upsert(
             "base", ReqWithAcceptor(AcceptorRequirement.Any, 40),
-            _store, user, tc, Mode(TammaMode.SingleUser)));
+            _store, user, tc));
 
         // An unrelated per-type edit, silent about acceptorRequirement.
         await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "design", Req(85), _store, user, tc, Mode(TammaMode.SingleUser)));
+            "design", Req(85), _store, user, tc));
 
-        var withBase = await _store.ResolveAsync(userId, DocumentTypeKey.Design);
+        var withBase = await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.Design);
         withBase.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
         withBase.Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human);
 
         // …and deleting the base row still restores everything, because nothing
         // was ever degraded to bake in.
         await Exec(await AcceptanceRulesEndpoints.Delete(
-            "base", _store, user, tc, Mode(TammaMode.SingleUser)));
-        (await _store.ResolveAsync(userId, DocumentTypeKey.Design))
+            "base", _store, user, tc));
+        (await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.Design))
             .Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human);
     }
 
@@ -436,11 +416,11 @@ public class AcceptanceRulesEndpointsTests
 
         await Exec(await AcceptanceRulesEndpoints.Upsert(
             "design", ReqWithAcceptor(AcceptorRequirement.Any, 85),
-            _store, user, tc, Mode(TammaMode.SingleUser)));
+            _store, user, tc));
         await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "base", Req(80), _store, user, tc, Mode(TammaMode.SingleUser)));
+            "base", Req(80), _store, user, tc));
 
-        var resolved = await _store.ResolveAsync(userId, DocumentTypeKey.Design);
+        var resolved = await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.Design);
         resolved.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
         resolved.Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Any,
             "lowering a shipped human floor requires naming the type — and that "
@@ -473,7 +453,7 @@ public class AcceptanceRulesEndpointsTests
         // Human on the tenant path exactly as on the user path (Story 43-16).
         await Exec(await AcceptanceRulesEndpoints.Upsert(
             "base", ReqWithAcceptor(AcceptorRequirement.Any, 40),
-            _store, user, tc, Mode(TammaMode.SaaS)));
+            _store, user, tc));
 
         foreach (var type in new[]
         {
@@ -514,18 +494,18 @@ public class AcceptanceRulesEndpointsTests
         // Base dial 40 keeps design's derived human floor in force (Story 43-16).
         await Exec(await AcceptanceRulesEndpoints.Upsert(
             "base", ReqWithAcceptor(AcceptorRequirement.Any, 40),
-            _store, user, tc, Mode(TammaMode.SaaS)));
+            _store, user, tc));
 
         // An unrelated per-type edit, silent about acceptorRequirement.
         await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "design", Req(85), _store, user, tc, Mode(TammaMode.SaaS)));
+            "design", Req(85), _store, user, tc));
 
         var withBase = await _store.ResolveForTenantAsync(tenantId, DocumentTypeKey.Design);
         withBase.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
         withBase.Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human);
 
         await Exec(await AcceptanceRulesEndpoints.Delete(
-            "base", _store, user, tc, Mode(TammaMode.SaaS)));
+            "base", _store, user, tc));
         (await _store.ResolveForTenantAsync(tenantId, DocumentTypeKey.Design))
             .Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human);
     }
@@ -545,9 +525,9 @@ public class AcceptanceRulesEndpointsTests
 
         await Exec(await AcceptanceRulesEndpoints.Upsert(
             "design", ReqWithAcceptor(AcceptorRequirement.Any, 85),
-            _store, user, tc, Mode(TammaMode.SaaS)));
+            _store, user, tc));
         await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "base", Req(80), _store, user, tc, Mode(TammaMode.SaaS)));
+            "base", Req(80), _store, user, tc));
 
         var resolved = await _store.ResolveForTenantAsync(tenantId, DocumentTypeKey.Design);
         resolved.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
@@ -584,9 +564,9 @@ public class AcceptanceRulesEndpointsTests
         // Base dial 40 is below threat-model's level (45), so its derived human
         // acceptor floor bites while the reviewer selection is still shadowed.
         await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "base", Req(40), _store, user, tc, Mode(TammaMode.SingleUser)));
+            "base", Req(40), _store, user, tc));
 
-        var resolved = await _store.ResolveAsync(userId, DocumentTypeKey.ThreatModel);
+        var resolved = await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.ThreatModel);
         resolved.Rules.ReviewerSelection.ReviewerRole.Should().Be("architect",
             "wholesale tier-2 precedence is unchanged for every field except the "
             + "acceptor floor — this is the documented remainder of CD-1, not an oversight");
@@ -637,14 +617,13 @@ public class AcceptanceRulesEndpointsTests
     // Upsert never read — overwriting WAS the repair.
 
     /// <summary>Write a row the store cannot parse, straight past the service.</summary>
-    private async Task PoisonRowAsync(Guid userId, string? documentTypeKey)
+    private async Task PoisonRowAsync(Guid tenantId, string? documentTypeKey)
     {
         await using var db = await _fx.Factory.CreateAsync(Guid.NewGuid());
         db.AcceptanceRulesOverrides.Add(new Tamma.Data.Entities.AcceptanceRulesOverride
         {
             Id = Guid.NewGuid(),
-            UserId = userId,
-            TenantId = null,
+            TenantId = tenantId,
             DocumentTypeKey = documentTypeKey,
             RulesJson = "{ this is not json",
             Version = 1,
@@ -660,10 +639,10 @@ public class AcceptanceRulesEndpointsTests
         var userId = Guid.NewGuid();
         var tc = new TenantContext();
         tc.SetTenantId(Guid.NewGuid());
-        await PoisonRowAsync(userId, "design");
+        await PoisonRowAsync(tc.TenantId!.Value, "design");
 
         var (status, body) = await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "design", Req(85), _store, Principal(userId, "owner"), tc, Mode(TammaMode.SingleUser)));
+            "design", Req(85), _store, Principal(userId, "owner"), tc));
 
         status.Should().Be(StatusCodes.Status400BadRequest,
             "a stored row this API cannot parse is a repairable state, not an opaque server fault");
@@ -679,12 +658,12 @@ public class AcceptanceRulesEndpointsTests
         var userId = Guid.NewGuid();
         var tc = new TenantContext();
         tc.SetTenantId(Guid.NewGuid());
-        await PoisonRowAsync(userId, null);
+        await PoisonRowAsync(tc.TenantId!.Value, null);
 
         foreach (var key in new[] { "design", "plan", "test-plan" })
         {
             var (status, body) = await Exec(await AcceptanceRulesEndpoints.Upsert(
-                key, Req(85), _store, Principal(userId, "owner"), tc, Mode(TammaMode.SingleUser)));
+                key, Req(85), _store, Principal(userId, "owner"), tc));
             status.Should().Be(StatusCodes.Status400BadRequest, $"key={key}");
             body.Should().Contain("ACCEPTANCE_RULES.STORED_ROW_UNREADABLE");
             body.Should().Contain("base",
@@ -699,10 +678,10 @@ public class AcceptanceRulesEndpointsTests
         var userId = Guid.NewGuid();
         var tc = new TenantContext();
         tc.SetTenantId(Guid.NewGuid());
-        await PoisonRowAsync(userId, "design");
+        await PoisonRowAsync(tc.TenantId!.Value, "design");
 
         var (status, body) = await Exec(await AcceptanceRulesEndpoints.GetResolved(
-            "design", _store, Principal(userId, "owner"), tc, Mode(TammaMode.SingleUser)));
+            "design", _store, Principal(userId, "owner"), tc));
 
         status.Should().Be(StatusCodes.Status400BadRequest);
         body.Should().Contain("ACCEPTANCE_RULES.STORED_ROW_UNREADABLE");
@@ -715,25 +694,25 @@ public class AcceptanceRulesEndpointsTests
         var tc = new TenantContext();
         tc.SetTenantId(Guid.NewGuid());
         var principal = Principal(userId, "owner");
-        await PoisonRowAsync(userId, "design");
+        await PoisonRowAsync(tc.TenantId!.Value, "design");
 
         // DELETE never reads the body, so it is the repair.
         (await Exec(await AcceptanceRulesEndpoints.Delete(
-            "design", _store, principal, tc, Mode(TammaMode.SingleUser))))
+            "design", _store, principal, tc)))
             .Status.Should().Be(StatusCodes.Status200OK);
 
         // A base dial below design's level (45) puts its derived human floor in
         // force (Story 43-16), so the repaired omitting save preserves it.
         (await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "base", Req(40), _store, principal, tc, Mode(TammaMode.SingleUser))))
+            "base", Req(40), _store, principal, tc)))
             .Status.Should().Be(StatusCodes.Status200OK);
 
         // …and the PUT that previously 400'd now succeeds.
         (await Exec(await AcceptanceRulesEndpoints.Upsert(
-            "design", Req(85), _store, principal, tc, Mode(TammaMode.SingleUser))))
+            "design", Req(85), _store, principal, tc)))
             .Status.Should().Be(StatusCodes.Status200OK);
 
-        var resolved = await _store.ResolveAsync(userId, DocumentTypeKey.Design);
+        var resolved = await _store.ResolveForTenantAsync(tc.TenantId!.Value, DocumentTypeKey.Design);
         resolved.Source.Should().Be(AcceptanceRulesSource.TypeOverride);
         resolved.Rules.AutonomyLevel.Should().Be(85);
         resolved.Rules.AcceptorRequirement.Should().Be(AcceptorRequirement.Human,

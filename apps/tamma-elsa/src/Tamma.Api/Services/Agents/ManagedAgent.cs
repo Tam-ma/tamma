@@ -88,7 +88,6 @@ public sealed class ManagedAgent : IManagedAgent
 
     // NOTE: the process mode (single-user vs SaaS) is NOT a dependency here — the
     // ONLY mode decision in this composition lives inside ISaaSProviderGate (32-4),
-    // which reads ITammaModeProvider itself. ManagedAgent never branches on mode.
 
     public ManagedAgent(
         ISaaSProviderGate gate,

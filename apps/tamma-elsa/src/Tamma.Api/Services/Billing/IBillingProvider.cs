@@ -7,8 +7,7 @@ namespace Tamma.Api.Services.Billing;
 /// Story 35-1 — the single billing seam. In SaaS this is
 /// <see cref="StripeBillingProvider"/> (creates Stripe customers, syncs the
 /// catalog); in single-user it is <see cref="NullBillingProvider"/>
-/// (<see cref="IsEnabled"/> = false, no Stripe calls, no rows). DI picks one
-/// based on <c>ITammaModeProvider.Mode</c>.
+/// (<see cref="IsEnabled"/> = false, no Stripe calls, no rows). The API registers the Stripe provider.
 /// </summary>
 public interface IBillingProvider
 {

@@ -42,7 +42,7 @@ public sealed class PlanAssignmentService : IPlanAssignmentService
     private readonly ITenantUsageReader _usageReader;
     private readonly IPlatformEventPublisher _publisher;
     private readonly IPlatformQueuedTaskRepository _platformTasks;
-    private readonly ITammaModeProvider _mode;
+
     private readonly TimeProvider _time;
     private readonly ILogger<PlanAssignmentService> _logger;
 
@@ -52,7 +52,6 @@ public sealed class PlanAssignmentService : IPlanAssignmentService
         ITenantUsageReader usageReader,
         IPlatformEventPublisher publisher,
         IPlatformQueuedTaskRepository platformTasks,
-        ITammaModeProvider mode,
         TimeProvider time,
         ILogger<PlanAssignmentService> logger)
     {
@@ -61,7 +60,7 @@ public sealed class PlanAssignmentService : IPlanAssignmentService
         _usageReader = usageReader ?? throw new ArgumentNullException(nameof(usageReader));
         _publisher = publisher ?? throw new ArgumentNullException(nameof(publisher));
         _platformTasks = platformTasks ?? throw new ArgumentNullException(nameof(platformTasks));
-        _mode = mode ?? throw new ArgumentNullException(nameof(mode));
+
         _time = time ?? throw new ArgumentNullException(nameof(time));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
@@ -731,7 +730,7 @@ public sealed class PlanAssignmentService : IPlanAssignmentService
     }
 
     private string ModeTag() =>
-        _mode.Mode == TammaMode.SingleUser ? "single-user" : "saas";
+        "saas";
 
     private static bool IsUniqueViolation(DbUpdateException ex) =>
         ex.InnerException is Npgsql.PostgresException pg

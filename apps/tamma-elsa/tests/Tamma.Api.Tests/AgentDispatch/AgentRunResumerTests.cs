@@ -58,8 +58,8 @@ public class AgentRunResumerTests
     [TearDown]
     public void TearDown() => _engine.Dispose();
 
-    private AgentRunResumer Sut(TammaMode mode) => new(
-        _waits.Object, _installations.Object, new StubMode(mode), _soleUser.Object,
+    private AgentRunResumer Sut() => new(
+        _waits.Object, _installations.Object, _soleUser.Object,
         new StubHttpClientFactory(_engine), _events.Object, NullLogger<AgentRunResumer>.Instance);
 
     private AgentRunWait Row(Guid? tenantId, Guid? userId, Guid? bookmarkTenant, DateTime? dispatchedAt = null, string session = Session) => new()
@@ -101,7 +101,7 @@ public class AgentRunResumerTests
         TenantRows(Row(_tenantId, null, _tenantId));
         var completion = wakePath is null ? Completion() : Completion() with { WakePath = wakePath };
 
-        await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(completion);
+        await Sut().ResumeFromWorkflowRunAsync(completion);
 
         _engine.Bodies.Single().GetProperty("wakePath").GetString().Should().Be(expected);
     }
@@ -112,7 +112,7 @@ public class AgentRunResumerTests
         var row = Row(_tenantId, null, _tenantId);
         TenantRows(row);
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
 
         outcome.Should().Be(AgentRunResumeOutcome.Resumed);
         _engine.Calls.Should().ContainSingle();
@@ -129,23 +129,6 @@ public class AgentRunResumerTests
     }
 
     [Test]
-    public async Task Single_user_resolves_the_sole_user_with_a_null_tenant()
-    {
-        var row = Row(null, _userId, bookmarkTenant: null);
-        _waits.Setup(w => w.ListPendingByUserAsync(_userId, Installation, Repo, Branch, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new[] { row });
-
-        var outcome = await Sut(TammaMode.SingleUser).ResumeFromWorkflowRunAsync(Completion());
-
-        outcome.Should().Be(AgentRunResumeOutcome.Resumed);
-        _engine.Bodies.Single().GetProperty("tenantId").ValueKind.Should().Be(JsonValueKind.Null,
-            "the single-user wait folded the 'none' segment");
-        _waits.Verify(w => w.TryMarkReceivedByUserAsync(_userId, row.Id, 991, It.IsAny<CancellationToken>()), Times.Once);
-        _waits.Verify(w => w.ListPendingByTenantAsync(It.IsAny<Guid>(), It.IsAny<long?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()),
-            Times.Never, "single-user mode never touches the tenant plane");
-    }
-
-    [Test]
     public async Task Principal_A_payload_never_reaches_principal_B_row()
     {
         // Installation 4242 belongs to tenant A; tenant B holds a pending row on the same repo+branch.
@@ -154,7 +137,7 @@ public class AgentRunResumerTests
             .ReturnsAsync(new[] { Row(tenantB, null, tenantB) });
         TenantRows();
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
 
         outcome.Should().Be(AgentRunResumeOutcome.NoMatch);
         _engine.Calls.Should().BeEmpty();
@@ -165,7 +148,7 @@ public class AgentRunResumerTests
     [Test]
     public async Task SaaS_without_an_installation_id_does_not_resume()
     {
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion(installation: null));
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion(installation: null));
 
         outcome.Should().Be(AgentRunResumeOutcome.NoMatch);
         _engine.Calls.Should().BeEmpty();
@@ -176,7 +159,7 @@ public class AgentRunResumerTests
     {
         _installations.Setup(i => i.GetByInstallationIdAsync(Installation)).ReturnsAsync((GitHubInstallation?)null);
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
 
         outcome.Should().Be(AgentRunResumeOutcome.NoMatch);
         _engine.Calls.Should().BeEmpty();
@@ -187,7 +170,7 @@ public class AgentRunResumerTests
     {
         TenantRows(); // already received ⇒ not pending
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
 
         outcome.Should().Be(AgentRunResumeOutcome.NoMatch);
         _engine.Calls.Should().BeEmpty();
@@ -201,7 +184,7 @@ public class AgentRunResumerTests
         var after = Row(_tenantId, null, _tenantId, new DateTime(2026, 11, 1, 10, 30, 0, DateTimeKind.Utc), "s-after");
         TenantRows(older, after, latest);
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
 
         outcome.Should().Be(AgentRunResumeOutcome.Resumed);
         _engine.Bodies.Single().GetProperty("sessionId").GetString().Should().Be("s-new");
@@ -213,7 +196,7 @@ public class AgentRunResumerTests
         var at = new DateTime(2026, 11, 1, 10, 0, 0, DateTimeKind.Utc);
         TenantRows(Row(_tenantId, null, _tenantId, at, "s-1"), Row(_tenantId, null, _tenantId, at, "s-2"));
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
 
         outcome.Should().Be(AgentRunResumeOutcome.Ambiguous);
         _engine.Calls.Should().BeEmpty("never a wrong resume");
@@ -226,7 +209,7 @@ public class AgentRunResumerTests
         row.BookmarkName = LifecycleBookmarks.ForAgentRun(Guid.NewGuid().ToString(), Repo, Branch, Session);
         TenantRows(row);
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
 
         outcome.Should().Be(AgentRunResumeOutcome.Refused);
         _engine.Calls.Should().BeEmpty();
@@ -243,7 +226,7 @@ public class AgentRunResumerTests
         var row = Row(_tenantId, null, _tenantId);
         TenantRows(row);
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
 
         outcome.Should().Be(expected);
         _waits.Verify(w => w.TryMarkReceivedByTenantAsync(_tenantId, row.Id, 991, It.IsAny<CancellationToken>()),
@@ -257,7 +240,7 @@ public class AgentRunResumerTests
         _waits.Setup(w => w.TryMarkReceivedByTenantAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(false);
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
 
         outcome.Should().Be(AgentRunResumeOutcome.AlreadyResumed);
     }
@@ -265,7 +248,7 @@ public class AgentRunResumerTests
     [Test]
     public async Task Missing_head_branch_is_no_match()
     {
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion(branch: null));
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion(branch: null));
 
         outcome.Should().Be(AgentRunResumeOutcome.NoMatch);
     }
@@ -289,7 +272,7 @@ public class AgentRunResumerTests
         var row = Row(_tenantId, null, _tenantId);
         TenantRows(row);
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Webhook(".github/workflows/ci.yml", "push"));
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Webhook(".github/workflows/ci.yml", "push"));
 
         outcome.Should().Be(AgentRunResumeOutcome.NoMatch);
         _engine.Calls.Should().BeEmpty();
@@ -301,7 +284,7 @@ public class AgentRunResumerTests
     {
         TenantRows(Row(_tenantId, null, _tenantId));
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Webhook(evt: "push"));
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Webhook(evt: "push"));
 
         outcome.Should().Be(AgentRunResumeOutcome.NoMatch, "Tamma only ever starts the runner by workflow_dispatch");
         _engine.Calls.Should().BeEmpty();
@@ -312,7 +295,7 @@ public class AgentRunResumerTests
     {
         TenantRows(Row(_tenantId, null, _tenantId));
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Webhook(path: ""));
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Webhook(path: ""));
 
         outcome.Should().Be(AgentRunResumeOutcome.NoMatch);
         _engine.Calls.Should().BeEmpty();
@@ -328,7 +311,7 @@ public class AgentRunResumerTests
         // No path means "not identified", never "trusted" — on every wake path.
         TenantRows(Row(_tenantId, null, _tenantId));
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(
             Completion() with { WakePath = wakePath, WorkflowPath = path, Event = evt });
 
         outcome.Should().Be(AgentRunResumeOutcome.NoMatch);
@@ -341,7 +324,7 @@ public class AgentRunResumerTests
         var row = Row(_tenantId, null, _tenantId);
         TenantRows(row);
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Webhook());
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Webhook());
 
         outcome.Should().Be(AgentRunResumeOutcome.Resumed);
         _waits.Verify(w => w.TryMarkReceivedByTenantAsync(_tenantId, row.Id, 991, It.IsAny<CancellationToken>()), Times.Once);
@@ -354,9 +337,9 @@ public class AgentRunResumerTests
         row.WorkflowFile = "custom-agent.yml";
         TenantRows(row);
 
-        (await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Webhook()))
+        (await Sut().ResumeFromWorkflowRunAsync(Webhook()))
             .Should().Be(AgentRunResumeOutcome.NoMatch, "the row was dispatched with custom-agent.yml");
-        (await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Webhook(".github/workflows/custom-agent.yml")))
+        (await Sut().ResumeFromWorkflowRunAsync(Webhook(".github/workflows/custom-agent.yml")))
             .Should().Be(AgentRunResumeOutcome.Resumed);
     }
 
@@ -366,9 +349,9 @@ public class AgentRunResumerTests
         // Dispatched 10:00; the run was created 09:50 — it cannot be this dispatch's run.
         TenantRows(Row(_tenantId, null, _tenantId));
 
-        var webhook = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(
+        var webhook = await Sut().ResumeFromWorkflowRunAsync(
             Webhook(createdAt: new DateTime(2026, 11, 1, 9, 50, 0, DateTimeKind.Utc)));
-        var poll = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Completion() with
+        var poll = await Sut().ResumeFromWorkflowRunAsync(Completion() with
         {
             CreatedAt = new DateTime(2026, 11, 1, 9, 50, 0, DateTimeKind.Utc),
             WakePath = "poll",
@@ -384,7 +367,7 @@ public class AgentRunResumerTests
     {
         TenantRows(Row(_tenantId, null, _tenantId));
 
-        var outcome = await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(
             Webhook(createdAt: new DateTime(2026, 11, 1, 9, 59, 30, DateTimeKind.Utc)));
 
         outcome.Should().Be(AgentRunResumeOutcome.Resumed);
@@ -395,15 +378,13 @@ public class AgentRunResumerTests
     {
         TenantRows(Row(_tenantId, null, _tenantId));
 
-        await Sut(TammaMode.SaaS).ResumeFromWorkflowRunAsync(Webhook());
+        await Sut().ResumeFromWorkflowRunAsync(Webhook());
 
         _engine.Bodies.Single().GetProperty("runCreatedAt").GetDateTime()
             .Should().Be(new DateTime(2026, 11, 1, 10, 1, 0, DateTimeKind.Utc));
     }
 
     // ── doubles ──
-
-    internal sealed class StubMode(TammaMode mode) : ITammaModeProvider { public TammaMode Mode { get; } = mode; }
 
     internal sealed class StubEngine(HttpStatusCode status) : HttpMessageHandler
     {

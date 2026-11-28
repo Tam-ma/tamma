@@ -283,7 +283,7 @@ public class KekRotationPostFixTests
             o => o.UseNpgsql(connectionString).EnableServiceProviderCaching(false));
         services.AddLogging();
         services.AddSingleton<IPlatformEventRepository, NoopPlatformEventRepository>();
-        services.AddSingleton(NpgsqlDataSource.Create(connectionString));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(connectionString));
         // 2026-07-30 advisory-lock audit: the coordinator now opens its
         // cluster-wide lock on a dedicated NON-POOLED session, which means it
         // needs a connection string that still carries the password. Neither
@@ -447,7 +447,7 @@ public class KekRotationPostFixTests
         // refuses connections.
         const string brokenConnectionString =
             "Host=127.0.0.1;Port=1;Database=tamma;Username=tamma;Password=tamma;Timeout=2";
-        services.AddSingleton(NpgsqlDataSource.Create(brokenConnectionString));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(brokenConnectionString));
         // Point the CP configuration at the same dead port, so the lock's
         // dedicated session genuinely attempts a connection and genuinely
         // throws NpgsqlException — which is the transient failure this test

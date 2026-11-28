@@ -16,20 +16,15 @@ internal static class GateTestHelpers
 {
     /// <summary>Build a gate wired with the supplied doubles (logger is a no-op).</summary>
     public static SaaSProviderGate Build(
-        ITammaModeProvider mode,
         IProviderAuthLookup lookup,
         ITenantProviderEntitlement entitlement,
         IEventRepository events,
         ProviderGatingMetrics metrics) =>
-        new(mode, lookup, entitlement, events, metrics,
+        new(lookup, entitlement, events, metrics,
             NullLogger<SaaSProviderGate>.Instance);
 }
 
 /// <summary>A process-stable mode stub.</summary>
-internal sealed class StubMode(TammaMode mode) : ITammaModeProvider
-{
-    public TammaMode Mode { get; } = mode;
-}
 
 /// <summary>
 /// An <see cref="IProviderAuthLookup"/> double driven by an explicit map. Records

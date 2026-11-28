@@ -27,15 +27,12 @@ namespace Tamma.Api.Services.Providers;
 public sealed class ConfigPlatformFallbackPolicy : IPlatformFallbackPolicy
 {
     private readonly IConfiguration _configuration;
-    private readonly ITammaModeProvider _mode;
 
     public ConfigPlatformFallbackPolicy(
-        IConfiguration configuration, ITammaModeProvider mode)
+        IConfiguration configuration)
     {
         ArgumentNullException.ThrowIfNull(configuration);
-        ArgumentNullException.ThrowIfNull(mode);
         _configuration = configuration;
-        _mode = mode;
     }
 
     /// <inheritdoc />
@@ -43,7 +40,7 @@ public sealed class ConfigPlatformFallbackPolicy : IPlatformFallbackPolicy
     {
         // Single-user: the sole user owns everything — always fall back to the
         // platform/local key. (A null tenant id is the single-user signal.)
-        if (_mode.Mode == TammaMode.SingleUser || tenantId is null)
+        if (tenantId is null)
         {
             return true;
         }

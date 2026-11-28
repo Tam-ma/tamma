@@ -156,7 +156,10 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
             psi.Environment["ConnectionStrings__TammaAppDb"] = AppDb.GetConnectionString();
             psi.Environment["OpenSearch__Enabled"] = "false";
             psi.Environment["TenantConnectionPool__MaxEntries"] = "8";
-            psi.Environment.Remove("Jwt__Secret");
+            psi.Environment["ConnectionStrings__ControlPlane"] = ControlPlaneDb.GetConnectionString();
+            psi.Environment["Jwt__Secret"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            psi.Environment["Cranl__EncryptionKey"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            psi.Environment["TAMMA_SECRET_STORE_KEK_PRIMARY"] = "1:" + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
             // Single-user activation: the Platform: config tier (owner point 1)
             // — the ONLY platform this deployment knows is the fixture Gitea.

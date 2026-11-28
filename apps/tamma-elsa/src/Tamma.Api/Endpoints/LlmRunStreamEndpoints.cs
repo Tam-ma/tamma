@@ -53,7 +53,6 @@ public static class LlmRunStreamEndpoints
         string correlationId,
         [FromServices] ILlmRunStreamBus bus,
         [FromServices] ITenantContext tenantContext,
-        [FromServices] ITammaModeProvider modeProvider,
         [FromServices] IEventRepository eventRepo,
         [FromServices] ILoggerFactory loggerFactory,
         [FromServices] TimeProvider timeProvider,
@@ -89,17 +88,14 @@ public static class LlmRunStreamEndpoints
         // (t_<hex>.domain_events), so a foreign run is physically absent from the
         // caller's store. Single-user owns every run.
         Guid? tenantId = tenantContext.TenantId;
-        if (modeProvider.Mode == TammaMode.SaaS)
+        if (tenantId is null
+            || !await eventRepo.ExistsByCorrelationIdAsync(tenantId.Value, correlationId).ConfigureAwait(false))
         {
-            if (tenantId is null
-                || !await eventRepo.ExistsByCorrelationIdAsync(tenantId.Value, correlationId).ConfigureAwait(false))
-            {
-                logger.LogWarning(
-                    "run-tap denied (cross-tenant / unknown run) => 404. correlationId={CorrelationId} callerTenantId={TenantId}",
-                    correlationId, tenantId);
-                http.Response.StatusCode = StatusCodes.Status404NotFound;
-                return;
-            }
+            logger.LogWarning(
+                "run-tap denied (cross-tenant / unknown run) => 404. correlationId={CorrelationId} callerTenantId={TenantId}",
+                correlationId, tenantId);
+            http.Response.StatusCode = StatusCodes.Status404NotFound;
+            return;
         }
 
         SseWriter.WriteHeaders(http.Response);

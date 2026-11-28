@@ -209,8 +209,7 @@ public static class AgentEndpoints
         CreateAgentRequest req,
         IAgentRepository agents,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (string.IsNullOrWhiteSpace(req.Name))
         {
@@ -272,30 +271,15 @@ public static class AgentEndpoints
         {
             // Private — derive the owner from the process mode (CLAUDE.md
             // "Universal rule"). SaaS → tenant; single-user → user.
-            if (modeProvider.Mode == TammaMode.SaaS)
+            if (tenantContext.TenantId is not Guid tid)
             {
-                if (tenantContext.TenantId is not Guid tid)
+                return Results.BadRequest(new
                 {
-                    return Results.BadRequest(new
-                    {
-                        error = "no_tenant_context",
-                        detail = "a private agent in SaaS mode requires tenant context.",
-                    });
-                }
-                agent.OwnerTenantId = tid;
+                    error = "no_tenant_context",
+                    detail = "a private agent in SaaS mode requires tenant context.",
+                });
             }
-            else
-            {
-                if (principal.GetUserId() is not Guid uid)
-                {
-                    return Results.BadRequest(new
-                    {
-                        error = "no_user_context",
-                        detail = "a private agent in single-user mode requires a user id.",
-                    });
-                }
-                agent.OwnerUserId = uid;
-            }
+            agent.OwnerTenantId = tid;
         }
 
         try
@@ -332,16 +316,15 @@ public static class AgentEndpoints
         PublishVersionRequest req,
         IAgentRepository agents,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var agent = await agents.GetByIdAsync(id);
-        if (agent is null || !CanSeeAgent(agent, principal, tenantContext, modeProvider))
+        if (agent is null || !CanSeeAgent(agent, principal, tenantContext))
         {
             // 404 (not 403) for an agent the caller cannot see — avoid leaking existence.
             return Results.NotFound();
         }
-        if (!CanWriteAgent(agent, principal, tenantContext, modeProvider))
+        if (!CanWriteAgent(agent, principal, tenantContext))
         {
             return Results.Json(
                 new { error = "forbidden", detail = "not permitted to publish for this agent." },
@@ -382,15 +365,14 @@ public static class AgentEndpoints
         Guid id,
         IAgentRepository agents,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var agent = await agents.GetByIdAsync(id);
-        if (agent is null || !CanSeeAgent(agent, principal, tenantContext, modeProvider))
+        if (agent is null || !CanSeeAgent(agent, principal, tenantContext))
         {
             return Results.NotFound();
         }
-        if (!CanWriteAgent(agent, principal, tenantContext, modeProvider))
+        if (!CanWriteAgent(agent, principal, tenantContext))
         {
             return Results.Json(
                 new { error = "forbidden", detail = "not permitted to archive this agent." },
@@ -423,7 +405,6 @@ public static class AgentEndpoints
         ITenantAgentEnablementReader enablement,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         string? role = null,
         string? visibility = null,
         string? status = null,
@@ -483,7 +464,7 @@ public static class AgentEndpoints
             statusFilter = s;
         }
 
-        var (tenantId, userId) = ResolvePrincipalScope(principal, tenantContext, modeProvider);
+        var (tenantId, userId) = ResolvePrincipalScope(principal, tenantContext);
         // Visibility scoping FIRST — the filters below only NARROW this set, so
         // cross-tenant isolation is structurally preserved.
         var visible = await agents.ListVisibleAsync(tenantId, userId);
@@ -533,11 +514,10 @@ public static class AgentEndpoints
         Guid id,
         IAgentRepository agents,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var agent = await agents.GetByIdAsync(id);
-        if (agent is null || !CanSeeAgent(agent, principal, tenantContext, modeProvider))
+        if (agent is null || !CanSeeAgent(agent, principal, tenantContext))
         {
             return Results.NotFound();
         }
@@ -556,11 +536,10 @@ public static class AgentEndpoints
         Guid id,
         IAgentRepository agents,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var agent = await agents.GetByIdAsync(id);
-        if (agent is null || !CanSeeAgent(agent, principal, tenantContext, modeProvider))
+        if (agent is null || !CanSeeAgent(agent, principal, tenantContext))
         {
             return Results.NotFound();
         }
@@ -576,11 +555,10 @@ public static class AgentEndpoints
         int version,
         IAgentRepository agents,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var agent = await agents.GetByIdAsync(id);
-        if (agent is null || !CanSeeAgent(agent, principal, tenantContext, modeProvider))
+        if (agent is null || !CanSeeAgent(agent, principal, tenantContext))
         {
             return Results.NotFound();
         }
@@ -810,15 +788,14 @@ public static class AgentEndpoints
         RollbackVersionRequest req,
         IAgentRepository agents,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var agent = await agents.GetByIdAsync(id);
-        if (agent is null || !CanSeeAgent(agent, principal, tenantContext, modeProvider))
+        if (agent is null || !CanSeeAgent(agent, principal, tenantContext))
         {
             return Results.NotFound();
         }
-        if (!CanWriteAgent(agent, principal, tenantContext, modeProvider))
+        if (!CanWriteAgent(agent, principal, tenantContext))
         {
             return Results.Json(
                 new { error = "forbidden", detail = "not permitted to roll back this agent." },
@@ -906,10 +883,8 @@ public static class AgentEndpoints
     /// mode. SaaS → (tenantId, null); single-user → (null, userId).
     /// </summary>
     private static (Guid? TenantId, Guid? UserId) ResolvePrincipalScope(
-        ClaimsPrincipal principal, ITenantContext tenantContext, ITammaModeProvider modeProvider)
-        => modeProvider.Mode == TammaMode.SaaS
-            ? (tenantContext.TenantId, (Guid?)null)
-            : ((Guid?)null, principal.GetUserId());
+        ClaimsPrincipal principal, ITenantContext tenantContext)
+        => (tenantContext.TenantId, (Guid?)null);
 
     /// <summary>
     /// Visibility check for reads: any public agent, or a private agent owned
@@ -917,13 +892,13 @@ public static class AgentEndpoints
     /// </summary>
     private static bool CanSeeAgent(
         Agent agent, ClaimsPrincipal principal,
-        ITenantContext tenantContext, ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (agent.Visibility == AgentVisibility.Public)
         {
             return true;
         }
-        var (tenantId, userId) = ResolvePrincipalScope(principal, tenantContext, modeProvider);
+        var (tenantId, userId) = ResolvePrincipalScope(principal, tenantContext);
         return (tenantId is not null && agent.OwnerTenantId == tenantId) ||
                (userId is not null && agent.OwnerUserId == userId);
     }
@@ -935,13 +910,13 @@ public static class AgentEndpoints
     /// </summary>
     private static bool CanWriteAgent(
         Agent agent, ClaimsPrincipal principal,
-        ITenantContext tenantContext, ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (agent.Visibility == AgentVisibility.Public)
         {
             return IsPlatformAdmin(principal);
         }
-        var (tenantId, userId) = ResolvePrincipalScope(principal, tenantContext, modeProvider);
+        var (tenantId, userId) = ResolvePrincipalScope(principal, tenantContext);
         return (tenantId is not null && agent.OwnerTenantId == tenantId) ||
                (userId is not null && agent.OwnerUserId == userId);
     }

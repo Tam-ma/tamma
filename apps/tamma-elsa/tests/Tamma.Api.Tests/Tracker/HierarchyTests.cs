@@ -98,13 +98,7 @@ public class HierarchyTests
 
     private TrackerService Service() => new(
         _projects, _workItems, _preferences,
-        new InitiatorOnlyTaskAudienceResolver(),
-        new StubModeProvider(), _tenantContext);
-
-    private sealed class StubModeProvider : ITammaModeProvider
-    {
-        public TammaMode Mode => TammaMode.SingleUser;
-    }
+        new InitiatorOnlyTaskAudienceResolver(), _tenantContext);
 
     private static DefaultHttpContext Context(string? ifMatch = null)
     {

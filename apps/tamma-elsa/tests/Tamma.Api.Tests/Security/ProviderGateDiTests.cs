@@ -29,7 +29,7 @@ public class ProviderGateDiTests
         // the real ones elsewhere). The DbContext backs EntityProviderAuthLookup.
         services.AddDbContext<ControlPlaneDbContext>(o =>
             o.UseInMemoryDatabase("provider-gate-di-smoke"));
-        services.AddSingleton<ITammaModeProvider>(new StubMode(TammaMode.SaaS));
+
         services.AddScoped<IEventRepository, RecordingGateEventRepository>();
 
         // ── The Program.cs gate registration block (mirrored verbatim) ──
@@ -71,7 +71,7 @@ public class ProviderGateDiTests
         // Proves the documented one-line swap to StaticProviderAuthLookup resolves.
         var services = new ServiceCollection();
         services.AddLogging();
-        services.AddSingleton<ITammaModeProvider>(new StubMode(TammaMode.SaaS));
+
         services.AddScoped<IEventRepository, RecordingGateEventRepository>();
         services.AddSingleton<IProviderAuthLookup, StaticProviderAuthLookup>();
         services.AddSingleton<ITenantProviderEntitlement, PermissiveTenantProviderEntitlement>();

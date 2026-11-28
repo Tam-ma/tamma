@@ -83,13 +83,7 @@ public class RankTieBreakTests
 
     private TrackerService Service() =>
         new(_projects, _workItems, _preferences,
-            new InitiatorOnlyTaskAudienceResolver(),
-            new StubModeProvider(), _tenantContext);
-
-    private sealed class StubModeProvider : ITammaModeProvider
-    {
-        public TammaMode Mode => TammaMode.SingleUser;
-    }
+            new InitiatorOnlyTaskAudienceResolver(), _tenantContext);
 
     [Test]
     public async Task Duplicate_rank_plus_rekey_does_not_dup_or_skip()

@@ -45,13 +45,15 @@ public static class SecretRotationServiceCollectionExtensions
             "postgres",
             (sp, _) => sp.GetRequiredService<PostgresRoleRotationHandler>());
 
-        // Story 29-8: Cranl env-var rotation handler. ICranlApiClient is
-        // expected to be registered already by the provisioning side of
-        // the Api (AddHttpClient<ICranlApiClient, CranlApiClient>()).
-        services.AddScoped<CranlEnvVarRotationHandler>();
-        services.AddKeyedScoped<IRotationHandler>(
-            "cranl",
-            (sp, _) => sp.GetRequiredService<CranlEnvVarRotationHandler>());
+        // Cranl provisioning is optional. Advertise its rotation handler only
+        // when the matching client was registered by AddTenantProvisioning.
+        if (services.Any(service => service.ServiceType == typeof(Tamma.Api.Services.Provisioning.Cranl.ICranlApiClient)))
+        {
+            services.AddScoped<CranlEnvVarRotationHandler>();
+            services.AddKeyedScoped<IRotationHandler>(
+                "cranl",
+                (sp, _) => sp.GetRequiredService<CranlEnvVarRotationHandler>());
+        }
 
         // Epic 31 P4 M4 — Story 31-8's CI-secrets bridge, REGISTERED AT LAST:
         // the handler existed since 31-8 but was never keyed into the

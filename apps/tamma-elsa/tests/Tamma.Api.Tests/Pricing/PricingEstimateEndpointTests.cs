@@ -51,7 +51,6 @@ public class PricingEstimateEndpointTests
         int inputTokens,
         int outputTokens,
         Guid? tenantId,
-        TammaMode mode,
         PricingMode pricingMode)
     {
         var engine = new UsagePricingEngine(new ProviderPricingService(), NullLogger<UsagePricingEngine>.Instance);
@@ -60,7 +59,6 @@ public class PricingEstimateEndpointTests
         return PricingEndpoints.GetEstimate(
             provider, model, inputTokens, outputTokens,
             new FakeTenantContext { TenantId = tenantId },
-            new FakeModeProvider(mode),
             new FakePlanCatalog(),
             new FakeModeResolver((_, _) => pricingMode),
             resolver,
@@ -92,7 +90,7 @@ public class PricingEstimateEndpointTests
 
         var result = await Invoke(
             db, "anthropic", "claude-sonnet-4-20250514", 1000, 500,
-            Guid.NewGuid(), TammaMode.SaaS, PricingMode.PlatformProvided);
+            Guid.NewGuid(), PricingMode.PlatformProvided);
 
         var value = Value(result);
         var sell = Dec(value, "sellPriceUsd");
@@ -119,7 +117,7 @@ public class PricingEstimateEndpointTests
 
         var result = await Invoke(
             db, "anthropic", "claude-sonnet-4-20250514", 1000, 500,
-            Guid.NewGuid(), TammaMode.SaaS, PricingMode.Byok);
+            Guid.NewGuid(), PricingMode.Byok);
 
         var value = Value(result);
         Dec(value, "sellPriceUsd").Should().Be(0m);
@@ -137,7 +135,7 @@ public class PricingEstimateEndpointTests
 
         var result = await Invoke(
             db, "anthropic", "totally-made-up-model", 1000, 500,
-            Guid.NewGuid(), TammaMode.SaaS, PricingMode.PlatformProvided);
+            Guid.NewGuid(), PricingMode.PlatformProvided);
 
         result.Should().BeAssignableTo<IStatusCodeHttpResult>();
         ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
@@ -163,7 +161,6 @@ public class PricingEstimateEndpointTests
             var res = await PricingEndpoints.GetEstimate(
                 "anthropic", "claude-sonnet-4-20250514", 1000, 500,
                 new FakeTenantContext { TenantId = tenant },
-                new FakeModeProvider(TammaMode.SaaS),
                 new FakePlanCatalog(), modeResolver, resolver, engine,
                 TimeProvider.System, NullLoggerFactory.Instance, default);
             return Value(res);
@@ -186,7 +183,7 @@ public class PricingEstimateEndpointTests
 
         var result = await Invoke(
             db, null, "claude-sonnet-4-20250514", 1000, 500,
-            Guid.NewGuid(), TammaMode.SaaS, PricingMode.PlatformProvided);
+            Guid.NewGuid(), PricingMode.PlatformProvided);
 
         ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status400BadRequest);
     }
@@ -198,12 +195,6 @@ public class PricingEstimateEndpointTests
         public Guid? TenantId { get; set; }
         public void SetTenantId(Guid tenantId) => TenantId = tenantId;
         public void ClearTenantId() => TenantId = null;
-    }
-
-    private sealed class FakeModeProvider : ITammaModeProvider
-    {
-        public FakeModeProvider(TammaMode mode) => Mode = mode;
-        public TammaMode Mode { get; }
     }
 
     private sealed class FakeModeResolver : ITenantProviderPricingModeResolver
