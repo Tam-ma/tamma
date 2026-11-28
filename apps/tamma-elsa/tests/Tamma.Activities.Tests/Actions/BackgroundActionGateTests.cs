@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using Tamma.Api.Services.Actions;
 using Tamma.Core.Actions;
+using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -67,11 +68,17 @@ public class BackgroundActionGateTests
             Reason: "below-min-autonomy");
 
     private static (BackgroundActionGate Gate, ScriptedGate Inner, RecordingEvents Events) Build(
-        AutonomyDecision? decision, bool throws = false, bool registerGate = true)
+        AutonomyDecision? decision, bool throws = false, bool registerGate = true, Guid? ambientTenant = null)
     {
         var inner = new ScriptedGate(decision, throws);
         var events = new RecordingEvents();
         var services = new ServiceCollection();
+        if (ambientTenant is Guid id)
+        {
+            var context = new TenantContext();
+            context.SetTenantId(id);
+            services.AddSingleton<ITenantContext>(context);
+        }
         // SCOPED, exactly as production registers it — which is the whole reason
         // the helper takes IServiceScopeFactory instead of IAutonomyGate.
         if (registerGate) services.AddScoped<IAutonomyGate>(_ => inner);
@@ -208,6 +215,15 @@ public class BackgroundActionGateTests
         inner.Queries[0].Principal.TenantId.Should().Be(tenant,
             "a tenant-scoped sweep must resolve THAT tenant's policy; a cross-tenant sweeper "
             + "passes null and resolves against the platform scope");
+    }
+
+    [Test]
+    public async Task ConflictingOrEmptyTenant_SkipsTheTickBeforePolicyEvaluation()
+    {
+        var (gate, inner, _) = Build(Decision(AutonomyOutcome.Automated), ambientTenant: Guid.NewGuid());
+        (await gate.MayRunAsync(Actor, Guid.NewGuid())).Should().BeFalse();
+        (await gate.MayRunAsync(Actor, Guid.Empty)).Should().BeFalse();
+        inner.Calls.Should().Be(0);
     }
 
     [Test]

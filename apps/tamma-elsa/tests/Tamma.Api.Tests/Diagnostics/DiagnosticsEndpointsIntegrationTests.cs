@@ -15,9 +15,7 @@ namespace Tamma.Api.Tests.Diagnostics;
 
 /// <summary>
 /// Integration tests against the minimal API diagnostics endpoints through
-/// the real Postgres-backed test fixture. Tenant isolation is handled via
-/// the dev-mode <c>AllowAnonymous</c> auth policy (configured in
-/// <see cref="ApiTestFixture"/>).
+/// the real Postgres-backed test fixture. Requests use a signed JWT for the provisioned tenant.
 /// </summary>
 [TestFixture]
 public class DiagnosticsEndpointsIntegrationTests
@@ -39,16 +37,10 @@ public class DiagnosticsEndpointsIntegrationTests
     // ──────────────────────────────────────────────────────────────────────
 
     [Test]
-    [Ignore("Story 28-1 PR D — DiagnosticsRepository.InsertAsync now "
-        + "requires a non-empty TenantId. The dev-mode permissive auth on "
-        + "this fixture doesn't stamp a principal, so the endpoint "
-        + "resolves tc.TenantId == null and InsertAsync throws. Restoring "
-        + "this test requires either auth wiring or a test-only "
-        + "TenantContextMiddleware shim — neither is in PR D's scope. "
-        + "Underlying behaviour is covered by DiagnosticsAggregationTests "
-        + "which seeds via the repo directly with a known tenant id.")]
     public async Task IngestDiagnostic_PersistsRowAndKeepsCacheWarm()
     {
+        var tenant = Guid.NewGuid();
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(DiagnosticsTestHarness.Factory.Services, tenant));
         var body = new
         {
             providerKey = "anthropic-claude",
@@ -71,7 +63,7 @@ public class DiagnosticsEndpointsIntegrationTests
         // Verify the recent-events cache was populated (tenant-scoped).
         using var scope = DiagnosticsTestHarness.CreateScope();
         var service = scope.ServiceProvider.GetRequiredService<IDiagnosticsService>();
-        var recent = service.GetRecentEvents(tenantId: null, limit: 10);
+        var recent = service.GetRecentEvents(tenantId: tenant, limit: 10);
         recent.Should().NotBeEmpty();
         recent.Should().OnlyContain(r => r.ProviderKey == "anthropic-claude");
     }
@@ -88,7 +80,7 @@ public class DiagnosticsEndpointsIntegrationTests
         // across CP-listed tenants in production code.
         var tenantId = Guid.NewGuid();
         await EnsureTenantAsync(tenantId);
-        _client.DefaultRequestHeaders.Add(DiagnosticsTestHarness.TenantHeader, tenantId.ToString());
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(DiagnosticsTestHarness.Factory.Services, tenantId));
         using (var scope = DiagnosticsTestHarness.CreateScope())
         {
             var factory = scope.ServiceProvider
@@ -122,7 +114,7 @@ public class DiagnosticsEndpointsIntegrationTests
         // Story 28-1 PR D — provider_diagnostics live on the tenant DB.
         var tenantId = Guid.NewGuid();
         await EnsureTenantAsync(tenantId);
-        _client.DefaultRequestHeaders.Add(DiagnosticsTestHarness.TenantHeader, tenantId.ToString());
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(DiagnosticsTestHarness.Factory.Services, tenantId));
         using (var scope = DiagnosticsTestHarness.CreateScope())
         {
             var factory = scope.ServiceProvider
@@ -153,7 +145,7 @@ public class DiagnosticsEndpointsIntegrationTests
         // Story 28-1 PR D — provider_diagnostics live on the tenant DB.
         var tenantId = Guid.NewGuid();
         await EnsureTenantAsync(tenantId);
-        _client.DefaultRequestHeaders.Add(DiagnosticsTestHarness.TenantHeader, tenantId.ToString());
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(DiagnosticsTestHarness.Factory.Services, tenantId));
 
         using (var scope = DiagnosticsTestHarness.CreateScope())
         {
@@ -187,7 +179,7 @@ public class DiagnosticsEndpointsIntegrationTests
         // fail-closed guard passes; the range still holds no rows.
         var tenantId = Guid.NewGuid();
         await EnsureTenantAsync(tenantId);
-        _client.DefaultRequestHeaders.Add(DiagnosticsTestHarness.TenantHeader, tenantId.ToString());
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(DiagnosticsTestHarness.Factory.Services, tenantId));
 
         var from = new DateTime(2000, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         var fromStr = Uri.EscapeDataString(from.ToString("O"));
@@ -230,6 +222,7 @@ public class DiagnosticsEndpointsIntegrationTests
             await tdb.SaveChangesAsync();
         }
 
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(DiagnosticsTestHarness.Factory.Services, tenant));
         var r = await _client.GetAsync($"/api/providers/diagnostics/budget/{tenant}");
         r.StatusCode.Should().Be(HttpStatusCode.OK);
 

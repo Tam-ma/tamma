@@ -23,7 +23,7 @@ namespace Tamma.Api.Tests.Tenancy;
 /// activities and the single-user middleware.
 ///
 /// <para><b>The phase proof</b> is
-/// <see cref="Provision_PersonalTenant_EndToEnd_ResolvableByRealResolver"/>:
+/// <see cref="Provision_Organization_EndToEnd_ResolvableByRealResolver"/>:
 /// after one <c>ProvisionAsync</c> call against a real Postgres container,
 /// (a) the REAL <see cref="LruPooledTenantConnectionResolver"/> — not the
 /// stub — decrypts the minted envelope and serves a working
@@ -111,10 +111,12 @@ public class TenantProvisioningServiceTests
         await using var cp = CreateCpContext(cpDbName);
         await PlansSeeder.SeedAsync(cp);
         await TenantDatabasesSeeder.SeedAsync(cp, _adminConnectionString, _protector);
+        cp.Agents.Add(new Agent { Id = Guid.NewGuid(), Name = "claude", Visibility = AgentVisibility.Public });
         cp.Tenants.Add(new Tenant
         {
             Id = tenantId,
             Name = "Provisioning Test Tenant",
+            Type = "org",
             Slug = $"prov-{tenantId:N}"[..20],
             Plan = plan,
             CreatedAt = DateTime.UtcNow,
@@ -154,13 +156,21 @@ public class TenantProvisioningServiceTests
     // ── THE phase proof ───────────────────────────────────────────────
 
     [Test]
-    public async Task Provision_PersonalTenant_EndToEnd_ResolvableByRealResolver()
+    public async Task Provision_Organization_EndToEnd_ResolvableByRealResolver()
     {
-        var cpDbName = nameof(Provision_PersonalTenant_EndToEnd_ResolvableByRealResolver);
+        var cpDbName = nameof(Provision_Organization_EndToEnd_ResolvableByRealResolver);
         var tenantId = await SeedControlPlaneAsync(cpDbName);
         var factory = new InMemoryCpFactory(cpDbName);
 
         await CreateService(factory).ProvisionAsync(tenantId);
+
+        await using (var cp = CreateCpContext(cpDbName))
+        {
+            var enablement = await cp.TenantAgentEnablements.SingleAsync();
+            enablement.TenantId.Should().Be(tenantId);
+            enablement.Enabled.Should().BeTrue();
+            enablement.UserId.Should().BeNull();
+        }
 
         var schema = TenantNaming.SchemaName(tenantId);
         var role = TenantNaming.RoleName(tenantId);
@@ -252,14 +262,10 @@ public class TenantProvisioningServiceTests
     // ── Phase 2 Task 6: single-user first-login shape ─────────────────
 
     [Test]
-    public async Task Provision_FirstLogin_PersonalTenant_EndsActiveWithSchema()
+    public async Task Provision_HistoricPersonalTenant_EndsActiveWithSchema()
     {
-        // Mirrors EXACTLY what EnsurePersonalTenantMiddleware persists on
-        // first login (Type='personal', free plan, u-<8hex> slug, OwnerId)
-        // before calling ITenantProvisioningService.ProvisionAsync — the
-        // point: a personal-shaped tenant provisions to Status='active'
-        // with schema + envelope like any other tenant.
-        var cpDbName = nameof(Provision_FirstLogin_PersonalTenant_EndsActiveWithSchema);
+        // An existing personal tenant remains provisionable after upgrade.
+        var cpDbName = nameof(Provision_HistoricPersonalTenant_EndsActiveWithSchema);
         var ownerId = Guid.NewGuid();
         var tenantId = Guid.NewGuid();
         await using (var cp = CreateCpContext(cpDbName))

@@ -53,6 +53,8 @@ public class TenantContextMiddlewareTests
     private Mock<ITenantRepository> _tenantRepo = null!;
     private Mock<IUserRepository> _userRepo = null!;
     private TestTenantContext _tenantContext = null!;
+    private static readonly Guid MemberId = Guid.NewGuid();
+    private Mock<ITenantMembershipRepository> _memberships = null!;
     private bool _nextCalled;
     // Story 28-8 H7 — middleware now also takes the status cache and a
     // CP DbContext so it can gate non-active tenants with the proper
@@ -68,6 +70,7 @@ public class TenantContextMiddlewareTests
         _userRepo = new Mock<IUserRepository>(MockBehavior.Loose);
         _tenantContext = new TestTenantContext();
         _nextCalled = false;
+        _memberships = new Mock<ITenantMembershipRepository>();
         _statusCache = new RecordingStatusCache();
         var cpOpts = new DbContextOptionsBuilder<ControlPlaneDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
@@ -94,13 +97,15 @@ public class TenantContextMiddlewareTests
         bool authenticated = true)
     {
         var ctx = new DefaultHttpContext();
+        ctx.SetEndpoint(new Microsoft.AspNetCore.Routing.RouteEndpoint(_ => Task.CompletedTask,
+            Microsoft.AspNetCore.Routing.Patterns.RoutePatternFactory.Parse(path), 0, EndpointMetadataCollection.Empty, path));
         ctx.Request.Path = path;
         ctx.Response.Body = new MemoryStream();
 
         if (authenticated)
         {
             var identity = new ClaimsIdentity(
-                claims ?? Array.Empty<Claim>(),
+                (claims ?? Array.Empty<Claim>()).Concat(new[] { new Claim("role", "member"), new Claim(ClaimTypes.NameIdentifier, MemberId.ToString()) }),
                 authenticationType: "Test");
             ctx.User = new ClaimsPrincipal(identity);
         }
@@ -132,6 +137,7 @@ public class TenantContextMiddlewareTests
             _tenantContext,
             _tenantRepo.Object,
             _userRepo.Object,
+            _memberships.Object,
             _resolver.Object,
             _statusCache,
             _controlPlane,
@@ -191,6 +197,7 @@ public class TenantContextMiddlewareTests
         {
             // Even with a real-looking claim, bypass paths must not consult
             // the resolver — that's the whole point.
+            new Claim("platformRole", "platform_admin"),
             new Claim("active_tenant_id", Guid.NewGuid().ToString()),
         });
 
@@ -214,9 +221,9 @@ public class TenantContextMiddlewareTests
     }
 
     [Test]
-    public async Task NoTenantClaimAndNoUserRow_DefersToNext_NoResolverCall()
+    public async Task NoTenantClaimOrMembership_DeniesWithoutCreatingOrSelectingTenant()
     {
-        var userId = Guid.NewGuid();
+        var userId = MemberId;
         _userRepo.Setup(r => r.GetByIdAsync(userId)).ReturnsAsync((User?)null);
 
         var ctx = BuildContext("/api/v1/issues", claims: new[]
@@ -226,7 +233,12 @@ public class TenantContextMiddlewareTests
 
         await InvokeAsync(ctx);
 
-        _nextCalled.Should().BeTrue("the personal-tenant bootstrap middleware owns this case");
+        _nextCalled.Should().BeFalse();
+        ctx.Response.StatusCode.Should().Be(403);
+        _tenantRepo.VerifyNoOtherCalls();
+        _memberships.VerifyNoOtherCalls();
+        _userRepo.Verify(r => r.UpdateActiveTenantAsync(It.IsAny<Guid>(), It.IsAny<Guid>()), Times.Never);
+        _controlPlane.ChangeTracker.Entries().Should().BeEmpty();
         _tenantContext.TenantId.Should().BeNull();
         _resolver.VerifyNoOtherCalls();
     }
@@ -239,6 +251,7 @@ public class TenantContextMiddlewareTests
     public async Task JwtActiveTenantClaim_BindsContextAndWarmsPool()
     {
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         // H7 — middleware now consults the status cache before the
         // resolver. Pre-seed "active" so the test stays focused on the
         // resolver contract rather than the CP-read path.
@@ -267,6 +280,7 @@ public class TenantContextMiddlewareTests
     public async Task LegacyTenantIdClaim_StillResolves_WhenActiveTenantIdAbsent()
     {
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         _statusCache.Entries[tenantId] = "active";
         var ds = StubDataSource();
         _resolver
@@ -284,45 +298,40 @@ public class TenantContextMiddlewareTests
     }
 
     [Test]
-    public async Task UserAuthPrincipal_TakesPrecedenceOverJwtClaim()
+    public async Task UserKeyWithConflictingJwtTenant_IsDeniedBeforeBinding()
     {
-        // API-key tenant wins even when the JWT carries a different
-        // active_tenant_id (defensive — should never happen in practice but
-        // the principal source is more authoritative than user-controlled
-        // bearer claims).
-        var apiKeyTenant = Guid.NewGuid();
-        var jwtTenant = Guid.NewGuid();
-        _statusCache.Entries[apiKeyTenant] = "active";
-        var ds = StubDataSource();
-        _resolver
-            .Setup(r => r.GetDataSourceAsync(apiKeyTenant, It.IsAny<CancellationToken>()))
-            .Returns(new ValueTask<NpgsqlDataSource>(ds));
-
-        var ctx = BuildContext(
-            "/api/v1/issues",
-            claims: new[] { new Claim("active_tenant_id", jwtTenant.ToString()) },
-            principal: new UserAuthPrincipal(
-                KeyId: Guid.NewGuid(),
-                UserId: Guid.NewGuid(),
-                Role: "owner",
-                TenantId: apiKeyTenant));
+        var ctx = BuildContext("/api/v1/issues",
+            claims: new[] { new Claim("active_tenant_id", Guid.NewGuid().ToString()) },
+            principal: new UserAuthPrincipal(Guid.NewGuid(), MemberId, "member", Guid.NewGuid()));
 
         await InvokeAsync(ctx);
+        ctx.Response.StatusCode.Should().Be(403);
+        _tenantContext.TenantId.Should().BeNull();
+        _resolver.VerifyNoOtherCalls();
+    }
 
-        _tenantContext.TenantId.Should().Be(apiKeyTenant);
-        _resolver.Verify(
-            r => r.GetDataSourceAsync(apiKeyTenant, It.IsAny<CancellationToken>()),
-            Times.Once);
-        _resolver.Verify(
-            r => r.GetDataSourceAsync(jwtTenant, It.IsAny<CancellationToken>()),
-            Times.Never);
+    [TestCase(null)]
+    [TestCase("member")]
+    public async Task MissingOrDowngradedMembership_RejectsOwnerToken(string? currentRole)
+    {
+        var tenant = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenant, MemberId)).ReturnsAsync(currentRole);
+        var ctx = BuildContext("/api/tracker", new[] {
+            new Claim("tid", tenant.ToString()), new Claim("role", "owner"),
+        });
+
+        await InvokeAsync(ctx);
+        ctx.Response.StatusCode.Should().Be(403);
+        _nextCalled.Should().BeFalse();
+        _resolver.VerifyNoOtherCalls();
     }
 
     [Test]
     public async Task UserRowFallback_BindsContext_WhenJwtCarriesNoTenantClaim()
     {
-        var userId = Guid.NewGuid();
+        var userId = MemberId;
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         _statusCache.Entries[tenantId] = "active";
         _userRepo
             .Setup(r => r.GetByIdAsync(userId))
@@ -362,6 +371,7 @@ public class TenantContextMiddlewareTests
         // pointing at a vanished tenant), the middleware now returns
         // 404 + tenant_not_found instead of a generic 401.
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
 
         var ctx = BuildContext("/api/v1/issues", claims: new[]
         {
@@ -391,6 +401,7 @@ public class TenantContextMiddlewareTests
     {
         // H7 — provisioning state surfaces as 503 + Retry-After: 5.
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         await SeedTenantStatusAsync(tenantId, "provisioning");
 
         var ctx = BuildContext("/api/v1/issues", claims: new[]
@@ -420,6 +431,7 @@ public class TenantContextMiddlewareTests
     public async Task TenantStatusFailed_Returns424_FromColdPathRead()
     {
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         await SeedTenantStatusAsync(tenantId, "failed");
 
         var ctx = BuildContext("/api/v1/issues", claims: new[]
@@ -439,6 +451,7 @@ public class TenantContextMiddlewareTests
     public async Task TenantStatusDeleted_Returns410_FromColdPathRead()
     {
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         await SeedTenantStatusAsync(tenantId, "deleted", deleted: true);
 
         var ctx = BuildContext("/api/v1/issues", claims: new[]
@@ -466,6 +479,7 @@ public class TenantContextMiddlewareTests
     public async Task DrainingStatus_SafeVerb_PassesToNext(string method)
     {
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         _statusCache.Entries[tenantId] = "draining";
         var ds = StubDataSource();
         _resolver
@@ -492,6 +506,7 @@ public class TenantContextMiddlewareTests
         // lands in the cache so the NEXT mutating request short-circuits
         // without re-reading CP.
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         await SeedTenantStatusAsync(tenantId, "draining");
         var ds = StubDataSource();
         _resolver
@@ -518,6 +533,7 @@ public class TenantContextMiddlewareTests
     public async Task DrainingStatus_MutatingVerb_Returns503_WithRetryAfter5(string method)
     {
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         _statusCache.Entries[tenantId] = "draining";
 
         var ctx = BuildContext("/api/v1/issues", claims: new[]
@@ -547,6 +563,7 @@ public class TenantContextMiddlewareTests
     public async Task DrainingStatus_MutatingVerb_ColdPath_Returns503()
     {
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         await SeedTenantStatusAsync(tenantId, "draining");
 
         var ctx = BuildContext("/api/v1/issues", claims: new[]
@@ -570,6 +587,7 @@ public class TenantContextMiddlewareTests
         // H7 — the whole point of the cache: a hit for a non-active
         // value means we skip both the CP read AND the resolver call.
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         _statusCache.Entries[tenantId] = "deleting";
 
         var ctx = BuildContext("/api/v1/issues", claims: new[]
@@ -593,6 +611,7 @@ public class TenantContextMiddlewareTests
         // H7 — cache hit + active value: skip the CP read but proceed
         // to the resolver warm-up (which is the per-tenant pool).
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         _statusCache.Entries[tenantId] = "active";
         var ds = StubDataSource();
         _resolver
@@ -626,6 +645,7 @@ public class TenantContextMiddlewareTests
     public async Task ResolvedTenant_AddsBaggageToCurrentActivity()
     {
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         _statusCache.Entries[tenantId] = "active";
         var ds = StubDataSource();
         _resolver
@@ -674,6 +694,7 @@ public class TenantContextMiddlewareTests
         Activity.Current.Should().BeNull();
 
         var tenantId = Guid.NewGuid();
+        _memberships.Setup(m => m.GetRoleAsync(tenantId, MemberId)).ReturnsAsync("member");
         _statusCache.Entries[tenantId] = "active";
         var ds = StubDataSource();
         _resolver

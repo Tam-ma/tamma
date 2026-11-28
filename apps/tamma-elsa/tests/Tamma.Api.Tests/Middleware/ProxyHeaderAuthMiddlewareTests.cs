@@ -36,7 +36,6 @@ public class ProxyHeaderAuthMiddlewareTests
     private const string ValidProxyCookieValue = "fake-proxy-cookie-value";
 
     private Mock<IUserRepository> _userRepo = null!;
-    private Mock<ITenantRepository> _tenantRepo = null!;
     private Mock<ITenantMembershipRepository> _membershipRepo = null!;
     private Mock<IPlatformBootstrapRepository> _bootstrapRepo = null!;
     private Mock<IJwtService> _jwt = null!;
@@ -47,7 +46,6 @@ public class ProxyHeaderAuthMiddlewareTests
     public void Setup()
     {
         _userRepo = new Mock<IUserRepository>(MockBehavior.Loose);
-        _tenantRepo = new Mock<ITenantRepository>(MockBehavior.Loose);
         _membershipRepo = new Mock<ITenantMembershipRepository>(MockBehavior.Loose);
         _bootstrapRepo = new Mock<IPlatformBootstrapRepository>(MockBehavior.Loose);
         _jwt = new Mock<IJwtService>(MockBehavior.Loose);
@@ -80,6 +78,28 @@ public class ProxyHeaderAuthMiddlewareTests
         ctx.Response.Headers.SetCookie.ToString().Should().NotContain("tamma_session=",
             "the bridge must not mint a JWT for already-authenticated callers");
         _jwt.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task FirstProxyLogin_MintsTenantlessSessionWithoutAddingMembership()
+    {
+        var id = Guid.NewGuid();
+        _userRepo.Setup(r => r.CreateAsync(It.IsAny<User>())).ReturnsAsync((User user) =>
+        {
+            user.Id = id;
+            return user;
+        });
+        _handler.NextResponse = (HttpStatusCode.OK, """{"user":"alice","email":"alice@example.com"}""");
+        _jwt.Setup(j => j.GenerateAccessToken(It.Is<User>(u => u.Id == id && u.TenantId == null),
+            null, "member", It.Is<IEnumerable<TenantClaim>?>(t => t != null && !t.Any()), null))
+            .Returns(BuildFakeJwt());
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        ctx.User.Identity!.IsAuthenticated.Should().BeTrue();
+        _membershipRepo.Verify(m => m.AddAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>()), Times.Never);
+        _userRepo.Verify(r => r.UpdateActiveTenantAsync(It.IsAny<Guid>(), It.IsAny<Guid>()), Times.Never);
     }
 
     /// <summary>
@@ -148,7 +168,6 @@ public class ProxyHeaderAuthMiddlewareTests
             "the current request must see the authenticated identity so RequireAuthorization passes");
         _userRepo.Verify(r => r.UpdateLastActiveAsync(existingUser.Id), Times.Once);
         // No new tenant should be created for an existing user.
-        _tenantRepo.Verify(t => t.CreateAsync(It.IsAny<Tenant>()), Times.Never);
     }
 
     /// <summary>
@@ -258,7 +277,6 @@ public class ProxyHeaderAuthMiddlewareTests
             _clientFactory,
             config,
             _userRepo.Object,
-            _tenantRepo.Object,
             _membershipRepo.Object,
             _bootstrapRepo.Object,
             _jwt.Object,

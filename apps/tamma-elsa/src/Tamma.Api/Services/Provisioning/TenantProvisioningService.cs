@@ -1,4 +1,7 @@
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
+using Tamma.Api.Services.Agents;
+using Tamma.Activities.TenantLifecycle;
 using Tamma.Data;
 using Tamma.Data.Abstractions;
 using Tamma.Data.Pooling;
@@ -19,6 +22,7 @@ namespace Tamma.Api.Services.Provisioning;
 /// </summary>
 public sealed class TenantProvisioningService : ITenantProvisioningService
 {
+    private readonly string _defaultPersonaName;
     private readonly ITenantPlacementService _placement;
     private readonly ITenantDatabasePool _pool;
     private readonly IDbContextFactory<ControlPlaneDbContext> _cpFactory;
@@ -32,8 +36,10 @@ public sealed class TenantProvisioningService : ITenantProvisioningService
         IDbContextFactory<ControlPlaneDbContext> cpFactory,
         ITenantDbMigrator migrator,
         ITenantConnectionStringProtector protector,
-        ILogger<TenantProvisioningService> logger)
+        ILogger<TenantProvisioningService> logger,
+        IOptions<DefaultPersonaOptions>? defaultPersona = null)
     {
+        _defaultPersonaName = (defaultPersona?.Value ?? new DefaultPersonaOptions()).DefaultPersonaName;
         _placement = placement;
         _pool = pool;
         _cpFactory = cpFactory;
@@ -176,6 +182,8 @@ public sealed class TenantProvisioningService : ITenantProvisioningService
         // anyway, but we have no plaintext credentials to connect with).
 
         await PersistEnvelopeAndActivateAsync(tenantId, connectionString, ct);
+        await using var db = await _cpFactory.CreateDbContextAsync(ct);
+        await SeedTenantDefaultsActivity.SeedTenantDefaultPersonaAsync(db, _defaultPersonaName, tenantId, _logger, ct);
 
         _logger.LogInformation(
             "tenant.provisioning.completed tenantId={TenantId} schema={Schema} "

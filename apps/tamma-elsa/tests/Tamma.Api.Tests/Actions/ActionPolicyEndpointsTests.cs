@@ -1,15 +1,11 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.IdentityModel.Tokens;
 using NUnit.Framework;
 using Tamma.Api.Tests.Infrastructure;
 using Tamma.Api.Services.Actions;
@@ -38,8 +34,6 @@ namespace Tamma.Api.Tests.Actions;
 public class ActionPolicyEndpointsTests
 {
     private const string JwtSecret = "action-policy-test-secret-32-chars-xx";
-    private static readonly SymmetricSecurityKey SigningKey =
-        new(Encoding.UTF8.GetBytes(JwtSecret));
 
     private WebApplicationFactory<Program> _factory = null!;
 
@@ -106,32 +100,11 @@ public class ActionPolicyEndpointsTests
         return new ControlPlaneDbContext(options);
     }
 
-    private static string MintToken(Guid userId, string role, string platformRole) =>
-        new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
-            issuer: "tamma",
-            audience: "tamma-api",
-            claims: new[]
-            {
-                new Claim(JwtRegisteredClaimNames.Sub, userId.ToString()),
-                // SINGLE production claim shape — bare "role" only, the shape
-                // JwtService mints (MapInboundClaims=false, RoleClaimType="role").
-                // These pass the ActionsManage PermissionRequirement through the
-                // PermissionHandler IsInRole fix; no ClaimTypes.Role copy.
-                new Claim("role", role),
-                new Claim("platformRole", platformRole),
-                new Claim(JwtRegisteredClaimNames.Email, "actor@example.com"),
-                new Claim("name", "Actor"),
-                new Claim("authMethod", "email"),
-                new Claim("tenantId", TenantId.ToString()),
-            },
-            expires: DateTime.UtcNow.AddMinutes(15),
-            signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256)));
-
-    private HttpClient Client(Guid userId, string role, string platformRole = "user")
+    private async Task<HttpClient> ClientAsync(Guid userId, string role, string platformRole = "user")
     {
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Bearer", MintToken(userId, role, platformRole));
+            "Bearer", await TenantTestSession.TokenAsync(_factory.Services, TenantId, role, platformRole, userId));
         return client;
     }
 
@@ -145,7 +118,7 @@ public class ActionPolicyEndpointsTests
         // Story 43-15 — the per-action threshold PUT is a TOGGLE: the only legal
         // value is AutonomyDial.Min. agent-action:deploy ships at 90 (> the dial
         // 70), so it is not level-owned and the toggle is accepted for an admin.
-        using (var member = Client(user, "member"))
+        using (var member = await ClientAsync(user, "member"))
         {
             var write = await member.PutAsJsonAsync(
                 "/api/actions/policy/actions/agent-action/deploy/threshold",
@@ -158,7 +131,7 @@ public class ActionPolicyEndpointsTests
                 "reads ride AuthenticatedAny — every role-holder needs the effective policy");
         }
 
-        using (var admin = Client(user, "admin"))
+        using (var admin = await ClientAsync(user, "admin"))
         {
             var write = await admin.PutAsJsonAsync(
                 "/api/actions/policy/actions/agent-action/deploy/threshold",
@@ -185,7 +158,7 @@ public class ActionPolicyEndpointsTests
     {
         var user = Guid.NewGuid();
 
-        using (var tenantAdmin = Client(user, "admin", platformRole: "user"))
+        using (var tenantAdmin = await ClientAsync(user, "admin", platformRole: "user"))
         {
             var put = await tenantAdmin.PutAsJsonAsync(
                 "/api/admin/actions/ceiling/actions/effect/deploy.prod/threshold",
@@ -195,7 +168,7 @@ public class ActionPolicyEndpointsTests
                 + "must never author platform-scope rows (epic README OQ4)");
         }
 
-        using (var platformAdmin = Client(user, "member", platformRole: "platform_admin"))
+        using (var platformAdmin = await ClientAsync(user, "member", platformRole: "platform_admin"))
         {
             var put = await platformAdmin.PutAsJsonAsync(
                 "/api/admin/actions/ceiling/actions/effect/deploy.prod/threshold",
@@ -224,7 +197,7 @@ public class ActionPolicyEndpointsTests
         // per-field-independence invariant is unchanged — a toggle write must not
         // reset enforce/enabled/roles.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
         const string route = "/api/actions/policy/actions/agent-action/deploy";
 
         (await admin.PutAsJsonAsync($"{route}/threshold", new { minAutonomy = AutonomyDial.Min }))
@@ -254,7 +227,7 @@ public class ActionPolicyEndpointsTests
     public async Task MissingBodyField_Is400_NeverADefaultedWrite()
     {
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var response = await admin.PutAsJsonAsync(
             "/api/actions/policy/actions/tool/file_write/threshold", new { });
@@ -273,7 +246,7 @@ public class ActionPolicyEndpointsTests
     public async Task UnknownWire_AndWrongCasing_Are400()
     {
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/actions/tool/not_a_tool/threshold",
@@ -296,7 +269,7 @@ public class ActionPolicyEndpointsTests
     public async Task OutOfRangeThreshold_Is400()
     {
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         foreach (var bad in new[] { AutonomyDial.Min - 1, AutonomyDial.AlwaysHuman + 1, 0 })
         {
@@ -317,7 +290,7 @@ public class ActionPolicyEndpointsTests
         // the dial — a stored threshold, ANY threshold, would be a row that
         // does nothing. Red state before 43-13: Min and AlwaysHuman were 200s.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         foreach (var value in new[] { AutonomyDial.Min, 85, AutonomyDial.AlwaysHuman })
         {
@@ -342,7 +315,7 @@ public class ActionPolicyEndpointsTests
         // is escalatable AND enforceable, so before 43-13 a mid-range write
         // SUCCEEDED — the plumbing effects were dial rows nobody meant to dial.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var response = await admin.PutAsJsonAsync(
             "/api/actions/policy/actions/effect/engine.events.append/threshold",
@@ -362,7 +335,7 @@ public class ActionPolicyEndpointsTests
         // PUT …/enabled is untouched at every step (43-13 D7): it is the
         // admin's ONLY remaining off-switch for a machinery actor.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/actions/automation/channel-outbox-sweeper/enabled",
@@ -384,7 +357,7 @@ public class ActionPolicyEndpointsTests
         // mid-range 400 policed nothing and is removed. Red state before
         // 43-13: this write was a 400 naming the automation members.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var response = await admin.PutAsJsonAsync(
             "/api/actions/policy/groups/platform-automation/threshold",
@@ -408,7 +381,7 @@ public class ActionPolicyEndpointsTests
         // error code. The evaluator's not-enforceable carve-out (epic OQ2) is
         // unchanged; only the API's refusal message moved.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var response = await admin.PutAsJsonAsync(
             "/api/actions/policy/actions/effect/secret.reveal/threshold",
@@ -430,7 +403,7 @@ public class ActionPolicyEndpointsTests
         // invariant (enforce-only write preserves the STORED threshold, never
         // re-materialises a stale one) is unchanged.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
         const string route = "/api/actions/policy/actions/agent-action/deploy";
 
         // Seed a row through the endpoint (the toggle stores Min)…
@@ -474,7 +447,7 @@ public class ActionPolicyEndpointsTests
         // consequence, not a bug; provenance ('action-override') makes the
         // pin visible in the 43-6 UI.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/actions/tool/file_write/enforce", new { enforce = true }))
@@ -518,7 +491,7 @@ public class ActionPolicyEndpointsTests
         // DIAL member (agent-action:audit-secrets) is what the write governs.
         var user = Guid.NewGuid();
 
-        using (var admin = Client(user, "admin"))
+        using (var admin = await ClientAsync(user, "admin"))
         {
             (await admin.PutAsJsonAsync(
                     "/api/actions/policy/groups/secrets/threshold", new { minAutonomy = 85 }))
@@ -540,7 +513,7 @@ public class ActionPolicyEndpointsTests
         }
 
         // The ceiling route accepts the same write.
-        using (var platformAdmin = Client(user, "member", platformRole: "platform_admin"))
+        using (var platformAdmin = await ClientAsync(user, "member", platformRole: "platform_admin"))
         {
             (await platformAdmin.PutAsJsonAsync(
                     "/api/admin/actions/ceiling/groups/secrets/threshold",
@@ -556,7 +529,7 @@ public class ActionPolicyEndpointsTests
     {
         var user = Guid.NewGuid();
 
-        using (var platformAdmin = Client(user, "member", platformRole: "platform_admin"))
+        using (var platformAdmin = await ClientAsync(user, "member", platformRole: "platform_admin"))
         {
             (await platformAdmin.PutAsJsonAsync(
                     "/api/admin/actions/ceiling/groups/deploy-control/threshold",
@@ -564,7 +537,7 @@ public class ActionPolicyEndpointsTests
                 .StatusCode.Should().Be(HttpStatusCode.OK);
         }
 
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
         // The tenant/user surface tries to lower a deploy-control member…
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/actions/agent-action/deploy/threshold",
@@ -596,7 +569,7 @@ public class ActionPolicyEndpointsTests
         // action; DELETE falls back to the shipped level. The DELETE response now
         // NAMES the surviving source (AC4).
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
         const string route = "/api/actions/policy/actions/agent-action/deploy";
 
         (await admin.PutAsJsonAsync($"{route}/threshold", new { minAutonomy = AutonomyDial.Min }))
@@ -628,7 +601,7 @@ public class ActionPolicyEndpointsTests
         // AutonomyDial.Min. agent-action:deploy (shipped 90 > dial 70) is a valid
         // above-dial toggle target.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
         const string route = "/api/actions/policy/actions/agent-action/deploy/threshold";
 
         // Any non-Min value → 400 ACTION_POLICY.INVALID naming the toggle encoding.
@@ -660,7 +633,7 @@ public class ActionPolicyEndpointsTests
         // predicate keys on the ladder WITHOUT the action row, which INCLUDES the
         // group row (the bypass Amendment 2-E verified, closed).
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/groups/deploy-control/threshold",
@@ -687,7 +660,7 @@ public class ActionPolicyEndpointsTests
         // legal toggle target (the toggle just cannot beat the ceiling's max()).
         var user = Guid.NewGuid();
 
-        using (var platformAdmin = Client(user, "member", platformRole: "platform_admin"))
+        using (var platformAdmin = await ClientAsync(user, "member", platformRole: "platform_admin"))
         {
             (await platformAdmin.PutAsJsonAsync(
                     "/api/admin/actions/ceiling/actions/tool/file_write/threshold",
@@ -695,7 +668,7 @@ public class ActionPolicyEndpointsTests
                 .StatusCode.Should().Be(HttpStatusCode.OK);
         }
 
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
         var policy = await admin.GetFromJsonAsync<JsonElement>("/api/actions/policy");
         var fileWrite = policy.GetProperty("actions").EnumerateArray()
             .Single(a => a.GetProperty("key").GetString() == "tool:file_write");
@@ -711,7 +684,7 @@ public class ActionPolicyEndpointsTests
         // level-owned (editable=false); one above the dial is editable. The old
         // unconditional editable=true is gone.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
         var policy = await admin.GetFromJsonAsync<JsonElement>("/api/actions/policy");
         var actions = policy.GetProperty("actions");
 
@@ -738,7 +711,7 @@ public class ActionPolicyEndpointsTests
         // agent-action:deploy level-owned even though its SHIPPED level (90) is
         // above the dial. The badge keys on the ladder-without-row, not shipped.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/groups/deploy-control/threshold",
@@ -763,7 +736,7 @@ public class ActionPolicyEndpointsTests
         // DROP is proven at the evaluator level
         // (AutonomyGateEvaluatorLadderWithoutRowTests) where a real dial can move.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/actions/agent-action/deploy/threshold",
@@ -796,7 +769,7 @@ public class ActionPolicyEndpointsTests
         // (AutonomyGateEvaluator: `if (!enabled) Denied`), so the view must never
         // call it automated — not even at level 100, where its threshold is met.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var before = await admin.GetFromJsonAsync<JsonElement>("/api/actions/policy?level=100");
         var target = FindAction(before, a =>
@@ -825,7 +798,7 @@ public class ActionPolicyEndpointsTests
         // (GovernanceEnforcement / BackgroundActionGate: `!Enforced || Automated`),
         // so an advisory action runs without a person even at level 1.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var before = await admin.GetFromJsonAsync<JsonElement>(
             $"/api/actions/policy?level={AutonomyDial.Min}");
@@ -856,7 +829,7 @@ public class ActionPolicyEndpointsTests
         // enforce write on deploy — it materialises at the shipped 90, NOT Min —
         // and confirm the flag stays false even though a principal row is present.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/actions/agent-action/deploy/enforce", new { enforce = true }))
@@ -876,7 +849,7 @@ public class ActionPolicyEndpointsTests
         // AC4 — a group row + an action toggle; DELETE the action row names the
         // group as the surviving source with its value.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         // Group at 85 (deploy-control has dial members) — leaves deploy (shipped
         // 90) NOT level-owned at dial 70, so the action toggle is accepted.
@@ -902,7 +875,7 @@ public class ActionPolicyEndpointsTests
         // AC7 / D4 — reset-with-targets is the bulk revoke; it deletes exactly the
         // named action rows (each audited individually) and leaves the rest.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         foreach (var wire in new[] { "agent-action/deploy", "agent-action/rollback" })
         {
@@ -937,7 +910,7 @@ public class ActionPolicyEndpointsTests
     {
         // D4's no-regression pin — an absent body keeps the delete-all behaviour.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/actions/agent-action/deploy/threshold",
@@ -964,7 +937,7 @@ public class ActionPolicyEndpointsTests
         // level-owned (shipped 25 ≤ dial 70) — the 409 must NOT leak to the
         // enabled route.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/actions/tool/file_write/enabled", new { enabled = false }))
@@ -982,7 +955,7 @@ public class ActionPolicyEndpointsTests
         // AC5 — the diff between two dial positions. Raising 70→95 automates
         // deploy (90) and de-nothing; lowering 95→70 de-automates it. Symmetric.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var raise = await admin.GetFromJsonAsync<JsonElement>(
             "/api/actions/policy/diff?from=70&to=95");
@@ -1011,7 +984,7 @@ public class ActionPolicyEndpointsTests
     public async Task Diff_RejectsInvalidLevels()
     {
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.GetAsync("/api/actions/policy/diff?from=70")).StatusCode
             .Should().Be(HttpStatusCode.BadRequest, "both from and to are required");
@@ -1028,7 +1001,7 @@ public class ActionPolicyEndpointsTests
         // fire count and approve rate is JSON null ("no data"), NEVER zero. This
         // pins against a future "default to 0".
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var diff = await admin.GetFromJsonAsync<JsonElement>(
             "/api/actions/policy/diff?from=70&to=95");
@@ -1043,7 +1016,7 @@ public class ActionPolicyEndpointsTests
     [Test]
     public async Task Catalog_And_Dial_ArePublished_ToAnyAuthenticatedRole()
     {
-        using var member = Client(Guid.NewGuid(), "member");
+        using var member = await ClientAsync(Guid.NewGuid(), "member");
 
         var dial = await member.GetFromJsonAsync<JsonElement>("/api/actions/dial");
         dial.GetProperty("min").GetInt32().Should().Be(AutonomyDial.Min);
@@ -1066,11 +1039,11 @@ public class ActionPolicyEndpointsTests
     public async Task SingleActionView_IsTheSameRowAsThePolicyList()
     {
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
         (await admin.PutAsJsonAsync("/api/actions/policy/actions/agent-action/deploy/enforce", new { enforce = false }))
             .StatusCode.Should().Be(HttpStatusCode.OK);
 
-        using var member = Client(user, "member");
+        using var member = await ClientAsync(user, "member");
         var one = await member.GetFromJsonAsync<JsonElement>("/api/actions/policy/actions/agent-action/deploy?level=80");
         var all = await member.GetFromJsonAsync<JsonElement>("/api/actions/policy?level=80");
 
@@ -1086,7 +1059,7 @@ public class ActionPolicyEndpointsTests
     [Test]
     public async Task SingleActionView_RejectsUnknownAndMisCasedWires_AndBadLevels()
     {
-        using var member = Client(Guid.NewGuid(), "member");
+        using var member = await ClientAsync(Guid.NewGuid(), "member");
         (await member.GetAsync("/api/actions/policy/actions/tool/not_a_tool")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await member.GetAsync("/api/actions/policy/actions/tool/File_Write")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await member.GetAsync("/api/actions/policy/actions/tool/file_write?level=999")).StatusCode.Should().Be(HttpStatusCode.BadRequest);
@@ -1103,7 +1076,7 @@ public class ActionPolicyEndpointsTests
     public async Task GroupEnforce_MissingField_UnknownGroup_AndMember_AreRejected_AndWriteNothing()
     {
         var user = Guid.NewGuid();
-        using (var admin = Client(user, "admin"))
+        using (var admin = await ClientAsync(user, "admin"))
         {
             var missing = await admin.PutAsJsonAsync(
                 "/api/actions/policy/groups/code-write/enforce", new { });
@@ -1122,7 +1095,7 @@ public class ActionPolicyEndpointsTests
                 .StatusCode.Should().Be(HttpStatusCode.BadRequest, "group wires are case-sensitive");
         }
 
-        using (var member = Client(user, "member"))
+        using (var member = await ClientAsync(user, "member"))
         {
             (await member.PutAsJsonAsync(
                     "/api/actions/policy/groups/code-write/enforce", new { enforce = true }))
@@ -1138,7 +1111,7 @@ public class ActionPolicyEndpointsTests
     public async Task GroupEnforce_OnAnExistingRow_SetsEnforce_AndNeverTouchesTheStoredThreshold()
     {
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/groups/code-write/threshold", new { minAutonomy = 90 }))
@@ -1184,7 +1157,7 @@ public class ActionPolicyEndpointsTests
         // deploy-control's members ship at different levels (70..95), so no single
         // group threshold could preserve them — the row carries NONE instead.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var before = EffectiveThresholds(
             await admin.GetFromJsonAsync<JsonElement>("/api/actions/policy"), "deploy-control");
@@ -1229,7 +1202,7 @@ public class ActionPolicyEndpointsTests
     public async Task GroupThreshold_OnANullThresholdRow_SetsTheThreshold_AndKeepsEnforce()
     {
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/groups/deploy-control/enforce", new { enforce = false }))
@@ -1253,7 +1226,7 @@ public class ActionPolicyEndpointsTests
     public async Task GroupEnforce_FirstWrite_OnASingleMemberGroup_AlsoLeavesTheThresholdNull_AndTheEvaluatorHonoursIt()
     {
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         var before = PolicyRow(
             await admin.GetFromJsonAsync<JsonElement>("/api/actions/policy"), "tool:file_write");
@@ -1285,7 +1258,7 @@ public class ActionPolicyEndpointsTests
     public async Task DeleteGroup_And_Reset_RemoveANullThresholdRow()
     {
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
 
         (await admin.PutAsJsonAsync(
                 "/api/actions/policy/groups/deploy-control/enforce", new { enforce = false }))
@@ -1313,7 +1286,7 @@ public class ActionPolicyEndpointsTests
         // GroupEnforceMemberTests, Tamma.Core.Tests) — never blocks the admin
         // screen, and the row stays removable through the ungoverned DELETE.
         var user = Guid.NewGuid();
-        using var admin = Client(user, "admin");
+        using var admin = await ClientAsync(user, "admin");
         const string member = "/api/actions/policy/actions/effect/governance.policy.group-enforce.set";
 
         (await admin.PutAsJsonAsync($"{member}/enabled", new { enabled = false }))

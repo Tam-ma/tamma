@@ -37,14 +37,13 @@ public class CiEndpointsTests
 
     private WebApplicationFactory<Program> _factory = null!;
     private CapturingCiMediationService _ci = null!;
-    private StubTenantContext _tenantContext = null!;
+    private Guid? _serviceTenantId;
 
     [SetUp]
     public void SetUp()
     {
         _ci = new CapturingCiMediationService();
-        _tenantContext = new StubTenantContext();
-        _tenantContext.SetTenantId(Guid.NewGuid());
+        _serviceTenantId = Guid.NewGuid();
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -57,8 +56,8 @@ public class CiEndpointsTests
                 services.RemoveAll<ICiMediationService>();
                 services.AddSingleton<ICiMediationService>(_ci);
 
-                services.RemoveAll<ITenantContext>();
-                services.AddScoped<ITenantContext>(_ => _tenantContext);
+                services.AddScoped(_ => new ServiceAuthPrincipal(
+                    Guid.NewGuid(), "tamma-engine", Array.Empty<string>(), _serviceTenantId));
 
                 services.AddAuthentication(TestEngineAuthHandler.SchemeName)
                     .AddScheme<AuthenticationSchemeOptions, TestEngineAuthHandler>(TestEngineAuthHandler.SchemeName, _ => { });
@@ -85,8 +84,10 @@ public class CiEndpointsTests
     [TearDown]
     public void TearDown() => _factory?.Dispose();
 
-    private HttpClient AuthedClient()
+    private async Task<HttpClient> AuthedClientAsync()
     {
+        if (_serviceTenantId is Guid tenantId)
+            await TenantTestSession.EnsureTenantAsync(_factory.Services, tenantId);
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestBearer);
         return client;
@@ -118,10 +119,10 @@ public class CiEndpointsTests
     public async Task Post_ValidBearer_ReconstructsRepo_DerivesTenantFromContext()
     {
         var tenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(tenant);
+        _serviceTenantId = tenant;
         _ci.Next = new CiMediationResult { Success = true, Outcome = "Triggered", CredentialSource = "byok" };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
         var resp = await client.PostAsJsonAsync(TriggerRoute, TriggerBody());
 
@@ -134,7 +135,7 @@ public class CiEndpointsTests
     public async Task Post_ExpectedPlatformFailure_Returns200SuccessFalse()
     {
         _ci.Next = new CiMediationResult { Success = false, Outcome = "Error", FailureCode = CiFailureCodes.PlatformError, PlatformStatusCode = 403 };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(TriggerRoute, TriggerBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -147,7 +148,7 @@ public class CiEndpointsTests
     public async Task Post_RepoNotAuthorized_Returns403()
     {
         _ci.Next = new CiMediationResult { Success = false, FailureCode = CiFailureCodes.RepoNotAuthorized };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(TriggerRoute, TriggerBody());
         resp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
@@ -156,7 +157,7 @@ public class CiEndpointsTests
     public async Task Post_TokenUnavailable_Returns503()
     {
         _ci.Next = new CiMediationResult { Success = false, FailureCode = CiFailureCodes.TokenUnavailable };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(TriggerRoute, TriggerBody());
         resp.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
     }
@@ -165,7 +166,7 @@ public class CiEndpointsTests
     public async Task Get_BuildStatus_Success_Returns200()
     {
         _ci.Next = new CiMediationResult { Success = true, Outcome = "Read", BuildStatus = new CiBuildStatusDto { Status = "success" } };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.GetAsync("/api/v1/ci/acme/widgets/build-status?branch=feature&correlationId=wf-2");
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
         _ci.LastRepo.Should().Be("acme/widgets");
@@ -190,14 +191,6 @@ public class CiEndpointsTests
         }
     }
 
-    private sealed class StubTenantContext : ITenantContext
-    {
-        private Guid? _tenantId;
-        public Guid? TenantId => _tenantId;
-        public void SetTenantId(Guid tenantId) => _tenantId = tenantId;
-        public void ClearTenantId() => _tenantId = null;
-    }
-
     private sealed class TestEngineAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
     {
         public const string SchemeName = "TestEngine";
@@ -219,8 +212,7 @@ public class CiEndpointsTests
 
             if (string.Equals(token, TestBearer, StringComparison.Ordinal))
             {
-                Context.SetAuthPrincipal(new ServiceAuthPrincipal(
-                    KeyId: Guid.NewGuid(), ServiceName: "tamma-engine", Permissions: Array.Empty<string>(), TenantId: null));
+                Context.SetAuthPrincipal(Context.RequestServices.GetRequiredService<ServiceAuthPrincipal>());
                 var identity = new ClaimsIdentity(
                     new[] { new Claim(ClaimTypes.NameIdentifier, "tamma-engine"), new Claim("scope", "service") }, SchemeName);
                 return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));

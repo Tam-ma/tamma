@@ -23,14 +23,7 @@ public class PromptEndpointsIntegrationTests
     [OneTimeSetUp]
     public async Task OneTimeSetUp()
     {
-        using var scope = ApiTestFixture.Factory.Services.CreateScope();
-        var tenantId = Guid.NewGuid();
-        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
-        db.Tenants.Add(new Tenant { Id = tenantId, Name = "Prompt tests", Slug = $"prompts-{tenantId:N}" });
-        await db.SaveChangesAsync();
-        await ApiTestFixture.ProvisionTenantAsync(tenantId);
-        var user = new User { Id = Guid.NewGuid(), Email = "prompt-owner@example.test" };
-        var token = scope.ServiceProvider.GetRequiredService<IJwtService>().GenerateAccessToken(user, tenantId, "owner");
+        var token = await TenantTestSession.TokenAsync(ApiTestFixture.Factory.Services, Guid.NewGuid());
         _client = ApiTestFixture.CreateClient();
         _client.DefaultRequestHeaders.Authorization = new("Bearer", token);
     }

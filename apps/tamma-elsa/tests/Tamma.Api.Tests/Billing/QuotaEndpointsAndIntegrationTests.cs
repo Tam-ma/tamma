@@ -248,6 +248,11 @@ public class QuotaEndpointsAndIntegrationTests
         var (tenantA, userA) = await SeedTenantAsync("free", platformTokensUsed: 75_000, memberCount: 2);
         var (tenantB, userB) = await SeedTenantAsync("team", platformTokensUsed: 5_000, memberCount: 1);
 
+        using (var scope = _saasFactory.Services.CreateScope())
+        {
+            var memberships = scope.ServiceProvider.GetRequiredService<Tamma.Data.Repositories.ITenantMembershipRepository>();
+            await memberships.UpdateRoleAsync(tenantB, userB, "member");
+        }
         var client = _saasFactory.CreateClient();
 
         // 1. Platform admin can read GET /api/v1/admin/quota/{tenantA}

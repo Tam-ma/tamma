@@ -66,12 +66,6 @@ public static class ActionCatalogGovernanceServiceCollectionExtensions
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IHostedService, GovernancePolicySnapshotPrimingService>());
 
-        // Principal resolution (43-5 AC7/D9). SoleUserProvider caches success
-        // only, so it is singleton-safe; the resolver reads the scoped
-        // ITenantContext and is therefore scoped.
-        services.TryAddSingleton<ISoleUserProvider>(sp => new SoleUserProvider(
-            sp.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>(),
-            sp.GetService<IDbContextFactory<ControlPlaneDbContext>>()));
         services.TryAddScoped<IGovernancePrincipalResolver, GovernancePrincipalResolver>();
 
         // ── Story 43-5 F11 — the BREAK-GLASS override ───────────────────────

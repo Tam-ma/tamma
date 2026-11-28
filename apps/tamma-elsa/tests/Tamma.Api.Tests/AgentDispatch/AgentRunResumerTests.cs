@@ -30,7 +30,6 @@ public class AgentRunResumerTests
 
     private Mock<IAgentRunWaitRepository> _waits = null!;
     private Mock<IInstallationRepository> _installations = null!;
-    private Mock<ISoleUserProvider> _soleUser = null!;
     private Mock<IEventRepository> _events = null!;
     private StubEngine _engine = null!;
     private Guid _tenantId;
@@ -41,14 +40,12 @@ public class AgentRunResumerTests
     {
         _waits = new Mock<IAgentRunWaitRepository>();
         _installations = new Mock<IInstallationRepository>();
-        _soleUser = new Mock<ISoleUserProvider>();
         _events = new Mock<IEventRepository>();
         _engine = new StubEngine(HttpStatusCode.OK);
         _tenantId = Guid.NewGuid();
         _userId = Guid.NewGuid();
         _installations.Setup(i => i.GetByInstallationIdAsync(Installation))
             .ReturnsAsync(new GitHubInstallation { InstallationId = Installation, TenantId = _tenantId, AccountLogin = "acme", AccountType = "Organization" });
-        _soleUser.Setup(s => s.GetSoleUserIdAsync(It.IsAny<CancellationToken>())).ReturnsAsync(_userId);
         _waits.Setup(w => w.TryMarkReceivedByTenantAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(true);
         _waits.Setup(w => w.TryMarkReceivedByUserAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<CancellationToken>()))
@@ -59,7 +56,7 @@ public class AgentRunResumerTests
     public void TearDown() => _engine.Dispose();
 
     private AgentRunResumer Sut() => new(
-        _waits.Object, _installations.Object, _soleUser.Object,
+        _waits.Object, _installations.Object,
         new StubHttpClientFactory(_engine), _events.Object, NullLogger<AgentRunResumer>.Instance);
 
     private AgentRunWait Row(Guid? tenantId, Guid? userId, Guid? bookmarkTenant, DateTime? dispatchedAt = null, string session = Session) => new()

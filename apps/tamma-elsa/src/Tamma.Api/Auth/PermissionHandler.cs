@@ -15,6 +15,8 @@ public class PermissionHandler : AuthorizationHandler<PermissionRequirement>
         AuthorizationHandlerContext context,
         PermissionRequirement requirement)
     {
+        if (context.User.Identity?.IsAuthenticated != true) return Task.CompletedTask;
+
         // Role resolution goes through IsInRole (the ClaimsPrincipal overload
         // of Permissions.HasPermission) so each identity's own RoleClaimType
         // is honoured — bare "role" for production JwtBearer identities
@@ -94,6 +96,8 @@ public class PlatformPermissionHandler : AuthorizationHandler<PlatformPermission
         AuthorizationHandlerContext context,
         PlatformPermissionRequirement requirement)
     {
+        if (context.User.Identity?.IsAuthenticated != true) return Task.CompletedTask;
+
         // Primary path — read the dedicated platformRole claim minted by
         // JwtService. The claim name is "platformRole" (no URI prefix; we
         // call handler.OutboundClaimTypeMap.Clear() in JwtService).
@@ -110,7 +114,7 @@ public class PlatformPermissionHandler : AuthorizationHandler<PlatformPermission
         // contract). Story 16-7 explicitly minted these as owner-scoped, so
         // honouring them here keeps Elsa→API + BFF→API flows working.
         var permClaims = context.User.FindAll("permission").Select(c => c.Value).ToList();
-        if (permClaims.Contains("*"))
+        if (permClaims.Contains("*") && !context.User.HasClaim(c => c.Type == "tid"))
         {
             context.Succeed(requirement);
         }
@@ -171,7 +175,6 @@ public class ServicePrincipalHandler(IHttpContextAccessor httpContextAccessor)
 /// shipped-level overrides (<c>/api/admin/actions/levels/*</c>).
 /// In SaaS mode this matches <c>PlatformOwnerAccess</c> (<c>platformRole == "platform_admin"</c>
 /// or service key <c>"*"</c> — tenant admins holding <c>ActionsManage</c> receive 403).
-/// In single-user mode the sole user IS the admin and succeeds.
 /// </summary>
 public class ActionLevelAdminRequirement : IAuthorizationRequirement;
 
@@ -196,13 +199,11 @@ public class ActionLevelAdminHandler()
         }
 
         var permClaims = context.User.FindAll("permission").Select(c => c.Value);
-        if (permClaims.Contains("*"))
+        if (permClaims.Contains("*") && !context.User.HasClaim(c => c.Type == "tid"))
         {
             context.Succeed(requirement);
             return Task.CompletedTask;
         }
-
-        // Single-user mode: the sole user IS the admin (Story 43-18 §4 / AC2).
 
         return Task.CompletedTask;
     }

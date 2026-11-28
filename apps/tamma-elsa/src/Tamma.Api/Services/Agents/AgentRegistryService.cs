@@ -50,8 +50,7 @@ public sealed class AgentRegistryService : IAgentRegistryService
         IHttpContextAccessor httpContext,
         IOptions<DefaultPersonaOptions>? defaultPersona = null,
         ITenantAgentEnablementReader? enablement = null,
-        ILogger<AgentRegistryService>? logger = null,
-        Tamma.Api.Services.Actions.ISoleUserProvider? soleUsers = null)
+        ILogger<AgentRegistryService>? logger = null)
     {
         _agents = agents;
         _selections = selections;
@@ -62,19 +61,7 @@ public sealed class AgentRegistryService : IAgentRegistryService
         _defaultPersona = defaultPersona?.Value ?? new DefaultPersonaOptions();
         _enablement = enablement;
         _logger = logger;
-        _soleUsers = soleUsers;
     }
-
-    // 2026-08-13 (engine-driven E2E, single-user mode-awareness): the service
-    // plane (the engine's Tamma:ApiToken mediation calls) carries no user
-    // claim, so claims-only principal resolution answered (null, null) in
-    // single-user mode — while the 43-x autonomy gate resolved the SAME
-    // request's principal to the sole user via ISoleUserProvider. The split
-    // meant the gate evaluated user X but the enablement read looked up
-    // NOBODY, so the seeded default-persona enablement was invisible and every
-    // engine LLM call failed AGENT_UNRESOLVED. Single-user claims-less
-    // resolution now falls back to the same sole-user seam the gate uses.
-    private readonly Tamma.Api.Services.Actions.ISoleUserProvider? _soleUsers;
 
     /// <inheritdoc />
     public (Guid? TenantId, Guid? UserId) ResolvePrincipal()

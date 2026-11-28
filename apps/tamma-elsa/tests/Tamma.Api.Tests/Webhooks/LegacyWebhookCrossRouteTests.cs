@@ -78,6 +78,7 @@ public class LegacyWebhookCrossRouteTests
         var captured = new List<PlatformWebhookEvent>();
         using var factory = ConfigureFactory(captured);
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
         var deliveryId = Guid.NewGuid().ToString();
 
         // 1) Legacy route processes (and claims the shared idempotency row).
@@ -98,6 +99,7 @@ public class LegacyWebhookCrossRouteTests
         var captured = new List<PlatformWebhookEvent>();
         using var factory = ConfigureFactory(captured);
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
         var deliveryId = Guid.NewGuid().ToString();
 
         // 1) Platform route processes (dispatches + claims the shared row).
@@ -118,6 +120,7 @@ public class LegacyWebhookCrossRouteTests
         var captured = new List<PlatformWebhookEvent>();
         using var factory = ConfigureFactory(captured);
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
 
         var resp = await client.SendAsync(
             Request("/api/github/webhooks", Guid.NewGuid().ToString(), Body));

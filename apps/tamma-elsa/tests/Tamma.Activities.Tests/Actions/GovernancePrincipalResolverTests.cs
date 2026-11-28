@@ -24,21 +24,6 @@ public class GovernancePrincipalResolverTests
         public void ClearTenantId() => TenantId = null;
     }
 
-    private sealed class FixedSoleUser(Guid? id) : ISoleUserProvider
-    {
-        public int Calls;
-
-        public Task<Guid> GetSoleUserIdAsync(CancellationToken ct = default)
-        {
-            Calls++;
-            return id is Guid g
-                ? Task.FromResult(g)
-                : throw new TammaError(
-                    "GOVERNANCE.PRINCIPAL.NO_SOLE_USER", "no sole user",
-                    retryable: false, severity: TammaErrorSeverity.High);
-        }
-    }
-
     private static ClaimsPrincipal Claims(Guid userId)
     {
         var identity = new ClaimsIdentity(new[]
@@ -54,7 +39,7 @@ public class GovernancePrincipalResolverTests
     public async Task Saas_WithTenantContext_ResolvesTheTenant()
     {
         var tid = Guid.NewGuid();
-        var resolver = new GovernancePrincipalResolver(new FixedTenantContext(tid), new FixedSoleUser(null));
+        var resolver = new GovernancePrincipalResolver(new FixedTenantContext(tid));
 
         var principal = await resolver.ResolveAsync();
 
@@ -64,15 +49,13 @@ public class GovernancePrincipalResolverTests
     [Test]
     public async Task Saas_WithoutTenant_ResolvesPlatformOnly_AndNeverConsultsAUserRow()
     {
-        var soleUser = new FixedSoleUser(Guid.NewGuid());
-        var resolver = new GovernancePrincipalResolver(new FixedTenantContext(null), soleUser);
+        var resolver = new GovernancePrincipalResolver(new FixedTenantContext(null));
 
         // Even an authenticated caller with a user id: in SaaS a user row is
         // not a legal principal at all.
         var principal = await resolver.ResolveAsync(Claims(Guid.NewGuid()));
 
         principal.IsPlatformOnly.Should().BeTrue();
-        soleUser.Calls.Should().Be(0, "the SaaS branch must NEVER reach for a user row");
     }
 
     // ── Single-user ─────────────────────────────────────────────────────────
@@ -86,8 +69,7 @@ public class GovernancePrincipalResolverTests
         // by resolving with a tenant context that DISAGREES with what any
         // body might have said, and asserting the ambient context wins.
         var ambient = Guid.NewGuid();
-        var resolver = new GovernancePrincipalResolver(new FixedTenantContext(ambient),
-            new FixedSoleUser(null));
+        var resolver = new GovernancePrincipalResolver(new FixedTenantContext(ambient));
 
         var principal = await resolver.ResolveAsync(Claims(Guid.NewGuid()));
 
@@ -102,37 +84,4 @@ public class GovernancePrincipalResolverTests
                 "the principal is never taken from caller-supplied payload");
     }
 
-    // ── SoleUserProvider itself ─────────────────────────────────────────────
-
-    [Test]
-    public async Task SoleUserProvider_PrefersConfig_OverTheUsersTable()
-    {
-        var configured = Guid.NewGuid();
-        var config = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                [SoleUserProvider.OwnerUserIdConfigKey] = configured.ToString(),
-            })
-            .Build();
-
-        var provider = new SoleUserProvider(config, factory: null);
-
-        (await provider.GetSoleUserIdAsync()).Should().Be(configured);
-    }
-
-    [Test]
-    public async Task SoleUserProvider_NoConfigNoDatabase_Throws_AndNeverCachesFailure()
-    {
-        var provider = new SoleUserProvider(
-            new ConfigurationBuilder().Build(), factory: null);
-
-        var act = () => provider.GetSoleUserIdAsync();
-        (await act.Should().ThrowAsync<TammaError>())
-            .Which.Code.Should().Be("GOVERNANCE.PRINCIPAL.NO_SOLE_USER");
-
-        // Still throws (no cached failure) — the first user created after
-        // this call must be resolvable without a restart.
-        (await act.Should().ThrowAsync<TammaError>())
-            .Which.Code.Should().Be("GOVERNANCE.PRINCIPAL.NO_SOLE_USER");
-    }
 }

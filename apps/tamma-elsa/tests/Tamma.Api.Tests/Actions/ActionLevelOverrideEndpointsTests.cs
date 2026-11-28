@@ -1,9 +1,6 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
@@ -12,7 +9,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.IdentityModel.Tokens;
 using NUnit.Framework;
 using Tamma.Activities.LlmCall.Tools;
 using Tamma.Api.Services.AcceptanceRules;
@@ -60,8 +56,6 @@ namespace Tamma.Api.Tests.Actions;
 public class ActionLevelOverrideEndpointsTests
 {
     private const string JwtSecret = "action-level-override-secret-32-chars";
-    private static readonly SymmetricSecurityKey SigningKey =
-        new(Encoding.UTF8.GetBytes(JwtSecret));
 
     private WebApplicationFactory<Program> _saasFactory = null!;
 
@@ -127,38 +121,7 @@ public class ActionLevelOverrideEndpointsTests
         return new ControlPlaneDbContext(options);
     }
 
-    private static string MintToken(
-        Guid userId,
-        string role,
-        string platformRole,
-        Guid? tenantId = null)
-    {
-        var claims = new List<Claim>
-        {
-            new(JwtRegisteredClaimNames.Sub, userId.ToString()),
-            new("role", role),
-            new("platformRole", platformRole),
-            new(JwtRegisteredClaimNames.Email, "actor@example.com"),
-            new("name", "Actor"),
-            new("authMethod", "email"),
-            new("tenants", tenantId is Guid tid
-                ? $"[{{\"tenantId\":\"{tid}\",\"role\":\"{role}\"}}]"
-                : "[]"),
-        };
-        if (tenantId is Guid t)
-        {
-            claims.Add(new Claim("tenantId", t.ToString()));
-        }
-
-        return new JwtSecurityTokenHandler().WriteToken(new JwtSecurityToken(
-            issuer: "tamma",
-            audience: "tamma-api",
-            claims: claims,
-            expires: DateTime.UtcNow.AddMinutes(15),
-            signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256)));
-    }
-
-    private static HttpClient Client(
+    private static async Task<HttpClient> ClientAsync(
         WebApplicationFactory<Program> factory,
         Guid userId,
         string role,
@@ -168,7 +131,7 @@ public class ActionLevelOverrideEndpointsTests
         tenantId ??= TenantId;
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
-            "Bearer", MintToken(userId, role, platformRole, tenantId));
+            "Bearer", await TenantTestSession.TokenAsync(factory.Services, tenantId.Value, role, platformRole, userId));
         if (tenantId is Guid tid)
         {
             client.DefaultRequestHeaders.Add("X-Tenant-Id", tid.ToString());
@@ -186,7 +149,7 @@ public class ActionLevelOverrideEndpointsTests
         // 1. SaaS mode: tenant admin (role=admin, platformRole=user) gets 403 on
         //    all three /api/admin/actions/levels routes, even though they hold
         //    ActionsManage.
-        using (var saasTenantAdmin = Client(_saasFactory, userId, role: "admin", platformRole: "user"))
+        using (var saasTenantAdmin = await ClientAsync(_saasFactory, userId, role: "admin", platformRole: "user"))
         {
             var getRes = await saasTenantAdmin.GetAsync("/api/admin/actions/levels");
             getRes.StatusCode.Should().Be(HttpStatusCode.Forbidden,
@@ -205,7 +168,7 @@ public class ActionLevelOverrideEndpointsTests
         }
 
         // 2. SaaS mode: platform owner (platformRole=platform_admin) succeeds (200).
-        using (var saasOwner = Client(_saasFactory, userId, role: "member", platformRole: "platform_admin"))
+        using (var saasOwner = await ClientAsync(_saasFactory, userId, role: "member", platformRole: "platform_admin"))
         {
             var putRes = await saasOwner.PutAsJsonAsync(
                 "/api/admin/actions/levels/agent-action/code-review",
@@ -230,7 +193,7 @@ public class ActionLevelOverrideEndpointsTests
     [Test]
     public async Task Ac4_HttpValidation_EnforcesFloorDetentMachineryUnknownAndAlwaysHuman()
     {
-        using var admin = Client(_saasFactory, Guid.NewGuid(), "owner", "platform_admin");
+        using var admin = await ClientAsync(_saasFactory, Guid.NewGuid(), "owner", "platform_admin");
 
         // Delete-family at 95 → 45: 400 naming floor rule and both numbers.
         var floorRes = await admin.PutAsJsonAsync(
@@ -279,7 +242,7 @@ public class ActionLevelOverrideEndpointsTests
     public async Task Ac5_PutAndDelete_EmitAssignmentChangedAuditEvents_VerifiedInEventRepository()
     {
         var actorId = Guid.NewGuid();
-        using var admin = Client(_saasFactory, actorId, "owner", "platform_admin");
+        using var admin = await ClientAsync(_saasFactory, actorId, "owner", "platform_admin");
 
         var putRes = await admin.PutAsJsonAsync(
             "/api/admin/actions/levels/agent-action/code-review",
@@ -343,7 +306,7 @@ public class ActionLevelOverrideEndpointsTests
     public async Task Ac6ab_And_Ac7_OverrideFlowsThroughDiffDetentsLevelOwned409AndProvenanceViews()
     {
         var userId = Guid.NewGuid();
-        using var admin = Client(_saasFactory, userId, "owner", "platform_admin");
+        using var admin = await ClientAsync(_saasFactory, userId, "owner", "platform_admin");
 
         // Baseline: agent-action:code-review ships at 40.
         // At default dial 70: levelOwned = true, editable = false, PUT threshold → 409.
@@ -437,7 +400,7 @@ public class ActionLevelOverrideEndpointsTests
     public async Task Ac6c_AcceptanceRulesService_DerivedAcceptorFollowsOverrideInBothDirections()
     {
         var userId = Guid.NewGuid();
-        using var admin = Client(_saasFactory, userId, "owner", "platform_admin");
+        using var admin = await ClientAsync(_saasFactory, userId, "owner", "platform_admin");
 
         // Verify the DI container wires IShippedLevelResolver and
         // IGovernancePolicySnapshotProvider to the exact same singleton store.

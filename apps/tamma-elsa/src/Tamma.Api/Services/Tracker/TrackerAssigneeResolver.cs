@@ -34,17 +34,13 @@ namespace Tamma.Api.Services.Tracker;
 /// </summary>
 public sealed class TrackerAssigneeResolver(
     ITaskAudienceResolver audienceResolver,
-    ITenantMembershipRepository memberships,
-    ISoleUserProvider soleUser)
+    ITenantMembershipRepository memberships)
 {
     /// <summary>The resolver answered — Story 39-20's real implementation is live.</summary>
     public const string SourceAudienceResolver = "audience-resolver";
 
     /// <summary>The resolver answered nothing; tenant membership is the v1 answer.</summary>
     public const string SourceTenantMembership = "tenant-membership";
-
-    /// <summary>Single-user mode: there is exactly one principal.</summary>
-    public const string SourceSingleUser = "single-user";
 
     /// <summary>
     /// The role wire the audience is requested for. <c>member</c> is the

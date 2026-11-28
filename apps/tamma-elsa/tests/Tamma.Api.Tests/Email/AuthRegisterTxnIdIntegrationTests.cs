@@ -98,6 +98,20 @@ public class AuthRegisterTxnIdIntegrationTests
         using var scope = ApiTestFixture.Factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
 
+        var registered = await db.Users.AsNoTracking().SingleAsync(u => u.Email == TestEmail);
+        using var authenticated = ApiTestFixture.Factory.CreateClient();
+        var jwt = scope.ServiceProvider.GetRequiredService<Tamma.Api.Auth.IJwtService>();
+        authenticated.DefaultRequestHeaders.Authorization = new("Bearer", jwt.GenerateAccessToken(registered, null, "member"));
+        var scopedResponse = await authenticated.GetAsync("/api/v1/repos");
+        scopedResponse.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        (await db.Tenants.IgnoreQueryFilters().AnyAsync(t => t.OwnerId == registered.Id)).Should().BeFalse();
+        (await db.TenantMemberships.AnyAsync(m => m.UserId == registered.Id)).Should().BeFalse();
+        (await db.TenantAgentEnablements.AnyAsync(e => e.UserId == registered.Id)).Should().BeFalse();
+        var persisted = await db.Users.AsNoTracking().SingleAsync(u => u.Id == registered.Id);
+        persisted.TenantId.Should().BeNull();
+        (persisted.Settings ?? "{}").Should().NotContain("activeTenantId");
+
         // Story 28-1 PR D — verification email is platform-scope. The
         // QUEUED event lands in platform_events (EventRepository delegates
         // null-tenant appends to IPlatformEventRepository), not in the

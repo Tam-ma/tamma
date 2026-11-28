@@ -40,14 +40,13 @@ public class GitEndpointsTests
 
     private WebApplicationFactory<Program> _factory = null!;
     private CapturingGitMediationService _git = null!;
-    private StubTenantContext _tenantContext = null!;
+    private Guid? _serviceTenantId;
 
     [SetUp]
     public void SetUp()
     {
         _git = new CapturingGitMediationService();
-        _tenantContext = new StubTenantContext();
-        _tenantContext.SetTenantId(Guid.NewGuid());
+        _serviceTenantId = Guid.NewGuid();
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -60,8 +59,8 @@ public class GitEndpointsTests
                 services.RemoveAll<IGitMediationService>();
                 services.AddSingleton<IGitMediationService>(_git);
 
-                services.RemoveAll<ITenantContext>();
-                services.AddScoped<ITenantContext>(_ => _tenantContext);
+                services.AddScoped(_ => new ServiceAuthPrincipal(
+                    Guid.NewGuid(), "tamma-engine", Array.Empty<string>(), _serviceTenantId));
 
                 services.AddAuthentication(TestEngineAuthHandler.SchemeName)
                     .AddScheme<AuthenticationSchemeOptions, TestEngineAuthHandler>(
@@ -90,8 +89,10 @@ public class GitEndpointsTests
     [TearDown]
     public void TearDown() => _factory?.Dispose();
 
-    private HttpClient AuthedClient()
+    private async Task<HttpClient> AuthedClientAsync()
     {
+        if (_serviceTenantId is Guid tenantId)
+            await TenantTestSession.EnsureTenantAsync(_factory.Services, tenantId);
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestBearer);
         return client;
@@ -144,10 +145,10 @@ public class GitEndpointsTests
     public async Task Post_ValidBearer_ReconstructsRepo_And_DerivesTenantFromContext()
     {
         var tenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(tenant);
+        _serviceTenantId = tenant;
         _git.NextBranch = new GitMediationResult { Success = true, Outcome = "Created", BranchRef = "adl/7-thing", CredentialSource = "byok" };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
 
         var resp = await client.PostAsJsonAsync(BranchesRoute, BranchBody());
@@ -165,7 +166,7 @@ public class GitEndpointsTests
     public async Task Post_Success_Returns200()
     {
         _git.NextBranch = new GitMediationResult { Success = true, Outcome = "Created", BranchRef = "adl/7-thing", CredentialSource = "platform" };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(BranchesRoute, BranchBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -184,7 +185,7 @@ public class GitEndpointsTests
             FailureCode = GitFailureCodes.GitConflict, FailureReason = "branch exists", PlatformStatusCode = 422,
             CredentialSource = "byok",
         };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(BranchesRoute, BranchBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK, "an expected platform failure rides inside 200 success:false");
@@ -199,7 +200,7 @@ public class GitEndpointsTests
     public async Task Post_RepoNotAuthorized_Returns403()
     {
         _git.NextBranch = new GitMediationResult { Success = false, Outcome = "Error", FailureCode = GitFailureCodes.RepoNotAuthorized };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(BranchesRoute, BranchBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
@@ -211,7 +212,7 @@ public class GitEndpointsTests
     public async Task Post_TokenUnavailable_Returns503()
     {
         _git.NextBranch = new GitMediationResult { Success = false, Outcome = "Error", FailureCode = GitFailureCodes.TokenUnavailable };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(BranchesRoute, BranchBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
@@ -221,14 +222,14 @@ public class GitEndpointsTests
     public async Task Post_Release_ValidBearer_ReconstructsRepo_And_Returns200()
     {
         var tenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(tenant);
+        _serviceTenantId = tenant;
         _git.NextRelease = new GitMediationResult
         {
             Success = true, Outcome = "Created", ReleaseTag = "deploy-abc1234",
             ReleaseUrl = "https://gh/releases/1", ReleaseId = 1, CredentialSource = "byok",
         };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
 
         var resp = await client.PostAsJsonAsync("/api/v1/git/acme/widgets/releases", new
@@ -257,7 +258,7 @@ public class GitEndpointsTests
             Success = true, Outcome = "Done",
             Comments = new List<PrCommentDto> { new() { Id = 1, Body = "nit", Author = "a" } },
         };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.GetAsync("/api/v1/git/acme/widgets/pull-requests/9/comments?correlationId=wf-2");
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -385,14 +386,6 @@ public class GitEndpointsTests
         }
     }
 
-    private sealed class StubTenantContext : ITenantContext
-    {
-        private Guid? _tenantId;
-        public Guid? TenantId => _tenantId;
-        public void SetTenantId(Guid tenantId) => _tenantId = tenantId;
-        public void ClearTenantId() => _tenantId = null;
-    }
-
     private sealed class TestEngineAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
     {
         public const string SchemeName = "TestEngine";
@@ -416,9 +409,7 @@ public class GitEndpointsTests
 
             if (string.Equals(token, TestBearer, StringComparison.Ordinal))
             {
-                Context.SetAuthPrincipal(new ServiceAuthPrincipal(
-                    KeyId: Guid.NewGuid(), ServiceName: "tamma-engine",
-                    Permissions: Array.Empty<string>(), TenantId: null));
+                Context.SetAuthPrincipal(Context.RequestServices.GetRequiredService<ServiceAuthPrincipal>());
                 var identity = new ClaimsIdentity(
                     new[] { new Claim(ClaimTypes.NameIdentifier, "tamma-engine"), new Claim("scope", "service") },
                     SchemeName);

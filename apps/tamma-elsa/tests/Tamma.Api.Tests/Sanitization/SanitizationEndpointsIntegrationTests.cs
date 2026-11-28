@@ -6,8 +6,10 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Tamma.Api.Auth;
 using Tamma.Api.Extensions;
 using Tamma.Data;
+using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Tests.Sanitization;
@@ -37,6 +39,7 @@ public class SanitizationEndpointsIntegrationTests
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(b =>
             b.ConfigureTestServices(s => s.AddSanitizationServices()));
         _client = _factory.CreateClient();
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(_factory.Services, Guid.NewGuid()));
     }
 
     [TearDown]
@@ -111,8 +114,7 @@ public class SanitizationEndpointsIntegrationTests
             Enabled: true);
         await repo.UpsertRuleAsync(null, custom);
 
-        // GET rules (no auth → null tenant) returns ONLY the code-resident
-        // defaults; the platform write was discarded.
+        // A tenant without overrides still sees the code-resident defaults.
         var resp = await _client.GetAsync("/api/config/sanitize/rules");
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
 
@@ -125,13 +127,17 @@ public class SanitizationEndpointsIntegrationTests
     }
 
     [Test]
-    public async Task UpdateSanitizationRules_PlatformScope_ViaEndpoint_Returns400_AndDefaultsStayIntact()
+    public async Task UpdateSanitizationRules_WithoutTenant_Returns403_AndDefaultsStayIntact()
     {
-        // Story 28-1 PR A + PR #338 wave-4 review fix: PUT
-        // /api/config/sanitize/rules without a tenant context now returns
-        // 400 (instead of a misleading 200) so callers know the rules did
-        // NOT take effect. Defaults remain code-resident and the
-        // subsequent /sanitize call still uses the canonical default set.
+        using var scope = _factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var user = new User { Id = Guid.NewGuid(), Email = "platform@example.test", PlatformRole = "platform_admin" };
+        db.Users.Add(user);
+        await db.SaveChangesAsync();
+        using var tenantlessClient = _factory.CreateClient();
+        var token = scope.ServiceProvider.GetRequiredService<IJwtService>().GenerateAccessToken(user, null, "member");
+        tenantlessClient.DefaultRequestHeaders.Authorization = new("Bearer", token);
+
         var rule = new
         {
             name = "internal-id",
@@ -142,15 +148,10 @@ public class SanitizationEndpointsIntegrationTests
             enabled = true
         };
 
-        var putResp = await _client.PutAsJsonAsync(
+        var putResp = await tenantlessClient.PutAsJsonAsync(
             "/api/config/sanitize/rules",
             new { rules = new[] { rule } });
-        // Honest response: the endpoint rejects the no-tenant-context write
-        // explicitly so admins don't think their rules are live.
-        putResp.StatusCode.Should().Be(HttpStatusCode.BadRequest);
-
-        var putBody = await putResp.Content.ReadFromJsonAsync<JsonElement>();
-        putBody.GetProperty("error").GetString().Should().Be("no_tenant_context");
+        putResp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         var saniResp = await _client.PostAsJsonAsync(
             "/api/config/sanitize",

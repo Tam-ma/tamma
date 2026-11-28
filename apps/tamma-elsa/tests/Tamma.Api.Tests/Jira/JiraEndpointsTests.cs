@@ -36,13 +36,13 @@ public class JiraEndpointsTests
 
     private WebApplicationFactory<Program> _factory = null!;
     private CapturingJiraMediationService _jira = null!;
-    private StubTenantContext _tenantContext = null!;
+    private Guid? _serviceTenantId;
 
     [SetUp]
     public void SetUp()
     {
         _jira = new CapturingJiraMediationService();
-        _tenantContext = new StubTenantContext();
+        _serviceTenantId = Guid.NewGuid();
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -53,8 +53,8 @@ public class JiraEndpointsTests
                 services.RemoveAll<IJiraMediationService>();
                 services.AddSingleton<IJiraMediationService>(_jira);
 
-                services.RemoveAll<ITenantContext>();
-                services.AddScoped<ITenantContext>(_ => _tenantContext);
+                services.AddScoped(_ => new ServiceAuthPrincipal(
+                    Guid.NewGuid(), "tamma-engine", Array.Empty<string>(), _serviceTenantId));
 
                 services.AddAuthentication(TestEngineAuthHandler.SchemeName)
                     .AddScheme<AuthenticationSchemeOptions, TestEngineAuthHandler>(TestEngineAuthHandler.SchemeName, _ => { });
@@ -81,8 +81,10 @@ public class JiraEndpointsTests
     [TearDown]
     public void TearDown() => _factory?.Dispose();
 
-    private HttpClient AuthedClient()
+    private async Task<HttpClient> AuthedClientAsync()
     {
+        if (_serviceTenantId is Guid tenantId)
+            await TenantTestSession.EnsureTenantAsync(_factory.Services, tenantId);
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestBearer);
         return client;
@@ -111,10 +113,10 @@ public class JiraEndpointsTests
     public async Task Get_ValidBearer_DerivesTenant_Returns200()
     {
         var tenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(tenant);
+        _serviceTenantId = tenant;
         _jira.Next = new JiraMediationResult { Success = true, Outcome = "Read", TicketKey = "PROJ-42" };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
         var resp = await client.GetAsync(TicketRoute + "?correlationId=wf-1");
 
@@ -127,7 +129,7 @@ public class JiraEndpointsTests
     public async Task Patch_Failure_Returns200SuccessFalse_NeverRaw5xx()
     {
         _jira.Next = new JiraMediationResult { Success = false, Outcome = "Error", FailureCode = JiraFailureCodes.NotConfigured };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PatchAsJsonAsync(TicketRoute, new { status = "Done", correlationId = "c" });
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -156,14 +158,6 @@ public class JiraEndpointsTests
         }
     }
 
-    private sealed class StubTenantContext : ITenantContext
-    {
-        private Guid? _tenantId;
-        public Guid? TenantId => _tenantId;
-        public void SetTenantId(Guid tenantId) => _tenantId = tenantId;
-        public void ClearTenantId() => _tenantId = null;
-    }
-
     private sealed class TestEngineAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
     {
         public const string SchemeName = "TestEngine";
@@ -185,8 +179,7 @@ public class JiraEndpointsTests
 
             if (string.Equals(token, TestBearer, StringComparison.Ordinal))
             {
-                Context.SetAuthPrincipal(new ServiceAuthPrincipal(
-                    KeyId: Guid.NewGuid(), ServiceName: "tamma-engine", Permissions: Array.Empty<string>(), TenantId: null));
+                Context.SetAuthPrincipal(Context.RequestServices.GetRequiredService<ServiceAuthPrincipal>());
                 var identity = new ClaimsIdentity(
                     new[] { new Claim(ClaimTypes.NameIdentifier, "tamma-engine"), new Claim("scope", "service") }, SchemeName);
                 return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));

@@ -73,11 +73,11 @@ public static class OrgEndpoints
         await membershipRepo.AddAsync(tenant.Id, userId.Value, TenantRoleHierarchy.Owner);
 
         // Finding 009: persist as the user's active tenant.
-        await userRepo.UpdateActiveTenantAsync(userId.Value, tenant.Id);
+        await AuthEndpoints.PersistActiveTenantAsync(userRepo, userId.Value, tenant.Id);
 
         // Unified-tenancy Phase 3: provision the org tenant synchronously
         // (placement -> role -> schema -> minted connection string ->
-        // migrations), mirroring EnsurePersonalTenantMiddleware. The stub
+        // migrations). The stub
         // resolver's shared-path fallback is gone, so an unprovisioned org
         // cannot reach ANY tenant data -- including the TENANT.CREATED
         // event emitted right below. Failure policy: propagate; failing

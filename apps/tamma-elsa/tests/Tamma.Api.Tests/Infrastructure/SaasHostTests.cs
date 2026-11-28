@@ -33,16 +33,19 @@ public class SaasHostTests
 
         using var ready = await client.GetAsync("/health/ready");
         Assert.That(ready.StatusCode, Is.EqualTo(HttpStatusCode.OK));
+        var tenant = Guid.NewGuid();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(factory.Services, tenant));
         using var verified = await client.GetAsync("/api/auth/role-check?service=admin");
         Assert.That(verified.StatusCode, Is.EqualTo(HttpStatusCode.OK));
         var user = new User { Id = Guid.NewGuid(), Role = "owner", Email = $"probe-{Guid.NewGuid():N}@example.test" };
         var rawKey = ApiKeyHasher.NewKey();
         var key = new ApiKey
         {
-            Id = Guid.NewGuid(), Scope = "user", OwnerId = user.Id.ToString(), Label = "startup probe",
+            Id = Guid.NewGuid(), Scope = "user", TenantId = tenant, OwnerId = user.Id.ToString(), Label = "startup probe",
             KeyPrefix = ApiKeyHasher.Prefix(rawKey), KeyHash = ApiKeyHasher.HashArgon2(rawKey)
         };
         db.Users.Add(user);
+        db.TenantMemberships.Add(new TenantMembership { UserId = user.Id, TenantId = tenant, Role = "owner" });
         db.ApiKeys.Add(key);
         await db.SaveChangesAsync();
         try

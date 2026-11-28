@@ -58,13 +58,13 @@ public class LlmCallEndpointsTests
 
     private WebApplicationFactory<Program> _factory = null!;
     private CapturingManagedAgent _managed = null!;
-    private StubTenantContext _tenantContext = null!;
+    private Guid? _serviceTenantId;
 
     [SetUp]
     public void SetUp()
     {
         _managed = new CapturingManagedAgent();
-        _tenantContext = new StubTenantContext();
+        _serviceTenantId = Guid.NewGuid();
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -77,12 +77,9 @@ public class LlmCallEndpointsTests
                 services.RemoveAll<IManagedAgent>();
                 services.AddSingleton<IManagedAgent>(_managed);
 
-                // Pin the tenant context so the endpoint's X-Tenant-Id
-                // derivation is observable. The middleware that normally
-                // populates it from the header is bypassed in dev-permissive
-                // auth, so we drive it explicitly per-request via a header echo.
-                services.RemoveAll<ITenantContext>();
-                services.AddScoped<ITenantContext>(_ => _tenantContext);
+                // The service key supplies its tenant to the production context middleware.
+                services.AddScoped(_ => new ServiceAuthPrincipal(
+                    Guid.NewGuid(), "tamma-engine", Array.Empty<string>(), _serviceTenantId));
 
                 // Deterministic auth: an in-test Bearer scheme that recognises
                 // two tokens — the engine token (mints a ServiceAuthPrincipal on
@@ -122,8 +119,9 @@ public class LlmCallEndpointsTests
     [TearDown]
     public void TearDown() => _factory?.Dispose();
 
-    private HttpClient AuthedClient()
+    private async Task<HttpClient> AuthedClientAsync()
     {
+        await TenantTestSession.EnsureTenantAsync(_factory.Services, _serviceTenantId!.Value);
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization =
             new AuthenticationHeaderValue("Bearer", TestBearer);
@@ -170,10 +168,10 @@ public class LlmCallEndpointsTests
     public async Task Post_ValidBearer_TenantIdFromHeader_WhenBodyOmitsIt()
     {
         var headerTenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(headerTenant);
+        _serviceTenantId = headerTenant;
         _managed.Next = SuccessRun(correlationId: "wf-instance-123");
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", headerTenant.ToString());
 
         var resp = await client.PostAsJsonAsync(Route, MinimalRequestBody(tenantId: null));
@@ -194,10 +192,10 @@ public class LlmCallEndpointsTests
         // gate/budget/credential path. The body value carries no authority.
         var authenticatedTenant = Guid.NewGuid();
         var spoofedTenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(authenticatedTenant);
+        _serviceTenantId = authenticatedTenant;
         _managed.Next = SuccessRun();
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", authenticatedTenant.ToString());
 
         var resp = await client.PostAsJsonAsync(Route, MinimalRequestBody(tenantId: spoofedTenant));
@@ -256,7 +254,7 @@ public class LlmCallEndpointsTests
             DurationMs = 1234,
         };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(Route, MinimalRequestBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -296,7 +294,7 @@ public class LlmCallEndpointsTests
             OutputTokens = 0,
         };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(Route, MinimalRequestBody());
 
         // THE load-bearing contract: an expected provider failure rides inside a
@@ -331,7 +329,7 @@ public class LlmCallEndpointsTests
             CorrelationId = "wf-instance-123",
         };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(Route, MinimalRequestBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK,
@@ -359,7 +357,7 @@ public class LlmCallEndpointsTests
             CorrelationId = "wf-instance-123",
         };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(Route, MinimalRequestBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK,
@@ -385,7 +383,7 @@ public class LlmCallEndpointsTests
             CorrelationId = "wf-instance-123",
         };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(Route, MinimalRequestBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -404,7 +402,7 @@ public class LlmCallEndpointsTests
     {
         _managed.Throw = new InvalidOperationException("boom from the composition layer");
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(Route, MinimalRequestBody());
 
         // The endpoint wraps any unexpected throw into a typed key-free body so
@@ -509,16 +507,6 @@ public class LlmCallEndpointsTests
         }
     }
 
-    /// <summary>Mutable tenant context so a test can pin the header-derived
-    /// tenant the endpoint reads.</summary>
-    private sealed class StubTenantContext : ITenantContext
-    {
-        private Guid? _tenantId;
-        public Guid? TenantId => _tenantId;
-        public void SetTenantId(Guid tenantId) => _tenantId = tenantId;
-        public void ClearTenantId() => _tenantId = null;
-    }
-
     /// <summary>A deterministic Bearer scheme: authenticates <see cref="TestBearer"/>
     /// as the ENGINE (mints a <see cref="ServiceAuthPrincipal"/> on
     /// HttpContext.Items, like <c>ApiKeyAuthHandler</c> does for a service key)
@@ -550,11 +538,7 @@ public class LlmCallEndpointsTests
                 // Engine / service principal — mirror ApiKeyAuthHandler: stamp a
                 // ServiceAuthPrincipal on HttpContext.Items so EngineServiceOnly
                 // passes.
-                Context.SetAuthPrincipal(new ServiceAuthPrincipal(
-                    KeyId: Guid.NewGuid(),
-                    ServiceName: "tamma-engine",
-                    Permissions: Array.Empty<string>(),
-                    TenantId: null));
+                Context.SetAuthPrincipal(Context.RequestServices.GetRequiredService<ServiceAuthPrincipal>());
                 var identity = new ClaimsIdentity(
                     new[]
                     {

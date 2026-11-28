@@ -19,6 +19,8 @@ namespace Tamma.Api.Tests.Engine;
 [TestFixture]
 public class EngineLifecycleSseTests
 {
+    private readonly Guid _tenantId = Guid.NewGuid();
+
     [SetUp]
     public async Task SetUp()
     {
@@ -30,6 +32,7 @@ public class EngineLifecycleSseTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var client = ApiTestFixture.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(ApiTestFixture.Factory.Services, _tenantId));
 
         using var resp = await client.GetAsync(
             "/api/engine/events/state",
@@ -56,6 +59,7 @@ public class EngineLifecycleSseTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var client = ApiTestFixture.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(ApiTestFixture.Factory.Services, _tenantId));
 
         using var resp = await client.GetAsync(
             "/api/engine/events/state",
@@ -82,12 +86,10 @@ public class EngineLifecycleSseTests
         bus.SubscriberCount.Should().BeGreaterThanOrEqualTo(1,
             "the pump loop should have registered a subscription by now");
 
-        // Publish a synthetic workflow.started with the "empty-GUID" tenant
-        // (dev-mode permissive auth leaves TenantContext null; the endpoint
-        // falls back to Guid.Empty in that branch).
+        // Publish to the tenant subscribed to this stream.
         await bus.PublishAsync(new EngineLifecycleEvent(
             "workflow.started",
-            TenantId: Guid.Empty,
+            TenantId: _tenantId,
             DateTimeOffset.UtcNow,
             new { instanceId = "deadbeef", status = "started" }));
 
@@ -102,6 +104,7 @@ public class EngineLifecycleSseTests
     {
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
         using var client = ApiTestFixture.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(ApiTestFixture.Factory.Services, _tenantId));
 
         using var resp = await client.GetAsync(
             "/api/engine/events/logs?limit=0",
@@ -126,7 +129,7 @@ public class EngineLifecycleSseTests
             new { engineCount = 1 }));
 
         await bus.PublishAsync(new EngineLifecycleEvent(
-            "task.completed", TenantId: Guid.Empty, DateTimeOffset.UtcNow,
+            "task.completed", TenantId: _tenantId, DateTimeOffset.UtcNow,
             new { id = Guid.NewGuid(), type = "github.webhook" }));
 
         // Read with a short deadline — the heartbeat must not appear on
@@ -142,6 +145,7 @@ public class EngineLifecycleSseTests
     public async Task EventsState_ClientDisconnect_CleansUpSubscription()
     {
         using var client = ApiTestFixture.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(ApiTestFixture.Factory.Services, _tenantId));
         var bus = (InMemoryEngineLifecycleBus)ApiTestFixture.Factory.Services
             .GetRequiredService<IEngineLifecycleBus>();
 

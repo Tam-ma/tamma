@@ -26,6 +26,7 @@ namespace Tamma.Api.Tests.Auth;
 public class ApiKeyAuthHandlerTests
 {
     private Mock<IApiKeyRepository> _apiKeyRepo = null!;
+    private Mock<ITenantMembershipRepository> _memberships = null!;
     private Mock<IUserRepository> _userRepo = null!;
     private Mock<IInstallationRepository> _instRepo = null!;
     private Mock<ITenantRepository> _tenantRepo = null!;
@@ -38,6 +39,8 @@ public class ApiKeyAuthHandlerTests
         _apiKeyRepo.Setup(r => r.UpdateLastUsedAsync(It.IsAny<Guid>()))
             .Returns(Task.CompletedTask);
 
+        _memberships = new Mock<ITenantMembershipRepository>();
+        _memberships.Setup(m => m.GetRoleAsync(It.IsAny<Guid>(), It.IsAny<Guid>())).ReturnsAsync("member");
         _userRepo = new Mock<IUserRepository>(MockBehavior.Loose);
         _instRepo = new Mock<IInstallationRepository>(MockBehavior.Loose);
         _tenantRepo = new Mock<ITenantRepository>(MockBehavior.Loose);
@@ -53,6 +56,7 @@ public class ApiKeyAuthHandlerTests
         var services = new ServiceCollection();
         services.AddSingleton(_apiKeyRepo.Object);
         services.AddSingleton(_userRepo.Object);
+        services.AddSingleton(_memberships.Object);
         services.AddSingleton(_instRepo.Object);
         services.AddSingleton(_tenantRepo.Object);
         services.AddSingleton(_resolver.Object);
@@ -663,6 +667,42 @@ public class ApiKeyAuthHandlerTests
         ctx.Items[ApiKeyAuthHandler.TenantIdItemKey].Should().Be(headerTid);
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public async Task UserKey_SelectedTenantRequiresCurrentMembershipAndCapsPermissions(bool isMember)
+    {
+        var raw = ApiKeyPrefixGenerator.GenerateUserKey();
+        var owner = Guid.NewGuid();
+        var tenant = Guid.NewGuid();
+        var key = BuildKey(ownerId: owner);
+        key.Permissions = ["dashboard:view", "settings:manage", "*"];
+        SeedKeyLookup(raw, key);
+        _userRepo.Setup(r => r.GetByIdAsync(owner)).ReturnsAsync(new User { Id = owner, Role = "owner" });
+        _memberships.Setup(r => r.GetRoleAsync(tenant, owner)).ReturnsAsync(isMember ? "member" : null);
+
+        var (result, ctx) = await RunWithHeadersAsync($"Bearer {raw}",
+            new Dictionary<string, string> { ["X-Tenant-Id"] = tenant.ToString() });
+
+        result.Succeeded.Should().Be(isMember);
+        if (isMember)
+        {
+            ctx.GetAuthPrincipal().Should().Be(new UserAuthPrincipal(key.Id, owner, "member", tenant));
+            result.Principal!.FindAll("permission").Select(c => c.Value).Should().Equal("dashboard:view");
+        }
+    }
+
+    [Test]
+    public async Task TenantBoundServiceKey_CannotSelectAnotherTenant()
+    {
+        var raw = ApiKeyPrefixGenerator.GenerateUserKey();
+        SeedKeyLookup(raw, BuildKey(scope: "service", tenantId: Guid.NewGuid()));
+        var (result, _) = await RunWithHeadersAsync($"Bearer {raw}",
+            new Dictionary<string, string> { ["X-Tenant-Id"] = Guid.NewGuid().ToString() });
+
+        result.Succeeded.Should().BeFalse();
+        _tenantRepo.VerifyNoOtherCalls();
+    }
+
     [Test]
     public async Task ServiceKey_WithMalformedXTenantIdHeader_Returns401()
     {
@@ -691,6 +731,7 @@ public class ApiKeyAuthHandlerTests
         var services = new ServiceCollection();
         services.AddSingleton(_apiKeyRepo.Object);
         services.AddSingleton(_userRepo.Object);
+        services.AddSingleton(_memberships.Object);
         services.AddSingleton(_instRepo.Object);
         services.AddSingleton(_tenantRepo.Object);
         services.AddSingleton(_resolver.Object);

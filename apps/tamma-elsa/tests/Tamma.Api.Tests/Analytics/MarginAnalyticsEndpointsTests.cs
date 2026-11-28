@@ -1,9 +1,6 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
@@ -12,7 +9,6 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.IdentityModel.Tokens;
 using Moq;
 using NUnit.Framework;
 using Tamma.Api.Endpoints;
@@ -40,8 +36,6 @@ namespace Tamma.Api.Tests.Analytics;
 public class MarginAnalyticsEndpointsTests
 {
     private const string JwtSecret = "margin-analytics-rbac-secret-32-chars!!";
-    private static readonly SymmetricSecurityKey SigningKey =
-        new(Encoding.UTF8.GetBytes(JwtSecret));
     private static readonly DateTimeOffset June15 = new(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
 
     private WebApplicationFactory<Program> _saasFactory = null!;
@@ -93,26 +87,7 @@ public class MarginAnalyticsEndpointsTests
         Environment.SetEnvironmentVariable("Cranl__EncryptionKey", null);
     }
 
-    private static string MintJwt(Guid tenantId, string role = "member", string platformRole = "user")
-    {
-        var jwt = new JwtSecurityToken(
-            issuer: "tamma",
-            audience: "tamma-api",
-            claims: new[]
-            {
-                new Claim(JwtRegisteredClaimNames.Sub, Guid.NewGuid().ToString("D")),
-                new Claim("tenantId", tenantId.ToString("D")),
-                new Claim("role", role),
-                new Claim("platformRole", platformRole),
-                new Claim(JwtRegisteredClaimNames.Email, $"{role}@example.com"),
-                new Claim("name", role),
-                new Claim("authMethod", "email"),
-                new Claim("tenants", JsonSerializer.Serialize(new[] { new { id = tenantId.ToString("D"), role } })),
-            },
-            expires: DateTime.UtcNow.AddMinutes(15),
-            signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256));
-        return new JwtSecurityTokenHandler().WriteToken(jwt);
-    }
+
 
     // ───────────────────── HTTP RBAC matrix (AC6, AC7, AC9, AC10, AC11) ─────────────────────
 
@@ -140,7 +115,7 @@ public class MarginAnalyticsEndpointsTests
         using var memberOwnReq = new HttpRequestMessage(
             HttpMethod.Get,
             $"/api/v1/orgs/{tenantA:D}/analytics/margin?from=2026-06-01T00:00:00Z&to=2026-06-30T00:00:00Z&grain=day");
-        memberOwnReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantA, "member", "user"));
+        memberOwnReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantA, "member", "user"));
         var memberOwnResp = await client.SendAsync(memberOwnReq);
         memberOwnResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var ownReport = await memberOwnResp.Content.ReadFromJsonAsync<TenantMarginReport>();
@@ -154,24 +129,24 @@ public class MarginAnalyticsEndpointsTests
         using var crossTenantReq = new HttpRequestMessage(
             HttpMethod.Get,
             $"/api/v1/orgs/{tenantB:D}/analytics/margin");
-        crossTenantReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantA, "member", "user"));
-        (await client.SendAsync(crossTenantReq)).StatusCode.Should().Be(HttpStatusCode.NotFound);
+        crossTenantReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantA, "member", "user"));
+        (await client.SendAsync(crossTenantReq)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         // 3. Member of Tenant A -> /api/admin/analytics/margin -> 403 Forbidden (AC7/AC9)
         using var memberAdminReq = new HttpRequestMessage(HttpMethod.Get, "/api/admin/analytics/margin");
-        memberAdminReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantA, "member", "user"));
+        memberAdminReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantA, "member", "user"));
         (await client.SendAsync(memberAdminReq)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         // 4. Tenant owner (not platform admin) -> /api/admin/analytics/margin -> 403 Forbidden (AC7/AC9)
         using var tenantOwnerAdminReq = new HttpRequestMessage(HttpMethod.Get, "/api/admin/analytics/margin");
-        tenantOwnerAdminReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantA, "owner", "user"));
+        tenantOwnerAdminReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantA, "owner", "user"));
         (await client.SendAsync(tenantOwnerAdminReq)).StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         // 5. Platform admin -> BOTH /api/admin/analytics/margin AND own tenant margin -> 200 OK
         using var adminReq = new HttpRequestMessage(
             HttpMethod.Get,
             "/api/admin/analytics/margin?from=2026-06-01T00:00:00Z&to=2026-06-30T00:00:00Z&grain=day&limit=10");
-        adminReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantA, "owner", "platform_admin"));
+        adminReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantA, "owner", "platform_admin"));
         var adminResp = await client.SendAsync(adminReq);
         adminResp.StatusCode.Should().Be(HttpStatusCode.OK);
         var platformReport = await adminResp.Content.ReadFromJsonAsync<PlatformMarginReport>();
@@ -181,7 +156,7 @@ public class MarginAnalyticsEndpointsTests
         using var adminOwnReq = new HttpRequestMessage(
             HttpMethod.Get,
             $"/api/v1/orgs/{tenantA:D}/analytics/margin");
-        adminOwnReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantA, "owner", "platform_admin"));
+        adminOwnReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantA, "owner", "platform_admin"));
         (await client.SendAsync(adminOwnReq)).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 

@@ -1,9 +1,6 @@
-using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using System.Security.Claims;
-using System.Text;
 using System.Text.Json;
 using FluentAssertions;
 using Microsoft.AspNetCore.Hosting;
@@ -12,7 +9,6 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.IdentityModel.Tokens;
 using NUnit.Framework;
 using Tamma.Api.Services.Billing;
 using Tamma.Api.Services.PlatformTasks;
@@ -34,8 +30,6 @@ namespace Tamma.Api.Tests.Billing;
 public class InvoiceEndpointsIntegrationTests
 {
     private const string JwtSecret = "invoice-dunning-test-secret-32-chars!!";
-    private static readonly SymmetricSecurityKey SigningKey =
-        new(Encoding.UTF8.GetBytes(JwtSecret));
 
     private WebApplicationFactory<Program> _saasFactory = null!;
 
@@ -87,26 +81,7 @@ public class InvoiceEndpointsIntegrationTests
         Environment.SetEnvironmentVariable("Cranl__EncryptionKey", null);
     }
 
-    private static string MintJwt(Guid tenantId, string role = "member")
-    {
-        var jwt = new JwtSecurityToken(
-            issuer: "tamma",
-            audience: "tamma-api",
-            claims: new[]
-            {
-                new Claim(JwtRegisteredClaimNames.Sub, Guid.NewGuid().ToString("D")),
-                new Claim("tenantId", tenantId.ToString("D")),
-                new Claim("role", role),
-                new Claim("platformRole", "user"),
-                new Claim(JwtRegisteredClaimNames.Email, $"{role}@example.com"),
-                new Claim("name", role),
-                new Claim("authMethod", "email"),
-                new Claim("tenants", JsonSerializer.Serialize(new[] { new { id = tenantId.ToString("D"), role } })),
-            },
-            expires: DateTime.UtcNow.AddMinutes(15),
-            signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256));
-        return new JwtSecurityTokenHandler().WriteToken(jwt);
-    }
+
 
     [Test]
     public async Task InvoiceEndpoints_Enforce_Rbac_Paging_Detail_And_TenantIsolation()
@@ -185,7 +160,7 @@ public class InvoiceEndpointsIntegrationTests
 
         // 2. Member lists own tenant's invoices (never sees Tenant B's)
         using var listReq = new HttpRequestMessage(HttpMethod.Get, "/api/v1/billing/invoices");
-        listReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantA, "member"));
+        listReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantA, "member"));
         var listResp = await client.SendAsync(listReq);
         listResp.StatusCode.Should().Be(HttpStatusCode.OK);
         using var listDoc = JsonDocument.Parse(await listResp.Content.ReadAsStringAsync());
@@ -194,7 +169,7 @@ public class InvoiceEndpointsIntegrationTests
 
         // 3. Member reads own invoice detail -> includes lines + dunning summary
         using var detailReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/billing/invoices/{invAId:D}");
-        detailReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantA, "member"));
+        detailReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantA, "member"));
         var detailResp = await client.SendAsync(detailReq);
         detailResp.StatusCode.Should().Be(HttpStatusCode.OK);
         using var detailDoc = JsonDocument.Parse(await detailResp.Content.ReadAsStringAsync());
@@ -205,7 +180,7 @@ public class InvoiceEndpointsIntegrationTests
 
         // 4. Cross-tenant GET /invoices/{id} -> 404 (not 403, AC4)
         using var crossReq = new HttpRequestMessage(HttpMethod.Get, $"/api/v1/billing/invoices/{invAId:D}");
-        crossReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantB, "member"));
+        crossReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantB, "member"));
         (await client.SendAsync(crossReq)).StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
@@ -247,7 +222,7 @@ public class InvoiceEndpointsIntegrationTests
         {
             Content = JsonContent.Create(new { messages = new[] { new { role = "user", content = "hello" } } }),
         };
-        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", MintJwt(tenantId, "owner"));
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", await TenantTestSession.TokenAsync(_saasFactory.Services, tenantId, "owner"));
         req.Headers.Add("X-Api-Key", "sk-test-key");
 
         var resp = await client.SendAsync(req);

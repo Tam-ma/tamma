@@ -286,7 +286,7 @@ public class AgentRunWaitReconcilerTests
         {
             InstallationId = 4242, TenantId = TenantA, AccountLogin = "acme", AccountType = "Organization",
         });
-        return new AgentRunResumer(_waits.Object, installations.Object, null,
+        return new AgentRunResumer(_waits.Object, installations.Object,
             new AgentRunResumerTests.StubHttpClientFactory(engine), _events.Object, NullLogger<AgentRunResumer>.Instance);
     }
 

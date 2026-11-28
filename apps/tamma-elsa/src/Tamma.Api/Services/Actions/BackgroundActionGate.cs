@@ -105,6 +105,12 @@ public sealed class BackgroundActionGate : IBackgroundActionGate
         try
         {
             await using var scope = _scopes.CreateAsyncScope();
+            var ambientTenant = scope.ServiceProvider.GetService<ITenantContext>()?.TenantId;
+            if (tenantId == Guid.Empty || ambientTenant == Guid.Empty
+                || tenantId.HasValue && ambientTenant.HasValue && tenantId != ambientTenant)
+                return false;
+            tenantId ??= ambientTenant;
+
             var gate = scope.ServiceProvider.GetService<IAutonomyGate>();
             if (gate is null)
             {
@@ -112,8 +118,6 @@ public sealed class BackgroundActionGate : IBackgroundActionGate
                 // Not an error and not a denial — there is no policy to apply.
                 return true;
             }
-
-            tenantId ??= scope.ServiceProvider.GetService<ITenantContext>()?.TenantId;
 
             var principal = tenantId is Guid tid
                 ? GovernancePrincipal.ForTenant(tid)

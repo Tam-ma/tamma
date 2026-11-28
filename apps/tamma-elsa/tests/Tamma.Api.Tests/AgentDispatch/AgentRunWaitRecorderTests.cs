@@ -26,19 +26,14 @@ public class AgentRunWaitRecorderTests
 
     private Mock<IAgentRunWaitRepository> _waits = null!;
     private Mock<IInstallationRepository> _installations = null!;
-    private Mock<ISoleUserProvider> _soleUser = null!;
     private Guid _tenantId;
-    private Guid _userId;
 
     [SetUp]
     public void SetUp()
     {
         _waits = new Mock<IAgentRunWaitRepository>();
         _installations = new Mock<IInstallationRepository>();
-        _soleUser = new Mock<ISoleUserProvider>();
         _tenantId = Guid.NewGuid();
-        _userId = Guid.NewGuid();
-        _soleUser.Setup(s => s.GetSoleUserIdAsync(It.IsAny<CancellationToken>())).ReturnsAsync(_userId);
         _installations.Setup(i => i.GetByRepoFullNameAsync(Repo))
             .ReturnsAsync(new GitHubInstallation { InstallationId = 4242, TenantId = _tenantId, AccountLogin = "acme", AccountType = "Organization" });
         _waits.Setup(w => w.UpsertPendingByTenantAsync(It.IsAny<Guid>(), It.IsAny<AgentRunWaitRegistration>(), It.IsAny<CancellationToken>()))
@@ -48,7 +43,7 @@ public class AgentRunWaitRecorderTests
     }
 
     private AgentRunWaitRecorder Sut() => new(
-        _waits.Object, _installations.Object, _soleUser.Object,
+        _waits.Object, _installations.Object,
         NullLogger<AgentRunWaitRecorder>.Instance);
 
     private static DispatchAgentRunRequest Body(string? bookmarkTenant, string? bookmarkName = null) => new()
@@ -121,10 +116,10 @@ public class AgentRunWaitRecorderTests
         _installations.Setup(i => i.GetByRepoFullNameAsync(Repo))
             .ReturnsAsync(new GitHubInstallation { InstallationId = 9999, TenantId = Guid.NewGuid(), AccountLogin = "x", AccountType = "User" });
 
-        await Sut().RecordAsync(_tenantId, Repo, Body(_tenantId.ToString()), At);
+        var written = await Sut().RecordAsync(_tenantId, Repo, Body(_tenantId.ToString()), At);
 
-        _waits.Verify(w => w.UpsertPendingByTenantAsync(_tenantId,
-            It.Is<AgentRunWaitRegistration>(r => r.InstallationId == null), It.IsAny<CancellationToken>()), Times.Once);
+        written.Should().BeFalse();
+        _waits.VerifyNoOtherCalls();
     }
 
     [Test]

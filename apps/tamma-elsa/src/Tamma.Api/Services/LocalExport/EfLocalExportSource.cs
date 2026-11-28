@@ -103,7 +103,7 @@ internal sealed class EfLocalExportSource(
         IConfiguration configuration,
         CancellationToken cancellationToken)
     {
-        var configured = configuration[Tamma.Api.Services.Actions.SoleUserProvider.OwnerUserIdConfigKey];
+        var configured = configuration["Tamma:SingleUser:OwnerUserId"];
         IQueryable<User> candidates = cp.Users.AsNoTracking().Where(u => u.IsActive && u.DeletedAt == null);
         if (!string.IsNullOrWhiteSpace(configured))
         {

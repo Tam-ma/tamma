@@ -26,6 +26,7 @@ public class AgentEndpointsIntegrationTests
     {
         await ApiTestFixture.ResetDatabaseAsync();
         _client = ApiTestFixture.CreateClient();
+        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(ApiTestFixture.Factory.Services, Guid.NewGuid()));
     }
 
     [TearDown]
@@ -120,7 +121,7 @@ public class AgentEndpointsIntegrationTests
     // -----------------------------------------------------------------------
 
     [Test]
-    public async Task PutConfig_WithoutTenantContext_Returns400_AndGetStillReturnsPlatformDefault()
+    public async Task Config_WithoutTenantContext_DeniesReadsAndWrites()
     {
         // Story 28-1 PR A (Decision #1) + PR #338 wave-4 review fix:
         // platform defaults moved to code (DefaultAgentConfig.ForRole) AND
@@ -143,19 +144,12 @@ public class AgentEndpointsIntegrationTests
             }
         };
 
-        var put = await _client.PutAsJsonAsync("/api/v1/agents/config", payload);
-        put.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var rootless = ApiTestFixture.CreateClient();
+        var put = await rootless.PutAsJsonAsync("/api/v1/agents/config", payload);
+        put.StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
-        var putBody = await put.Content.ReadFromJsonAsync<JsonElement>();
-        putBody.GetProperty("error").GetString().Should().Be("no_tenant_context");
-
-        var get = await _client.GetAsync("/api/v1/agents/config");
-        get.StatusCode.Should().Be(HttpStatusCode.OK);
-        var body = await get.Content.ReadFromJsonAsync<JsonElement>();
-
-        // GET surfaces the "platform-default" source marker; the PUT was
-        // rejected so no developer override leaks through.
-        body.GetProperty("source").GetString().Should().Be("platform-default");
+        var get = await rootless.GetAsync("/api/v1/agents/config");
+        get.StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
     [Test]
@@ -178,8 +172,9 @@ public class AgentEndpointsIntegrationTests
             }
         };
 
-        var put = await _client.PutAsJsonAsync("/api/v1/agents/config", payload);
-        put.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        using var rootless = ApiTestFixture.CreateClient();
+        var put = await rootless.PutAsJsonAsync("/api/v1/agents/config", payload);
+        put.StatusCode.Should().Be(HttpStatusCode.Forbidden);
 
         // Inspect the event store directly. AppendAsync writes platform-
         // scope events to the CP DomainEvents table when tenantId is null,

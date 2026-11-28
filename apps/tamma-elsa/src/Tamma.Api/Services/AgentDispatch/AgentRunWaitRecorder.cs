@@ -25,9 +25,7 @@ public interface IAgentRunWaitRecorder
 /// <c>workflowInstanceId</c>, the raw tenant segment); everything else — principal, repo,
 /// ref, session, installation — is already here.
 ///
-/// <para><b>Principal per mode.</b> SaaS: the auth-derived tenant; the row lands in that
-/// tenant's schema. single-user: the sole user; the row lands on the control plane — no
-/// tenant id is required.</para>
+/// <para>The auth-derived tenant owns the wait in its schema.</para>
 ///
 /// <para><b>Name guard.</b> The stored name must be exactly
 /// <see cref="LifecycleBookmarks.ForAgentRun"/> of the request's own fields, and in SaaS its
@@ -37,7 +35,6 @@ public interface IAgentRunWaitRecorder
 public sealed class AgentRunWaitRecorder(
     IAgentRunWaitRepository waits,
     IInstallationRepository installations,
-    ISoleUserProvider? soleUser,
     ILogger<AgentRunWaitRecorder> logger) : IAgentRunWaitRecorder
 {
     public async Task<bool> RecordAsync(
@@ -64,16 +61,16 @@ public sealed class AgentRunWaitRecorder(
                 bookmarkTenant = parsed == Guid.Empty ? null : parsed;
             }
 
-            var install = await installations.GetByRepoFullNameAsync(repo).ConfigureAwait(false);
-
             if (tenantId is not { } tid || tid == Guid.Empty)
                 return Refuse(repo, "SaaS dispatch carried no tenant");
             if (bookmarkTenant != tid)
                 return Refuse(repo, "bookmark is folded with a different tenant than the dispatching one");
 
-            var installationId = install?.TenantId == tid ? install.InstallationId : (long?)null;
+            var install = await installations.GetByRepoFullNameAsync(repo).ConfigureAwait(false);
+            if (install is not null && install.TenantId != tid)
+                return Refuse(repo, "installation does not belong to the dispatching tenant");
             await waits.UpsertPendingByTenantAsync(tid,
-                Registration(repo, body, installationId, bookmarkTenant, dispatchedAt), ct).ConfigureAwait(false);
+                Registration(repo, body, install?.InstallationId, bookmarkTenant, dispatchedAt), ct).ConfigureAwait(false);
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)

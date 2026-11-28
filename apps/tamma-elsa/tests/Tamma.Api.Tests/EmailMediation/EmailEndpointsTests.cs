@@ -37,14 +37,13 @@ public class EmailEndpointsTests
 
     private WebApplicationFactory<Program> _factory = null!;
     private CapturingEmailMediationService _email = null!;
-    private StubTenantContext _tenantContext = null!;
+    private Guid? _serviceTenantId;
 
     [SetUp]
     public void SetUp()
     {
         _email = new CapturingEmailMediationService();
-        _tenantContext = new StubTenantContext();
-        _tenantContext.SetTenantId(Guid.NewGuid());
+        _serviceTenantId = Guid.NewGuid();
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -57,8 +56,8 @@ public class EmailEndpointsTests
                 services.RemoveAll<IEmailMediationService>();
                 services.AddSingleton<IEmailMediationService>(_email);
 
-                services.RemoveAll<ITenantContext>();
-                services.AddScoped<ITenantContext>(_ => _tenantContext);
+                services.AddScoped(_ => new ServiceAuthPrincipal(
+                    Guid.NewGuid(), "tamma-engine", Array.Empty<string>(), _serviceTenantId));
 
                 services.AddAuthentication(TestEngineAuthHandler.SchemeName)
                     .AddScheme<AuthenticationSchemeOptions, TestEngineAuthHandler>(TestEngineAuthHandler.SchemeName, _ => { });
@@ -85,8 +84,10 @@ public class EmailEndpointsTests
     [TearDown]
     public void TearDown() => _factory?.Dispose();
 
-    private HttpClient AuthedClient()
+    private async Task<HttpClient> AuthedClientAsync()
     {
+        if (_serviceTenantId is Guid tenantId)
+            await TenantTestSession.EnsureTenantAsync(_factory.Services, tenantId);
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestBearer);
         return client;
@@ -118,10 +119,10 @@ public class EmailEndpointsTests
     public async Task Post_ValidBearer_DerivesTenant_Returns200()
     {
         var tenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(tenant);
+        _serviceTenantId = tenant;
         _email.Next = new EmailMediationResult { Success = true, Outcome = "Queued", TxnId = Guid.NewGuid() };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
         var resp = await client.PostAsJsonAsync(Route, EmailBody());
 
@@ -134,7 +135,7 @@ public class EmailEndpointsTests
     public async Task Post_FailSoft_Returns200SuccessFalse_NeverRaw5xx()
     {
         _email.Next = new EmailMediationResult { Success = false, Outcome = "Error", FailureCode = EmailMediationFailureCodes.PlatformError };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(Route, EmailBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -154,14 +155,6 @@ public class EmailEndpointsTests
             LastTenantId = tenantId; LastTo = body.To;
             return Task.FromResult(Next ?? new EmailMediationResult { Success = true, Outcome = "Queued" });
         }
-    }
-
-    private sealed class StubTenantContext : ITenantContext
-    {
-        private Guid? _tenantId;
-        public Guid? TenantId => _tenantId;
-        public void SetTenantId(Guid tenantId) => _tenantId = tenantId;
-        public void ClearTenantId() => _tenantId = null;
     }
 
     private sealed class TestEngineAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
@@ -185,8 +178,7 @@ public class EmailEndpointsTests
 
             if (string.Equals(token, TestBearer, StringComparison.Ordinal))
             {
-                Context.SetAuthPrincipal(new ServiceAuthPrincipal(
-                    KeyId: Guid.NewGuid(), ServiceName: "tamma-engine", Permissions: Array.Empty<string>(), TenantId: null));
+                Context.SetAuthPrincipal(Context.RequestServices.GetRequiredService<ServiceAuthPrincipal>());
                 var identity = new ClaimsIdentity(
                     new[] { new Claim(ClaimTypes.NameIdentifier, "tamma-engine"), new Claim("scope", "service") }, SchemeName);
                 return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(new ClaimsPrincipal(identity), SchemeName)));

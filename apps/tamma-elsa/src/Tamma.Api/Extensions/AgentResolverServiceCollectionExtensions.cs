@@ -68,8 +68,7 @@ public static class AgentResolverServiceCollectionExtensions
             sp.GetRequiredService<IHttpContextAccessor>(),
             sp.GetService<IOptions<DefaultPersonaOptions>>(),
             sp.GetRequiredService<ITenantAgentEnablementReader>(),
-            sp.GetService<ILogger<AgentRegistryService>>(),
-            sp.GetService<Tamma.Api.Services.Actions.ISoleUserProvider>()));
+            sp.GetService<ILogger<AgentRegistryService>>()));
 
         // Story 32-15 — the persona/public prompt seam over the Epic 27 store.
         services.AddScoped<IPersonaPromptResolver, PersonaPromptResolver>();

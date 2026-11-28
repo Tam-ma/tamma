@@ -38,14 +38,13 @@ public class AgentDispatchEndpointsTests
 
     private WebApplicationFactory<Program> _factory = null!;
     private CapturingMediationService _svc = null!;
-    private StubTenantContext _tenantContext = null!;
+    private Guid? _serviceTenantId;
 
     [SetUp]
     public void SetUp()
     {
         _svc = new CapturingMediationService();
-        _tenantContext = new StubTenantContext();
-        _tenantContext.SetTenantId(Guid.NewGuid());
+        _serviceTenantId = Guid.NewGuid();
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -58,8 +57,8 @@ public class AgentDispatchEndpointsTests
                 services.RemoveAll<IAgentDispatchMediationService>();
                 services.AddSingleton<IAgentDispatchMediationService>(_svc);
 
-                services.RemoveAll<ITenantContext>();
-                services.AddScoped<ITenantContext>(_ => _tenantContext);
+                services.AddScoped(_ => new ServiceAuthPrincipal(
+                    Guid.NewGuid(), "tamma-engine", Array.Empty<string>(), _serviceTenantId));
 
                 services.AddAuthentication(TestEngineAuthHandler.SchemeName)
                     .AddScheme<AuthenticationSchemeOptions, TestEngineAuthHandler>(
@@ -88,8 +87,10 @@ public class AgentDispatchEndpointsTests
     [TearDown]
     public void TearDown() => _factory?.Dispose();
 
-    private HttpClient AuthedClient()
+    private async Task<HttpClient> AuthedClientAsync()
     {
+        if (_serviceTenantId is Guid tenantId)
+            await TenantTestSession.EnsureTenantAsync(_factory.Services, tenantId);
         var client = _factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", TestBearer);
         return client;
@@ -139,10 +140,10 @@ public class AgentDispatchEndpointsTests
     public async Task Post_ValidBearer_ReconstructsRepo_And_DerivesTenantFromContext()
     {
         var tenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(tenant);
+        _serviceTenantId = tenant;
         _svc.NextDispatch = new AgentDispatchRunResult { Success = true, CredentialSource = "installation", DispatchedAt = DateTime.UtcNow };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
 
         var resp = await client.PostAsJsonAsync(RunsRoute, DispatchBody());
@@ -158,7 +159,7 @@ public class AgentDispatchEndpointsTests
     public async Task Post_Success_Returns200()
     {
         _svc.NextDispatch = new AgentDispatchRunResult { Success = true, CredentialSource = "installation", DispatchedAt = DateTime.UtcNow };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(RunsRoute, DispatchBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK, await resp.Content.ReadAsStringAsync());
@@ -176,7 +177,7 @@ public class AgentDispatchEndpointsTests
             FailureReason = "GitHub returned 403 for dispatch", PlatformStatusCode = 403,
             CredentialSource = "installation", DispatchedAt = DateTime.UtcNow,
         };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(RunsRoute, DispatchBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK, "an expected platform failure rides inside 200 success:false");
@@ -192,7 +193,7 @@ public class AgentDispatchEndpointsTests
     {
         _svc.NextDispatch = new AgentDispatchRunResult
         { Success = false, FailureCode = AgentDispatchFailureCodes.RepoNotAuthorized, DispatchedAt = DateTime.UtcNow };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.PostAsJsonAsync(RunsRoute, DispatchBody());
 
         resp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
@@ -205,7 +206,7 @@ public class AgentDispatchEndpointsTests
     {
         _svc.NextStatus = new AgentRunStatusResult
         { Success = true, Found = true, RunId = 55, Status = "completed", Conclusion = "success", CredentialSource = "installation" };
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         var resp = await client.GetAsync("/api/v1/agent-dispatch/acme/widgets/runs/55?correlationId=wf-2");
 
         resp.StatusCode.Should().Be(HttpStatusCode.OK);
@@ -252,10 +253,10 @@ public class AgentDispatchEndpointsTests
     public async Task Get_Discover_ValidBearer_ReachesHandler_WithReconstructedRepo()
     {
         var tenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(tenant);
+        _serviceTenantId = tenant;
         _svc.NextStatus = new AgentRunStatusResult { Success = true, Found = false, CredentialSource = "installation" };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
         var resp = await client.GetAsync(DiscoverRoute);
 
@@ -269,10 +270,10 @@ public class AgentDispatchEndpointsTests
     public async Task Get_Discover_PassesAnExplicitWorkflowFile()
     {
         var tenant = Guid.NewGuid();
-        _tenantContext.SetTenantId(tenant);
+        _serviceTenantId = tenant;
         _svc.NextStatus = new AgentRunStatusResult { Success = true, Found = false, CredentialSource = "installation" };
 
-        using var client = AuthedClient();
+        using var client = await AuthedClientAsync();
         client.DefaultRequestHeaders.Add("X-Tenant-Id", tenant.ToString());
         var resp = await client.GetAsync(DiscoverRoute + "&workflowFile=custom-agent.yml");
 
@@ -326,14 +327,6 @@ public class AgentDispatchEndpointsTests
             => Task.FromResult<IReadOnlyList<string>?>(null);
     }
 
-    private sealed class StubTenantContext : ITenantContext
-    {
-        private Guid? _tenantId;
-        public Guid? TenantId => _tenantId;
-        public void SetTenantId(Guid tenantId) => _tenantId = tenantId;
-        public void ClearTenantId() => _tenantId = null;
-    }
-
     private sealed class TestEngineAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
     {
         public const string SchemeName = "TestEngine";
@@ -357,9 +350,7 @@ public class AgentDispatchEndpointsTests
 
             if (string.Equals(token, TestBearer, StringComparison.Ordinal))
             {
-                Context.SetAuthPrincipal(new ServiceAuthPrincipal(
-                    KeyId: Guid.NewGuid(), ServiceName: "tamma-engine",
-                    Permissions: Array.Empty<string>(), TenantId: null));
+                Context.SetAuthPrincipal(Context.RequestServices.GetRequiredService<ServiceAuthPrincipal>());
                 var identity = new ClaimsIdentity(
                     new[] { new Claim(ClaimTypes.NameIdentifier, "tamma-engine"), new Claim("scope", "service") },
                     SchemeName);
