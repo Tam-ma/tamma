@@ -124,6 +124,8 @@ public class PricingByokEnableConflictTests
     {
         public Task<ProviderCredential> ResolveAsync(Guid? tenantId, string providerName, CancellationToken ct = default) =>
             throw new NotSupportedException();
+        public Task<ProviderCredential> ResolvePlatformAsync(string providerName, CancellationToken ct = default) =>
+            throw new NotSupportedException();
         public void Invalidate(Guid? tenantId, string providerName) { }
     }
 }

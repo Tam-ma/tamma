@@ -163,11 +163,26 @@ public class ProviderSettingsEndpointsTests
 
     private sealed class ThrowingResolver : IProviderCredentialResolver
     {
+        public int TenantCalls { get; private set; }
+        public int PlatformCalls { get; private set; }
+
         public Task<ProviderCredential> ResolveAsync(
-            Guid? tenantId, string providerName, CancellationToken ct = default) =>
+            Guid? tenantId, string providerName, CancellationToken ct = default)
+        {
+            TenantCalls++;
             throw new TammaError(
                 "PROVIDER_CREDENTIAL_UNAVAILABLE", "no key",
                 retryable: false, severity: TammaErrorSeverity.High);
+        }
+
+        public Task<ProviderCredential> ResolvePlatformAsync(
+            string providerName, CancellationToken ct = default)
+        {
+            PlatformCalls++;
+            throw new TammaError(
+                "PROVIDER_CREDENTIAL_UNAVAILABLE", "no key",
+                retryable: false, severity: TammaErrorSeverity.High);
+        }
         public void Invalidate(Guid? tenantId, string providerName) { }
     }
 
@@ -220,6 +235,19 @@ public class ProviderSettingsEndpointsTests
     }
 
     // ── F6: platform PUT ────────────────────────────────────────────────────
+
+    [Test]
+    public async Task PlatformKeyStatus_UsesExplicitPlatformCredentialOperation()
+    {
+        var credentials = new ThrowingResolver();
+
+        var status = await ProviderAdminEndpoints.ResolveKeyStatusAsync(
+            credentials, "anthropic", CancellationToken.None);
+
+        status.Should().Be("missing");
+        credentials.PlatformCalls.Should().Be(1);
+        credentials.TenantCalls.Should().Be(0);
+    }
 
     [Test]
     public async Task PlatformPut_SetModel_PersistsAndEmitsSetEvent()

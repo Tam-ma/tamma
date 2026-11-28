@@ -12,11 +12,10 @@ namespace Tamma.Activities.Tests.Providers;
 
 /// <summary>
 /// Story 46-1 (AC2) — the provider-settings snapshot store: sync reads,
-/// invalidate-on-write, the pinned 60 s lazy-refresh TTL, per-mode principal
-/// resolution (SaaS tenant-keyed vs single-user user-keyed), the
-/// no-repository degradation (reads answer "no row"; writes fail loud),
-/// startup priming (review F1), stale-load discard (review F2), and the
-/// single-user multi-user-row collapse warning (review F7).
+/// invalidate-on-write, the pinned 60 s lazy-refresh TTL, tenant-only principal
+/// resolution, legacy user-row exclusion, no-repository degradation (reads answer
+/// "no row"; writes fail loud), startup priming (review F1), and stale-load
+/// discard (review F2).
 /// </summary>
 [TestFixture]
 public class ProviderSettingsStoreTests
@@ -213,7 +212,7 @@ public class ProviderSettingsStoreTests
         condition().Should().BeTrue("the background refresh should converge");
     }
 
-    // ── AC9 test 7 + plan D3: per-mode principal resolution ────────────────
+    // ── AC9 test 7 + Story 47-6: tenant-only principal resolution ───────────
 
     [Test]
     public async Task SaaS_TenantKeyedRows_AreIsolatedPerTenant()
@@ -223,29 +222,43 @@ public class ProviderSettingsStoreTests
         var tenantA = Guid.NewGuid();
         var tenantB = Guid.NewGuid();
 
+        await store.SetPlatformModelAsync("openai", "platform-default", null);
         await store.SetPrincipalModelAsync("openai", tenantA, null, "model-a", null);
+        await store.SetPrincipalModelAsync("openai", tenantB, null, "model-b", null);
 
         store.TryGetModel("openai", tenantA).Should().Be("model-a");
-        store.TryGetModel("openai", tenantB).Should().BeNull("tenant B has no override");
-        store.TryGetModel("openai", null).Should().BeNull("no tenant context → no principal leg");
+        store.TryGetModel("openai", tenantB).Should().Be("model-b");
+        store.TryGetModel("openai", null).Should().BeNull("no tenant context → no tenant override");
+        store.TryGetPlatformModel("openai").Should().Be("platform-default");
+
+        await store.SetPrincipalModelAsync("openai", tenantA, null, "model-a-v2", null);
+        store.TryGetModel("openai", tenantA).Should().Be("model-a-v2");
+        store.TryGetModel("openai", tenantB).Should().Be("model-b");
+
+        (await store.RemovePrincipalModelAsync("openai", tenantA, null)).Should().BeTrue();
+        store.TryGetModel("openai", tenantA).Should().BeNull();
+        store.TryGetModel("openai", tenantB).Should().Be("model-b");
     }
 
     [Test]
-    public async Task PrincipalWrites_RequireExactlyOnePrincipalId()
+    public async Task PrincipalWrites_RequireTenantAndRejectLegacyUserRows()
     {
-        // Review F5 — these assertions were previously un-awaited
-        // (Should().ThrowAsync returns a Task that was dropped), so the test
-        // passed even with the guard removed. Awaited, it fails without the
-        // guard: the fake repository accepts any id combination, so no
-        // ArgumentException would surface.
-        var store = Store(new FakeRepository());
+        var repo = new FakeRepository();
+        var store = Store(repo);
         var id = Guid.NewGuid();
 
         var both = () => store.SetPrincipalModelAsync("openai", id, id, "m", null);
         var neither = () => store.SetPrincipalModelAsync("openai", null, null, "m", null);
+        var userOnly = () => store.SetPrincipalModelAsync("openai", null, id, "m", null);
+        var emptyTenant = () => store.SetPrincipalModelAsync("openai", Guid.Empty, null, "m", null);
+        var removeUserOnly = () => store.RemovePrincipalModelAsync("openai", null, id);
 
         await both.Should().ThrowAsync<ArgumentException>();
         await neither.Should().ThrowAsync<ArgumentException>();
+        await userOnly.Should().ThrowAsync<ArgumentException>();
+        await emptyTenant.Should().ThrowAsync<ArgumentException>();
+        await removeUserOnly.Should().ThrowAsync<ArgumentException>();
+        repo.Rows.Should().BeEmpty();
     }
 
     // ── enabled flag ────────────────────────────────────────────────────────
@@ -372,13 +385,12 @@ public class ProviderSettingsStoreTests
             + "installing it would revive the pre-write snapshot for up to the 60 s TTL (F2)");
     }
 
-    // ── review F7: single-user multi-user-row collapse warning ──────────────
+    // ── Story 47-6: legacy user rows are inactive ────────────────────────────
 
     [Test]
     public async Task SaaS_RowsForMultipleUserIds_NoCollapseWarning()
     {
-        // The collapse (and its warning) is a single-user-mode concern; user
-        // rows are simply not part of the SaaS lookup.
+        // User rows are ignored rather than collapsed into any active scope.
         var repo = new FakeRepository();
         repo.Rows.Add(new ProviderSetting
         {
@@ -396,5 +408,10 @@ public class ProviderSettingsStoreTests
         await store.RefreshAsync();
 
         logger.Entries.Should().NotContain(e => e.Level == LogLevel.Warning);
+        store.TryGetModel("openai", Guid.NewGuid()).Should().BeNull();
+        store.TryGetModel("openai", Guid.NewGuid()).Should().BeNull();
+        store.TryGetModel("openai", null).Should().BeNull();
+        store.TryGetPlatformModel("openai").Should().BeNull(
+            "legacy user rows are neither tenant overrides nor platform defaults");
     }
 }

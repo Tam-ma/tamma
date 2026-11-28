@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.Providers;
@@ -7,19 +6,10 @@ using Tamma.Api.Services.Providers;
 namespace Tamma.Api.Services.Integrations;
 
 /// <summary>
-/// Cabinet-backed <see cref="IEmailCredentialResolver"/> — the email sibling of
-/// git BYOK's <c>GitTokenResolver</c>. Reuses the tenant-scoped cabinet read seam
-/// (<see cref="ITenantProviderKeyReader"/>) and the single-user <c>Email:*</c>
-/// config as the system tier.
-///
-/// <para>Resolution order (tenant→system→fail-loud):</para>
-/// <list type="number">
-///   <item>tenant BYOK bundle from <c>integration/email/config</c> (only when a
-///     tenant is present).</item>
-///   <item>process <c>Email:*</c> config — ONLY in single-user mode.</item>
-///   <item>otherwise null ⇒ the mediation fails loud
-///     (<c>EMAIL_CREDENTIAL_UNAVAILABLE</c>).</item>
-/// </list>
+/// Cabinet-backed <see cref="IEmailCredentialResolver"/>. A valid tenant bundle
+/// resolves from <c>integration/email/config</c>; every other case returns null so
+/// mediation fails with <c>EMAIL_CREDENTIAL_UNAVAILABLE</c>. No process
+/// configuration is read.
 /// </summary>
 public sealed class EmailCredentialResolver : IEmailCredentialResolver
 {
@@ -34,8 +24,6 @@ public sealed class EmailCredentialResolver : IEmailCredentialResolver
     public static readonly TimeSpan DefaultCacheTtl = TimeSpan.FromSeconds(60);
 
     private readonly ITenantProviderKeyReader _cabinet;
-    private readonly IConfiguration _configuration;
-
     private readonly ILogger<EmailCredentialResolver> _logger;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _cacheTtl;
@@ -44,14 +32,11 @@ public sealed class EmailCredentialResolver : IEmailCredentialResolver
 
     public EmailCredentialResolver(
         ITenantProviderKeyReader cabinet,
-        IConfiguration configuration,
         ILogger<EmailCredentialResolver> logger,
         TimeProvider? timeProvider = null,
         TimeSpan? cacheTtl = null)
     {
         _cabinet = cabinet ?? throw new ArgumentNullException(nameof(cabinet));
-        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _cacheTtl = cacheTtl ?? DefaultCacheTtl;
@@ -61,8 +46,7 @@ public sealed class EmailCredentialResolver : IEmailCredentialResolver
     public async Task<EmailCredentialResolution?> ResolveAsync(
         Guid? tenantId, CancellationToken ct = default)
     {
-        // ── tenant tier (BYOK) ──
-        if (tenantId is { } tid)
+        if (tenantId is Guid tid && tid != Guid.Empty)
         {
             var now = _timeProvider.GetUtcNow();
             if (_cache.TryGetValue(tid, out var cached) && cached.ExpiresAt > now)
@@ -78,13 +62,10 @@ public sealed class EmailCredentialResolver : IEmailCredentialResolver
             }
         }
 
-        // ── system tier (single-user config) ──
-
-        // ── fail-loud tier ──
         _logger.LogWarning(
-            "Email credential unresolvable for tenant {TenantId} (mode {Mode}): no tenant BYOK bundle" +
-            " and no single-user Email:* config — failing loud (EMAIL_CREDENTIAL_UNAVAILABLE).",
-            tenantId, "SaaS");
+            "Email credential unresolvable for tenant {TenantId}: no complete tenant BYOK bundle; " +
+            "failing loud (EMAIL_CREDENTIAL_UNAVAILABLE).",
+            tenantId);
         return null;
     }
 
@@ -103,47 +84,6 @@ public sealed class EmailCredentialResolver : IEmailCredentialResolver
             .TryReadAsync(tenantId, IntegrationCabinetNames.EmailConfig, ct)
             .ConfigureAwait(false);
         return row is null ? null : EmailCredentialCodec.TryDeserialize(row.Plaintext);
-    }
-
-    private EmailCredential? TryReadSystemConfig()
-    {
-        var from = _configuration["Email:From"];
-        if (string.IsNullOrWhiteSpace(from))
-        {
-            // The single-user transports (SmtpEmailService / ResendEmailService)
-            // both REQUIRE a from address; without it there is nothing to resolve.
-            return null;
-        }
-
-        var transport = (_configuration["Email:Provider"] ?? EmailCredential.TransportSmtp)
-            .Trim().ToLowerInvariant();
-
-        var credential = transport switch
-        {
-            EmailCredential.TransportResend => new EmailCredential(
-                EmailCredential.TransportResend, from.Trim(),
-                ResendApiKey: _configuration["Email:Resend:ApiKey"]),
-            _ => new EmailCredential(
-                EmailCredential.TransportSmtp, from.Trim(),
-                SmtpHost: _configuration["Email:Smtp:Host"],
-                SmtpPort: _configuration.GetValue<int?>("Email:Smtp:Port"),
-                SmtpUsername: _configuration["Email:Smtp:Username"],
-                SmtpPassword: _configuration["Email:Smtp:Password"],
-                SmtpUseStartTls: _configuration.GetValue<bool?>("Email:Smtp:UseStartTls")),
-        };
-
-        // In single-user mode the outbox transport reads the same Email:* config
-        // this bundle mirrors, so a from-only config (SMTP host supplied later at
-        // the sender) is still a legitimate "present" system credential: enqueue
-        // works without the host. We therefore treat from-present as sufficient
-        // for the SMTP tier, and require the api key only for the resend tier.
-        if (transport == EmailCredential.TransportResend
-            && string.IsNullOrWhiteSpace(credential.ResendApiKey))
-        {
-            return null;
-        }
-
-        return credential;
     }
 
     private readonly record struct CacheEntry(EmailCredential Credential, DateTimeOffset ExpiresAt);

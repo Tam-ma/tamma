@@ -160,13 +160,13 @@ public sealed class ProviderModelCatalogService : IProviderModelCatalog
             return new ProviderModelList(cached.Models, cached.FetchedAt, Stale: false, ErrorCode: null);
         }
 
-        // 1) Credential — BYOK-preferred for tenant callers, platform for null
-        //    (epic D5; the resolver already implements exactly that order).
+        // Tenant and explicitly platform-scoped model listings use separate resolver operations.
         string? apiKey = null;
         try
         {
-            var cred = await _credentials.ResolveAsync(tenantId, descriptor.Key, ct)
-                .ConfigureAwait(false);
+            var cred = tenantId is null
+                ? await _credentials.ResolvePlatformAsync(descriptor.Key, ct).ConfigureAwait(false)
+                : await _credentials.ResolveAsync(tenantId, descriptor.Key, ct).ConfigureAwait(false);
             apiKey = cred.ApiKey; // header-only; discarded below
         }
         catch (OperationCanceledException) { throw; }

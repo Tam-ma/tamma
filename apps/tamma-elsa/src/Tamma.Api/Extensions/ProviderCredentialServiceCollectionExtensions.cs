@@ -24,8 +24,8 @@ namespace Tamma.Api.Extensions;
 /// in-process BYOK cache survives across requests (TTL + explicit invalidate
 /// keep it coherent). It depends on the singleton
 /// <see cref="Tamma.Api.Services.Secrets.Stopgap.IRuntimeSecretResolver"/>
-/// (platform key path) — resolved as optional so single-user / no-secrets
-/// hosts still build.</para>
+/// (platform key path) — resolved as optional so hosts without a secret store
+/// fail closed instead of failing DI validation.</para>
 /// </summary>
 public static class ProviderCredentialServiceCollectionExtensions
 {
@@ -37,7 +37,7 @@ public static class ProviderCredentialServiceCollectionExtensions
         // Provider allowlist (shared with the activity's fail-closed guards).
         services.TryAddSingleton<ProviderAllowlist>();
 
-        // Fallback policy (mode + config driven).
+        // Tenant fallback policy (configuration driven; null tenant always denied).
         services.TryAddSingleton<IPlatformFallbackPolicy, ConfigPlatformFallbackPolicy>();
 
         // BYOK read seam. Cabinet-backed when the secrets DbContext factory is
@@ -54,8 +54,7 @@ public static class ProviderCredentialServiceCollectionExtensions
 
         // The resolver — singleton so the BYOK cache is process-wide. Factory
         // shape so IRuntimeSecretResolver (the platform-key leg) is OPTIONAL:
-        // single-user / no-secrets hosts may not have it registered, and the
-        // resolver tolerates null (degrading the platform leg to "unset").
+        // hosts without secrets tolerate null and report the platform key as unset.
         //
         // 2026-08-13 (engine-driven E2E): IEventRepository is SCOPED, and this
         // singleton's factory resolved it from the root provider — a captive

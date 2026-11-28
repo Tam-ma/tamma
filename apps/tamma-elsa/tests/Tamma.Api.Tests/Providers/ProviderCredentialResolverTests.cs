@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using FluentAssertions;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.LlmCall.Credentials;
@@ -15,7 +16,7 @@ namespace Tamma.Api.Tests.Providers;
 
 /// <summary>
 /// Story 32-3 Phase 2 — the resolver algorithm (AC1/2/5/6/9/10/11/13). Uses
-/// plain in-memory fakes for the cabinet read, platform key, events, mode, and
+/// plain in-memory fakes for the cabinet read, platform key, events, and
 /// fallback policy so the precedence / cache / fail-closed / redaction logic is
 /// exercised without a Postgres container.
 /// </summary>
@@ -40,10 +41,13 @@ public class ProviderCredentialResolverTests
         _events = new RecordingEventRepository();
     }
 
-    private DefaultProviderCredentialResolver Resolver(TimeProvider? clock = null, TimeSpan? ttl = null) =>
+    private DefaultProviderCredentialResolver Resolver(
+        TimeProvider? clock = null,
+        TimeSpan? ttl = null,
+        ILogger<DefaultProviderCredentialResolver>? logger = null) =>
         new(
             _byok, _platform, _policy, _events,
-            new ProviderAllowlist(), NullLogger<DefaultProviderCredentialResolver>.Instance,
+            new ProviderAllowlist(), logger ?? NullLogger<DefaultProviderCredentialResolver>.Instance,
             clock, ttl);
 
     // ── AC1/AC13: BYOK present → tenant key, source=byok ──────────────────
@@ -105,7 +109,61 @@ public class ProviderCredentialResolverTests
         _events.Types.Should().ContainSingle().Which.Should().Be("AGENT.CREDENTIAL.DENIED");
     }
 
-    // ── AC6/AC10: single-user falls back to platform; loud only if unset ──
+    [TestCase(null)]
+    [TestCase("00000000-0000-0000-0000-000000000000")]
+    public async Task MissingTenant_FailsClosedWithoutAnyCredentialOrFallbackRead(string? rawTenant)
+    {
+        Guid? tenantId = rawTenant is null ? null : Guid.Parse(rawTenant);
+        _byok.Seed(TenantA, "provider/anthropic/api-key", Sentinel, version: 1);
+        _platform.Set("anthropic/api-key", "PLATFORM-KEY");
+
+        var act = async () => await Resolver().ResolveAsync(tenantId, "anthropic");
+
+        var ex = (await act.Should().ThrowAsync<TammaError>()).Which;
+        ex.Code.Should().Be("PROVIDER_CREDENTIAL_UNAVAILABLE");
+        ex.Message.Should().Contain("Tenant context is required");
+        _byok.ReadCount.Should().Be(0);
+        _platform.ReadCount.Should().Be(0);
+        _policy.Calls.Should().Be(0);
+        _events.Appended.Should().ContainSingle();
+        _events.Appended[0].Type.Should().Be("AGENT.CREDENTIAL.DENIED");
+        _events.Appended[0].Tags.Should().Contain("missing_tenant_context");
+        _events.Appended[0].TenantId.Should().BeNull();
+    }
+
+    [Test]
+    public async Task ExplicitPlatformCall_UsesPlatformKeyWithoutByokOrTenantFallbackPolicy()
+    {
+        _byok.Seed(TenantA, "provider/anthropic/api-key", Sentinel, version: 1);
+        _platform.Set("anthropic/api-key", "PLATFORM-KEY");
+
+        var cred = await Resolver().ResolvePlatformAsync("anthropic");
+
+        cred.ApiKey.Should().Be("PLATFORM-KEY");
+        cred.Source.Should().Be(CredentialSource.Platform);
+        cred.SecretRefStorageKey.Should().Be("platform:anthropic/api-key");
+        _byok.ReadCount.Should().Be(0);
+        _policy.Calls.Should().Be(0);
+        _events.Appended.Should().ContainSingle();
+        _events.Appended[0].TenantId.Should().BeNull();
+        _events.Appended[0].Tags.Should().Contain("platform");
+        _events.Appended[0].Data.Should().Contain("version");
+        _events.Appended[0].Data.Should().NotContain("PLATFORM-KEY");
+    }
+
+    [Test]
+    public async Task ExplicitPlatformCall_MissingKey_DeniesWithoutReadingTenantByok()
+    {
+        _byok.Seed(TenantA, "provider/anthropic/api-key", Sentinel, version: 1);
+
+        var act = async () => await Resolver().ResolvePlatformAsync("anthropic");
+
+        await act.Should().ThrowAsync<TammaError>()
+            .Where(e => e.Code == "PROVIDER_CREDENTIAL_UNAVAILABLE");
+        _byok.ReadCount.Should().Be(0);
+        _policy.Calls.Should().Be(0);
+        _events.Appended.Should().ContainSingle().Which.Tags.Should().Contain("platform_key_unset");
+    }
 
     // ── AC11: tenant isolation ────────────────────────────────────────────
 
@@ -149,6 +207,35 @@ public class ProviderCredentialResolverTests
         _events.Appended[0].Data.Should().Contain("3");
     }
 
+    [Test]
+    public async Task Redaction_SentinelKeysNeverAppearInLogsOrProviderEvents()
+    {
+        const string platformSentinel = "SENTINEL-PLATFORM-XYZ";
+        _byok.Seed(TenantA, "provider/anthropic/api-key", Sentinel, version: 7);
+        _platform.Set("openai/api-key", platformSentinel);
+        var logger = new RecordingLogger();
+        var resolver = Resolver(logger: logger);
+
+        await resolver.ResolveAsync(TenantA, "anthropic");
+        await resolver.ResolvePlatformAsync("openai");
+
+        logger.Messages.Should().NotBeEmpty();
+        logger.Messages.Should().OnlyContain(m =>
+            !m.Contains(Sentinel, StringComparison.Ordinal)
+            && !m.Contains(platformSentinel, StringComparison.Ordinal));
+        _events.Appended.Should().HaveCount(2);
+        _events.Appended.Should().OnlyContain(e =>
+            !e.Tags.Contains(Sentinel, StringComparison.Ordinal)
+            && !e.Tags.Contains(platformSentinel, StringComparison.Ordinal)
+            && !e.Data.Contains(Sentinel, StringComparison.Ordinal)
+            && !e.Data.Contains(platformSentinel, StringComparison.Ordinal)
+            && !e.Metadata.Contains(Sentinel, StringComparison.Ordinal)
+            && !e.Metadata.Contains(platformSentinel, StringComparison.Ordinal));
+        _events.Appended[0].Tags.Should().Contain("byok");
+        _events.Appended[0].Data.Should().Contain("7");
+        _events.Appended[1].Tags.Should().Contain("platform");
+    }
+
     // ── AC9: cache + rotation invalidation ────────────────────────────────
 
     [Test]
@@ -173,6 +260,49 @@ public class ProviderCredentialResolverTests
         afterInvalidate.ApiKey.Should().Be("KEY-V2");
         afterInvalidate.VersionNumber.Should().Be(2);
         _byok.ReadCount.Should().Be(2);
+    }
+
+    [Test]
+    public async Task Cache_IsolatedByTenantAndProvider_AndInvalidatesOnlyTheAffectedEntry()
+    {
+        _byok.Seed(TenantA, "provider/anthropic/api-key", "A-V1", version: 1);
+        _byok.Seed(TenantB, "provider/anthropic/api-key", "B-V1", version: 4);
+        _byok.Seed(TenantA, "provider/openai/api-key", "A-OPENAI", version: 2);
+        var resolver = Resolver();
+
+        (await resolver.ResolveAsync(TenantA, "anthropic")).ApiKey.Should().Be("A-V1");
+        (await resolver.ResolveAsync(TenantB, "anthropic")).ApiKey.Should().Be("B-V1");
+        (await resolver.ResolveAsync(TenantA, "openai")).ApiKey.Should().Be("A-OPENAI");
+        _byok.ReadCount.Should().Be(3);
+
+        _byok.Seed(TenantA, "provider/anthropic/api-key", "A-V2", version: 2);
+        resolver.Invalidate(TenantA, "anthropic");
+
+        var rotated = await resolver.ResolveAsync(TenantA, "anthropic");
+        var otherTenant = await resolver.ResolveAsync(TenantB, "anthropic");
+        var otherProvider = await resolver.ResolveAsync(TenantA, "openai");
+
+        rotated.ApiKey.Should().Be("A-V2");
+        rotated.VersionNumber.Should().Be(2);
+        otherTenant.ApiKey.Should().Be("B-V1");
+        otherProvider.ApiKey.Should().Be("A-OPENAI");
+        _byok.ReadCount.Should().Be(4, "only tenant A's anthropic entry was evicted");
+    }
+
+    [Test]
+    public async Task Delete_AndInvalidate_StopsServingDeletedByok()
+    {
+        _byok.Seed(TenantA, "provider/anthropic/api-key", "DELETE-ME", version: 1);
+        _platform.Set("anthropic/api-key", "PLATFORM-AFTER-DELETE");
+        var resolver = Resolver();
+        (await resolver.ResolveAsync(TenantA, "anthropic")).Source.Should().Be(CredentialSource.Byok);
+
+        _byok.Remove(TenantA, "provider/anthropic/api-key");
+        resolver.Invalidate(TenantA, "anthropic");
+        var resolved = await resolver.ResolveAsync(TenantA, "anthropic");
+
+        resolved.Source.Should().Be(CredentialSource.Platform);
+        resolved.ApiKey.Should().Be("PLATFORM-AFTER-DELETE");
     }
 
     [Test]
@@ -227,6 +357,9 @@ public class ProviderCredentialResolverTests
         public void Seed(Guid tenantId, string cabinetName, string plaintext, int version) =>
             _store[(tenantId, cabinetName)] = new TenantProviderKey(plaintext, version);
 
+        public void Remove(Guid tenantId, string cabinetName) =>
+            _store.TryRemove((tenantId, cabinetName), out _);
+
         public Task<TenantProviderKey?> TryReadAsync(
             Guid tenantId, string cabinetName, CancellationToken ct = default)
         {
@@ -243,15 +376,25 @@ public class ProviderCredentialResolverTests
     private sealed class FakePlatformKeys : IRuntimeSecretResolver
     {
         private readonly Dictionary<string, string> _keys = new(StringComparer.Ordinal);
+        public int ReadCount { get; private set; }
         public void Set(string cabinetName, string value) => _keys[cabinetName] = value;
 
-        public Task<string?> GetAsync(string cabinetName, CancellationToken ct = default) =>
-            Task.FromResult(_keys.TryGetValue(cabinetName, out var v) ? v : null);
+        public Task<string?> GetAsync(string cabinetName, CancellationToken ct = default)
+        {
+            ReadCount++;
+            return Task.FromResult(_keys.TryGetValue(cabinetName, out var v) ? v : null);
+        }
     }
 
     private sealed class FakeFallbackPolicy(bool allowed) : IPlatformFallbackPolicy
     {
-        public bool IsPlatformFallbackAllowed(Guid? tenantId, string providerName) => allowed;
+        public int Calls { get; private set; }
+
+        public bool IsPlatformFallbackAllowed(Guid? tenantId, string providerName)
+        {
+            Calls++;
+            return allowed;
+        }
     }
 
     private sealed class RecordingEventRepository : IEventRepository
@@ -277,6 +420,16 @@ public class ProviderCredentialResolverTests
         public Task<(IReadOnlyList<DomainEvent> Events, int Total)> ListByTenantAsync(
             Guid tenantId, string? typePrefix, int limit, int offset) =>
             Task.FromResult(((IReadOnlyList<DomainEvent>)new List<DomainEvent>(), 0));
+    }
+
+    private sealed class RecordingLogger : ILogger<DefaultProviderCredentialResolver>
+    {
+        public List<string> Messages { get; } = new();
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(
+            LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Messages.Add(formatter(state, exception));
     }
 
     private sealed class FakeClock(DateTimeOffset start) : TimeProvider

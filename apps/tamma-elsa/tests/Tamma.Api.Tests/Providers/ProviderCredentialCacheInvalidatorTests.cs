@@ -68,6 +68,8 @@ public class ProviderCredentialCacheInvalidatorTests
         public List<(Guid?, string)> Invalidated { get; } = new();
         public Task<ProviderCredential> ResolveAsync(Guid? tenantId, string providerName, CancellationToken ct = default) =>
             Task.FromResult(new ProviderCredential("x", CredentialSource.Platform, null, null));
+        public Task<ProviderCredential> ResolvePlatformAsync(string providerName, CancellationToken ct = default) =>
+            Task.FromResult(new ProviderCredential("x", CredentialSource.Platform, null, null));
         public void Invalidate(Guid? tenantId, string providerName) => Invalidated.Add((tenantId, providerName));
     }
 }

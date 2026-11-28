@@ -17,9 +17,9 @@ namespace Tamma.Api.Services.Providers;
 /// <para>Resolution order for <c>(tenantId, provider)</c>:</para>
 /// <list type="number">
 ///   <item><description>Tenant BYOK cabinet key
-///     (<see cref="ITenantProviderKeyReader"/>) — only when a tenant is
-///     present. In-process cached by <c>(tenantId, provider)</c> for a short
-///     TTL (AC9).</description></item>
+///     (<see cref="ITenantProviderKeyReader"/>) for a required, non-empty tenant.
+///     In-process cached by <c>(tenantId, provider)</c> for a short TTL
+///     (AC9).</description></item>
 ///   <item><description>Platform-provided key via
 ///     <see cref="IRuntimeSecretResolver"/> (the one platform-key source of
 ///     truth, AC2), gated by <see cref="IPlatformFallbackPolicy"/>.</description></item>
@@ -83,83 +83,119 @@ public sealed class DefaultProviderCredentialResolver : IProviderCredentialResol
         Guid? tenantId, string providerName, CancellationToken ct = default)
     {
         var provider = Normalize(providerName);
-
-        // 1) BYOK — only when a tenant is present (SaaS). Single-user
-        //    (tenantId == null) has no separate BYOK layer.
-        if (tenantId is { } tid)
+        if (tenantId is not Guid tid || tid == Guid.Empty)
         {
-            var key = (tid, provider);
-            var now = _timeProvider.GetUtcNow();
-            if (_cache.TryGetValue(key, out var cached) && cached.ExpiresAt > now)
-            {
-                _logger.LogDebug(
-                    "BYOK cache hit for tenant {TenantId} provider {Provider}.",
-                    tid, provider);
-                return await EmitResolvedAsync(tenantId, provider, cached.Credential, ct)
-                    .ConfigureAwait(false);
-            }
-
-            var byok = await _byokReader
-                .TryReadAsync(tid, ProviderCabinetNames.Byok(provider), ct)
-                .ConfigureAwait(false);
-            if (byok is not null)
-            {
-                var cred = new ProviderCredential(
-                    byok.Plaintext,
-                    CredentialSource.Byok,
-                    $"tenant:{tid}:{ProviderCabinetNames.Byok(provider)}",
-                    byok.VersionNumber);
-                _cache[key] = new CacheEntry(cred, now.Add(_cacheTtl));
-                _logger.LogDebug(
-                    "BYOK resolved for tenant {TenantId} provider {Provider} (version {Version}).",
-                    tid, provider, byok.VersionNumber);
-                return await EmitResolvedAsync(tenantId, provider, cred, ct).ConfigureAwait(false);
-            }
-
-            _logger.LogDebug(
-                "No BYOK key for tenant {TenantId} provider {Provider}; evaluating platform fallback.",
-                tid, provider);
+            const string reason = "missing_tenant_context";
+            await EmitDeniedAsync(null, provider, reason, ct).ConfigureAwait(false);
+            _logger.LogError(
+                "Provider credential denied without tenant context: provider={Provider}, reason={Reason}.",
+                provider, reason);
+            throw Unavailable(
+                null, provider, reason, "Tenant context is required for provider credentials.");
         }
 
-        // 2) Platform fallback — gated by the policy.
-        if (_fallbackPolicy.IsPlatformFallbackAllowed(tenantId, provider))
+        var key = (tid, provider);
+        var now = _timeProvider.GetUtcNow();
+        if (_cache.TryGetValue(key, out var cached) && cached.ExpiresAt > now)
         {
-            var platformKey = await TryReadPlatformKeyAsync(provider, ct).ConfigureAwait(false);
-            if (!string.IsNullOrWhiteSpace(platformKey))
+            _logger.LogDebug(
+                "BYOK cache hit for tenant {TenantId} provider {Provider}.",
+                tid, provider);
+            return await EmitResolvedAsync(tid, provider, cached.Credential, ct)
+                .ConfigureAwait(false);
+        }
+
+        var byok = await _byokReader
+            .TryReadAsync(tid, ProviderCabinetNames.Byok(provider), ct)
+            .ConfigureAwait(false);
+        if (byok is not null)
+        {
+            var cred = new ProviderCredential(
+                byok.Plaintext,
+                CredentialSource.Byok,
+                $"tenant:{tid}:{ProviderCabinetNames.Byok(provider)}",
+                byok.VersionNumber);
+            _cache[key] = new CacheEntry(cred, now.Add(_cacheTtl));
+            _logger.LogDebug(
+                "BYOK resolved for tenant {TenantId} provider {Provider} (version {Version}).",
+                tid, provider, byok.VersionNumber);
+            return await EmitResolvedAsync(tid, provider, cred, ct).ConfigureAwait(false);
+        }
+
+        _logger.LogDebug(
+            "No BYOK key for tenant {TenantId} provider {Provider}; evaluating platform fallback.",
+            tid, provider);
+
+        if (_fallbackPolicy.IsPlatformFallbackAllowed(tid, provider))
+        {
+            var platformCredential = await TryResolvePlatformCredentialAsync(tid, provider, ct)
+                .ConfigureAwait(false);
+            if (platformCredential is not null)
             {
-                var cred = new ProviderCredential(
-                    platformKey,
-                    CredentialSource.Platform,
-                    $"platform:{ProviderCabinetNames.Platform(provider)}",
-                    VersionNumber: null);
-                _logger.LogDebug(
-                    "Platform key resolved for provider {Provider} (tenant {TenantId}).",
-                    provider, tenantId);
-                return await EmitResolvedAsync(tenantId, provider, cred, ct).ConfigureAwait(false);
+                return platformCredential;
             }
 
             _logger.LogWarning(
                 "Platform fallback allowed for provider {Provider} (tenant {TenantId}) " +
-                "but the platform key is unset.", provider, tenantId);
+                "but the platform key is unset.", provider, tid);
         }
 
-        // 3) Fail-closed — never a wrong/empty key.
-        var reason = tenantId is null
-            ? "platform_key_unset"
-            : "no_byok_and_platform_fallback_unavailable";
-        await EmitDeniedAsync(tenantId, provider, reason, ct).ConfigureAwait(false);
-
+        const string unavailableReason = "no_byok_and_platform_fallback_unavailable";
+        await EmitDeniedAsync(tid, provider, unavailableReason, ct).ConfigureAwait(false);
         _logger.LogError(
-            "Provider credential unavailable: provider={Provider}, tenant={TenantId}, " +
-            "reason={Reason}, mode={Mode}.",
-            provider, tenantId, reason, "SaaS");
+            "Provider credential unavailable: provider={Provider}, tenant={TenantId}, reason={Reason}.",
+            provider, tid, unavailableReason);
+        throw Unavailable(
+            tid, provider, unavailableReason,
+            $"No usable credential for provider '{provider}' (no tenant BYOK key and platform fallback unavailable).");
+    }
 
-        throw new TammaError(
+    /// <inheritdoc />
+    public async Task<ProviderCredential> ResolvePlatformAsync(
+        string providerName, CancellationToken ct = default)
+    {
+        var provider = Normalize(providerName);
+        var credential = await TryResolvePlatformCredentialAsync(null, provider, ct)
+            .ConfigureAwait(false);
+        if (credential is not null)
+        {
+            return credential;
+        }
+
+        const string reason = "platform_key_unset";
+        await EmitDeniedAsync(null, provider, reason, ct).ConfigureAwait(false);
+        _logger.LogError(
+            "Platform provider credential unavailable: provider={Provider}, reason={Reason}.",
+            provider, reason);
+        throw Unavailable(
+            null, provider, reason, $"No platform credential for provider '{provider}'.");
+    }
+
+    private async Task<ProviderCredential?> TryResolvePlatformCredentialAsync(
+        Guid? tenantId, string provider, CancellationToken ct)
+    {
+        var platformKey = await TryReadPlatformKeyAsync(provider, ct).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(platformKey))
+        {
+            return null;
+        }
+
+        var cred = new ProviderCredential(
+            platformKey,
+            CredentialSource.Platform,
+            $"platform:{ProviderCabinetNames.Platform(provider)}",
+            VersionNumber: null);
+        _logger.LogDebug(
+            "Platform key resolved for provider {Provider} (tenant {TenantId}).",
+            provider, tenantId);
+        return await EmitResolvedAsync(tenantId, provider, cred, ct).ConfigureAwait(false);
+    }
+
+    private static TammaError Unavailable(
+        Guid? tenantId, string provider, string reason, string message) =>
+        new(
             "PROVIDER_CREDENTIAL_UNAVAILABLE",
-            $"No usable credential for provider '{provider}'" +
-            (tenantId is null
-                ? " (platform key unset)."
-                : " (no tenant BYOK key and platform fallback unavailable)."),
+            message,
             new Dictionary<string, object?>
             {
                 ["tenantId"] = tenantId,
@@ -168,14 +204,13 @@ public sealed class DefaultProviderCredentialResolver : IProviderCredentialResol
             },
             retryable: false,
             severity: TammaErrorSeverity.High);
-    }
 
     /// <inheritdoc />
     public void Invalidate(Guid? tenantId, string providerName)
     {
         if (tenantId is not { } tid)
         {
-            return; // single-user / platform has no per-tenant BYOK cache entry
+            return; // platform credentials have no per-tenant BYOK cache entry
         }
         var provider = Normalize(providerName);
         _cache.TryRemove((tid, provider), out _);

@@ -22,6 +22,17 @@ public class ConfigPlatformFallbackPolicyTests
 
     private static readonly Guid Tenant = Guid.NewGuid();
 
+    [TestCase(null)]
+    [TestCase("00000000-0000-0000-0000-000000000000")]
+    public void MissingTenant_NeverAllowsPlatformFallback(string? rawTenant)
+    {
+        Guid? tenantId = rawTenant is null ? null : Guid.Parse(rawTenant);
+
+        Policy()
+            .IsPlatformFallbackAllowed(tenantId, "anthropic")
+            .Should().BeFalse("explicit platform operations use ResolvePlatformAsync, not tenant fallback");
+    }
+
     [Test]
     public void Saas_AllowedByDefault()
     {

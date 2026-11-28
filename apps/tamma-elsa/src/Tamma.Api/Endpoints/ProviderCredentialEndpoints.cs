@@ -37,9 +37,8 @@ namespace Tamma.Api.Endpoints;
 /// NEVER contain the raw key — create/rotate return the reveal-once token
 /// metadata only.</para>
 ///
-/// <para>BYOK is tenant-scoped only (no per-user layer, mirroring the Prompt
-/// Store). In single-user mode the sole user owns their personal tenant, so
-/// the tenant-context guard still resolves to "their" scope.</para>
+/// <para>BYOK and provider overrides are tenant-scoped only. Missing tenant
+/// context never falls back to a user or platform credential.</para>
 /// </summary>
 public static class ProviderCredentialEndpoints
 {
@@ -285,7 +284,7 @@ public static class ProviderCredentialEndpoints
     // ─────────────────────────────────────────────────────────────────────
     // Epic 46 — tenant-facing model listing + model settings, registered
     // beside the BYOK routes on the /api/v1/agents/providers surface.
-    // Reads serve any tenant member (single-user: the sole user) — mapped
+    // Reads serve any tenant member — mapped
     // OUTSIDE the /api/v1/agents group's SettingsView (admin/owner-only)
     // policy, on the member-reach AuthenticatedAny policy (review F3, the
     // acceptance-rules read-gate precedent). Writes stay AgentManage-gated
@@ -431,10 +430,9 @@ public static class ProviderCredentialEndpoints
 
     /// <summary>
     /// Story 46-1 (AC5) — <c>PUT /api/v1/agents/providers/{provider}/model</c>:
-    /// upsert this tenant's model override (SaaS: tenant-keyed, written by
-    /// tenant_owner/tenant_admin via the AgentManage route policy; single-user:
-    /// the sole user's user-keyed row). Response carries the epic-D3b
-    /// pricing-known warning. Writes against a platform-disabled provider are
+    /// upsert this tenant's model override (tenant-keyed, written by
+    /// tenant_owner/tenant_admin via the AgentManage route policy). Response
+    /// carries the epic-D3b pricing-known warning. Writes against a platform-disabled provider are
     /// rejected (409) — the off switch wins.
     /// </summary>
     public static async Task<IResult> PutTenantProviderModel(
@@ -454,8 +452,7 @@ public static class ProviderCredentialEndpoints
         if (modelError is not null) return modelError;
         var model = body!.Model!.Trim();
 
-        var (tenantId, userId, principalError) = ResolveSettingsPrincipal(
-            tenantContext, principal);
+        var (tenantId, principalError) = ResolveSettingsTenant(tenantContext);
         if (principalError is not null) return principalError;
 
         if (!settings.IsEnabled(norm!))
@@ -469,12 +466,12 @@ public static class ProviderCredentialEndpoints
 
         var previous = runner.ResolveDefaultModelWithSource(norm!, tenantId);
         await settings.SetPrincipalModelAsync(
-            norm!, tenantId, userId, model, principal.GetUserId(), http.RequestAborted)
+            norm!, tenantId, userId: null, model, principal.GetUserId(), http.RequestAborted)
             .ConfigureAwait(false);
 
         await ProviderAdminEndpoints.EmitSettingsChangeAsync(
             http, tenantId, principal.GetUserId(), norm!,
-            scope: tenantId is null ? "user" : "tenant",
+            scope: "tenant",
             operation: "set", previousModel: previous.Model, model: model, enabled: null)
             .ConfigureAwait(false);
 
@@ -500,13 +497,12 @@ public static class ProviderCredentialEndpoints
         var (norm, err) = NormalizeProvider(provider);
         if (err is not null) return err;
 
-        var (tenantId, userId, principalError) = ResolveSettingsPrincipal(
-            tenantContext, principal);
+        var (tenantId, principalError) = ResolveSettingsTenant(tenantContext);
         if (principalError is not null) return principalError;
 
         var previous = runner.ResolveDefaultModelWithSource(norm!, tenantId);
         var removed = await settings.RemovePrincipalModelAsync(
-            norm!, tenantId, userId, http.RequestAborted).ConfigureAwait(false);
+            norm!, tenantId, userId: null, http.RequestAborted).ConfigureAwait(false);
         if (!removed)
         {
             return Results.NotFound(new
@@ -518,7 +514,7 @@ public static class ProviderCredentialEndpoints
 
         await ProviderAdminEndpoints.EmitSettingsChangeAsync(
             http, tenantId, principal.GetUserId(), norm!,
-            scope: tenantId is null ? "user" : "tenant",
+            scope: "tenant",
             operation: "removed", previousModel: previous.Model, model: null, enabled: null)
             .ConfigureAwait(false);
 
@@ -526,19 +522,16 @@ public static class ProviderCredentialEndpoints
     }
 
     /// <summary>
-    /// Story 46-1 scoping (CLAUDE.md universal rule, answered per mode): SaaS
-    /// rows are TENANT-keyed (no tenant context → 404, mirroring the BYOK
-    /// mutations); single-user rows are USER-keyed (the sole user — resolved
-    /// from the JWT; no user id → 400). Exactly one of the two ids is non-null
-    /// on success.
+    /// Provider settings are tenant-keyed. Missing tenant context returns 404,
+    /// mirroring BYOK mutations.
     /// </summary>
-    private static (Guid? TenantId, Guid? UserId, IResult? Error) ResolveSettingsPrincipal(ITenantContext tenantContext, ClaimsPrincipal principal)
+    private static (Guid? TenantId, IResult? Error) ResolveSettingsTenant(ITenantContext tenantContext)
     {
-        if (tenantContext.TenantId is not Guid tid)
+        if (tenantContext.TenantId is not Guid tid || tid == Guid.Empty)
         {
-            return (null, null, Results.NotFound());
+            return (null, Results.NotFound());
         }
-        return (tid, null, null);
+        return (tid, null);
     }
 
     // ─────────────────────────────────────────────────────────────────────

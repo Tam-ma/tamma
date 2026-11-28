@@ -64,28 +64,31 @@ public sealed record ProviderCredentialTag(
 /// owns ALL "where does the provider key come from at execution time?" logic
 /// (Story 32-3 — canonical ownership).
 ///
-/// <para>The interface lives in <c>Tamma.Activities</c> so
-/// <see cref="CallLlmInlineActivity"/> can depend on it without referencing
-/// <c>Tamma.Api</c> (the cabinet-backed implementation,
-/// <c>DefaultProviderCredentialResolver</c>, lives in <c>Tamma.Api</c> where
-/// the Epic 29 services are reachable and is wired in the API-hosted process).
-/// When the resolver is absent (e.g. the standalone Elsa engine with no
-/// cabinet) the activity falls back to the existing platform/config path —
-/// the single-user behaviour AC6 prescribes.</para>
+/// <para>The interface lives in <c>Tamma.Activities</c> so managed execution
+/// can depend on it without referencing <c>Tamma.Api</c>. Tenant and platform
+/// credential resolution are deliberately separate operations: a missing tenant
+/// can never select the platform credential path.</para>
 /// </summary>
 public interface IProviderCredentialResolver
 {
     /// <summary>
-    /// Resolve the API key for <c>(tenantId, providerName)</c>.
-    /// <paramref name="tenantId"/> == null ⇒ single-user / platform scope.
-    /// Order: tenant BYOK cabinet key → platform-provided key (gated by the
-    /// fallback policy). Fail-closed in SaaS when neither is available/allowed:
-    /// emits <c>AGENT.CREDENTIAL.DENIED</c> and throws
+    /// Resolve the API key for <c>(tenantId, providerName)</c>. Order: tenant
+    /// BYOK cabinet key → platform-provided key when fallback policy allows it.
+    /// Null or empty tenant context fails closed before any credential read.
+    /// Failures emit <c>AGENT.CREDENTIAL.DENIED</c> and throw
     /// <c>TammaError("PROVIDER_CREDENTIAL_UNAVAILABLE", retryable:false,
-    /// severity:High)</c> — NEVER a silent wrong/empty key.
+    /// severity:High)</c>.
     /// </summary>
     Task<ProviderCredential> ResolveAsync(
         Guid? tenantId, string providerName, CancellationToken ct = default);
+
+    /// <summary>
+    /// Resolve a platform-scoped key for an independently authorized platform
+    /// operation. This path never reads tenant BYOK and is not controlled by the
+    /// tenant fallback policy.
+    /// </summary>
+    Task<ProviderCredential> ResolvePlatformAsync(
+        string providerName, CancellationToken ct = default);
 
     /// <summary>
     /// Invalidate the cached BYOK entry for <c>(tenantId, provider)</c>.

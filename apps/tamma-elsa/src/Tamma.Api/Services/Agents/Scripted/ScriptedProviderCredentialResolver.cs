@@ -27,17 +27,25 @@ public sealed class ScriptedProviderCredentialResolver : IProviderCredentialReso
     public Task<ProviderCredential> ResolveAsync(
         Guid? tenantId, string providerName, CancellationToken ct = default)
     {
-        if (IsScripted(providerName))
+        if (IsScripted(providerName) && tenantId is Guid tid && tid != Guid.Empty)
         {
-            return Task.FromResult(new ProviderCredential(
-                PlaceholderKey,
-                CredentialSource.Platform,
-                $"scripted:{ScriptedProviderPosture.ProviderKey}",
-                VersionNumber: null));
+            return Task.FromResult(ScriptedCredential());
         }
 
         return _inner.ResolveAsync(tenantId, providerName, ct);
     }
+
+    public Task<ProviderCredential> ResolvePlatformAsync(
+        string providerName, CancellationToken ct = default) =>
+        IsScripted(providerName)
+            ? Task.FromResult(ScriptedCredential())
+            : _inner.ResolvePlatformAsync(providerName, ct);
+
+    private static ProviderCredential ScriptedCredential() => new(
+        PlaceholderKey,
+        CredentialSource.Platform,
+        $"scripted:{ScriptedProviderPosture.ProviderKey}",
+        VersionNumber: null);
 
     public void Invalidate(Guid? tenantId, string providerName)
     {

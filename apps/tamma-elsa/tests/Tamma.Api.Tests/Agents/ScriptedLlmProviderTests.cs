@@ -316,9 +316,11 @@ public class ScriptedLlmProviderTests
         // provider delegates to the inner resolver.
         var resolver = sp.GetRequiredService<IProviderCredentialResolver>();
         resolver.Should().BeOfType<ScriptedProviderCredentialResolver>();
-        var scripted = await resolver.ResolveAsync(null, "scripted");
+        var scripted = await resolver.ResolveAsync(Guid.NewGuid(), "scripted");
         scripted.ApiKey.Should().Be(ScriptedProviderCredentialResolver.PlaceholderKey);
         scripted.Source.Should().Be(CredentialSource.Platform);
+        var platformScripted = await resolver.ResolvePlatformAsync("scripted");
+        platformScripted.ApiKey.Should().Be(ScriptedProviderCredentialResolver.PlaceholderKey);
 
         var delegated = await resolver.ResolveAsync(null, "anthropic");
         delegated.ApiKey.Should().Be("inner-key", "non-scripted providers must delegate untouched");
@@ -363,6 +365,10 @@ public class ScriptedLlmProviderTests
     {
         public Task<ProviderCredential> ResolveAsync(
             Guid? tenantId, string providerName, CancellationToken ct = default) =>
+            Task.FromResult(new ProviderCredential("inner-key", CredentialSource.Platform, "inner", null));
+
+        public Task<ProviderCredential> ResolvePlatformAsync(
+            string providerName, CancellationToken ct = default) =>
             Task.FromResult(new ProviderCredential("inner-key", CredentialSource.Platform, "inner", null));
 
         public void Invalidate(Guid? tenantId, string providerName) { }

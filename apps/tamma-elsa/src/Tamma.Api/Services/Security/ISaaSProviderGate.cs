@@ -31,7 +31,7 @@ public enum ProviderGateOutcome
 /// <param name="ProviderName">The resolved provider key for the request.</param>
 /// <param name="Role">Optional role context (audit only).</param>
 /// <param name="Action">Optional action context (audit only).</param>
-/// <param name="TenantId">The tenant the decision is scoped to (SaaS).</param>
+/// <param name="TenantId">Required tenant scope. Null or empty is denied before provider or entitlement lookup.</param>
 public sealed record ProviderGateContext(
     string ProviderName,
     string? Role = null,
