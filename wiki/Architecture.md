@@ -1,5 +1,8 @@
 # Tamma System Architecture
 
+> Historical reference for the pre-extraction architecture. For the current SaaS stack see [Installation](Installation). The local product and native CLI are maintained in [TammaDesktop](https://github.com/Tam-ma/tamma-desktop).
+
+
 _Last updated: 2026-04-22._
 
 This page is the definitive map of the running system. Every claim is grounded in code paths you can open. The page is heavy on **"where it lives"** — pair it with the [Epic pages](Epics.md) for "why it exists" and the sprint stories for "how far we got."

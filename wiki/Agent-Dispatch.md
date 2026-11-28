@@ -1,5 +1,8 @@
 # Agent Dispatch (Epic 19 — complete)
 
+> Historical reference for the pre-extraction architecture. For the current SaaS stack see [Installation](Installation). The local product and native CLI are maintained in [TammaDesktop](https://github.com/Tam-ma/tamma-desktop).
+
+
 Tamma's **agent dispatch** layer abstracts _how_ an agent actually runs. Workflows always do the same thing — "execute this task with this agent, then report back" — but the concrete execution surface changes with the deployment mode.
 
 - **CLI Mode**: the agent runs as a subprocess on the operator's machine (`LocalExecutor`).

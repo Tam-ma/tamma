@@ -16,7 +16,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 - **DCB (Dynamic Consistency Boundary) Event Sourcing**: Single event stream with JSONB tags for 100% audit trail
 - **Multi-Provider AI Abstraction**: Supports 8+ AI providers (Anthropic Claude, OpenAI, GitHub Copilot, Google Gemini, OpenCode, z.ai, Zen MCP, OpenRouter, local LLMs)
 - **Multi-Platform Git Support**: 7 Git platforms (GitHub, GitLab, Gitea, Forgejo, Bitbucket, Azure DevOps, plain Git)
-- **Hybrid Architecture**: Operates as standalone CLI, orchestrator service, or distributed worker pool
+- **Hybrid Architecture**: Runs tenant-scoped workflows with distributed workers
 
 ## Technology Stack
 
@@ -61,7 +61,7 @@ tamma/
 │   └── ...
 ├── wiki/                      # GitHub wiki pages
 ├── packages/                  # Monorepo packages (initialized)
-│   ├── cli/                  # Ink-based CLI interface
+│   ├── worker-runner/        # SaaS worker entry points
 │   ├── orchestrator/         # 14-step autonomous loop engine
 │   ├── workers/              # Background job workers
 │   ├── gates/                # Quality gates (build, test, security)
@@ -107,7 +107,7 @@ pnpm format                    # Run Prettier
 
 # Development
 pnpm dev                       # Run in development mode
-pnpm dev --filter @tamma/cli  # Run specific package
+pnpm --filter @tamma/dashboard dev  # Run specific package
 
 # Testing
 pnpm test:unit                 # Unit tests only
@@ -517,18 +517,9 @@ Tamma is designed to autonomously develop features for itself. This means:
 - **Discussions**: https://github.com/meywd/tamma/discussions
 - **Wiki**: https://github.com/meywd/tamma/wiki
 
-## Operating Modes
+## SaaS operation
 
-Tamma deploys in one of two modes, chosen at process startup. Mode determines who is the **principal** (the entity that owns settings, prompts, providers, secrets) and what RBAC applies.
-
-| Mode | Process entry | Principal | RBAC | Typical tenancy |
-|---|---|---|---|---|
-| **single-user** | `tamma start` (self-hosted engine), `tamma server` (self-hosted HTTP) | The user | None — sole user owns everything | One user per Tamma instance |
-| **saas** | `tamma api` (SaaS / GitHub App) | The tenant (org) | `tenant_owner` / `tenant_admin` / `member` | Many tenants per Tamma instance |
-
-**Mode detection**: a deployment is either single-user OR SaaS — not both. The mode is settled by the entry-point binary plus env config (presence of `Tamma:TenantSharedSecret`, `ConnectionStrings:ControlPlane`, etc. signals SaaS). All request handlers can assume a stable mode for the lifetime of the process.
-
-**Universal rule for any tenant-aware feature**: design two scoping models, not one. Every feature that customizes Tamma's behavior (prompts, providers, sanitization rules, agent configs, budgets, ...) must answer "in single-user mode, who owns this?" AND "in SaaS mode, who owns this?" separately. The wrong default is to ship the single-user model and assume it works for SaaS.
+Tenant-owned settings require verified membership. Preserve the GitHub App worker service and GitHub Actions dispatch paths. Local operation and the native CLI belong to [TammaDesktop](https://github.com/Tam-ma/tamma-desktop).
 
 ## Prompt Store Architecture
 
@@ -541,24 +532,11 @@ System Defaults (immutable, shipped with Tamma):
   └── ROLE_ACTION_DEFAULTS[role][action] — 80 role+action templates (good defaults)
 
 Overrides (stored in Postgres `prompt_overrides`):
-  ├── single-user mode: keyed by user_id (the sole user owns their overrides)
   └── SaaS mode:        keyed by tenant_id (tenant_admin owns the team's overrides;
                                             member users don't have edit permission)
 ```
 
-### Resolution Order — single-user mode
-
-For a given `(userId, role, action)`:
-1. User's role+action override → if exists, use it
-2. System default role+action → if exists, use it
-3. User's action default override → if exists, use it
-4. System default action template → safety net
-
-For system prompt `(userId, role)`:
-1. User's role system prompt override → if exists, use it
-2. System default role system prompt
-
-### Resolution Order — SaaS mode
+### Tenant resolution order
 
 For a given `(tenantId, role, action)`:
 1. Tenant's role+action override → if exists, use it
@@ -574,56 +552,32 @@ For system prompt `(tenantId, role)`:
 
 ### RBAC
 
-| Action | single-user | SaaS |
-|---|---|---|
-| GET resolved prompt | any user | any tenant member |
-| PUT/DELETE override | any user | `tenant_owner` or `tenant_admin` only |
-| GET system defaults | any user | any tenant member |
+| Action | SaaS |
+|---|---|
+| GET resolved prompt | any tenant member |
+| PUT/DELETE override | `tenant_owner` or `tenant_admin` only |
+| GET system defaults | any tenant member |
 
 In SaaS, the upsert/delete endpoints reject member-role users with 403.
 
 ### Storage
 
-```sql
-CREATE TABLE prompt_overrides (
-  id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-  user_id UUID,                 -- set in single-user mode; NULL in SaaS mode
-  tenant_id UUID,               -- set in SaaS mode; NULL in single-user mode
-  scope TEXT NOT NULL,          -- 'role-system' | 'action-default' | 'role-action'
-  role TEXT,                    -- NULL for action-default scope
-  action TEXT,                  -- NULL for role-system scope
-  template TEXT NOT NULL,
-  system_prompt TEXT,
-  variables TEXT[],
-  enable_tools BOOLEAN DEFAULT false,
-  max_tokens INTEGER DEFAULT 4096,
-  created_at TIMESTAMPTZ DEFAULT now(),
-  updated_at TIMESTAMPTZ DEFAULT now(),
-  -- Exactly one of user_id / tenant_id is non-null (CHECK constraint)
-  CONSTRAINT principal_xor CHECK (
-    (user_id IS NOT NULL AND tenant_id IS NULL)
-    OR (user_id IS NULL AND tenant_id IS NOT NULL)
-  ),
-  UNIQUE NULLS NOT DISTINCT (user_id, tenant_id, scope, role, action)
-);
-```
-
-System defaults live as repo files — `apps/tamma-elsa/src/Tamma.Api/Prompts/{role}/{action}.md` (one per taxonomy cell) plus `Prompts/{role}/_system.md` (role identity preambles), front matter carrying variables/enableTools/maxTokens/version — embedded in the binary and loaded at startup by `PromptFileLoader` (fail-loud: a taxonomy cell without a file, or a file outside the taxonomy, refuses to start). `SystemPrompts` is a facade over the loaded set. Overrides in Postgres. The Prompt Store reads the appropriate column based on mode and applies the per-mode resolution order above.
+System defaults live as repo files — `apps/tamma-elsa/src/Tamma.Api/Prompts/{role}/{action}.md` (one per taxonomy cell) plus `Prompts/{role}/_system.md` (role identity preambles), front matter carrying variables/enableTools/maxTokens/version — embedded in the binary and loaded at startup by `PromptFileLoader` (fail-loud: a taxonomy cell without a file, or a file outside the taxonomy, refuses to start). `SystemPrompts` is a facade over the loaded set. Overrides in Postgres. The Prompt Store reads tenant overrides and applies the resolution order above.
 
 ### API
 
-| Endpoint | single-user | SaaS |
-|---|---|---|
-| `GET /api/prompts` | list all (resolved for current user) | list all (resolved for current tenant) |
-| `GET /api/prompts/:role/:action` | get resolved | get resolved |
-| `PUT /api/prompts/:role/:action` | create/update user override | create/update tenant override (owner/admin only) |
-| `DELETE /api/prompts/:role/:action` | delete user override → fall back to system | delete tenant override → fall back to system (owner/admin only) |
-| `POST /api/prompts/:role/:action/reset` | alias for DELETE | alias for DELETE |
-| `GET /api/prompts/defaults` | list system defaults | list system defaults |
-| `GET /api/prompts/defaults/:action` | get action default | get action default |
-| `GET /api/prompts/defaults/:role/:action` | get role+action default | get role+action default |
+| Endpoint | SaaS |
+|---|---|
+| `GET /api/prompts` | list all (resolved for current tenant) |
+| `GET /api/prompts/:role/:action` | get resolved |
+| `PUT /api/prompts/:role/:action` | create/update tenant override (owner/admin only) |
+| `DELETE /api/prompts/:role/:action` | delete tenant override → fall back to system (owner/admin only) |
+| `POST /api/prompts/:role/:action/reset` | alias for DELETE |
+| `GET /api/prompts/defaults` | list system defaults |
+| `GET /api/prompts/defaults/:action` | get action default |
+| `GET /api/prompts/defaults/:role/:action` | get role+action default |
 
-The endpoint shape is identical between modes — the auth middleware decides which override key (`user_id` or `tenant_id`) to use based on mode + caller identity. Member users in SaaS mode hit a 403 on PUT/DELETE.
+Mutating tenant overrides requires an authorized tenant role.
 
 ### Convention Templates
 

@@ -367,12 +367,22 @@ describe('ModelSettingsPage — roles (client-side canEdit is cosmetic, D2)', ()
     expect(screen.queryByRole('button', { name: 'Use platform default' })).toBeNull();
   });
 
-  it('the single-user sole user (no membership role) gets the editor optimistically', async () => {
-    mockAuth.mockReturnValue({
-      user: { id: 'u3', email: 's@b.dev', displayName: 'S', tenantId: null, role: null },
-    });
+  it('offers model editing to a tenant owner', async () => {
+    mockAuth.mockReturnValue({ user: { role: 'owner', tenantId: 't1' } });
+    renderPage();
+    await waitFor(() => expect(screen.getAllByRole('button', { name: 'Change model' })).toHaveLength(4));
+  });
+
+  it.each([
+    { user: null, loading: true },
+    { user: { role: '' }, loading: false },
+    { user: { role: null }, loading: false },
+    { user: { role: 'admin' }, loading: true },
+  ])('keeps missing or refreshing membership read-only (%j)', async (auth) => {
+    mockAuth.mockReturnValue(auth);
     renderPage();
     await waitFor(() => expect(screen.getByText('Anthropic')).toBeInTheDocument());
-    expect(screen.getAllByRole('button', { name: 'Change model' }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole('button', { name: 'Change model' })).toBeNull();
+    expect(screen.getByText(/read-only access/)).toBeInTheDocument();
   });
 });

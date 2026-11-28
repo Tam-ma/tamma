@@ -78,15 +78,6 @@ export function AssigneePicker({
           Showing tenant members — repo-scoped eligibility is not yet configured.
         </p>
       )}
-
-      {source === 'single-user' && (
-        <p
-          data-testid="assignee-source-note"
-          className="mt-1 text-xs text-gray-500 dark:text-gray-400"
-        >
-          Single-user mode — showing the local owner account.
-        </p>
-      )}
     </div>
   );
 }

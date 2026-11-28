@@ -11,7 +11,7 @@
 #     and strip them, not because they're leaked).
 #   - common-passwords.txt — password blocklist (contains 'changeme'
 #     as a blocked value, not a real credential)
-#   - init-fullstack.ts / config.ts — env-file templates that ship
+#   - config.ts — env-file templates that ship
 #     placeholder values annotated with "xxx" / "_your_key_here"
 #   - docker-compose.yml bootstrap defaults
 #
