@@ -58,9 +58,10 @@ jobs:
       - name: Verify API and dashboard routes
         timeout-minutes: 5
         run: |
-          for route in http://localhost:3100/api/health http://localhost:3001/ http://localhost:3002/; do
+          for route in http://localhost:3100/api/health http://localhost:3001/ http://localhost:3002/ http://localhost:3002/api/health; do
             curl --fail --silent --show-error --retry 30 --retry-delay 2 --retry-all-errors "$route" >/dev/null
           done
+          test "$(curl -sS -o /dev/null -w '%{http_code}' http://localhost:3002/api/auth/me)" = 401
 
       - name: Collect logs on failure
         if: failure()
