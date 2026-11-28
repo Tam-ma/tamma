@@ -156,9 +156,6 @@ public class ActionWirePinTests
             "ci-completion-poller",
             // Story 40-3b (2026-11-07) — the agent-run wait reconciler.
             "agent-run-wait-reconciler",
-            // Epic 31 P4 M3 (2026-08-08) — the single-user startup webhook
-            // registration pass (git.webhook.register's config-tier caller).
-            "webhook-registration-startup",
             // Story 39-17 — per-tenant orchestrator agent host.
             "orchestrator-agent-host");
     }
