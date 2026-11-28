@@ -30,11 +30,13 @@ public class AcceptanceRulesEndpointsTests
     private InMemoryDbFixture _fx = null!;
     private AcceptanceRulesService _store = null!;
 
+    private TenantContext _tenantContext = null!;
+
     [SetUp]
     public void SetUp()
     {
         _fx = new InMemoryDbFixture();
-        var tc = new TenantContext();
+        var tc = _tenantContext = new TenantContext();
         tc.SetTenantId(Guid.NewGuid());
         var repo = new Tamma.Data.Repositories.AcceptanceRulesRepository(_fx.Factory, tc);
         _store = new AcceptanceRulesService(repo);
@@ -94,7 +96,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_SaaS_writes_tenant_keyed_row()
     {
         var tenantId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
         var admin = Principal(Guid.NewGuid(), "admin");
 
@@ -115,7 +117,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_base_writes_principal_base_row()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(userId, "owner");
 
@@ -133,7 +135,7 @@ public class AcceptanceRulesEndpointsTests
     [Test]
     public async Task Upsert_invalid_autonomy_is_400_with_code()
     {
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(Guid.NewGuid(), "owner");
 
@@ -147,7 +149,7 @@ public class AcceptanceRulesEndpointsTests
     [Test]
     public async Task Upsert_unknown_type_key_is_400()
     {
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(Guid.NewGuid(), "owner");
 
@@ -163,7 +165,7 @@ public class AcceptanceRulesEndpointsTests
     [Test]
     public async Task GetResolved_member_read_is_200()
     {
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var member = Principal(Guid.NewGuid(), "member");
 
@@ -195,7 +197,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_omitting_acceptorRequirement_preserves_shipped_human_floor()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(userId, "owner");
 
@@ -227,7 +229,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_omitting_acceptorRequirement_preserves_a_stored_human_override()
     {
         var tenantId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
         var admin = Principal(Guid.NewGuid(), "admin");
 
@@ -252,7 +254,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_stated_acceptorRequirement_human_round_trips()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(userId, "owner");
 
@@ -275,7 +277,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_omitting_acceptorRequirement_on_an_any_type_stays_any()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(userId, "owner");
 
@@ -297,7 +299,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_explicit_any_clears_the_human_floor()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(userId, "owner");
 
@@ -326,7 +328,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_base_cannot_erase_the_shipped_human_acceptor_floor()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(userId, "owner");
 
@@ -373,7 +375,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task A_later_omitting_per_type_save_cannot_bake_in_a_lost_floor()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(userId, "owner");
 
@@ -410,7 +412,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task An_explicit_per_type_any_still_wins_over_the_base_floor()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(userId, "owner");
 
@@ -445,7 +447,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_base_cannot_erase_the_human_floor_in_SaaS_mode_either()
     {
         var tenantId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
         var user = Principal(Guid.NewGuid(), "owner");
 
@@ -487,7 +489,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task A_later_omitting_per_type_save_cannot_bake_in_a_lost_floor_in_SaaS_mode()
     {
         var tenantId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
         var user = Principal(Guid.NewGuid(), "owner");
 
@@ -519,7 +521,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task An_explicit_per_type_any_still_wins_over_the_base_floor_in_SaaS_mode()
     {
         var tenantId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
         var user = Principal(Guid.NewGuid(), "owner");
 
@@ -554,7 +556,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Base_row_still_shadows_per_type_reviewer_selection_by_design()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var user = Principal(userId, "owner");
 
@@ -637,7 +639,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Upsert_over_a_malformed_stored_row_is_400_naming_the_problem_not_500()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         await PoisonRowAsync(tc.TenantId!.Value, "design");
 
@@ -656,7 +658,7 @@ public class AcceptanceRulesEndpointsTests
         // The blast radius that made this a MAJOR-shaped 500: nothing is wrong
         // with `plan` or `test-plan` — they fall through to the poisoned base.
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         await PoisonRowAsync(tc.TenantId!.Value, null);
 
@@ -676,7 +678,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Get_resolved_over_a_malformed_stored_row_is_400_not_500()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         await PoisonRowAsync(tc.TenantId!.Value, "design");
 
@@ -691,7 +693,7 @@ public class AcceptanceRulesEndpointsTests
     public async Task Delete_then_put_recovers_from_a_malformed_stored_row()
     {
         var userId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(Guid.NewGuid());
         var principal = Principal(userId, "owner");
         await PoisonRowAsync(tc.TenantId!.Value, "design");

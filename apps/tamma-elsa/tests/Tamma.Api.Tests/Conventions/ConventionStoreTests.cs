@@ -153,11 +153,11 @@ public class ConventionStoreTests
     /// <see cref="ConventionEventsServiceTests"/> fixture covers the event
     /// assertions in detail.
     /// </summary>
-    private ConventionStore NewStore()
+    private ConventionStore NewStore(Guid? tenantId = null)
     {
         var factory = new TenantDbContextFactory(_resolver);
         var tc = new TenantContext();
-        tc.SetTenantId(AmbientTenant);
+        tc.SetTenantId(tenantId ?? AmbientTenant);
         var repo = new ConventionRepository(factory, tc, _systemStoreFactory);
         var eventsService = new ConventionEventsService(new NullConventionEventRepository());
         return new ConventionStore(repo, eventsService);
@@ -217,7 +217,7 @@ public class ConventionStoreTests
     public async Task Resolve_TenantOverride_Wins_SourceTenant()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         var admin = Guid.NewGuid();
 
         await store.UpsertAsync(tenantId, Role, Action, "TENANT-OVERRIDDEN", enabled: true, admin, default);
@@ -234,7 +234,7 @@ public class ConventionStoreTests
     public async Task Resolve_NoOverride_FallsBackToSystemDefault_SourceSystem()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         var resolved = await store.ResolveAsync(tenantId, Role, Action, default);
 
@@ -259,7 +259,7 @@ public class ConventionStoreTests
     public async Task Resolve_MissingPair_ThrowsTammaError_ConventionNotFound()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         // developer does not own 'deploy' → no seeded system default.
         var act = async () =>
@@ -274,7 +274,7 @@ public class ConventionStoreTests
     public async Task Resolve_DisabledTenantOverride_FallsThroughToSystem_AC9()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         var admin = Guid.NewGuid();
 
         // Create a tenant override then disable it directly in the DB.
@@ -300,18 +300,27 @@ public class ConventionStoreTests
     public async Task Resolve_TenantOverridesDoNotLeakBetweenTenants()
     {
         var store = NewStore();
-        var acme = Guid.NewGuid();
+        var acme = AmbientTenant;
         var globex = Guid.NewGuid();
 
         await store.UpsertAsync(acme, Role, Action, "ACME-ONLY", enabled: true, Guid.NewGuid(), default);
 
         var acmeResolved = await store.ResolveAsync(acme, Role, Action, default);
-        var globexResolved = await store.ResolveAsync(globex, Role, Action, default);
+        var globexResolved = await NewStore(globex).ResolveAsync(globex, Role, Action, default);
 
         acmeResolved.Body.Should().Be("ACME-ONLY");
         acmeResolved.Source.Should().Be(ConventionSource.Tenant);
         globexResolved.Source.Should().Be(ConventionSource.System);
         globexResolved.Body.Should().NotBe("ACME-ONLY");
+
+        var otherStore = NewStore(globex);
+        await otherStore.UpsertAsync(globex, Role, Action, "GLOBEX", true, Guid.NewGuid(), default);
+        await store.UpsertAsync(acme, Role, Action, "ACME-V2", true, Guid.NewGuid(), default);
+        var updated = await store.ResolveAsync(acme, Role, Action, default);
+        var independent = await otherStore.ResolveAsync(globex, Role, Action, default);
+        updated.Version.Should().Be(2);
+        independent.Version.Should().Be(1);
+        independent.Body.Should().Be("GLOBEX");
     }
 
     // ------------------------------------------------------------------
@@ -325,7 +334,7 @@ public class ConventionStoreTests
     public async Task Resolve_SystemDefault_ComesFromSystemStore_WhenTenantStoreHasNoSystemRows()
     {
         var store = NewSplitStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         // Precondition: the TENANT store has no system-default rows at all —
         // if resolution still succeeds, the system leg hit the system store.
@@ -348,7 +357,7 @@ public class ConventionStoreTests
     public async Task Resolve_TenantOverrideInTenantStore_StillWins_OverSystemStoreDefault()
     {
         var store = NewSplitStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         await store.UpsertAsync(tenantId, Role, Action, "SPLIT-TENANT-BODY", enabled: true, Guid.NewGuid(), default);
 
@@ -401,7 +410,7 @@ public class ConventionStoreTests
     public async Task Get_ReturnsTenantOverride_WhenPresentAndEnabled()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         await store.UpsertAsync(tenantId, Role, Action, "RAW-TENANT", enabled: true, Guid.NewGuid(), default);
 
@@ -416,7 +425,7 @@ public class ConventionStoreTests
     public async Task Get_ReturnsSystemDefault_WhenNoOverride()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         var row = await store.GetAsync(tenantId, Role, Action, default);
 
@@ -429,7 +438,7 @@ public class ConventionStoreTests
     public async Task Get_ReturnsNull_ForUnseededPair()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         // Unlike ResolveAsync, GetAsync MAY return null.
         var row = await store.GetAsync(tenantId, Role, UnseededAction, default);
@@ -445,7 +454,7 @@ public class ConventionStoreTests
     public async Task Upsert_DoesNotMutateSystemDefault()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         var systemBodyBefore = ConventionSeedSpecs.DefaultBody(RoleWire, ActionWire);
 
         await store.UpsertAsync(tenantId, Role, Action, "TENANT-BODY", enabled: true, Guid.NewGuid(), default);
@@ -467,7 +476,7 @@ public class ConventionStoreTests
     public async Task Upsert_SetsAuditColumns_AndBumpsVersionOnUpdate()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         var firstAdmin = Guid.NewGuid();
         var secondAdmin = Guid.NewGuid();
 
@@ -489,7 +498,7 @@ public class ConventionStoreTests
     public async Task Delete_RemovesOnlyTenantOverride_LeavesSystemDefault()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         await store.UpsertAsync(tenantId, Role, Action, "TENANT-T", enabled: true, Guid.NewGuid(), default);
 
@@ -517,7 +526,7 @@ public class ConventionStoreTests
     public async Task Delete_IsNoOp_WhenNoOverrideExists()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         var act = async () => await store.DeleteAsync(tenantId, Role, Action, Guid.NewGuid(), default);
 
@@ -534,7 +543,7 @@ public class ConventionStoreTests
     public async Task List_ReturnsResolvedBodyForEveryTaxonomyCell()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         // One override on top of the full system-default set.
         await store.UpsertAsync(tenantId, Role, Action, "LIST-OVERRIDE", enabled: true, Guid.NewGuid(), default);
@@ -571,7 +580,7 @@ public class ConventionStoreTests
         // Story 27-10's pagination / diff is reproducible regardless of
         // FrozenDictionary enumeration order.
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         var list = await store.ListAsync(tenantId, default);
 
@@ -588,7 +597,7 @@ public class ConventionStoreTests
     public async Task List_DisabledOverride_ResolvesToSystem_AC9()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         await store.UpsertAsync(tenantId, Role, Action, "DISABLED-IN-LIST", enabled: true, Guid.NewGuid(), default);
         await using (var db = NewContext())
@@ -636,7 +645,7 @@ public class ConventionStoreTests
         row.TenantId.Should().BeNull("it remains a system default");
 
         // Resolution (no tenant override) returns the admin-managed body.
-        var resolved = await store.ResolveAsync(Guid.NewGuid(), Role, Action, default);
+        var resolved = await store.ResolveAsync(AmbientTenant, Role, Action, default);
         resolved.Source.Should().Be(ConventionSource.System);
         resolved.Body.Should().Be("ADMIN-MANAGED DEFAULT");
     }
@@ -685,7 +694,7 @@ public class ConventionStoreTests
             .Should().Be(0, "the system default is deleted");
 
         // With no system default and no tenant override, resolution fails loud.
-        var act = async () => await store.ResolveAsync(Guid.NewGuid(), Role, Action, default);
+        var act = async () => await store.ResolveAsync(AmbientTenant, Role, Action, default);
         var ex = await act.Should().ThrowAsync<TammaError>();
         ex.Which.Code.Should().Be("CONVENTION_NOT_FOUND");
     }
@@ -736,7 +745,7 @@ public class ConventionStoreTests
     public async Task UpsertSystemDefault_DoesNotTouchTenantOverride()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         await store.UpsertAsync(tenantId, Role, Action, "TENANT-BODY", enabled: true, Guid.NewGuid(), default);
 
@@ -758,7 +767,7 @@ public class ConventionStoreTests
     public async Task DeleteSystemDefault_DoesNotTouchTenantOverride()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         await store.UpsertAsync(tenantId, Role, Action, "TENANT-SURVIVES", enabled: true, Guid.NewGuid(), default);
 
@@ -781,7 +790,7 @@ public class ConventionStoreTests
     public async Task ResetSystemDefault_DoesNotTouchTenantOverride()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         await store.UpsertAsync(tenantId, Role, Action, "TENANT-KEEP", enabled: true, Guid.NewGuid(), default);
 
@@ -802,7 +811,7 @@ public class ConventionStoreTests
     public async Task TenantUpsertAndDelete_DoNotTouchAdminManagedSystemDefault()
     {
         var store = NewStore();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         // Admin manages the system default to a known value first.
         await store.UpsertSystemDefaultAsync(Role, Action, "ADMIN-MANAGED", enabled: true, Guid.NewGuid(), default);

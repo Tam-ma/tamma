@@ -69,10 +69,34 @@ public class TrackerPreferenceRepositoryTests
             .ConnectionString;
 
     [Test]
+    public async Task IndependentTenantRevisionsRejectOnlyTheStaleWriter()
+    {
+        var other = Guid.NewGuid();
+        var schema = TenantNaming.SchemaName(other);
+        await new EfTenantDbMigrator().MigrateTenantAppAsync(CsFor(schema));
+        var second = new TrackerPreferenceRepository(
+            new DocumentTestData.SchemaRoutingFactory(_baseConnectionString).Map(other, schema),
+            new DocumentTestData.FakeTenantContext(other));
+        var actor = Guid.NewGuid();
+        await _repository.UpsertForTenantAsync(new TrackerPreference { TenantId = _tenantId, DefaultKind = "story" }, actor);
+        await second.UpsertForTenantAsync(new TrackerPreference { TenantId = other, DefaultKind = "epic" }, actor);
+        await _repository.UpsertForTenantAsync(new TrackerPreference { TenantId = _tenantId, DefaultKind = "task" }, actor, 1);
+
+        Assert.ThrowsAsync<TammaError>(() => _repository.DeleteByTenantAsync(_tenantId, 1));
+        var first = await _repository.GetByTenantAsync(_tenantId);
+        first!.Version.Should().Be(2);
+        first.DefaultKind.Should().Be("task");
+        var unchanged = await second.GetByTenantAsync(other);
+        unchanged!.Version.Should().Be(1);
+        unchanged.DefaultKind.Should().Be("epic");
+        (await second.DeleteByTenantAsync(other, 1)).Should().BeTrue();
+    }
+
+    [Test]
     public async Task Planes_never_join()
     {
         var userId = Guid.NewGuid();
-        var tenantId = Guid.NewGuid();
+        var tenantId = _tenantId;
 
         await _repository.UpsertAsync(new TrackerPreference
         {
@@ -90,13 +114,11 @@ public class TrackerPreferenceRepositoryTests
         // returns nothing rather than silently crossing planes.
         (await _repository.GetAsync(userId))!.DefaultKind.Should().Be("story");
         (await _repository.GetByTenantAsync(tenantId))!.DefaultKind.Should().Be("epic");
-        (await _repository.GetByTenantAsync(userId)).Should().BeNull(
-            "a user-plane row must be unreachable through the tenant plane");
+        Assert.ThrowsAsync<InvalidOperationException>(() => _repository.GetByTenantAsync(userId));
         (await _repository.GetAsync(tenantId)).Should().BeNull(
             "a tenant-plane row must be unreachable through the user plane");
 
-        (await _repository.DeleteByTenantAsync(userId)).Should().BeFalse(
-            "the tenant-plane delete must not reach across and remove the user row");
+        Assert.ThrowsAsync<InvalidOperationException>(() => _repository.DeleteByTenantAsync(userId));
         (await _repository.GetAsync(userId)).Should().NotBeNull();
     }
 
@@ -136,7 +158,7 @@ public class TrackerPreferenceRepositoryTests
         // The tenant surface routes through the same choke point.
         var tenantJunk = () => _repository.UpsertForTenantAsync(new TrackerPreference
         {
-            TenantId = Guid.NewGuid(),
+            TenantId = _tenantId,
             DefaultKind = "bug", // TriageIssueType's axis, not WorkItemKind's
         });
         (await tenantJunk.Should().ThrowExactlyAsync<TammaError>())

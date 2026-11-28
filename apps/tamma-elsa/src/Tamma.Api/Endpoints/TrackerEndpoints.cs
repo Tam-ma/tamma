@@ -47,11 +47,6 @@ namespace Tamma.Api.Endpoints;
 /// unaudited) is therefore gated at <c>TrackerManage</c> until an ownership
 /// plane or the audit trail lands.</para>
 ///
-/// <para><b>Mode branching is INLINE and only in the preference handlers</b>
-/// (plan D4), exactly the <c>AcceptanceRulesEndpoints</c> shape. Work items and
-/// projects are tenant-schema content; the tenant is already resolved by the
-/// connection, so they carry no mode split at all.</para>
-///
 /// <para><b>Concurrency</b> (AC9): every mutation honours <c>If-Match</c>
 /// carrying the row <c>Version</c> and answers <c>409</c> on mismatch; every
 /// single-resource response carries an <c>ETag</c>.</para>
@@ -830,9 +825,7 @@ public static class TrackerEndpoints
     }
 
     // ═══════════════════════════ Preferences ════════════════════════════════
-    // The ONE place a mode branch appears (plan D4): the preference row is
-    // per-principal configuration, keyed on user_id in single-user and
-    // tenant_id in SaaS, over 44-1's parallel never-joined repository surfaces.
+    // Preferences use the same verified tenant as projects and work items.
 
     public static async Task<IResult> GetPreferences(
         ITrackerService tracker,
@@ -842,9 +835,9 @@ public static class TrackerEndpoints
     {
         try
         {
-            var resolved = tenantContext.TenantId is Guid tenantId
-                ? await tracker.GetPreferencesForTenantAsync(tenantId)
-                : await tracker.GetPreferencesAsync(principal.GetUserId());
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
+            var resolved = await tracker.GetPreferencesForTenantAsync(tenantId);
             SetETag(http, resolved.Version);
             return Results.Ok(Map(resolved));
         }
@@ -866,7 +859,8 @@ public static class TrackerEndpoints
         try
         {
             var userId = principal.GetUserId();
-            var saas = tenantContext.TenantId is Guid;
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
 
             // The eager check gives the caller the ACTUAL current version in the
             // 409 body (the atomic guard below can only say "you lost"). It is
@@ -877,17 +871,13 @@ public static class TrackerEndpoints
             // `If-Match: 1` both returned 200).
             if (ifMatch is int expected)
             {
-                var current = saas
-                    ? await tracker.GetPreferencesForTenantAsync((Guid)tenantContext.TenantId!)
-                    : await tracker.GetPreferencesAsync(userId);
+                var current = await tracker.GetPreferencesForTenantAsync(tenantId);
                 if (current.Version != expected)
                     return Conflict(TrackerVersionConflict("tracker preferences", expected, current.Version));
             }
 
-            var resolved = saas
-                ? await tracker.UpsertPreferencesForTenantAsync(
-                    (Guid)tenantContext.TenantId!, request, userId, ifMatch)
-                : await tracker.UpsertPreferencesAsync(userId, request, userId, ifMatch);
+            var resolved = await tracker.UpsertPreferencesForTenantAsync(
+                    tenantId, request, userId, ifMatch);
             SetETag(http, resolved.Version);
             return Results.Ok(Map(resolved));
         }
@@ -917,9 +907,9 @@ public static class TrackerEndpoints
             return precondition!;
         try
         {
-            var deleted = tenantContext.TenantId is Guid tenantId
-                ? await tracker.DeletePreferencesForTenantAsync(tenantId, ifMatch)
-                : await tracker.DeletePreferencesAsync(principal.GetUserId(), ifMatch);
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
+            var deleted = await tracker.DeletePreferencesForTenantAsync(tenantId, ifMatch);
 
             if (!deleted)
                 return Results.NotFound(new { error = "No tracker-preferences override to delete" });

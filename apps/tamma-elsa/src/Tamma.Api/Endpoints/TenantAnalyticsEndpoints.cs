@@ -1,3 +1,4 @@
+using Tamma.Data;
 using Microsoft.AspNetCore.Mvc;
 using Tamma.Api.Services.Analytics;
 using Tamma.Api.Services.PromptStore;
@@ -36,7 +37,7 @@ public static class TenantAnalyticsEndpoints
     /// by <c>provider</c>|<c>agent</c>|<c>workflow</c>|<c>repo</c>.
     /// </summary>
     public static async Task<IResult> GetUsage(
-        Guid tenantId,
+        ITenantContext tenantContext,
         [FromQuery] DateTime? from,
         [FromQuery] DateTime? to,
         [FromQuery] string? granularity,
@@ -45,6 +46,9 @@ public static class TenantAnalyticsEndpoints
         ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
+
         var log = loggerFactory.CreateLogger("Tamma.Api.Endpoints.TenantAnalyticsEndpoints");
 
         var window = AnalyticsWindow.Resolve(from, to, granularity);
@@ -84,7 +88,7 @@ public static class TenantAnalyticsEndpoints
     /// Always daily grain (the natural breakdown source).
     /// </summary>
     public static async Task<IResult> GetBreakdown(
-        Guid tenantId,
+        ITenantContext tenantContext,
         [FromQuery] DateTime? from,
         [FromQuery] DateTime? to,
         [FromQuery] string? dimension,
@@ -94,6 +98,9 @@ public static class TenantAnalyticsEndpoints
         ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
+
         var log = loggerFactory.CreateLogger("Tamma.Api.Endpoints.TenantAnalyticsEndpoints");
 
         // Breakdown ranks over the whole window at daily grain — resolve with the
@@ -146,7 +153,7 @@ public static class TenantAnalyticsEndpoints
     /// only <c>provider</c>|<c>agent</c> (cost has no workflow/repo split).</para>
     /// </summary>
     public static async Task<IResult> GetCost(
-        Guid tenantId,
+        ITenantContext tenantContext,
         [FromQuery] DateTime? from,
         [FromQuery] DateTime? to,
         [FromQuery] string? groupBy,
@@ -155,6 +162,9 @@ public static class TenantAnalyticsEndpoints
         ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
+
         var log = loggerFactory.CreateLogger("Tamma.Api.Endpoints.TenantAnalyticsEndpoints");
 
         // groupBy is optional; cost only splits by provider|agent (not workflow/repo).

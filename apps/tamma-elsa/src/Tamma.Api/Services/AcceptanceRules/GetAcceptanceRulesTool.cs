@@ -20,7 +20,7 @@ namespace Tamma.Api.Services.AcceptanceRules;
 /// the exemption in <c>ToolCatalogAllowlists.NotDiRegisteredTools</c>
 /// (shrink-only, one entry).
 ///
-/// <para>The principal (<c>userId</c> XOR <c>tenantId</c>) comes from the SERVER
+/// <para>The tenant comes from the SERVER
 /// at construction, NEVER from the LLM's <c>argumentsJson</c> — only
 /// <c>documentTypeKey</c> is an accepted argument (the <c>LlmCallWorkflow</c>
 /// conventions discipline). The output JSON is the same
@@ -30,23 +30,19 @@ namespace Tamma.Api.Services.AcceptanceRules;
 public sealed class GetAcceptanceRulesTool : IPrincipalScopedToolExecutor
 {
     private readonly IAcceptanceRulesResolver _resolver;
-    private readonly Guid? _userId;
-    private readonly Guid? _tenantId;
+    private readonly Guid _tenantId;
     private readonly ILogger<GetAcceptanceRulesTool>? _logger;
 
     /// <summary>
-    /// Construct a principal-bound tool. Exactly one of <paramref name="userId"/>
-    /// / <paramref name="tenantId"/> should be set (single-user vs SaaS); the
-    /// factory enforces that.
+    /// Construct a tool bound to the tenant of the agent session.
     /// </summary>
     public GetAcceptanceRulesTool(
         IAcceptanceRulesResolver resolver,
-        Guid? userId,
-        Guid? tenantId,
+        Guid tenantId,
         ILogger<GetAcceptanceRulesTool>? logger = null)
     {
         _resolver = resolver;
-        _userId = userId;
+        if (tenantId == Guid.Empty) throw new ArgumentException("Tenant id required.", nameof(tenantId));
         _tenantId = tenantId;
         _logger = logger;
     }
@@ -102,9 +98,7 @@ public sealed class GetAcceptanceRulesTool : IPrincipalScopedToolExecutor
                     string.Join(", ", Enum.GetValues<DocumentTypeKey>().Select(k => k.ToWire())) + ".");
             }
 
-            var resolved = _tenantId is { } tid && tid != Guid.Empty
-                ? await _resolver.ResolveForTenantAsync(tid, documentType, cancellationToken)
-                : await _resolver.ResolveAsync(_userId, documentType, cancellationToken);
+            var resolved = await _resolver.ResolveForTenantAsync(_tenantId, documentType, cancellationToken);
 
             var output = JsonSerializer.Serialize(resolved, AcceptanceRulesJson.Options);
             return new ToolExecutionResult(toolCallId, ToolName, true, output, sw.ElapsedMilliseconds);
@@ -139,21 +133,9 @@ public sealed class GetAcceptanceRulesToolFactory
     }
 
     /// <summary>
-    /// Create a tool bound to a single-user principal (<paramref name="userId"/>)
-    /// or a SaaS tenant (<paramref name="tenantId"/>). Exactly one must be set.
+    /// Create a tool for the tenant selected by the orchestrator.
     /// </summary>
-    public GetAcceptanceRulesTool Create(Guid? userId = null, Guid? tenantId = null)
-    {
-        var hasUser = userId is { } u && u != Guid.Empty;
-        var hasTenant = tenantId is { } t && t != Guid.Empty;
-        if (hasUser == hasTenant)
-            throw new ArgumentException(
-                "Exactly one of userId / tenantId must be provided (single-user vs SaaS principal).");
-
-        return new GetAcceptanceRulesTool(
-            _resolver,
-            hasUser ? userId : null,
-            hasTenant ? tenantId : null,
+    public GetAcceptanceRulesTool Create(Guid? tenantId)
+        => new(_resolver, tenantId ?? throw new ArgumentException("Tenant id required.", nameof(tenantId)),
             _loggerFactory?.CreateLogger<GetAcceptanceRulesTool>());
-    }
 }

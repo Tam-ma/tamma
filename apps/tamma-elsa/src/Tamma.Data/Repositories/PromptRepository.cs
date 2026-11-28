@@ -48,7 +48,7 @@ public class PromptRepository(
     public async Task<(PromptOverride Entity, bool WasCreated)> UpsertAsync(
         PromptOverride prompt, Guid? actingUserId = null)
     {
-        var tid = RequireTenantId();
+        var tid = prompt.TenantId is null ? RequireTenantId() : tenantContext.RequireMatchingTenant(prompt.TenantId);
         await using var db = await tenantDbFactory.CreateAsync(tid);
         return await UpsertInternal(db.PromptOverrides, () => db.SaveChangesAsync(), prompt, actingUserId);
     }
@@ -123,7 +123,7 @@ public class PromptRepository(
         // PromptRepository's ambient tenant id should match the requested
         // tenant — the factory routes the connection. Use the scoped
         // tenant id to pick the right physical DB.
-        var ambient = RequireTenantId();
+        var ambient = tenantContext.RequireMatchingTenant(tenantId);
         await using var db = await tenantDbFactory.CreateAsync(ambient);
         // user_id IS NULL discriminator excludes single-user-mode rows.
         return await db.PromptOverrides.IgnoreQueryFilters()
@@ -136,7 +136,7 @@ public class PromptRepository(
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
-        var ambient = RequireTenantId();
+        var ambient = tenantContext.RequireMatchingTenant(tenantId);
         await using var db = await tenantDbFactory.CreateAsync(ambient);
         var prompt = await db.PromptOverrides.IgnoreQueryFilters()
             .FirstOrDefaultAsync(p => p.TenantId == tenantId && p.UserId == default(Guid?)
@@ -151,7 +151,7 @@ public class PromptRepository(
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
-        var ambient = RequireTenantId();
+        var ambient = tenantContext.RequireMatchingTenant(tenantId);
         await using var db = await tenantDbFactory.CreateAsync(ambient);
         return await db.PromptOverrides.IgnoreQueryFilters()
             .Where(p => p.TenantId == tenantId && p.UserId == default(Guid?)).ToListAsync();

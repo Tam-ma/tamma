@@ -68,7 +68,7 @@ public class TrackerPreferenceRepository(
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
-        var ambient = RequireTenantId();
+        var ambient = tenantContext.RequireMatchingTenant(tenantId);
         await using var db = await tenantDbFactory.CreateAsync(ambient);
         return await db.TrackerPreferences
             .FirstOrDefaultAsync(p => p.TenantId == tenantId && p.UserId == default(Guid?));
@@ -83,7 +83,7 @@ public class TrackerPreferenceRepository(
                 "UpsertForTenantAsync is the SaaS surface: TenantId must be set and UserId null. "
                 + "Use UpsertAsync for the user plane.", nameof(preference));
 
-        var ambient = RequireTenantId();
+        var ambient = tenantContext.RequireMatchingTenant(preference.TenantId);
         await using var db = await tenantDbFactory.CreateAsync(ambient);
         return await UpsertInternal(db, preference, actingUserId, expectedVersion);
     }
@@ -92,7 +92,7 @@ public class TrackerPreferenceRepository(
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
-        var ambient = RequireTenantId();
+        var ambient = tenantContext.RequireMatchingTenant(tenantId);
         await using var db = await tenantDbFactory.CreateAsync(ambient);
         var row = await db.TrackerPreferences
             .FirstOrDefaultAsync(p => p.TenantId == tenantId && p.UserId == default(Guid?));

@@ -68,10 +68,7 @@ public static class OrchestratorToolCatalog
         ArgumentNullException.ThrowIfNull(context);
         ArgumentNullException.ThrowIfNull(deps);
 
-        // get_acceptance_rules requires exactly one principal (tenantId in SaaS or userId in single-user).
-        var rulesTool = context.TenantId is { } tid && tid != Guid.Empty
-            ? deps.AcceptanceRulesToolFactory.Create(userId: null, tenantId: tid)
-            : deps.AcceptanceRulesToolFactory.Create(userId: context.UserId ?? Guid.Empty, tenantId: null);
+        var rulesTool = deps.AcceptanceRulesToolFactory.Create(tenantId: context.TenantId);
 
         var tools = new IToolExecutor[]
         {

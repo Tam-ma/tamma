@@ -17,6 +17,8 @@ namespace Tamma.Api.Tests.Streaming;
 [TestFixture]
 public class BusToolLoopEventSinkTests
 {
+    private static readonly Guid TenantId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+
     [Test]
     public void BusToolLoopEventSink_IsAn_IToolLoopEventSink()
     {
@@ -29,8 +31,8 @@ public class BusToolLoopEventSinkTests
     public async Task WriteEventAsync_ToolExecuting_MapsTo_ToolCall_Frame()
     {
         var bus = new LlmRunStreamBus();
-        var sink = new BusToolLoopEventSink(bus);
-        using var sub = bus.Subscribe("run-1");
+        var sink = new BusToolLoopEventSink(bus, new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(TenantId));
+        using var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-1"));
 
         await sink.WriteEventAsync("TOOL_LOOP.TOOL_EXECUTING", new
         {
@@ -54,8 +56,8 @@ public class BusToolLoopEventSinkTests
     public async Task WriteEventAsync_ToolCompleted_MapsTo_ToolResult_Frame()
     {
         var bus = new LlmRunStreamBus();
-        var sink = new BusToolLoopEventSink(bus);
-        using var sub = bus.Subscribe("run-2");
+        var sink = new BusToolLoopEventSink(bus, new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(TenantId));
+        using var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-2"));
 
         await sink.WriteEventAsync("TOOL_LOOP.TOOL_COMPLETED", new
         {
@@ -80,8 +82,8 @@ public class BusToolLoopEventSinkTests
     public async Task WriteEventAsync_LoopCompleted_MapsTo_Final_Frame()
     {
         var bus = new LlmRunStreamBus();
-        var sink = new BusToolLoopEventSink(bus);
-        using var sub = bus.Subscribe("run-3");
+        var sink = new BusToolLoopEventSink(bus, new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(TenantId));
+        using var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-3"));
 
         await sink.WriteEventAsync("TOOL_LOOP.COMPLETED", new
         {
@@ -106,8 +108,8 @@ public class BusToolLoopEventSinkTests
     public async Task WriteEventAsync_TurnEvents_AreIgnored_NoFrame()
     {
         var bus = new LlmRunStreamBus();
-        var sink = new BusToolLoopEventSink(bus);
-        using var sub = bus.Subscribe("run-4");
+        var sink = new BusToolLoopEventSink(bus, new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(TenantId));
+        using var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-4"));
 
         await sink.WriteEventAsync("TOOL_LOOP.TURN_STARTED",
             new { turnNumber = 0, messageCount = 2, estimatedTokens = 1000, workflowInstanceId = "run-4" });
@@ -121,8 +123,8 @@ public class BusToolLoopEventSinkTests
     public async Task WriteEventAsync_MissingCorrelationId_PublishesNothing()
     {
         var bus = new LlmRunStreamBus();
-        var sink = new BusToolLoopEventSink(bus);
-        using var sub = bus.Subscribe("run-5");
+        var sink = new BusToolLoopEventSink(bus, new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(TenantId));
+        using var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-5"));
 
         // No workflowInstanceId => the sink can't route => no publish (the run is
         // unaffected — pure observability).
@@ -139,8 +141,8 @@ public class BusToolLoopEventSinkTests
         // sink only ever copies the fixed vocabulary; the secret never reaches a
         // frame.
         var bus = new LlmRunStreamBus();
-        var sink = new BusToolLoopEventSink(bus);
-        using var sub = bus.Subscribe("run-6");
+        var sink = new BusToolLoopEventSink(bus, new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(TenantId));
+        using var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-6"));
 
         await sink.WriteEventAsync("TOOL_LOOP.TOOL_EXECUTING", new
         {

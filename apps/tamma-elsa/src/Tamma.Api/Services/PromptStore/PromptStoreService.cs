@@ -461,12 +461,12 @@ public sealed class PromptStoreService
     /// Delete a tenant role+action override. Emits <c>PROMPT.RESET.SUCCESS</c>
     /// on success (IMP-2).
     /// </summary>
-    public async Task<bool> DeleteRoleActionForTenantAsync(Guid tenantId, string role, string action)
+    public async Task<bool> DeleteRoleActionForTenantAsync(Guid tenantId, string role, string action, Guid? actingUserId = null)
     {
         var deleted = await _repository.DeleteByTenantAsync(tenantId, "role-action", role, action);
 
         if (deleted && _events is not null)
-            await _events.EmitResetAsync(tenantId, null, role, action);
+            await _events.EmitResetAsync(tenantId, actingUserId, role, action);
 
         return deleted;
     }
@@ -520,12 +520,12 @@ public sealed class PromptStoreService
     /// Delete a tenant role-system override. Emits <c>PROMPT.RESET.SUCCESS</c>
     /// on success (IMP-2).
     /// </summary>
-    public async Task<bool> DeleteRoleSystemForTenantAsync(Guid tenantId, string role)
+    public async Task<bool> DeleteRoleSystemForTenantAsync(Guid tenantId, string role, Guid? actingUserId = null)
     {
         var deleted = await _repository.DeleteByTenantAsync(tenantId, "role-system", role, null);
 
         if (deleted && _events is not null)
-            await _events.EmitResetAsync(tenantId, null, role, string.Empty);
+            await _events.EmitResetAsync(tenantId, actingUserId, role, string.Empty);
 
         return deleted;
     }
@@ -626,11 +626,9 @@ public sealed class PromptStoreService
         string action,
         IReadOnlyDictionary<string, string> variables)
     {
-        ResolvedPrompt resolved;
-        if (tenantId is { } tid && tid != Guid.Empty)
-            resolved = await ResolveRoleActionForTenantAsync(tid, role, action);
-        else
-            resolved = await ResolveRoleActionAsync(userId, role, action);
+        if (tenantId is not Guid tid || tid == Guid.Empty)
+            throw new InvalidOperationException("Rendering a prompt requires a tenant.");
+        var resolved = await ResolveRoleActionForTenantAsync(tid, role, action);
 
         var rendered = RenderFull(
             systemTemplate: resolved.SystemPrompt,

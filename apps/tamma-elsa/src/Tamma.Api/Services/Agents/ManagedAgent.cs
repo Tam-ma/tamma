@@ -150,7 +150,7 @@ public sealed class ManagedAgent : IManagedAgent
         // of RunCoreAsync (the host aborts) WITHOUT a `final` publish — an aborted
         // run has no terminal summary to tap.
         var result = await RunCoreAsync(request, ct).ConfigureAwait(false);
-        await PublishFinalFrameAsync(request.CorrelationId, result).ConfigureAwait(false);
+        await PublishFinalFrameAsync(request.TenantId, request.CorrelationId, result).ConfigureAwait(false);
         return result;
     }
 
@@ -836,9 +836,9 @@ public sealed class ManagedAgent : IManagedAgent
     /// and wrapped log-and-swallow so a streaming failure can NEVER fault or alter
     /// the buffered run (AC5/AC6). No-op when the bus is absent (older ctors) — and
     /// the bus itself is a no-op when there are zero subscribers.</summary>
-    private async Task PublishFinalFrameAsync(string correlationId, AgentRunResult result)
+    private async Task PublishFinalFrameAsync(Guid? tenantId, string correlationId, AgentRunResult result)
     {
-        if (_runStreamBus is null || string.IsNullOrEmpty(correlationId))
+        if (tenantId is not Guid tid || tid == Guid.Empty || _runStreamBus is null || string.IsNullOrEmpty(correlationId))
         {
             return;
         }
@@ -856,7 +856,7 @@ public sealed class ManagedAgent : IManagedAgent
             };
             var frame = new Tamma.Api.Services.Streaming.RunStreamFrame(
                 Tamma.Api.Services.Streaming.RunStreamFrameType.Final, correlationId, 0, payload);
-            await _runStreamBus.PublishAsync(correlationId, frame, CancellationToken.None).ConfigureAwait(false);
+            await _runStreamBus.PublishAsync(new Tamma.Api.Services.Streaming.RunStreamTopic(tid, correlationId), frame, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

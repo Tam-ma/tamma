@@ -29,78 +29,19 @@ public static class PromptEndpoints
         ITenantContext tenantContext,
         ILoggerFactory loggerFactory)
     {
-        // Story 27-2 — SaaS mode lists tenant overrides; single-user mode
-        // lists the caller's user-scoped overrides. The two surfaces are
-        // disjoint thanks to the principal_xor CHECK on prompt_overrides.
-        if (tenantContext.TenantId is Guid tenantId)
-        {
-            var tenantOverrides = await store.ListTenantOverridesAsync(tenantId);
-            var tenantResponse = tenantOverrides.Select(p => new PromptResponse(
-                p.Role,
-                p.Action,
-                p.Template,
-                p.SystemPrompt,
-                p.Variables,
-                p.EnableTools,
-                p.MaxTokens,
-                "tenant")).ToList();
-            return Results.Ok(tenantResponse);
-        }
-
-        // Story 28-1 PR D moved prompt_overrides to the per-tenant DB, so
-        // every read goes through PromptRepository.RequireTenantId() and
-        // tenantDbFactory.CreateAsync(tid). Two ways this can blow up at
-        // request time:
-        //   1. tenantContext.TenantId is null. Possible briefly during
-        //      oauth2-proxy → bridge → personal-tenant bootstrap, OR when
-        //      EnsurePersonalTenantMiddleware bails out (e.g. slug-
-        //      collision retries exhausted).
-        //   2. Tenant exists but its DB isn't reachable yet — CP says the
-        //      tenant is provisioning, the per-tenant DB is mid-migration,
-        //      or the connection resolver hasn't warmed the pool.
-        //
-        // Both of those used to surface as a 500 with
-        // InvalidOperationException, and the dashboard's useTenantPrompts
-        // hook would render an error banner instead of the (perfectly fine)
-        // system defaults that come from /api/prompts/system. Since "no
-        // overrides yet" is a real, valid state for any new user, we
-        // degrade to an empty list on either failure mode and log loudly
-        // so ops can see the underlying cause.
-        if (tenantContext.TenantId is null)
-        {
-            return Results.Ok(new List<PromptResponse>());
-        }
-
-        var userId = TryGetUserId(principal);
-        try
-        {
-            var overrides = await store.ListUserOverridesAsync(userId);
-            var response = overrides.Select(p => new PromptResponse(
-                p.Role,
-                p.Action,
-                p.Template,
-                p.SystemPrompt,
-                p.Variables,
-                p.EnableTools,
-                p.MaxTokens,
-                "user")).ToList();
-            return Results.Ok(response);
-        }
-        catch (Exception ex) when (
-            ex is InvalidOperationException
-            || ex is Npgsql.NpgsqlException
-            || ex is Microsoft.EntityFrameworkCore.DbUpdateException)
-        {
-            // Don't 500 the dashboard for an infra hiccup — the user-visible
-            // behaviour matches "no overrides yet". The exception still
-            // shows up in tamma-api logs (LogError), and the system defaults
-            // still render via the parallel /api/prompts/system call.
-            loggerFactory.CreateLogger("PromptEndpoints.ListAll").LogError(ex,
-                "ListAll: returning empty list because per-tenant prompt store " +
-                "could not be queried (tenant={TenantId}, user={UserId})",
-                tenantContext.TenantId, userId);
-            return Results.Ok(new List<PromptResponse>());
-        }
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
+        var tenantOverrides = await store.ListTenantOverridesAsync(tenantId);
+        var tenantResponse = tenantOverrides.Select(p => new PromptResponse(
+            p.Role,
+            p.Action,
+            p.Template,
+            p.SystemPrompt,
+            p.Variables,
+            p.EnableTools,
+            p.MaxTokens,
+            "tenant")).ToList();
+        return Results.Ok(tenantResponse);
     }
 
     // =======================================================================
@@ -171,11 +112,6 @@ public static class PromptEndpoints
             return parseError;
         }
 
-        // Story 27-2 — SaaS mode reads through the tenant-scoped resolver
-        // (no user override layer on top, by design — see CLAUDE.md
-        // "Resolution Order — SaaS mode"). Single-user mode keeps the
-        // user-scoped resolution keyed on userId.
-        //
         // Story 27-18 — resolution now throws TammaError (no override + no
         // system default) instead of returning null. At this HTTP boundary we
         // translate that into the existing 404 contract; the service still fails
@@ -183,15 +119,9 @@ public static class PromptEndpoints
         ResolvedPrompt resolved;
         try
         {
-            if (tenantContext.TenantId is Guid tenantId)
-            {
-                resolved = await store.ResolveRoleActionForTenantAsync(tenantId, role, action);
-            }
-            else
-            {
-                var userId = TryGetUserId(principal);
-                resolved = await store.ResolveRoleActionAsync(userId, role, action);
-            }
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
+            resolved = await store.ResolveRoleActionForTenantAsync(tenantId, role, action);
         }
         catch (TammaError)
         {
@@ -237,24 +167,14 @@ public static class PromptEndpoints
             EnableTools: req.EnableTools,
             MaxTokens: req.MaxTokens);
 
-        // Story 27-2 — SaaS mode upserts a tenant-scoped row; single-user
-        // mode upserts the caller's user-scoped row. The endpoint is RBAC-
-        // gated by the PromptManage policy (prompts:manage permission =
-        // admin+owner — Auth/Permissions.cs), so member users in SaaS mode
-        // hit a 403 BEFORE reaching this method.
         // IMP-2: DCB audit events are now emitted inside the store methods.
         PromptOverride saved;
         try
         {
-            if (tenantContext.TenantId is Guid tenantId)
-            {
-                (saved, _) = await store.UpsertRoleActionForTenantAsync(
-                    tenantId, userId, role, action, input);
-            }
-            else
-            {
-                (saved, _) = await store.UpsertRoleActionAsync(userId, null, role, action, input);
-            }
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
+            (saved, _) = await store.UpsertRoleActionForTenantAsync(
+                tenantId, userId, role, action, input);
         }
         catch (DbUpdateException dbEx) when (IsUniqueViolation(dbEx))
         {
@@ -296,15 +216,9 @@ public static class PromptEndpoints
 
         var userId = TryGetUserId(principal);
         // IMP-2: DCB RESET event is emitted inside the store method.
-        bool deleted;
-        if (tenantContext.TenantId is Guid tenantId)
-        {
-            deleted = await store.DeleteRoleActionForTenantAsync(tenantId, role, action);
-        }
-        else
-        {
-            deleted = await store.DeleteRoleActionAsync(userId, role, action);
-        }
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
+        var deleted = await store.DeleteRoleActionForTenantAsync(tenantId, role, action, userId);
 
         if (!deleted)
         {
@@ -341,14 +255,9 @@ public static class PromptEndpoints
 
         try
         {
-            if (tenantContext.TenantId is Guid tenantId)
-            {
-                await store.UpsertRoleSystemForTenantAsync(tenantId, userId, role, input);
-            }
-            else
-            {
-                await store.UpsertRoleSystemAsync(userId, null, role, input);
-            }
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
+            await store.UpsertRoleSystemForTenantAsync(tenantId, userId, role, input);
         }
         catch (DbUpdateException dbEx) when (IsUniqueViolation(dbEx))
         {
@@ -367,15 +276,9 @@ public static class PromptEndpoints
     {
         var userId = TryGetUserId(principal);
         // IMP-2: DCB RESET event is emitted inside the store method.
-        bool deleted;
-        if (tenantContext.TenantId is Guid tenantId)
-        {
-            deleted = await store.DeleteRoleSystemForTenantAsync(tenantId, role);
-        }
-        else
-        {
-            deleted = await store.DeleteRoleSystemAsync(userId, role);
-        }
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
+        var deleted = await store.DeleteRoleSystemForTenantAsync(tenantId, role, userId);
 
         if (!deleted)
         {
@@ -427,7 +330,8 @@ public static class PromptEndpoints
         RenderedPromptPair rendered;
         try
         {
-            var tenantId = tenantContext.TenantId;
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
             (resolved, rendered) = await store.RenderRoleActionAsync(
                 userId, tenantId, role, action, variables);
         }

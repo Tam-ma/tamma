@@ -12,12 +12,6 @@ namespace Tamma.Api.Services.Agents;
 /// Epic 27 prompt is a hard error, never an empty/plain fallback
 /// (<c>feedback_resolution_no_empty_fallback</c>).
 ///
-/// <para>Principal routing mirrors the prompt store's two-surface model: a
-/// non-null <see cref="Principal.TenantId"/> takes the SaaS (tenant-keyed) path;
-/// otherwise the single-user (user-keyed) path. The prompt store's own
-/// resolution is already tenant/user → system → <see cref="TammaError"/>; this
-/// resolver maps the role-system <c>null</c> (no override AND no shipped system
-/// default) to the same fail-loud contract.</para>
 /// </summary>
 public sealed class PersonaPromptResolver : IPersonaPromptResolver
 {
@@ -37,20 +31,18 @@ public sealed class PersonaPromptResolver : IPersonaPromptResolver
         Principal principal, string role, string? action, CancellationToken ct = default)
     {
         _ = ct;
-        var isSaaS = principal.TenantId is not null;
+        if (principal.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            throw NotResolved(role, action, principal);
 
-        _logger?.LogDebug(
-            "agent.persona_prompt.resolve role={Role} action={Action} mode={Mode}",
-            role, action ?? "(role-system)", isSaaS ? "saas" : "single-user");
+        _logger?.LogDebug("Resolving persona prompt for tenant {TenantId}, role {Role}, action {Action}",
+            tenantId, role, action);
 
         // action present → role+action prompt (the store is already fail-loud).
         // We take its SystemPrompt half (the persona's system/role identity).
         if (!string.IsNullOrEmpty(action))
         {
-            ResolvedPrompt resolved = isSaaS
-                ? await _promptStore.ResolveRoleActionForTenantAsync(
-                    principal.TenantId!.Value, role, action)
-                : await _promptStore.ResolveRoleActionAsync(principal.UserId, role, action);
+            ResolvedPrompt resolved = await _promptStore.ResolveRoleActionForTenantAsync(
+                tenantId, role, action);
 
             var text = resolved.SystemPrompt;
             if (string.IsNullOrWhiteSpace(text))
@@ -64,9 +56,7 @@ public sealed class PersonaPromptResolver : IPersonaPromptResolver
 
         // action null → role-system (identity preamble) prompt. The store
         // returns null when there is neither an override NOR a shipped default.
-        var roleSystem = isSaaS
-            ? await _promptStore.ResolveRoleSystemForTenantAsync(principal.TenantId!.Value, role)
-            : await _promptStore.ResolveRoleSystemAsync(principal.UserId, role);
+        var roleSystem = await _promptStore.ResolveRoleSystemForTenantAsync(tenantId, role);
 
         if (string.IsNullOrWhiteSpace(roleSystem))
         {

@@ -91,9 +91,8 @@ public sealed class TaskInboxProjection
 
     private async Task<bool> CanUserSeeTaskAsync(Guid? tenantId, Guid userId, FoldedTask state)
     {
-        // Single-user mode (no tenant): the sole user sees all tasks.
         if (tenantId is null || tenantId == Guid.Empty)
-            return true;
+            return false;
 
         var taskRef = new TaskRef(
             TenantId: tenantId.Value,
@@ -332,24 +331,7 @@ public sealed class TaskInboxProjection
             return taskEvents.Concat(approvalEvents).ToList();
         }
 
-        // Single-user mode (null tenantId): merge exact-type QueryAsync calls.
-        var results = new List<DomainEvent>();
-        foreach (var eventType in new[]
-        {
-            TaskEvents.Assigned,
-            TaskEvents.Reassigned,
-            TaskEvents.Completed,
-            "TASK.ASSIGNED",
-            "TASK.REASSIGNED",
-            "TASK.COMPLETED",
-            ApprovalEvents.Requested,
-            ApprovalEvents.Provided,
-        })
-        {
-            var batch = await _events.QueryAsync(null, eventType, null, 250).ConfigureAwait(false);
-            results.AddRange(batch);
-        }
-        return results;
+        return Array.Empty<DomainEvent>();
     }
 
     private static Guid? ResolveSessionId(

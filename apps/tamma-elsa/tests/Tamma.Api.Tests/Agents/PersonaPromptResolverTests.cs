@@ -33,28 +33,24 @@ public class PersonaPromptResolverTests
     }
 
     [Test]
-    public async Task SingleUser_RoleSystem_ReturnsUserOverride()
+    public async Task UserOnlyPrincipalCannotReadLegacyOverride()
     {
         var userId = Guid.NewGuid();
-        _repo.Setup(r => r.GetAsync(userId, "role-system", "developer", null))
-            .ReturnsAsync(new PromptOverride { Template = "USER PERSONA PROMPT" });
-
-        var text = await _resolver.ResolveAsync(
-            Principal.ForUser(userId), "developer", action: null);
-
-        text.Should().Be("USER PERSONA PROMPT");
+        var act = () => _resolver.ResolveAsync(Principal.ForUser(userId), "developer", action: null);
+        (await act.Should().ThrowAsync<TammaError>()).Which.Code.Should().Be("PROMPT_UNRESOLVED");
+        _repo.VerifyNoOtherCalls();
     }
 
     [Test]
-    public async Task SingleUser_RoleSystem_FallsToShippedSystemDefault()
+    public async Task Tenant_RoleSystem_FallsToShippedSystemDefault()
     {
-        var userId = Guid.NewGuid();
-        _repo.Setup(r => r.GetAsync(userId, "role-system", "developer", null))
+        var tenantId = Guid.NewGuid();
+        _repo.Setup(r => r.GetByTenantAsync(tenantId, "role-system", "developer", null))
             .ReturnsAsync((PromptOverride?)null);
 
         // No override → shipped SystemPrompts.RoleSystemPrompts["developer"].
         var text = await _resolver.ResolveAsync(
-            Principal.ForUser(userId), "developer", action: null);
+            Principal.ForTenant(tenantId), "developer", action: null);
 
         text.Should().NotBeNullOrWhiteSpace();
     }
@@ -78,14 +74,14 @@ public class PersonaPromptResolverTests
     [Test]
     public async Task RoleSystem_Absent_FailsLoud_PromptUnresolved()
     {
-        var userId = Guid.NewGuid();
+        var tenantId = Guid.NewGuid();
         // An unknown role has neither an override NOR a shipped role-system
         // default → the seam fails loud (never empty/plain).
-        _repo.Setup(r => r.GetAsync(userId, "role-system", "no-such-role", null))
+        _repo.Setup(r => r.GetByTenantAsync(tenantId, "role-system", "no-such-role", null))
             .ReturnsAsync((PromptOverride?)null);
 
         Func<Task> act = async () => await _resolver.ResolveAsync(
-            Principal.ForUser(userId), "no-such-role", action: null);
+            Principal.ForTenant(tenantId), "no-such-role", action: null);
 
         (await act.Should().ThrowAsync<TammaError>())
             .Which.Code.Should().Be("PROMPT_UNRESOLVED");
@@ -94,8 +90,8 @@ public class PersonaPromptResolverTests
     [Test]
     public async Task RoleAction_ReturnsSystemHalf_OfResolvedPrompt()
     {
-        var userId = Guid.NewGuid();
-        _repo.Setup(r => r.GetAsync(userId, "role-action", "developer", "implement_feature"))
+        var tenantId = Guid.NewGuid();
+        _repo.Setup(r => r.GetByTenantAsync(tenantId, "role-action", "developer", "implement_feature"))
             .ReturnsAsync(new PromptOverride
             {
                 Template = "user template",
@@ -103,7 +99,7 @@ public class PersonaPromptResolverTests
             });
 
         var text = await _resolver.ResolveAsync(
-            Principal.ForUser(userId), "developer", action: "implement_feature");
+            Principal.ForTenant(tenantId), "developer", action: "implement_feature");
 
         text.Should().Be("SYSTEM HALF");
     }

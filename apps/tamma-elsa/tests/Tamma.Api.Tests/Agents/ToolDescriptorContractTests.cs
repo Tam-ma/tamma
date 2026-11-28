@@ -55,7 +55,7 @@ public class ToolDescriptorContractTests
             new ShellExecuteTool(NullLogger<ShellExecuteTool>.Instance, config),
             new GitOperationsTool(NullLogger<GitOperationsTool>.Instance, config),
             new RunTestsTool(NullLogger<RunTestsTool>.Instance, config),
-            new GetAcceptanceRulesTool(rulesResolver.Object, userId: Guid.NewGuid(), tenantId: null),
+            new GetAcceptanceRulesTool(rulesResolver.Object, tenantId: Guid.NewGuid()),
         ];
 
         executors.Should().HaveCount(7);
@@ -83,7 +83,7 @@ public class ToolDescriptorContractTests
     public void GetAcceptanceRulesTool_IsPrincipalScoped_AndRejectedByDynamicRegister()
     {
         var rulesResolver = new Mock<IAcceptanceRulesResolver>();
-        var tool = new GetAcceptanceRulesTool(rulesResolver.Object, userId: null, tenantId: Guid.NewGuid());
+        var tool = new GetAcceptanceRulesTool(rulesResolver.Object, tenantId: Guid.NewGuid());
         var registry = new ToolExecutorRegistry(
             Array.Empty<IToolExecutor>(), NullLogger<ToolExecutorRegistry>.Instance);
 

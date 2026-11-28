@@ -99,15 +99,18 @@ public class LlmRunStreamEndpointsTests
             corr, bus, Tenant(tenantId), repo,
             NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
 
-        await WaitUntilAsync(() => bus.SubscriberCount(corr) > 0, cts.Token);
-        await bus.PublishAsync(corr,
+        await WaitUntilAsync(() => bus.SubscriberCount(new RunStreamTopic(tenantId, corr)) > 0, cts.Token);
+        await bus.PublishAsync(new RunStreamTopic(Guid.NewGuid(), corr),
+            new RunStreamFrame(RunStreamFrameType.ToolCall, corr, 0, new { toolName = "foreign-tool" }));
+        await bus.PublishAsync(new RunStreamTopic(tenantId, corr),
             new RunStreamFrame(RunStreamFrameType.ToolCall, corr, 0, new { toolName = "file_read", toolCallId = "c1", turn = 0L }));
-        await bus.PublishAsync(corr,
+        await bus.PublishAsync(new RunStreamTopic(tenantId, corr),
             new RunStreamFrame(RunStreamFrameType.Final, corr, 0, new { success = true }));
 
         await task;
 
         var body = ReadBody(http);
+        body.Should().NotContain("foreign-tool");
         http.Response.Headers["X-Accel-Buffering"].ToString().Should().Be("no");
         http.Response.ContentType.Should().Be("text/event-stream");
         body.Should().Contain("event: tool_call");
@@ -138,8 +141,8 @@ public class LlmRunStreamEndpointsTests
             corr, bus, Tenant(tenantId), repo,
             NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
 
-        await WaitUntilAsync(() => bus.SubscriberCount(corr) > 0, cts.Token);
-        await bus.PublishAsync(corr,
+        await WaitUntilAsync(() => bus.SubscriberCount(new RunStreamTopic(tenantId, corr)) > 0, cts.Token);
+        await bus.PublishAsync(new RunStreamTopic(tenantId, corr),
             new RunStreamFrame(RunStreamFrameType.Final, corr, 0, new { success = true }));
 
         await task;
@@ -181,8 +184,8 @@ public class LlmRunStreamEndpointsTests
             corr, bus, Tenant(tenantId), repo,
             NullLoggerFactory.Instance, TimeProvider.System, http, cts.Token);
 
-        await WaitUntilAsync(() => bus.SubscriberCount(corr) > 0, cts.Token);
-        await bus.PublishAsync(corr,
+        await WaitUntilAsync(() => bus.SubscriberCount(new RunStreamTopic(tenantId, corr)) > 0, cts.Token);
+        await bus.PublishAsync(new RunStreamTopic(tenantId, corr),
             new RunStreamFrame(RunStreamFrameType.Final, corr, 0, new { success = true }));
 
         await task;
@@ -229,7 +232,7 @@ public class LlmRunStreamEndpointsTests
         body.Should().Contain("event: end");
         body.Should().Contain("\"reason\":\"already_complete\"");
         bus.TopicCount.Should().Be(0, "a finished run must not (re)create a bus topic");
-        bus.HasTopic(corr).Should().BeFalse();
+        bus.HasTopic(new RunStreamTopic(tenantId, corr)).Should().BeFalse();
     }
 
     [Test]

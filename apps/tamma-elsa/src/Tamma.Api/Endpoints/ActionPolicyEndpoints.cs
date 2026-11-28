@@ -88,6 +88,8 @@ public static class ActionPolicyEndpoints
         ClaimsPrincipal principal)
     {
         var gp = await principals.ResolveAsync(principal);
+        if (gp.TenantId is null || gp.TenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
         var baseRules = await ResolveBaseAsync(acceptanceRules, gp);
 
         return Results.Ok(new
@@ -160,6 +162,8 @@ public static class ActionPolicyEndpoints
         }
 
         var gp = await principals.ResolveAsync(principal);
+        if (gp.TenantId is null || gp.TenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
         var snapshot = snapshots.GetSnapshot(gp);
         var resolver = ResolveLevelResolver(shippedLevels, snapshot);
         var baseRules = await ResolveBaseAsync(acceptanceRules, gp);
@@ -340,6 +344,8 @@ public static class ActionPolicyEndpoints
         }
 
         var gp = await principals.ResolveAsync(principal);
+        if (gp.TenantId is null || gp.TenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
         var snapshot = snapshots.GetSnapshot(gp);
         var resolver = ResolveLevelResolver(shippedLevels, snapshot);
         var baseRules = await ResolveBaseAsync(acceptanceRules, gp);
@@ -409,6 +415,8 @@ public static class ActionPolicyEndpoints
         }
 
         var gp = await principals.ResolveAsync(principal);
+        if (gp.TenantId is null || gp.TenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
         var snapshot = snapshots.GetSnapshot(gp);
         var resolver = ResolveLevelResolver(shippedLevels, snapshot);
         var baseRules = await ResolveBaseAsync(acceptanceRules, gp);
@@ -1418,15 +1426,11 @@ public static class ActionPolicyEndpoints
     }
 
     /// <summary>
-    /// The inline mode split (the <c>AcceptanceRulesEndpoints</c> shape):
-    /// SaaS-with-tenant keys the TENANT row; otherwise the sole/authenticated
-    /// USER row. SaaS without a tenant context is a 409 — writing a policy row
-    /// for an unresolvable principal would either be lost or, worse, land on
-    /// the platform scope.
+    /// Policy writes require a bound tenant. Missing scope is a conflict.
     /// </summary>
     private static (Guid? TenantId, Guid? UserId, IResult? Error) ResolvePrincipalKeys(ITenantContext tenantContext)
     {
-        if (tenantContext.TenantId is Guid tenantId)
+        if (tenantContext.TenantId is Guid tenantId && tenantId != Guid.Empty)
             return (tenantId, null, null);
         return (null, null, Results.Conflict(new
         {
@@ -1441,7 +1445,6 @@ public static class ActionPolicyEndpoints
         try
         {
             if (gp.TenantId is Guid tid) return await acceptanceRules.ResolveBaseForTenantAsync(tid);
-            if (gp.UserId is Guid uid) return await acceptanceRules.ResolveBaseAsync(uid);
         }
         catch (Exception)
         {

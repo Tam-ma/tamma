@@ -102,7 +102,7 @@ public class PromptEndpointsTenantAdminTests
     {
         var tenantId = Guid.NewGuid();
         var adminUserId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
         var principal = PrincipalWithUserId(adminUserId, "admin");
 
@@ -136,7 +136,7 @@ public class PromptEndpointsTenantAdminTests
     public async Task GetPrompt_SaaSMode_ResolvesThroughTenantPath()
     {
         var tenantId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
 
         // Admin sets the tenant prompt
@@ -167,7 +167,7 @@ public class PromptEndpointsTenantAdminTests
     public async Task DeletePrompt_SaaSMode_RemovesTenantOverride()
     {
         var tenantId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
 
         await _store.UpsertRoleActionForTenantAsync(
@@ -294,7 +294,7 @@ public class PromptEndpointsTenantAdminTests
     {
         // SaaS-mode path — same boundary guard fires before tenant resolution.
         var tenantId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
         var principal = PrincipalWithUserId(Guid.NewGuid(), "member");
 
@@ -318,8 +318,10 @@ public class PromptEndpointsTenantAdminTests
 
         var tcA = new TenantContext();
         tcA.SetTenantId(acme);
+        var storeA = new PromptStoreService(new PromptRepository(_fx.Factory, tcA));
         var tcG = new TenantContext();
         tcG.SetTenantId(globex);
+        var storeG = new PromptStoreService(new PromptRepository(_fx.Factory, tcG));
 
         var adminA = PrincipalWithUserId(Guid.NewGuid(), "admin");
         var adminG = PrincipalWithUserId(Guid.NewGuid(), "admin");
@@ -327,35 +329,35 @@ public class PromptEndpointsTenantAdminTests
         await PromptEndpoints.UpsertPrompt(
             "developer", "plan-implementation",
             new UpsertPromptRequest(Template: "ACME-PROMPT", SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null),
-            _store, adminA, tcA);
+            storeA, adminA, tcA);
 
         await PromptEndpoints.UpsertPrompt(
             "developer", "plan-implementation",
             new UpsertPromptRequest(Template: "GLOBEX-PROMPT", SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null),
-            _store, adminG, tcG);
+            storeG, adminG, tcG);
 
         // Acme's GET sees Acme's row only
         var acmeMember = PrincipalWithUserId(Guid.NewGuid(), "member");
         var acmeRes = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", _store, acmeMember, tcA);
+            "developer", "plan-implementation", storeA, acmeMember, tcA);
         await AssertOkAsync(acmeRes);
 
         // Globex's GET sees Globex's row only
         var globexMember = PrincipalWithUserId(Guid.NewGuid(), "member");
         var globexRes = await PromptEndpoints.GetPrompt(
-            "developer", "plan-implementation", _store, globexMember, tcG);
+            "developer", "plan-implementation", storeG, globexMember, tcG);
         await AssertOkAsync(globexRes);
 
         // Verify the persisted rows via the service surface — the GET path
         // routes through the same Resolve*ForTenant call.
-        var acmeResolved = await _store.ResolveRoleActionForTenantAsync(acme, "developer", "plan-implementation");
-        var globexResolved = await _store.ResolveRoleActionForTenantAsync(globex, "developer", "plan-implementation");
+        var acmeResolved = await storeA.ResolveRoleActionForTenantAsync(acme, "developer", "plan-implementation");
+        var globexResolved = await storeG.ResolveRoleActionForTenantAsync(globex, "developer", "plan-implementation");
         acmeResolved!.Template.Should().Be("ACME-PROMPT");
         globexResolved!.Template.Should().Be("GLOBEX-PROMPT");
 
         // List endpoints stay disjoint too
-        var acmeList = await _store.ListTenantOverridesAsync(acme);
-        var globexList = await _store.ListTenantOverridesAsync(globex);
+        var acmeList = await storeA.ListTenantOverridesAsync(acme);
+        var globexList = await storeG.ListTenantOverridesAsync(globex);
         acmeList.Should().HaveCount(1);
         globexList.Should().HaveCount(1);
         acmeList[0].Template.Should().Be("ACME-PROMPT");
@@ -372,7 +374,7 @@ public class PromptEndpointsTenantAdminTests
     {
         var tenantId = Guid.NewGuid();
         var memberUserId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
 
         // Tenant prompt (the one the team should see)
@@ -399,20 +401,8 @@ public class PromptEndpointsTenantAdminTests
         resolved.Source.Should().Be(PromptSource.TenantOverride);
     }
 
-    // ------------------------------------------------------------------
-    // Single-user mode regression — the legacy user-scoped path keeps working.
-    // ------------------------------------------------------------------
-
-    // ------------------------------------------------------------------
-    // Mode/ambient-tenant interaction — SaaS mode without an ambient tenant
-    // falls back to the user surface (the dispatcher's xor on
-    // `tenantContext.TenantId is Guid tenantId`). This pins the safe
-    // direction: a missing tenant claim never silently writes to "some
-    // other tenant" — it writes to the user instead.
-    // ------------------------------------------------------------------
-
     [Test]
-    public async Task SaaSMode_WithoutAmbientTenant_FallsBackToUserSurface()
+    public async Task MissingTenant_RejectsWriteWithoutCreatingUserOverride()
     {
         var userId = Guid.NewGuid();
         var tc = new TenantContext(); // NO tenant id set
@@ -422,14 +412,10 @@ public class PromptEndpointsTenantAdminTests
             Template: "FALLBACK-USER",
             SystemPrompt: null, Variables: null, EnableTools: null, MaxTokens: null);
 
-        await PromptEndpoints.UpsertPrompt(
+        var result = await PromptEndpoints.UpsertPrompt(
             "developer", "plan-implementation", req, _store, principal, tc);
-
-        // Wrote to the user surface, not the tenant surface.
-        var userRows = await _store.ListUserOverridesAsync(userId);
-        userRows.Should().HaveCount(1);
-        userRows[0].UserId.Should().Be(userId);
-        userRows[0].TenantId.Should().BeNull();
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(404);
+        (await _store.ListUserOverridesAsync(userId)).Should().BeEmpty();
     }
 }
 

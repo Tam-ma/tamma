@@ -39,12 +39,7 @@ public interface IGovernancePolicySnapshotProvider
     GovernancePolicySnapshot GetSnapshot(GovernancePrincipal principal);
 
     /// <summary>
-    /// SYNC ambient projection for the Seam B tool-loop gate, which has the
-    /// scoped <c>ITenantContext</c> but no resolved user id: SaaS uses the
-    /// tenant's rows; single-user uses ALL user-keyed rows collapsed
-    /// last-write-wins per target (the ProviderSettingsStore F7 posture — a
-    /// genuine single-user install has exactly one user id; more than one is
-    /// warned at refresh time).
+    /// Projects platform ceilings and the bound tenant's assignments for the synchronous tool-loop gate.
     /// </summary>
     GovernancePolicySnapshot GetSnapshotForAmbient(Guid? tenantId);
 
@@ -151,10 +146,6 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
         if (principal.TenantId is Guid tid)
         {
             return Project(s, s.TenantRows.GetValueOrDefault(tid));
-        }
-        if (principal.UserId is Guid uid)
-        {
-            return Project(s, s.UserRows.GetValueOrDefault(uid));
         }
         return Project(s, principalRows: null); // platform-only: ceiling + shipped defaults
     }
@@ -291,35 +282,24 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
         public static readonly FullSnapshot Empty = new(
             PrincipalRows.None,
             new Dictionary<Guid, PrincipalRows>(),
-            new Dictionary<Guid, PrincipalRows>(),
-            PrincipalRows.None,
+
             new Dictionary<string, int>(StringComparer.Ordinal),
             Array.Empty<ActionLevelOverrideValidator.StrandedOverrideViolation>());
 
         private FullSnapshot(
             PrincipalRows platformRows,
             IReadOnlyDictionary<Guid, PrincipalRows> tenantRows,
-            IReadOnlyDictionary<Guid, PrincipalRows> userRows,
-            PrincipalRows collapsedUserRows,
             IReadOnlyDictionary<string, int> levelOverrides,
             IReadOnlyList<ActionLevelOverrideValidator.StrandedOverrideViolation> strandedOverrides)
         {
             PlatformRows = platformRows;
             TenantRows = tenantRows;
-            UserRows = userRows;
-            CollapsedUserRows = collapsedUserRows;
             LevelOverrides = levelOverrides;
             StrandedOverrides = strandedOverrides;
         }
 
         public PrincipalRows PlatformRows { get; }
         public IReadOnlyDictionary<Guid, PrincipalRows> TenantRows { get; }
-        public IReadOnlyDictionary<Guid, PrincipalRows> UserRows { get; }
-
-        /// <summary>All user-keyed rows collapsed for the single-user ambient
-        /// projection (last write wins per target; refresh warns when more
-        /// than one user id contributes).</summary>
-        public PrincipalRows CollapsedUserRows { get; }
 
         /// <summary>Story 43-18 — platform-scope overrides of shipped zone levels
         /// (action key wire → effective shipped level).</summary>
@@ -337,9 +317,6 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
             var platformActions = new Dictionary<string, ActionAssignmentValue>(StringComparer.Ordinal);
             var platformGroups = new Dictionary<string, ActionAssignmentValue>(StringComparer.Ordinal);
             var tenants = new Dictionary<Guid, (Dictionary<string, ActionAssignmentValue> A, Dictionary<string, ActionAssignmentValue> G)>();
-            var users = new Dictionary<Guid, (Dictionary<string, ActionAssignmentValue> A, Dictionary<string, ActionAssignmentValue> G)>();
-            var collapsedA = new Dictionary<string, (ActionAssignmentValue V, DateTime At)>(StringComparer.Ordinal);
-            var collapsedG = new Dictionary<string, (ActionAssignmentValue V, DateTime At)>(StringComparer.Ordinal);
 
             foreach (var row in rows)
             {
@@ -349,6 +326,7 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
                 var isGroup = string.Equals(row.TargetKind, "group", StringComparison.Ordinal);
                 if (!isAction && !isGroup) continue;
 
+                if (row.UserId.HasValue) continue;
                 var value = new ActionAssignmentValue(
                     row.MinAutonomy, row.Enforce, row.Enabled, row.AllowedRoles);
 
@@ -360,22 +338,6 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
                         tenants[tid] = t;
                     }
                     (isAction ? t.A : t.G)[row.TargetKey] = value;
-                }
-                else if (row.UserId is Guid uid)
-                {
-                    if (!users.TryGetValue(uid, out var u))
-                    {
-                        u = (new(StringComparer.Ordinal), new(StringComparer.Ordinal));
-                        users[uid] = u;
-                    }
-                    (isAction ? u.A : u.G)[row.TargetKey] = value;
-
-                    var collapsed = isAction ? collapsedA : collapsedG;
-                    if (!collapsed.TryGetValue(row.TargetKey, out var existing)
-                        || row.UpdatedAt > existing.At)
-                    {
-                        collapsed[row.TargetKey] = (value, row.UpdatedAt);
-                    }
                 }
                 else
                 {
@@ -396,11 +358,6 @@ public sealed class GovernancePolicySnapshotStore : IGovernancePolicySnapshotPro
                 new PrincipalRows(platformActions, platformGroups),
                 tenants.ToDictionary(
                     kv => kv.Key, kv => new PrincipalRows(kv.Value.A, kv.Value.G)),
-                users.ToDictionary(
-                    kv => kv.Key, kv => new PrincipalRows(kv.Value.A, kv.Value.G)),
-                new PrincipalRows(
-                    collapsedA.ToDictionary(kv => kv.Key, kv => kv.Value.V, StringComparer.Ordinal),
-                    collapsedG.ToDictionary(kv => kv.Key, kv => kv.Value.V, StringComparer.Ordinal)),
                 overrides,
                 strandedOverrides);
         }

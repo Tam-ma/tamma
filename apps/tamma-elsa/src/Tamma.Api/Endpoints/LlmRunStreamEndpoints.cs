@@ -22,8 +22,7 @@ namespace Tamma.Api.Endpoints;
 /// <para><b>Auth is the human plane (AC2)</b>: the route rides
 /// <c>AuthenticatedAny</c> (JWT + ApiKey), NOT the engine bearer. In SaaS the
 /// caller may only tap runs its tenant owns — a <c>correlationId</c> for another
-/// tenant returns <b>404</b> (never a cross-tenant existence oracle). In
-/// single-user the sole user may tap any local run. Missing/invalid auth ⇒ 401
+/// tenant returns <b>404</b> (never a cross-tenant existence oracle). Missing/invalid auth ⇒ 401
 /// (from the policy, before this handler runs).</para>
 ///
 /// <para><b>SSE hardening</b> is copied from
@@ -86,9 +85,9 @@ public static class LlmRunStreamEndpoints
         // recent-N window is STILL recognised as owned (no false 404 on one's own
         // in-flight run). The read is structurally tenant-scoped
         // (t_<hex>.domain_events), so a foreign run is physically absent from the
-        // caller's store. Single-user owns every run.
+        // caller's store.
         Guid? tenantId = tenantContext.TenantId;
-        if (tenantId is null
+        if (tenantId is null || tenantId == Guid.Empty
             || !await eventRepo.ExistsByCorrelationIdAsync(tenantId.Value, correlationId).ConfigureAwait(false))
         {
             logger.LogWarning(
@@ -117,15 +116,7 @@ public static class LlmRunStreamEndpoints
         {
             await WriteRawAsync(http, $": stream-open correlationId={correlationId}\n\n", token).ConfigureAwait(false);
 
-            // Read the run's stored DCB events once (when we have a real tenant). Used for
-            // BOTH the early-terminal short-circuit and the optional replay catch-up.
-            // Single-user with a null (or empty) tenant has no tenant-scoped read path, so
-            // it falls through to the live tail (unchanged). The `!= Guid.Empty` guard keeps
-            // an empty ambient tenant off the tenant-scoped read, which now throws on
-            // Guid.Empty (defence-in-depth parity with the other correlation reads).
-            IReadOnlyList<DomainEvent> stored = tenantId is { } tid && tid != Guid.Empty
-                ? await eventRepo.ListByCorrelationIdAsync(tid, correlationId).ConfigureAwait(false)
-                : Array.Empty<DomainEvent>();
+            var stored = await eventRepo.ListByCorrelationIdAsync(tenantId.Value, correlationId).ConfigureAwait(false);
 
             // Early terminal check — if a terminal AGENT.RUN.SUCCESS/FAILED is already
             // persisted, the run has finished. The terminal DCB event is written BEFORE
@@ -150,7 +141,7 @@ public static class LlmRunStreamEndpoints
             // so no live frame produced between the catch-up read and the live tail is
             // missed (the admin SSE resume idiom). Dispose detaches the channel and —
             // with remove-on-empty — reclaims the topic, so nothing leaks on disconnect.
-            using var subscription = bus.Subscribe(correlationId);
+            using var subscription = bus.Subscribe(new RunStreamTopic(tenantId.Value, correlationId));
 
             // AC8 — optional catch-up from the tenant's DCB store, then live tail.
             if (replayRequested)

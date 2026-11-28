@@ -45,6 +45,7 @@ public class PromptEndpointsUpsertConflictTests
         // emit path is reached).
         var store = new PromptStoreService(repo.Object);
         var tenantContext = new TenantContext();
+        tenantContext.SetTenantId(Guid.NewGuid());
 
         var result = await PromptEndpoints.UpsertPrompt(
             role: "developer",
@@ -71,6 +72,7 @@ public class PromptEndpointsUpsertConflictTests
 
         var store = new PromptStoreService(repo.Object);
         var tenantContext = new TenantContext();
+        tenantContext.SetTenantId(Guid.NewGuid());
 
         var result = await PromptEndpoints.UpsertSystemPrompt(
             role: "developer",

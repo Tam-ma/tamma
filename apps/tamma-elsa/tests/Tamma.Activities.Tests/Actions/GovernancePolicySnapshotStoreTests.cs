@@ -162,6 +162,7 @@ public class GovernancePolicySnapshotStoreTests
         var a = Guid.NewGuid();
         var b = Guid.NewGuid();
         repo.Rows.Add(Row(a, null, "action", "tool:file_write", 90));
+        repo.Rows.Add(Row(null, b, "action", "tool:shell_execute", 99));
         var store = Store(repo);
         await store.RefreshAsync();
 
@@ -169,6 +170,9 @@ public class GovernancePolicySnapshotStoreTests
             .PrincipalActionRows.Should().ContainKey("tool:file_write");
         store.GetSnapshot(GovernancePrincipal.ForTenant(b))
             .PrincipalActionRows.Should().BeEmpty("another tenant's rows must never leak");
+        var legacy = store.GetSnapshot(GovernancePrincipal.ForUser(b));
+        legacy.PrincipalActionRows.Should().BeEmpty();
+        legacy.PlatformActionRows.Should().BeEmpty();
     }
 
     [Test]

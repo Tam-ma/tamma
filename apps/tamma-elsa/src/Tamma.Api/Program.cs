@@ -786,7 +786,7 @@ builder.Services.TryAddSingleton<Tamma.Activities.LlmCall.Tools.ContextCompactor
 // deferred streaming-run-tap follow-on). Register them anyway so the server-side
 // loop is fully wired (their only hard dep is ILogger; the emitter's sink
 // defaults to the no-op NullToolLoopEventSink when none is registered).
-builder.Services.TryAddSingleton<Tamma.Activities.ToolExecution.ToolLoopEventEmitter>();
+builder.Services.TryAddScoped<Tamma.Activities.ToolExecution.ToolLoopEventEmitter>();
 builder.Services.TryAddSingleton<Tamma.Activities.ToolExecution.ParallelToolExecutor>();
 
 // ── Story 32-23 — the streaming run tap (SSE for dashboard / CLI) ──
@@ -807,7 +807,7 @@ var runTapStreamingEnabled = string.Equals(
     builder.Configuration["Tamma:Streaming:Enabled"], "true", StringComparison.OrdinalIgnoreCase);
 if (runTapStreamingEnabled)
 {
-    builder.Services.TryAddSingleton<Tamma.Activities.ToolExecution.IToolLoopEventSink,
+    builder.Services.TryAddScoped<Tamma.Activities.ToolExecution.IToolLoopEventSink,
         Tamma.Api.Services.Streaming.BusToolLoopEventSink>();
 }
 else

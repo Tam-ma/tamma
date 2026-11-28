@@ -30,8 +30,7 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
     /// oldest frames rather than stalling the run.</summary>
     public const int Capacity = 256;
 
-    private readonly ConcurrentDictionary<string, Topic> _topics =
-        new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<RunStreamTopic, Topic> _topics = new();
 
     private readonly ILogger<LlmRunStreamBus>? _logger;
 
@@ -41,21 +40,21 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
     }
 
     /// <inheritdoc />
-    public ValueTask PublishAsync(string correlationId, RunStreamFrame frame, CancellationToken ct = default)
+    public ValueTask PublishAsync(RunStreamTopic topicKey, RunStreamFrame frame, CancellationToken ct = default)
     {
         // Fire-and-forget contract: NEVER throw into the producer. Any
         // unexpected failure is swallowed + logged; the buffered run always
         // proceeds (AC5 / AC6).
         try
         {
-            if (string.IsNullOrEmpty(correlationId) || frame is null)
+            if (topicKey.TenantId == Guid.Empty || string.IsNullOrEmpty(topicKey.CorrelationId) || frame is null)
             {
                 return ValueTask.CompletedTask;
             }
 
             // No topic => no subscribers => a TRUE no-op (an un-watched run is
             // never blocked, slowed, or failed by the absence of observers).
-            if (!_topics.TryGetValue(correlationId, out var topic))
+            if (!_topics.TryGetValue(topicKey, out var topic))
             {
                 return ValueTask.CompletedTask;
             }
@@ -72,8 +71,8 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
                 {
                     _logger?.LogWarning(
                         "run-stream subscriber channel refused a frame (completed/saturated); dropping. "
-                        + "correlationId={CorrelationId} frameType={FrameType} seq={Seq}",
-                        correlationId, frame.Type, seq);
+                        + "topic={Topic} frameType={FrameType} seq={Seq}",
+                        topicKey, frame.Type, seq);
                 }
             }
 
@@ -82,7 +81,7 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
                 // The run is over: tear the topic down and complete every
                 // subscriber channel so live-tail enumerations end cleanly and
                 // the seq counter + channel set don't linger in memory.
-                if (_topics.TryRemove(correlationId, out var removed))
+                if (_topics.TryRemove(topicKey, out var removed))
                 {
                     foreach (var kv in removed.Subscribers)
                     {
@@ -98,16 +97,17 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
             // logging requirements, never propagated.
             _logger?.LogError(ex,
                 "run-stream publish threw despite the swallow guard; frame dropped, run unaffected. "
-                + "correlationId={CorrelationId}", correlationId);
+                + "topic={Topic}", topicKey);
         }
 
         return ValueTask.CompletedTask;
     }
 
     /// <inheritdoc />
-    public IRunStreamSubscription Subscribe(string correlationId)
+    public IRunStreamSubscription Subscribe(RunStreamTopic topicKey)
     {
-        ArgumentException.ThrowIfNullOrEmpty(correlationId);
+        ArgumentException.ThrowIfNullOrEmpty(topicKey.CorrelationId);
+        if (topicKey.TenantId == Guid.Empty) throw new ArgumentException("Tenant required.", nameof(topicKey));
 
         var channel = Channel.CreateBounded<RunStreamFrame>(
             new BoundedChannelOptions(Capacity)
@@ -127,10 +127,10 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
         Topic topic;
         while (true)
         {
-            topic = _topics.GetOrAdd(correlationId, static _ => new Topic());
+            topic = _topics.GetOrAdd(topicKey, static _ => new Topic());
             topic.Subscribers[id] = channel;
 
-            if (_topics.TryGetValue(correlationId, out var current)
+            if (_topics.TryGetValue(topicKey, out var current)
                 && ReferenceEquals(current, topic))
             {
                 break;
@@ -142,15 +142,15 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
         }
 
         _logger?.LogDebug(
-            "run-stream subscriber attached. correlationId={CorrelationId} subscriberCount={Count}",
-            correlationId, topic.Subscribers.Count);
+            "run-stream subscriber attached. topic={Topic} subscriberCount={Count}",
+            topicKey, topic.Subscribers.Count);
 
-        return new Subscription(this, correlationId, id, channel);
+        return new Subscription(this, topicKey, id, channel);
     }
 
     /// <inheritdoc />
-    public int SubscriberCount(string correlationId)
-        => _topics.TryGetValue(correlationId, out var topic) ? topic.Subscribers.Count : 0;
+    public int SubscriberCount(RunStreamTopic topicKey)
+        => _topics.TryGetValue(topicKey, out var topic) ? topic.Subscribers.Count : 0;
 
     /// <summary>Test-only (InternalsVisibleTo) — the number of live topics. A topic
     /// exists from its first <see cref="Subscribe"/> until its last subscriber
@@ -159,12 +159,12 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
     internal int TopicCount => _topics.Count;
 
     /// <summary>Test-only (InternalsVisibleTo) — is there a live topic for
-    /// <paramref name="correlationId"/>?</summary>
-    internal bool HasTopic(string correlationId) => _topics.ContainsKey(correlationId);
+    /// <paramref name="topicKey"/>?</summary>
+    internal bool HasTopic(RunStreamTopic topicKey) => _topics.ContainsKey(topicKey);
 
-    private void Detach(string correlationId, Guid id)
+    private void Detach(RunStreamTopic topicKey, Guid id)
     {
-        if (_topics.TryGetValue(correlationId, out var topic)
+        if (_topics.TryGetValue(topicKey, out var topic)
             && topic.Subscribers.TryRemove(id, out var ch))
         {
             ch.Writer.TryComplete();
@@ -184,13 +184,13 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
             // no-op (TryGetValue miss).
             if (topic.Subscribers.IsEmpty)
             {
-                ((ICollection<KeyValuePair<string, Topic>>)_topics)
-                    .Remove(new KeyValuePair<string, Topic>(correlationId, topic));
+                ((ICollection<KeyValuePair<RunStreamTopic, Topic>>)_topics)
+                    .Remove(new KeyValuePair<RunStreamTopic, Topic>(topicKey, topic));
             }
 
             _logger?.LogDebug(
-                "run-stream subscriber detached. correlationId={CorrelationId} subscriberCount={Count}",
-                correlationId, topic.Subscribers.Count);
+                "run-stream subscriber detached. topic={Topic} subscriberCount={Count}",
+                topicKey, topic.Subscribers.Count);
         }
     }
 
@@ -205,15 +205,15 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
     private sealed class Subscription : IRunStreamSubscription
     {
         private readonly LlmRunStreamBus _bus;
-        private readonly string _correlationId;
+        private readonly RunStreamTopic _topicKey;
         private readonly Guid _id;
         private readonly Channel<RunStreamFrame> _channel;
         private int _disposed;
 
-        public Subscription(LlmRunStreamBus bus, string correlationId, Guid id, Channel<RunStreamFrame> channel)
+        public Subscription(LlmRunStreamBus bus, RunStreamTopic topicKey, Guid id, Channel<RunStreamFrame> channel)
         {
             _bus = bus;
-            _correlationId = correlationId;
+            _topicKey = topicKey;
             _id = id;
             _channel = channel;
         }
@@ -226,7 +226,7 @@ public sealed class LlmRunStreamBus : ILlmRunStreamBus
             {
                 return;
             }
-            _bus.Detach(_correlationId, _id);
+            _bus.Detach(_topicKey, _id);
         }
     }
 }

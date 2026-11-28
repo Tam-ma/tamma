@@ -52,11 +52,22 @@ public class CostAnalyticsEndpointTests
     // ─────────────────────────────── Validation ───────────────────────────────
 
     [Test]
+    public async Task MissingTenantNeverQueriesCostStore()
+    {
+        var svc = new Mock<ICostAnalyticsService>(MockBehavior.Strict);
+        var result = await TenantAnalyticsEndpoints.GetCost(
+            new Tamma.Data.TenantContext(), From, To, null, svc.Object,
+            new FixedClock(July15), NullLoggerFactory.Instance, default);
+        (await Status(result)).Should().Be(StatusCodes.Status404NotFound);
+        svc.VerifyNoOtherCalls();
+    }
+
+    [Test]
     public async Task GetCost_UnknownGroupBy_Returns400()
     {
         var svc = new Mock<ICostAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetCost(
-            Guid.NewGuid(), From, To, "team", svc.Object,
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), From, To, "team", svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
@@ -69,7 +80,7 @@ public class CostAnalyticsEndpointTests
     {
         var svc = new Mock<ICostAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetCost(
-            Guid.NewGuid(), From, To, "workflow", svc.Object,
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), From, To, "workflow", svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
@@ -80,7 +91,7 @@ public class CostAnalyticsEndpointTests
     {
         var svc = new Mock<ICostAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetCost(
-            Guid.NewGuid(), To, From, null, svc.Object,
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(Guid.NewGuid()), To, From, null, svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
@@ -101,7 +112,7 @@ public class CostAnalyticsEndpointTests
             .ReturnsAsync(EmptyResponse(tenantId));
 
         var result = await TenantAnalyticsEndpoints.GetCost(
-            tenantId, null, null, null, svc.Object,
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(tenantId), null, null, null, svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status200OK);
@@ -123,7 +134,7 @@ public class CostAnalyticsEndpointTests
             .ReturnsAsync(EmptyResponse(tenantId));
 
         await TenantAnalyticsEndpoints.GetCost(
-            tenantId, From, To, "agent", svc.Object,
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(tenantId), From, To, "agent", svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         capturedMode.Should().Be("saas");
@@ -142,7 +153,7 @@ public class CostAnalyticsEndpointTests
         // reaches the service (RBAC is MemberAccess + the membership filter at the
         // wiring site; NO owner/admin gate — AC8).
         var result = await TenantAnalyticsEndpoints.GetCost(
-            tenantId, From, To, "provider", svc.Object,
+            new Tamma.Api.Tests.Documents.DocumentTestData.FakeTenantContext(tenantId), From, To, "provider", svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status200OK);

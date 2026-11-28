@@ -23,6 +23,8 @@ namespace Tamma.Api.Tests.Streaming;
 [TestFixture]
 public class BufferedNonRegressionTests
 {
+    private static readonly Guid TenantId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+
     private const string TestApiKey = "sk-secret-never-in-a-frame-000";
 
     [Test]
@@ -36,8 +38,8 @@ public class BufferedNonRegressionTests
 
         // Run again with N subscribers attached to the SAME correlationId's bus.
         var agentN = BuildAgent(bus);
-        using var s1 = bus.Subscribe("corr-nonreg");
-        using var s2 = bus.Subscribe("corr-nonreg");
+        using var s1 = bus.Subscribe(new RunStreamTopic(TenantId, "corr-nonreg"));
+        using var s2 = bus.Subscribe(new RunStreamTopic(TenantId, "corr-nonreg"));
         var resultN = await agentN.RunAsync(Req("corr-nonreg"));
 
         // Everything the engine keys off is identical; only wall-clock DurationMs
@@ -73,7 +75,7 @@ public class BufferedNonRegressionTests
     {
         var bus = new LlmRunStreamBus();
         var agent = BuildAgent(bus);
-        using var sub = bus.Subscribe("corr-final");
+        using var sub = bus.Subscribe(new RunStreamTopic(TenantId, "corr-final"));
 
         await agent.RunAsync(Req("corr-final"));
 
@@ -173,13 +175,13 @@ public class BufferedNonRegressionTests
 
     private sealed class ThrowingRunStreamBus : ILlmRunStreamBus
     {
-        public ValueTask PublishAsync(string correlationId, RunStreamFrame frame, CancellationToken ct = default)
+        public ValueTask PublishAsync(RunStreamTopic topicKey, RunStreamFrame frame, CancellationToken ct = default)
             => throw new InvalidOperationException("bus is down");
 
-        public IRunStreamSubscription Subscribe(string correlationId)
+        public IRunStreamSubscription Subscribe(RunStreamTopic topicKey)
             => throw new NotSupportedException();
 
-        public int SubscriberCount(string correlationId) => 0;
+        public int SubscriberCount(RunStreamTopic topicKey) => 0;
     }
 
     private sealed class NoOpUsageEmitter : IUsageEmitter

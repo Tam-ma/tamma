@@ -64,7 +64,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleAction_TenantOverride_Wins()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         await _service.UpsertRoleActionForTenantAsync(
             tenantId, actingUserId: Guid.NewGuid(),
             Role, Action,
@@ -80,7 +80,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleAction_FallsBackToSystemRoleAction()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         var resolved = await _service.ResolveRoleActionForTenantAsync(tenantId, Role, Action);
 
@@ -92,7 +92,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleAction_NoOverrideNoDefault_ThrowsTammaError()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         // developer does not own 'deploy' (devops-only) → no system default.
         var act = async () =>
@@ -105,7 +105,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleAction_UnknownPair_ThrowsTammaError()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         var act = async () =>
             await _service.ResolveRoleActionForTenantAsync(tenantId, "unknown-role", "unknown-action");
@@ -130,7 +130,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleSystem_TenantOverride_Wins()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         await _service.UpsertRoleSystemForTenantAsync(
             tenantId, actingUserId: Guid.NewGuid(),
             "developer",
@@ -144,7 +144,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleSystem_FallsBackToSystemDefault()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         var resolved = await _service.ResolveRoleSystemForTenantAsync(tenantId, "security");
 
@@ -155,7 +155,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleSystem_ReturnsNull_ForUnknownRole()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         var resolved = await _service.ResolveRoleSystemForTenantAsync(tenantId, "not-a-role");
 
@@ -169,7 +169,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_TenantOverrides_DoNotLeakBetweenTenants()
     {
-        var acme = Guid.NewGuid();
+        var acme = AmbientTenant;
         var globex = Guid.NewGuid();
 
         await _service.UpsertRoleActionForTenantAsync(
@@ -177,7 +177,11 @@ public class PromptStoreServiceSaaSModeTests
             new UpsertPromptInput(Template: "ACME-ONLY"));
 
         var acmeResolved = await _service.ResolveRoleActionForTenantAsync(acme, Role, Action);
-        var globexResolved = await _service.ResolveRoleActionForTenantAsync(globex, Role, Action);
+        var foreignContext = new TenantContext();
+        foreignContext.SetTenantId(globex);
+        var foreignStore = new PromptStoreService(new PromptRepository(_fx.Factory, foreignContext));
+        Assert.ThrowsAsync<InvalidOperationException>(() => _service.ResolveRoleActionForTenantAsync(globex, Role, Action));
+        var globexResolved = await foreignStore.ResolveRoleActionForTenantAsync(globex, Role, Action);
 
         acmeResolved.Template.Should().Be("ACME-ONLY");
         acmeResolved.Source.Should().Be(PromptSource.TenantOverride);
@@ -199,7 +203,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_NoUserOverrideLayer_UserScopedRowsAreInvisible()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         var memberUserId = Guid.NewGuid();
 
         // tenant_admin sets the official tenant prompt
@@ -227,7 +231,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_NoUserOverrideLayer_FallsThroughTenantToSystem()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         var memberUserId = Guid.NewGuid();
 
         // No tenant override, but a member user has a personal row with the
@@ -248,7 +252,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_ListTenantOverrides_ExcludesUserScopedRows()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         var someUserId = Guid.NewGuid();
 
         await _service.UpsertRoleActionForTenantAsync(
@@ -280,7 +284,7 @@ public class PromptStoreServiceSaaSModeTests
     public async Task PromptStoreService_SingleUserMode_ListUserOverrides_ExcludesTenantRows()
     {
         var userId = Guid.NewGuid();
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         await _service.UpsertRoleActionAsync(
             userId, null, Role, Action,
@@ -304,7 +308,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_UpsertRoleAction_FirstCall_ReportsWasCreatedTrue()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         var actingAdmin = Guid.NewGuid();
 
         var (entity, wasCreated) = await _service.UpsertRoleActionForTenantAsync(
@@ -324,7 +328,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_UpsertRoleAction_SecondCall_BumpsVersion()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         var firstAdmin = Guid.NewGuid();
         var secondAdmin = Guid.NewGuid();
 
@@ -350,7 +354,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_DeleteRoleAction_FallsThroughToSystemAfterDelete()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
         await _service.UpsertRoleActionForTenantAsync(
             tenantId, null, Role, Action,
             new UpsertPromptInput(Template: "TENANT-T1"));
@@ -368,7 +372,7 @@ public class PromptStoreServiceSaaSModeTests
     [Test]
     public async Task PromptStoreService_SaaSMode_DeleteRoleAction_ReturnsFalse_WhenMissing()
     {
-        var tenantId = Guid.NewGuid();
+        var tenantId = AmbientTenant;
 
         var deleted = await _service.DeleteRoleActionForTenantAsync(tenantId, Role, Action);
 
