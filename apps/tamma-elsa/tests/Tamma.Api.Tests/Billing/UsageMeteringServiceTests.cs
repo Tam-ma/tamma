@@ -71,14 +71,13 @@ public class UsageMeteringServiceTests
             });
 
         _billing = new Mock<IBillingProvider>();
-        _billing.SetupGet(b => b.IsEnabled).Returns(true);
 
         _clock = new StubTimeProvider(new DateTimeOffset(FixedNow, TimeSpan.Zero));
         _logger = new Mock<ILogger<UsageMeteringService>>();
 
         _sut = new UsageMeteringService(
             _cp, _events.Object, _pricingEngine.Object, _marginResolver.Object,
-            _billing.Object, _clock, _logger.Object);
+            _clock, _logger.Object);
     }
 
     [TearDown]
@@ -456,19 +455,6 @@ public class UsageMeteringServiceTests
         _billing.Verify(b => b.GetMeterEventSummaryTotalAsync(
             It.IsAny<string>(), It.IsAny<string>(), It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<CancellationToken>()),
             Times.Never);
-    }
-
-    [Test]
-    public async Task UpsertRollup_Is_NoOp_When_BillingProvider_Disabled()
-    {
-        _billing.SetupGet(b => b.IsEnabled).Returns(false);
-        var tenantId = await SeedTenantCustomerAsync("cus_disabled");
-
-        await _sut.UpsertRollupAsync(tenantId, JunePeriod);
-        await _sut.BufferMeterEventsAsync(tenantId, JunePeriod);
-
-        (await _cp.BillingUsageRollups.CountAsync()).Should().Be(0);
-        (await _cp.BillingMeterEventBuffers.CountAsync()).Should().Be(0);
     }
 
     [Test]

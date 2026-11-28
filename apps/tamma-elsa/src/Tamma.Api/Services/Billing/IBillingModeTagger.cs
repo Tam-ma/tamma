@@ -29,9 +29,6 @@ public interface IBillingModeTagger
     ///     <c>byok</c> or <c>platform</c> — anything else is a logged ERROR, not
     ///     a silent tag (AC11).</description></item>
     /// </list>
-    ///
-    /// Single-user mode resolves to <c>platform</c> semantics with no billable
-    /// implication (the <c>NullBillingModeTagger</c> seam).
     /// </summary>
     Task<string> ResolveTagAsync(
         Guid? tenantId,

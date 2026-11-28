@@ -17,8 +17,7 @@ namespace Tamma.Data.Entities;
 /// customer id; the next retry fills it in.</para>
 ///
 /// <para>CP-resident (control plane): the customer binding is a cross-cutting
-/// billing concern keyed by tenant, not tenant-resident business data. In
-/// single-user mode no row is ever written (<c>NullBillingProvider</c>).</para>
+/// billing concern keyed by tenant, not tenant-resident business data.</para>
 /// </summary>
 public class BillingCustomer
 {

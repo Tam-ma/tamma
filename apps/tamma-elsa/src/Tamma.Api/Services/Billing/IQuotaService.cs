@@ -3,10 +3,9 @@ using Tamma.Core.Billing;
 namespace Tamma.Api.Services.Billing;
 
 /// <summary>
-/// Story 35-6 — BYOK-aware plan quota and usage-limit enforcement service.
-/// In SaaS mode backed by <see cref="QuotaService"/> (local CP/tenant rollups +
-/// short-TTL cache, never calling Stripe synchronously); in single-user mode
-/// backed by <see cref="NullQuotaService"/> (every check returns Allowed).
+/// Story 35-6 — BYOK-aware plan quota and usage-limit enforcement service,
+/// backed by <see cref="QuotaService"/> (local CP/tenant rollups + short-TTL
+/// cache, never calling Stripe synchronously).
 /// </summary>
 public interface IQuotaService
 {

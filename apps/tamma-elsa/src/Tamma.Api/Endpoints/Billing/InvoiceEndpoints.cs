@@ -13,8 +13,6 @@ namespace Tamma.Api.Endpoints.Billing;
 ///   <item><c>GET /api/v1/billing/invoices/{id:guid}</c> — single invoice detail
 ///     with line items and current dunning summary; foreign/unknown id → 404.</item>
 /// </list>
-/// In single-user mode both routes short-circuit with a "Billing is SaaS-only"
-/// response without touching any billing tables (AC13).
 /// </summary>
 public static class InvoiceEndpoints
 {
@@ -33,22 +31,12 @@ public static class InvoiceEndpoints
         int? limit,
         int? offset,
         ITenantContext tenantContext,
-        HttpContext httpContext,
+        IInvoiceService invoiceService,
         CancellationToken ct)
     {
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
         {
             return Results.NotFound(new { error = "no_active_tenant" });
-        }
-
-        var invoiceService = httpContext.RequestServices.GetService<IInvoiceService>();
-        if (invoiceService is null)
-        {
-            return Results.NotFound(new
-            {
-                error = "billing_saas_only",
-                message = "Billing is SaaS-only.",
-            });
         }
 
         var (items, total) = await invoiceService
@@ -84,22 +72,13 @@ public static class InvoiceEndpoints
     internal static async Task<IResult> GetInvoice(
         Guid id,
         ITenantContext tenantContext,
-        HttpContext httpContext,
+        IInvoiceService invoiceService,
+        IDunningStateMachine dunningService,
         CancellationToken ct)
     {
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
         {
             return Results.NotFound(new { error = "no_active_tenant" });
-        }
-
-        var invoiceService = httpContext.RequestServices.GetService<IInvoiceService>();
-        if (invoiceService is null)
-        {
-            return Results.NotFound(new
-            {
-                error = "billing_saas_only",
-                message = "Billing is SaaS-only.",
-            });
         }
 
         var invoice = await invoiceService.GetAsync(tenantId, id, ct).ConfigureAwait(false);
@@ -108,10 +87,7 @@ public static class InvoiceEndpoints
             return Results.NotFound(new { error = "invoice_not_found" });
         }
 
-        var dunningService = httpContext.RequestServices.GetService<IDunningStateMachine>();
-        var dunning = dunningService is not null
-            ? await dunningService.GetStateAsync(tenantId, ct).ConfigureAwait(false)
-            : null;
+        var dunning = await dunningService.GetStateAsync(tenantId, ct).ConfigureAwait(false);
 
         return Results.Ok(new
         {

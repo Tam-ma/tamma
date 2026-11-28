@@ -3,9 +3,7 @@ namespace Tamma.Api.Services.Billing;
 /// <summary>
 /// Story 35-4 — the subscription lifecycle seam. Orchestrates Stripe (via the
 /// 35-1 client factory) + the local mirror (<see cref="SubscriptionMirrorUpdater"/>)
-/// + DCB events for checkout / plan change / cancel / seats / read. SaaS only —
-/// in single-user the 35-1 <c>NullBillingProvider</c> (<c>IsEnabled = false</c>)
-/// makes every mutating call a hard SaaS-only error and zero Stripe calls (AC11).
+/// + DCB events for checkout / plan change / cancel / seats / read.
 /// </summary>
 public interface ISubscriptionService
 {

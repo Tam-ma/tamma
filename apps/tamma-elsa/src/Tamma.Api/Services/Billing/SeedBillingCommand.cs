@@ -9,9 +9,7 @@ namespace Tamma.Api.Services.Billing;
 /// <c>MigrateSecretsCommand</c>: resolves <see cref="IBillingProvider"/> from
 /// the built DI graph and runs an idempotent Stripe catalog sync.
 ///
-/// <para>Single-user mode: prints "billing is SaaS-only" and exits 0 (the
-/// <see cref="NullBillingProvider"/> is registered, so no Stripe call is made).
-/// SaaS: runs the catalog sync, prints a per-slug created/reused report, and
+/// <para>Runs the catalog sync, prints a per-slug created/reused report, and
 /// exits 0 on success / 1 on failure. Re-running is a no-op.</para>
 /// </summary>
 public static class SeedBillingCommand
@@ -33,18 +31,8 @@ public static class SeedBillingCommand
         await using var scope = services.CreateAsyncScope();
         var sp = scope.ServiceProvider;
 
-        var provider = sp.GetService<IBillingProvider>()
-            ?? throw new InvalidOperationException(
-                "IBillingProvider is not registered. Call AddTammaBilling() during startup wiring.");
+        var provider = sp.GetRequiredService<IBillingProvider>();
         var logger = sp.GetService<ILogger<StripeBillingProvider>>();
-
-        if (!provider.IsEnabled)
-        {
-            Console.WriteLine(
-                "seed-billing: billing is SaaS-only — this Tamma instance runs in "
-                + "single-user mode (NullBillingProvider). No Stripe catalog to sync.");
-            return 0;
-        }
 
         try
         {

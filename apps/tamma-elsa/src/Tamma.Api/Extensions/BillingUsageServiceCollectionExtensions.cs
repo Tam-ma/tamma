@@ -1,17 +1,12 @@
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tamma.Api.Services.Billing;
 using Tamma.Api.Services.PlatformTasks;
-using Tamma.Api.Services.PromptStore;
 
 namespace Tamma.Api.Extensions;
 
 /// <summary>
-/// Story 35-3 (AC12) — mode-gated DI registration for BYOK-aware usage metering,
+/// Story 35-3 (AC12) — DI registration for BYOK-aware usage metering,
 /// Stripe meter-event batch flushing, and hourly Stripe reconciliation.
-///
-
-/// handlers and NO metering services are registered, and
-/// <c>GET /api/v1/billing/usage</c> is unmapped (zero Stripe coupling).</para>
 /// </summary>
 public static class BillingUsageServiceCollectionExtensions
 {

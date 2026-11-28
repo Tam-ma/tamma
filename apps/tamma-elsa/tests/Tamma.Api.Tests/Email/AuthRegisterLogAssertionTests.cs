@@ -6,6 +6,7 @@ using NUnit.Framework;
 using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Auth;
 using Tamma.Api.Endpoints;
+using Tamma.Api.Services.Billing;
 using Tamma.Api.Services.Email;
 using Tamma.Api.Tests.Infrastructure;
 using Tamma.Data.Entities;
@@ -99,14 +100,16 @@ public class AuthRegisterLogAssertionTests
             DisplayName: "Test User");
 
         // ── Act ──
-        // Story 35-1 — billing hook deps. NullBillingProvider is a complete
-        // no-op (single-user), so registration behaviour is unchanged.
+        var billing = new Mock<IBillingProvider>();
+        billing.Setup(b => b.CreateCustomerAsync(
+                It.IsAny<Guid>(), It.IsAny<CustomerDescriptor>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BillingCustomer());
         await AuthEndpoints.Register(
             req, userRepo.Object, passwordSvc.Object,
             tenantRepo.Object, membershipRepo.Object,
             bootstrapRepo.Object,
             emailSvc.Object, config, _loggerFactory,
-            new Tamma.Api.Services.Billing.NullBillingProvider(),
+            billing.Object,
             Mock.Of<Tamma.Data.Repositories.IPlatformQueuedTaskRepository>());
 
         // ── Assert ──

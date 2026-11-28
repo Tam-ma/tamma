@@ -64,12 +64,6 @@ public sealed class MeterEventFlushTaskHandler : IPlatformTaskHandler
     {
         ArgumentNullException.ThrowIfNull(task);
 
-        if (!_billing.IsEnabled)
-        {
-            throw new PlatformTaskTerminalException(
-                "Billing provider is disabled (single-user mode); billing.meter_flush cannot run.");
-        }
-
         // Validate payload JSON if non-empty (malformed batch payload → terminal dead-letter).
         if (!string.IsNullOrWhiteSpace(task.Payload))
         {

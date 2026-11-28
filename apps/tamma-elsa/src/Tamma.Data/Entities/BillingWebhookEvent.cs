@@ -11,8 +11,7 @@ namespace Tamma.Data.Entities;
 /// <para>CP-resident (control plane): billing is a cross-cutting platform
 /// concern and the webhook arrives with no tenant context — the tenant is
 /// resolved from <see cref="BillingCustomer.StripeCustomerId"/> and stamped on
-/// <see cref="TenantId"/>. SaaS only — single-user never registers the webhook
-/// route (35-1 <c>NullBillingProvider</c>).</para>
+/// <see cref="TenantId"/>.</para>
 /// </summary>
 public class BillingWebhookEvent
 {

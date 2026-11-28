@@ -14,19 +14,15 @@ using Tamma.Data.Repositories;
 namespace Tamma.Api.Tests.Billing;
 
 /// <summary>
-/// Story 35-5 (AC13) — mode-gated webhook DI. In SaaS the processor, registry,
-/// default handlers, secret source, verifier, and follow-up task handler are
-/// registered; in single-user NONE are (zero Stripe surface — the routes in
-/// Program.cs are likewise unmapped).
+/// Story 35-5 (AC13) — webhook DI registers the processor, registry, default
+/// handlers, secret source, verifier, and follow-up task handler.
 /// </summary>
 [TestFixture]
 public class AddBillingWebhookIngestionTests
 {
-    private static ServiceProvider BuildProvider(string mode)
+    private static ServiceProvider BuildProvider()
     {
-        var configuration = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:Mode"] = mode })
-            .Build();
+        var configuration = new ConfigurationBuilder().Build();
 
         var services = new ServiceCollection();
         services.AddLogging();
@@ -45,9 +41,9 @@ public class AddBillingWebhookIngestionTests
     }
 
     [Test]
-    public void Saas_Registers_Processor_Handlers_And_Followup()
+    public void Registers_Processor_Handlers_And_Followup()
     {
-        using var sp = BuildProvider("saas");
+        using var sp = BuildProvider();
         using var scope = sp.CreateScope();
         var s = scope.ServiceProvider;
 
