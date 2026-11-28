@@ -52,6 +52,7 @@ public class NotificationEndpointsTests
         _outbox = new CapturingSlackOutboxRepository();
         _slack = new Mock<ISlackIntegrationService>(MockBehavior.Strict);
         _tenantContext = new StubTenantContext();
+        _tenantContext.SetTenantId(Guid.NewGuid());
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -59,6 +60,7 @@ public class NotificationEndpointsTests
             builder.DisableAlertHostedServices();
             builder.ConfigureTestServices(services =>
             {
+                services.AddSingleton<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver>(new TestAcceptanceRules(100));
                 services.RemoveAll<ISlackOutboxRepository>();
                 services.AddScoped<ISlackOutboxRepository>(_ => _outbox);
 
@@ -119,6 +121,7 @@ public class NotificationEndpointsTests
     public async Task Post_NoBearer_Returns401_HandlerNotReached()
     {
         using var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
         var resp = await client.PostAsJsonAsync(Route, ChannelBody());
         resp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         _outbox.Enqueued.Should().BeEmpty("the handler must not run when the bearer is missing");
@@ -185,17 +188,16 @@ public class NotificationEndpointsTests
     }
 
     [Test]
-    public async Task Post_SingleUser_NoTenantHeader_WritesRowWithNullTenant()
+    public async Task Post_WithoutTenant_UsesPlatformPolicy_AndRequiresApproval()
     {
-        // No X-Tenant-Id → single-user/platform scope; the row carries TenantId null.
+        _tenantContext.ClearTenantId();
         using var client = AuthedClient();
-
         var resp = await client.PostAsJsonAsync(Route, ChannelBody());
 
-        resp.StatusCode.Should().Be(HttpStatusCode.Accepted);
-        _outbox.Enqueued.Should().ContainSingle();
-        _outbox.Enqueued[0].TenantId.Should().BeNull();
-        _outbox.Enqueued[0].Channel.Should().Be("eng-updates");
+        resp.StatusCode.Should().Be(HttpStatusCode.Conflict);
+        var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
+        body.GetProperty("code").GetString().Should().Be("ACTION.GATE.REQUIRES_HUMAN");
+        _outbox.Enqueued.Should().BeEmpty();
         _slack.VerifyNoOtherCalls();
     }
 

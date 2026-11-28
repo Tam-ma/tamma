@@ -114,6 +114,7 @@ public class GitEndpointsTests
     public async Task Post_NoBearer_Returns401_HandlerNotReached()
     {
         using var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
         var resp = await client.PostAsJsonAsync(BranchesRoute, BranchBody());
         resp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         _git.LastRepo.Should().BeNull("the handler must not run when the bearer is missing");

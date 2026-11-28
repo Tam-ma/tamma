@@ -98,6 +98,7 @@ public class CiEndpointsTests
     public async Task Post_NoBearer_Returns401_HandlerNotReached()
     {
         using var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
         var resp = await client.PostAsJsonAsync(TriggerRoute, TriggerBody());
         resp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         _ci.LastRepo.Should().BeNull();

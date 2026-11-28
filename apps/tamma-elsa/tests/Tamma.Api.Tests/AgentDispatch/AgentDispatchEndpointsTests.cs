@@ -109,6 +109,7 @@ public class AgentDispatchEndpointsTests
     public async Task Post_NoBearer_Returns401_HandlerNotReached()
     {
         using var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
         var resp = await client.PostAsJsonAsync(RunsRoute, DispatchBody());
         resp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         _svc.LastRepo.Should().BeNull("the handler must not run when the bearer is missing");
