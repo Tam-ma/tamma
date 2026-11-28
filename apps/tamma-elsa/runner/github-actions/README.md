@@ -129,16 +129,6 @@ byte-identical to the files here. Changing one side alone fails Tamma's build.
 - Job permissions are `contents: write`, `pull-requests: write`, `issues: write` —
   nothing else.
 
-## Single-user (self-hosted, no GitHub App)
-
-This runner is not used. `AgentExecutorFactory` resolves the `local` executor when
-no GitHub App is configured, and `LocalExecutor` runs the agent on the host with
-the sole user's own keys, exchanging the same JSON shapes over files instead of
-over an artifact. The entry point defaults to the repo-relative
-`packages/cli/dist/index.js`, resolved to an absolute path against the app's base
-directory and its ancestors; set `Agent:Local:CliEntryPoint` to an absolute path if
-your CLI lives elsewhere, and build it first with `pnpm --filter @tamma/cli build`.
-
 ## History
 
 Story 19-1 wrote this contract and left it `ready-for-dev`; the files were never

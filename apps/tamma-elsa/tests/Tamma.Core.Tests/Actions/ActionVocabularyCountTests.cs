@@ -141,7 +141,7 @@ public class ActionVocabularyCountTests
         // 33 → 35 (2026-08-18: + AdlLoopWatchdogService and OrphanedCycleRecoveryService, the autonomous-loop watchdog and the orphaned-cycle sweeper. Both are IHostedService classes in Tamma.ElsaServer, and every hosted service is catalogued.)
         // 35 → 36 (Story 40-3b, 2026-11-07: + AgentRunWaitReconciler (Tamma.Api), the agent-run wait reconciler — an IHostedService, so automation machinery like every hosted service.)
         // 36 → 37 (Story 39-17, 2026-11-26: + OrchestratorAgentHost (Tamma.Api), the per-tenant orchestrator agent host.)
-        Enum.GetValues<BackgroundActor>().Should().HaveCount(37);
+        Enum.GetValues<BackgroundActor>().Should().HaveCount(36);
     }
 
     [Test]
@@ -172,7 +172,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_228()
+    public void TotalCatalogMembers_is_271()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -220,7 +220,7 @@ public class ActionVocabularyCountTests
         // 262 → 264 — platform-task 8 → 10 (+billing.meter_flush, +billing.usage_reconcile) (Story 35-3).
         // 264 → 265 — platform-task 10 → 11 (+billing.dunning.advance) (Story 35-8).
         // 265 → 266 — effect 87 → 88 (+pricing.backfill.run) (Story 34-10).
-        ActionCatalog.All.Should().HaveCount(272);
-        ActionCatalog.ByKey.Should().HaveCount(272);
+        ActionCatalog.All.Should().HaveCount(271);
+        ActionCatalog.ByKey.Should().HaveCount(271);
     }
 }

@@ -73,14 +73,17 @@ public static class AdlLoopEvents
 public sealed class AdlLoopConfigCache
 {
     private string? _last;
+    private string? _lastTenantId;
 
-    /// <summary>Record the config the loop is (re)starting with. Blank input is ignored.</summary>
-    public void Remember(string? configJson)
+    public void Remember(string? configJson, string? tenantId = null)
     {
+        if (tenantId is not null) Volatile.Write(ref _lastTenantId, tenantId);
         if (string.IsNullOrWhiteSpace(configJson) || configJson.Trim() == "{}") return;
         Volatile.Write(ref _last, configJson);
     }
 
     /// <summary>The last remembered config, or null when this host has not seen a tick yet.</summary>
     public string? Last => Volatile.Read(ref _last);
+
+    public string? LastTenantId => Volatile.Read(ref _lastTenantId);
 }

@@ -13,8 +13,8 @@ namespace Tamma.Api.Services.AgentDispatch;
 /// Story 38-2 / Epic 31 P3 (seam 6) — composes the agent-dispatch mediation
 /// sequence entirely inside <c>Tamma.Api</c>: cross-tenant guard (reused from
 /// Story 38-1, UNCHANGED) → per-tenant DRIVER resolution
-/// (<see cref="IPlatformResolver.ResolveForMediationAsync"/>: tenant
-/// installation → <c>Platform:</c> config tier) → the platform call through the
+/// (<see cref="IPlatformResolver.ResolveForMediationAsync"/>: the verified
+/// tenant's persisted installation) → the platform call through the
 /// resolved driver's <see cref="IGitPlatformActionsClient"/> → the collect
 /// aggregation (<see cref="IActionsResultAggregator"/>, handed the SAME
 /// resolved driver) → exactly-one terminal DCB event.
@@ -616,13 +616,17 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 return new AgentInstallationResult
                 { Success = false, FailureCode = AgentDispatchFailureCodes.PlatformError, FailureReason = "invalid repo", CorrelationId = corr };
 
-            // The wait-key scope: the App-plane installation row for the repo
-            // (the same registry the guard consulted). No platform client is
-            // involved — the id is registry data, and null (no row / non-App
-            // platform) keeps the pre-swap null semantics.
             var installation = await _installations
                 .GetByRepoFullNameAsync($"{owner}/{name}").ConfigureAwait(false);
-            return new AgentInstallationResult { Success = true, InstallationId = installation?.InstallationId, CorrelationId = corr };
+            if (installation?.TenantId is null || installation.TenantId != tenantId)
+                return new AgentInstallationResult
+                {
+                    Success = false,
+                    FailureCode = AgentDispatchFailureCodes.RepoNotAuthorized,
+                    FailureReason = "no persisted installation for the verified tenant grants access to this repository",
+                    CorrelationId = corr,
+                };
+            return new AgentInstallationResult { Success = true, InstallationId = installation.InstallationId, CorrelationId = corr };
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {

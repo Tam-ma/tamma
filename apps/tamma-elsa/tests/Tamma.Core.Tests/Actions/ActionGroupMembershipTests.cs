@@ -345,12 +345,12 @@ public class ActionGroupMembershipTests
         // 68 → 70 (Story 35-3: + platform-task:billing.{meter_flush,usage_reconcile}).
         // 70 → 71 (Story 35-8: + platform-task:billing.dunning.advance).
         // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
-        expected.Should().HaveCount(78, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 6 billing effects + 35 automation + 11 platform tasks");
+        expected.Should().HaveCount(77, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 6 billing effects + 34 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_228()
+    public void The_per_group_counts_sum_to_271()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -404,7 +404,7 @@ public class ActionGroupMembershipTests
             // 68 → 70 (Story 35-3: + platform-task:billing.{meter_flush,usage_reconcile}).
             // 70 → 71 (Story 35-8: + platform-task:billing.dunning.advance).
             // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
-            [ActionGroup.PlatformAutomation] = 78,
+            [ActionGroup.PlatformAutomation] = 77,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -427,7 +427,7 @@ public class ActionGroupMembershipTests
         // 262 → 264 (Story 35-3): platform-automation 68 → 70 (+platform-task:billing.{meter_flush,usage_reconcile}).
         // 264 → 265 (Story 35-8): platform-automation 70 → 71 (+platform-task:billing.dunning.advance).
         // 265 → 266 (Story 34-10): platform-automation 71 → 72 (+effect:pricing.backfill.run).
-        counts.Values.Sum().Should().Be(272);
+        counts.Values.Sum().Should().Be(271);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

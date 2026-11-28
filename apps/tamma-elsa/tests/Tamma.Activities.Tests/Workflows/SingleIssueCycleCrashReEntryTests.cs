@@ -171,10 +171,10 @@ public class SingleIssueCycleCrashReEntryTests
         Stubs.Invoked.Should().NotContain("merge-approval", "a timed-out task never advances the cycle");
     }
 
-    // ── AC7: the same crash, restarted in single-user (local) mode ───────
+    // ── AC7: the same crash, restarted on the supported executor ───────
 
     [Test]
-    public async Task Local_mode_restart_skips_the_landed_tasks_too()
+    public async Task Rolling_restart_skips_the_landed_tasks_too()
     {
         await using (var a = await HostAsync("github_actions"))
         {
@@ -183,12 +183,16 @@ public class SingleIssueCycleCrashReEntryTests
             await WaitUntilAsync(() => Dispatched(TaskSessionId.For(Issue, 1)), "task 1 dispatched");
         }
 
-        await using var b = await HostAsync("local");
+        await using var b = await HostAsync("github_actions");
         await StartCycleAsync(b);
+        await WaitUntilAsync(() => Dispatched(TaskSessionId.For(Issue, 1)), "task 1 dispatched after restart");
+        await DeliverAsync(b, taskIndex: 1);
+        await WaitUntilAsync(() => Dispatched(TaskSessionId.For(Issue, 2)), "task 2 dispatched after restart");
+        await DeliverAsync(b, taskIndex: 2);
         await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "the cycle got past the task loop");
 
-        _world.LocalRuns.Should().Equal(new[] { TaskSessionId.For(Issue, 1), TaskSessionId.For(Issue, 2) },
-            "the local runner starts at the first unlanded task, exactly as the GitHub Actions path does");
+        _world.LocalRuns.TakeLast(2).Should().Equal(new[] { TaskSessionId.For(Issue, 1), TaskSessionId.For(Issue, 2) },
+            "the restarted runner resumes at the first unlanded task");
         Data(_world.Events(AgentRunWaitEventTypes.TaskReentered).Single()).GetProperty("resumeIndex").GetInt32().Should().Be(1);
     }
 
@@ -404,7 +408,6 @@ public class SingleIssueCycleCrashReEntryTests
         {
             ["Tamma:ApiUrl"] = "http://tamma.test",
             ["Engine:CallbackUrl"] = "http://engine.test",
-            ["Agent:ExecutorMode"] = mode,
             [TaskReEntryRegistration.ConfigKey] = "false",
         }).Build();
         services.AddSingleton<IConfiguration>(config);
@@ -414,17 +417,9 @@ public class SingleIssueCycleCrashReEntryTests
         services.AddSingleton(_ => new Tamma.Activities.LlmCall.TammaApiClient(
             new HttpClient(api), NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance, config));
 
-        // The coding step: dispatch + collect (GitHub Actions), or the local runner.
-        services.AddScoped<AgentExecutorFactory>();
         services.AddSingleton<IAgentDispatchService>(new FakeDispatch(world));
         services.AddSingleton<IAgentResultCollectorService>(new FakeCollector(world));
         services.AddSingleton<PendingAgentRunCompletionBuffer>();
-        var workDir = Path.Combine(Path.GetTempPath(), "tamma-40-7", Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(workDir);
-        services.AddSingleton(new LocalExecutor(new FakeLocalRunner(world), new LocalExecutorOptions
-        {
-            WorkingDirectory = workDir, CleanupAfterRun = false,
-        }));
 
         // AC3: the REAL re-entry read, registered explicitly (not inherited from a default).
         services.AddSingleton<ITaskLoopReEntryService>(new TaskLoopReEntryService(
@@ -549,31 +544,11 @@ public class SingleIssueCycleCrashReEntryTests
     {
         public Task<AgentExecutionResult> CollectAsync(AgentExecutionRequest request, AgentMonitorResult monitor, CancellationToken cancellationToken = default)
         {
+            lock (world.LocalRuns) world.LocalRuns.Add(request.SessionId);
             var file = StoredTasks[IndexOf(request.SessionId)].File;
             world.Push(file);
             return Task.FromResult(new AgentExecutionResult(true, 7, "https://gh.test/pr/7", $"sha-{request.SessionId}",
                 new[] { file }, 1, true, 10, 60, null, "ok", request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions));
-        }
-    }
-
-    /// <summary>The local CLI: writes a successful result and pushes the task's file.</summary>
-    private sealed class FakeLocalRunner(World world) : IProcessRunner
-    {
-        public Task<ProcessRunResult> RunAsync(ProcessRunRequest request, CancellationToken cancellationToken = default)
-        {
-            var args = request.Arguments.ToList();
-            using var req = JsonDocument.Parse(File.ReadAllText(args[args.IndexOf("--request") + 1]));
-            var session = req.RootElement.GetProperty("tamma_session_id").GetString()!;
-            lock (world.LocalRuns) world.LocalRuns.Add(session);
-            var file = StoredTasks[IndexOf(session)].File;
-            world.Push(file);
-            File.WriteAllText(args[args.IndexOf("--output") + 1], JsonSerializer.Serialize(new
-            {
-                success = true, task = "implement", issue_number = Issue, branch_name = Branch, tamma_session_id = session,
-                files_changed = new[] { file }, commit_sha = $"local-{session}", tokens_used = 1, duration_seconds = 1,
-                agent_provider = "claude-code",
-            }));
-            return Task.FromResult(new ProcessRunResult(0, "ok", "", false, 1));
         }
     }
 

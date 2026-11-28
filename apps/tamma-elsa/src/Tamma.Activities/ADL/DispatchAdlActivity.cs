@@ -41,6 +41,9 @@ public class DispatchAdlActivity : TammaAsyncActivity
     [Input(Description = "Config JSON to pass to the new instance")]
     public Input<string> ConfigJson { get; set; } = default!;
 
+    [Input(Description = "Verified owning tenant id")]
+    public Input<string> TenantId { get; set; } = default!;
+
     [JsonConstructor]
     public DispatchAdlActivity() { }
 
@@ -58,11 +61,12 @@ public class DispatchAdlActivity : TammaAsyncActivity
     {
         context.TransientProperties[DispatchedKey] = false;
         var configJson = ConfigJson.Get(context);
+        var tenantId = TenantRunScope.Require(TenantId.Get(context)).ToString("D");
 
         // Remember the live config BEFORE dispatching: if the dispatch fails, this is
         // the only surviving copy of what the loop was running with, and it is what the
         // watchdog re-arms from (see AdlLoopConfigCache).
-        (_configCache ?? context.GetService<AdlLoopConfigCache>())?.Remember(configJson);
+        (_configCache ?? context.GetService<AdlLoopConfigCache>())?.Remember(configJson, tenantId);
 
         // Resolve from the execution context when the DI-injected field is null —
         // Elsa rehydrates a persisted definition through the [JsonConstructor], on
@@ -105,6 +109,7 @@ public class DispatchAdlActivity : TammaAsyncActivity
                     Input = new Dictionary<string, object>
                     {
                         ["configJson"] = configJson,
+                        ["tenantId"] = tenantId,
                     },
                 };
 

@@ -46,8 +46,8 @@ namespace Tamma.ElsaServer.Workflows;
 ///     <see cref="WaitForDeploymentApprovalActivity"/> (bookmark-based human
 ///     gate); <c>denied</c> → refusal terminal. An unreadable gate fails CLOSED
 ///     to the human wait, and <c>requireProdApproval</c> remains an explicit
-///     operator override forcing the wait regardless of the dial. Mode no
-///     longer forces approval on its own. Approve → ProdDeploy; Reject /
+///     operator override forcing the wait regardless of the dial.
+///     Approve → ProdDeploy; Reject /
 ///     Invalid → prod-failure terminal (NEVER a silent prod deploy).</description></item>
 ///   <item><description><b>P0 item 4 — rollback on prod failure.</b> A failed
 ///     production deploy routes through <c>RollbackProduction</c> (dispatches
@@ -89,18 +89,18 @@ namespace Tamma.ElsaServer.Workflows;
 ///     │   │   ├─ Denied → SetProdGateDenied → REJECTED → SetProdFailed (NO prod deploy,
 ///     │   │   │            and NOT the approval wait — see finding F1 at the gate node)
 ///     │   │   └─ Automated | RequiresHuman → ProdApprovalNeeded?
-///     │   │   ├─ Yes(business) → APPROVAL_REQUESTED gate
+///     │   │   ├─ Yes → APPROVAL_REQUESTED gate
 ///     │   │   │     ├─ Approve → APPROVED → Prod STARTED → Prod Deploy → Extract → Prod OK?
 ///     │   │   │     ├─ Reject  → REJECTED → SetProdFailed
 ///     │   │   │     └─ Invalid → REJECTED → SetProdFailed
-///     │   │   └─ No(dev) → Prod STARTED → Prod Deploy → Extract → Prod OK?
+///     │   │   └─ No → Prod STARTED → Prod Deploy → Extract → Prod OK?
 ///     │   │         ├─ Yes → Prod SUCCESS → Compute Tag → CreateRelease (mediated) → PIPELINE.SUCCESS (releaseStatus=created|failed) → Output
 ///     │   │         └─ No  → Prod FAILED → Rollback (ROLLBACK.*) → SetProdFailed
 ///     │   └─ No → UAT FAILED → SetUATFailed
 ///     └─ No → QA FAILED → SetQAFailed
 ///   (each SetXxxFailed → PIPELINE.FAILED → Output → Finish)
 ///
-/// Inputs: repository, mergeSha, issueNumber, branchName, mode, tenantId, requireProdApproval
+/// Inputs: repository, mergeSha, issueNumber, branchName, tenantId, requireProdApproval
 /// Outputs: deploymentStatus (success/failed:&lt;stage&gt;), completedStages (JSON array),
 ///          releaseTag, releaseStatus (created|failed), releaseUrl, rollbackStatus
 /// </summary>
@@ -115,7 +115,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         builder.Name = "Deployment Pipeline";
         builder.DefinitionId = "deployment-pipeline";
         builder.Version = WorkflowVersions.ComputedVersion;
-        builder.Description = "Deploy through QA -> UAT -> Prod with a fail-closed gate per stage, a Business-Mode production approval gate, rollback on prod failure, a full DCB audit trail, and a real git-platform release cut via the mediated integration seam after a successful prod deploy.";
+        builder.Description = "Deploy through QA -> UAT -> Prod with fail-closed action gates, rollback on prod failure, a full DCB audit trail, and a mediated git-platform release cut after a successful prod deploy.";
 
         // Fail-closed on internal fault — a faulted activity must not halt the
         // instance with no output. Continue-with-incidents keeps the flow alive;
@@ -131,7 +131,6 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         var mergeSha = builder.WithVariable<string>("MergeSha", "").Persisted();
         var issueNumber = builder.WithVariable<int>("IssueNumber", 0).Persisted();
         var branchName = builder.WithVariable<string>("BranchName", "").Persisted();
-        var mode = builder.WithVariable<string>("Mode", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         var requireProdApproval = builder.WithVariable<bool>("RequireProdApproval", false).Persisted();
 
@@ -178,8 +177,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 mergeSha.Set(ctx, ctx.GetInput<string>("mergeSha") ?? "");
                 issueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 branchName.Set(ctx, ctx.GetInput<string>("branchName") ?? "");
-                mode.Set(ctx, ctx.GetInput<string>("mode") ?? "");
-                tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                tenantId.Set(ctx, Tamma.Activities.Core.TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
                 requireProdApproval.Set(ctx, ctx.GetInput<bool>("requireProdApproval"));
                 completedStages.Set(ctx, "[]");
                 // Fail-closed: status stays "failed" until a terminal explicitly sets it.
@@ -242,17 +240,17 @@ public class DeploymentPipelineWorkflow : WorkflowBase
 
         var emitQaApproved = EmitDeployEvent("EmitQaApproved", "Emit QA APPROVED",
             DeployEvents.StageApproved, WaitForDeploymentApprovalActivity.StageQa,
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
         var emitQaRejected = EmitDeployEvent("EmitQaRejected", "Emit QA REJECTED",
             DeployEvents.StageRejected, WaitForDeploymentApprovalActivity.StageQa,
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
         var emitQaStarted = EmitDeployEvent("EmitQaStarted", "Emit QA STARTED",
             DeployEvents.StageStarted, "qa",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         var qaDeployCall = StageDeployDispatch("QADeploy", "QA Deploy", "qa", deploy: true,
             repository, mergeSha, issueNumber, branchName, tenantId, completedStages, llmResult);
@@ -266,14 +264,14 @@ public class DeploymentPipelineWorkflow : WorkflowBase
 
         var emitQaSuccess = EmitDeployEvent("EmitQaSuccess", "Emit QA SUCCESS",
             DeployEvents.StageSuccess, "qa",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         // FR-16 — bounded QA retry. Under the cap → re-dispatch; at the cap → fail.
         var qaRetryCheck = RetryCheck("QaRetryCheck", "QA Under Retry Cap?", qaRetries);
         var qaIncrement = IncrementRetry("QaIncrement", "QA Retry++", qaRetries);
         var emitQaFailed = EmitDeployEvent("EmitQaFailed", "Emit QA FAILED",
             DeployEvents.StageFailed, "qa",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         // ================================================================
         // 3. UAT Stage (+ Story 43-19 stage-entry gate on effect:deploy.uat, level 80)
@@ -328,17 +326,17 @@ public class DeploymentPipelineWorkflow : WorkflowBase
 
         var emitUatApproved = EmitDeployEvent("EmitUatApproved", "Emit UAT APPROVED",
             DeployEvents.StageApproved, WaitForDeploymentApprovalActivity.StageUat,
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
         var emitUatRejected = EmitDeployEvent("EmitUatRejected", "Emit UAT REJECTED",
             DeployEvents.StageRejected, WaitForDeploymentApprovalActivity.StageUat,
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
         var emitUatStarted = EmitDeployEvent("EmitUatStarted", "Emit UAT STARTED",
             DeployEvents.StageStarted, "uat",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         var uatDeployCall = StageDeployDispatch("UATDeploy", "UAT Deploy", "uat", deploy: true,
             repository, mergeSha, issueNumber, branchName, tenantId, completedStages, llmResult);
@@ -352,13 +350,13 @@ public class DeploymentPipelineWorkflow : WorkflowBase
 
         var emitUatSuccess = EmitDeployEvent("EmitUatSuccess", "Emit UAT SUCCESS",
             DeployEvents.StageSuccess, "uat",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         var uatRetryCheck = RetryCheck("UatRetryCheck", "UAT Under Retry Cap?", uatRetries);
         var uatIncrement = IncrementRetry("UatIncrement", "UAT Retry++", uatRetries);
         var emitUatFailed = EmitDeployEvent("EmitUatFailed", "Emit UAT FAILED",
             DeployEvents.StageFailed, "uat",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         // ================================================================
         // 4. Production approval gate (P0 item 3) — the AUTONOMY DIAL decides;
@@ -376,24 +374,15 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         //    dispatch is deliberately NOT gated (pinned by
         //    Gate_is_on_the_effect_not_the_shared_dispatch).
         //
-        //    THE DIAL DECIDES (2026-08-18; supersedes 43-9's "BY OR, NEVER BY
-        //    REPLACEMENT"). 43-9 adopted the gate additively — `mode == business`
-        //    kept forcing a human wait no matter what the dial said, because
-        //    removing an existing gate term was outside that story's authority.
-        //    The owner has now directed the replacement: the gate's answer routes
+        //    THE DIAL DECIDES. The gate's answer routes
         //    the decision. `automated` (dial >= the action's level — default dial
         //    70 vs deploy.prod's 90 — or an admin's observe-only Enforce=false) →
         //    production proceeds under the orchestrator; anything the gate blocks
-        //    → the existing human wait; `denied` → the refusal terminal. Mode is
-        //    audit/event context now, not a gate term.
+        //    → the existing human wait; `denied` → the refusal terminal.
         //
-        //    THE FAIL POSTURE FLIPS WITH THE AUTHORITY. While business mode was
-        //    the unconditional backstop, an UNREADABLE gate could fail open — a
-        //    null answer contributed nothing and the mode term still protected
-        //    production. With the dial as the decider there is no backstop behind
-        //    it, so `unavailable` (and the unwritten "") now routes to the HUMAN
-        //    wait: absence of evidence that automation was granted is not a
-        //    grant. Same rule as ResolveMode's null-config arm (finding 36).
+        //    With the dial as the decider, `unavailable` (and the unwritten "")
+        //    routes to the HUMAN wait: absence of evidence that automation was
+        //    granted is not a grant.
         //
         //    `requireProdApproval` SURVIVES as the explicit operator override —
         //    config that forces the wait even at a dial that automates. It can
@@ -507,12 +496,12 @@ public class DeploymentPipelineWorkflow : WorkflowBase
 
         var emitProdApproved = EmitDeployEvent("EmitProdApproved", "Emit PRODUCTION.APPROVED",
             DeployEvents.ProductionApproved, "production",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
         var emitProdRejected = EmitDeployEvent("EmitProdRejected", "Emit PRODUCTION.REJECTED",
             DeployEvents.ProductionRejected, "production",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
         // ================================================================
@@ -520,7 +509,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         // ================================================================
         var emitProdStarted = EmitDeployEvent("EmitProdStarted", "Emit PROD STARTED",
             DeployEvents.StageStarted, "production",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         var prodDeployCall = StageDeployDispatch("ProdDeploy", "Prod Deploy", "production", deploy: true,
             repository, mergeSha, issueNumber, branchName, tenantId, completedStages, llmResult);
@@ -534,13 +523,13 @@ public class DeploymentPipelineWorkflow : WorkflowBase
 
         var emitProdSuccess = EmitDeployEvent("EmitProdSuccess", "Emit PROD SUCCESS",
             DeployEvents.StageSuccess, "production",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         var prodRetryCheck = RetryCheck("ProdRetryCheck", "Prod Under Retry Cap?", prodRetries);
         var prodIncrement = IncrementRetry("ProdIncrement", "Prod Retry++", prodRetries);
         var emitProdFailed = EmitDeployEvent("EmitProdFailed", "Emit PROD FAILED",
             DeployEvents.StageFailed, "production",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         // ================================================================
         // 6. Rollback on production failure (P0 item 4)
@@ -549,7 +538,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         // which in this branch is still the stale prod "failed"). isRollback=true.
         var emitRollbackStarted = EmitDeployEvent("EmitRollbackStarted", "Emit ROLLBACK.STARTED",
             DeployEvents.RollbackStarted, "production",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             isRollback: true);
 
         // Rollback dispatches the mediated llm-call with the `rollback` action —
@@ -567,12 +556,12 @@ public class DeploymentPipelineWorkflow : WorkflowBase
 
         var emitRollbackSuccess = EmitDeployEvent("EmitRollbackSuccess", "Emit ROLLBACK.SUCCESS",
             DeployEvents.RollbackSuccess, "production",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             isRollback: true);
 
         var emitRollbackFailed = EmitDeployEvent("EmitRollbackFailed", "Emit ROLLBACK.FAILED",
             DeployEvents.RollbackFailed, "production",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             isRollback: true);
 
         // ================================================================
@@ -660,7 +649,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
 
         var emitPipelineSuccess = EmitDeployEvent("EmitPipelineSuccess", "Emit PIPELINE.SUCCESS",
             DeployEvents.PipelineSuccess, /*stage*/ "",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus,
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             releaseTag: releaseTag, releaseStatus: releaseStatus, releaseUrl: releaseUrl);
 
         // ================================================================
@@ -672,7 +661,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
 
         var emitPipelineFailed = EmitDeployEvent("EmitPipelineFailed", "Emit PIPELINE.FAILED",
             DeployEvents.PipelineFailed, /*stage*/ "",
-            repository, mergeSha, issueNumber, mode, tenantId, stageResult, stageError, completedStages, rollbackStatus);
+            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
 
         // ================================================================
         // 9. Set Outputs
@@ -815,7 +804,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 Connect(setUatFailed, emitPipelineFailed),
 
                 // ── Production approval gate (P0 item 3) ──
-                // Business mode (or requireProdApproval) → human gate; dev → straight to prod.
+                // A blocking policy outcome (or requireProdApproval) → human gate; an automated outcome → straight to prod.
                 ConnectOutcome(prodApprovalNeeded, "True", waitProdApproval),
                 ConnectOutcome(prodApprovalNeeded, "False", emitProdStarted),
                 // Gate outcomes — Approve → prod; Reject/Invalid → loud reject → prod-failure
@@ -1097,8 +1086,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
     ///   the orchestrator this deploy.</item>
     ///   <item><c>unavailable</c> and the unwritten <c>""</c> → false. This is
     ///   the fail-posture flip that comes with the dial being the DECIDER rather
-    ///   than an additive term: there is no business-mode backstop behind it any
-    ///   more, so an unreadable gate cannot be a grant.</item>
+    ///   than an additive term: an unreadable gate cannot be a grant.</item>
     ///   <item><c>!enforced</c> (with a READABLE wire) → true. Observe-only is
     ///   the admin's explicit "report but do not block" and is honoured for every
     ///   real decision INCLUDING an unenforced denial — SelectEdge routes that
@@ -1195,7 +1183,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
     private static EmitDeploymentEventActivity EmitDeployEvent(
         string id, string label, string eventType, string stage,
         Variable<string> repository, Variable<string> mergeSha, Variable<int> issueNumber,
-        Variable<string> mode, Variable<string> tenantId,
+        Variable<string> tenantId,
         Variable<string> stageResult, Variable<string> stageError,
         Variable<string> completedStages, Variable<string> rollbackStatus,
         Variable<string>? approver = null, Variable<string>? feedback = null,
@@ -1210,7 +1198,6 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
             MergeSha = new Input<string?>(ctx => mergeSha.Get(ctx)),
             Stage = new Input<string?>(_ => stage),
-            Mode = new Input<string?>(ctx => mode.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             DataJson = new Input<string?>(ctx =>
             {

@@ -9,6 +9,7 @@ using Elsa.Workflows.Memory;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
 using Tamma.Activities.ADL;
+using Tamma.Activities.Core;
 using Tamma.Activities.AgentDispatch;
 using Tamma.Activities.Context;
 using Tamma.Activities.Documents;
@@ -74,13 +75,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var botAssignee = builder.WithVariable<string>("BotAssignee", "tamma-bot").Persisted();
         var baseBranch = builder.WithVariable<string>("BaseBranch", "main").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
-        // Deployment mode (dev | business) — audit/event context threaded to the
-        // pipeline. (Since 2026-08-18 the production approval gate routes on the
-        // autonomy dial, not mode.) Read from input; defaults to dev when absent.
-        var mode = builder.WithVariable<string>("Mode", "").Persisted();
         // Operator force-flag for the prod approval gate (Deployment:RequireProdApproval).
-        // Threaded from DispatchCycleActivity so an operator can force the gate even
-        // in single-user/dev mode. Read from input; defaults false.
         var requireProdApproval = builder.WithVariable<bool>("RequireProdApproval", false).Persisted();
 
         // Conventions (loaded from repo config)
@@ -137,8 +132,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 botAssignee.Set(ctx, ctx.GetInput<string>("botAssignee") ?? "tamma-bot");
                 baseBranch.Set(ctx, ctx.GetInput<string>("baseBranch") ?? "main");
                 issueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
-                tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
-                mode.Set(ctx, ctx.GetInput<string>("mode") ?? "");
+                tenantId.Set(ctx, TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
                 requireProdApproval.Set(ctx, ctx.GetInput<bool>("requireProdApproval"));
                 return (object)repo;
             }),
@@ -961,17 +955,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
 
         // ────────────────────────────────────────────────────────────────
         // Story 40-2: TddForTask is a WaitForAgentRunActivity — it dispatches the
-        // agent run and SUSPENDS on a durable bookmark (GitHub Actions mode) instead
-        // of holding the instance Running inside an inline monitor. Local mode runs
-        // to completion in place. Outcomes: Received (run finished — success or
-        // agent failure, split by TddResultOk), Timeout (durable deadline), Failed
-        // (dispatch never succeeded).
-        //
-        // Story 19-5 AC-6: Replace direct tdd-cycle sub-workflow dispatch
-        // with mode-aware ExecuteAgentActivity. The activity selects
-        // LocalExecutor (CLI / self-hosted) or GitHubActionsExecutor (SaaS)
-        // via AgentExecutorFactory at runtime. The same workflow definition
-        // now works unchanged in both deployment modes.
+        // agent run and SUSPENDS on a durable GitHub Actions bookmark instead
+        // of holding the instance Running inside an inline monitor. Outcomes:
+        // Received (run finished — success or agent failure, split by TddResultOk),
+        // Timeout (durable deadline), Failed (dispatch never succeeded).
         //
         // Input mapping (workflow vars -> AgentExecutionRequest):
         //   Repository    = repository
@@ -1004,7 +991,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             AgentProvider = new Input<string>("claude-code"),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
             TimeoutMinutes = new Input<int>(30),
-            ModeOverride = new Input<string?>(_ => null),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             // Story 40-6 — recorded on the AGENT_RUN.* rows; 40-4 checks taskId per index.
             TaskIndex = new Input<int?>(ctx => currentTaskIndex.Get(ctx)),
@@ -1228,12 +1214,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["mergeSha"] = mergeSha.Get(ctx),
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["branchName"] = branchName.Get(ctx),
-                // Thread mode + tenant so the pipeline's DCB events carry the
-                // operating mode and its bookmarks are tenant-scoped. (The prod
-                // approval gate routes on the autonomy dial since 2026-08-18, not
-                // mode.) requireProdApproval lets an operator force the human
-                // wait regardless of the dial.
-                ["mode"] = mode.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
                 ["requireProdApproval"] = requireProdApproval.Get(ctx),
             }),

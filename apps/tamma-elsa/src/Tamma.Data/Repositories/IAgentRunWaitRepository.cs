@@ -67,6 +67,8 @@ public interface IAgentRunWaitRepository
 
     Task<AgentRunWait?> GetByTenantAsync(Guid tenantId, Guid waitId, CancellationToken ct = default);
 
+    Task<IReadOnlyList<AgentRunWait>> ListPendingForReconciliationAsync(CancellationToken ct = default);
+
     // ── Story 40-3b — the reconciler's reads/writes ──
 
     /// <summary>Single-user plane: pending rows dispatched before <paramref name="dispatchedBefore"/>, oldest first.</summary>

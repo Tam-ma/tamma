@@ -266,7 +266,7 @@ internal static partial class LocalExportArchive
             || !Guid.TryParse(manifest.Capture.UserId, out _)
             || !Guid.TryParse(manifest.Capture.TenantId, out _)
             || !DateTimeOffset.TryParse(manifest.Capture.CapturedAtUtc, out _)
-            || !string.Equals(manifest.Capture.DeploymentMode, "single-user", StringComparison.Ordinal))
+            || !string.Equals(manifest.Capture.LegacyMode, "single-user", StringComparison.Ordinal))
         {
             throw new LocalExportException("VERIFY.MANIFEST.INVALID", "Export manifest capture metadata is incomplete.");
         }

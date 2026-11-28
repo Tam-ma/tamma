@@ -1,8 +1,7 @@
 namespace Tamma.Api.Services.Git;
 
 /// <summary>
-/// Story 38-1 (AC3) — resolves the per-tenant git token BYOK→platform,
-/// tenant→system→error (never empty/default, <c>feedback_resolution_no_empty_fallback</c>).
+/// Resolves a raw-git credential only from the verified tenant's persisted installation.
 /// The resolved token is request-scoped and used for exactly one platform call;
 /// it NEVER appears in a response, log line, or DCB event. Only the
 /// <see cref="GitTokenResolution.Source"/> LABEL is safe to surface.

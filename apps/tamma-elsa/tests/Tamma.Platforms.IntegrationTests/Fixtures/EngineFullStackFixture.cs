@@ -16,12 +16,9 @@ namespace Tamma.Platforms.IntegrationTests.Fixtures;
 ///   on BOTH hosts; the engine's chain is pinned to it via
 ///   <c>Llm:DefaultProviderChain=[scripted]</c>, and the API serves the
 ///   deterministic in-process responses (commit 1/3 of this change).</item>
-///   <item><b>Scripted agent executor</b> — <c>Agent:Local</c> points the
-///   LocalExecutor's process seam at a python3 script this fixture writes: it
-///   reads the exec-request file, makes ONE real commit to the work branch via
-///   the Gitea API (empirically required — Gitea opens a zero-diff draft PR
-///   but refuses to merge a PR with no commits), and writes a success result
-///   artifact. The agent PLANE is real; only the agent BRAIN is scripted.</item>
+///   <item><b>Scripted agent runner</b> — a python3 fixture reads the
+///   exec-request file, makes ONE real commit to the work branch via the Gitea
+///   API, and writes a success result artifact.</item>
 ///   <item><b>CI stub</b> — <c>Testing:UseMock=true</c>: TriggerCI succeeds
 ///   with a synthetic run id and the suspended CI wait is resumed by the test
 ///   through the engine's own DG-5 seam (<c>/elsa/api/ci/waits</c>), i.e. the
@@ -128,7 +125,7 @@ public sealed class EngineFullStackFixture : IAsyncDisposable
             //    API has already migrated this database (it started first). ──
             var engineDb = Stack.ControlPlaneDb.GetConnectionString();
 
-            // ── the scripted agent executor script (the LocalExecutor CLI
+            // ── the scripted agent executor script (the agent process CLI
             //    protocol's other side): one REAL commit per task session ──
             WriteAgentScript();
 
@@ -144,7 +141,7 @@ public sealed class EngineFullStackFixture : IAsyncDisposable
                 UseShellExecute = false,
             };
 
-            // Zero GitHub configuration on the ENGINE too (AgentExecutorFactory
+            // Zero GitHub configuration on the ENGINE too (agent executor configuration
             // auto-detects GitHubActions off GitHub:AppId — scrub it away).
             foreach (var key in psi.Environment.Keys
                          .Where(k => k.StartsWith("GITHUB", StringComparison.OrdinalIgnoreCase)
@@ -199,7 +196,7 @@ public sealed class EngineFullStackFixture : IAsyncDisposable
             // resumes the suspended wait through /elsa/api/ci/waits.
             psi.Environment["Testing__UseMock"] = "true";
 
-            // The scripted agent executor (LocalExecutor process seam).
+            // The scripted agent executor (agent process process seam).
             psi.Environment["Agent__Local__NodeExecutable"] = "python3";
             psi.Environment["Agent__Local__CliEntryPoint"] = _agentScriptPath;
             psi.Environment["Agent__Local__WorkingDirectory"] = _agentWorkDir;
@@ -268,7 +265,7 @@ public sealed class EngineFullStackFixture : IAsyncDisposable
     // ── internals ─────────────────────────────────────────────────────
 
     /// <summary>
-    /// The scripted no-LLM agent: reads the LocalExecutor exec-request file,
+    /// The scripted no-LLM agent: reads the agent process exec-request file,
     /// commits one deterministic file to the work branch via the Gitea
     /// contents API (unique path per session, so the two-task TDD loop makes
     /// two clean commits), and writes the success result artifact. Empirically

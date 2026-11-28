@@ -99,6 +99,7 @@ public class AdlLoopDurabilityTests
         var result = await RunAsync(dispatcher, new DispatchAdlActivity
         {
             ConfigJson = new Input<string>("{}"),
+            TenantId = new Input<string>("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
         });
 
         result.WorkflowState.Status.Should().Be(WorkflowStatus.Finished,
@@ -119,6 +120,7 @@ public class AdlLoopDurabilityTests
         var result = await RunAsync(dispatcher, new DispatchAdlActivity
         {
             ConfigJson = new Input<string>("{}"),
+            TenantId = new Input<string>("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
         });
 
         result.WorkflowState.Status.Should().Be(WorkflowStatus.Finished);
@@ -141,8 +143,7 @@ public class AdlLoopDurabilityTests
             IssueNumber = new Input<int>(7),
             BotAssignee = new Input<string>("tamma-bot"),
             BaseBranch = new Input<string>("main"),
-            TenantId = new Input<string>(string.Empty),
-            Mode = new Input<string>("dev"),
+            TenantId = new Input<string>("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
         });
 
         result.WorkflowState.Status.Should().Be(WorkflowStatus.Finished,
@@ -155,7 +156,7 @@ public class AdlLoopDurabilityTests
     {
         // The orchestrator constructs DispatchCycleActivity WITHOUT wiring its
         // InstanceId output (AdlOrchestratorWorkflow.cs "DispatchIssueCycle" sets
-        // Repository/WorkItemJson/IssueNumber/BotAssignee/BaseBranch/Mode/TenantId
+        // Repository/WorkItemJson/IssueNumber/BotAssignee/BaseBranch/TenantId
         // and nothing else), so `Output<string?> InstanceId` is left at `default!`
         // — null. `InstanceId.Set(...)` on an unwired output throws NRE, which under
         // the old fault strategy killed the loop on the HAPPY path, every tick.
@@ -168,8 +169,7 @@ public class AdlLoopDurabilityTests
             IssueNumber = new Input<int>(7),
             BotAssignee = new Input<string>("tamma-bot"),
             BaseBranch = new Input<string>("main"),
-            TenantId = new Input<string>(string.Empty),
-            Mode = new Input<string>("dev"),
+            TenantId = new Input<string>("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"),
         });
 
         result.WorkflowState.Status.Should().Be(WorkflowStatus.Finished);

@@ -197,17 +197,6 @@ public enum BackgroundActor
     /// still pending past the limit <c>timed_out</c>. Mutating: it advances suspended instances.</summary>
     [Wire("agent-run-wait-reconciler")] AgentRunWaitReconciler,
 
-    /// <summary><c>Tamma.Api.Services.Webhooks.Registration.WebhookRegistrationStartupService</c>
-    /// — Epic 31 P4 M3: single-user-mode startup validation for webhook
-    /// ingress. When the <c>Platform:</c> config tier is active and
-    /// <c>Tamma:PublicBaseUrl</c> + a configured webhook secret exist, it
-    /// registers the platform webhook on the accessible repos through
-    /// <c>driver.Client.RegisterWebhookAsync</c> (effect:git.webhook.register,
-    /// machinery). No public URL / no secret / unsupported capability degrade
-    /// to a GIT.WEBHOOK_REGISTER.SKIPPED audit event (the §4 alternative
-    /// step), never a startup failure.</summary>
-    [Wire("webhook-registration-startup")] WebhookRegistrationStartup,
-
     /// <summary><c>Tamma.Api.Services.Orchestrator.OrchestratorAgentHost</c> —
     /// Story 39-17: opt-in hosted service (<c>OrchestratorAgent:Enabled</c>,
     /// default <c>false</c>) managing per-tenant <c>OrchestratorAgentInstance</c>

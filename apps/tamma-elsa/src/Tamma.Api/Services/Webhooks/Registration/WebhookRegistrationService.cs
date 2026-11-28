@@ -13,10 +13,8 @@ namespace Tamma.Api.Services.Webhooks.Registration;
 /// <summary>
 /// Epic 31 P4 M3 — <c>effect:git.webhook.register</c> comes ALIVE. The first
 /// production caller of <c>IGitPlatformClient.RegisterWebhookAsync</c>:
-/// server-initiated provisioning plumbing invoked at platform connect (SaaS,
-/// from <c>PlatformConnectService</c>) and at startup validation (single-user
-/// <c>Platform:</c> config tier, from
-/// <see cref="WebhookRegistrationStartupService"/>). Catalogued as MACHINERY
+/// server-initiated provisioning plumbing invoked at platform connect from
+/// <c>PlatformConnectService</c>. Catalogued as MACHINERY
 /// per the catalog row's own 43-12 note (first caller is provisioning
 /// plumbing → machinery inventory): the gated decision is the human's
 /// connect action / the operator's config; this service only executes it,

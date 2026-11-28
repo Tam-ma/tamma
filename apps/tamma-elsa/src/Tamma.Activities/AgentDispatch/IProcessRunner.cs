@@ -2,7 +2,7 @@ namespace Tamma.Activities.AgentDispatch;
 
 /// <summary>
 /// Abstraction for spawning child processes. Separated out so
-/// <see cref="LocalExecutor"/> is testable without actually forking
+/// Process-spawning activities are testable without actually forking
 /// a real process.
 /// </summary>
 public interface IProcessRunner

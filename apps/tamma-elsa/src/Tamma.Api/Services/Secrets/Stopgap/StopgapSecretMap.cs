@@ -25,7 +25,6 @@ public static class StopgapSecretMap
     /// migration service cannot drift.
     /// </summary>
     public const string PlatformAnthropicApiKey = "anthropic/api-key";
-    public const string PlatformGitHubToken = "github/pat";
     public const string PlatformGitHubWebhookSecret = "github/app-webhook-hmac";
     public const string PlatformElsaApiKey = "elsa/api-key";
     public const string PlatformJiraApiToken = "jira/api-token";
@@ -57,13 +56,6 @@ public static class StopgapSecretMap
                 Purpose: SecretPurpose.ApiKey,
                 Consumer: new ConsumerRef("anthropic", "x-api-key"),
                 RotationDays: null),
-            new StopgapSecretDescriptor(
-                CabinetName: PlatformGitHubToken,
-                ConfigKeys: new[] { "GitHub:Token" },
-                EnvVars: new[] { "GITHUB_TOKEN" },
-                Purpose: SecretPurpose.ApiKey,
-                Consumer: new ConsumerRef("github", "pat"),
-                RotationDays: 90),
             new StopgapSecretDescriptor(
                 CabinetName: PlatformGitHubWebhookSecret,
                 ConfigKeys: new[] { "GitHub:WebhookSecret" },

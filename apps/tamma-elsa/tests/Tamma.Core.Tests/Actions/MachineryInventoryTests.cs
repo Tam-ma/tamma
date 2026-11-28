@@ -6,7 +6,7 @@ using Tamma.Core.Documents.Policy;
 namespace Tamma.Core.Tests.Actions;
 
 /// <summary>
-/// Story 43-13 AC4 — <b>the 42 machinery rows never consult the dial.</b> The
+/// Story 43-13 AC4 — <b>machinery rows never consult the dial.</b> The
 /// fixture below transcribes Story 43-11's machinery inventory (5 plumbing-only
 /// effects + 29 <c>automation:*</c> + 8 <c>platform-task:*</c>) verbatim, and
 /// doubles as the DRIFT PIN: a descriptor moving between the dial and machinery
@@ -122,9 +122,6 @@ public class MachineryInventoryTests
         // Story 40-3b (2026-11-07): the agent-run wait reconciler — a background
         // service with no human in the loop (49 → 50).
         "automation:agent-run-wait-reconciler",
-        // Epic 31 P4 M3 (2026-08-08): the single-user startup webhook
-        // registration pass — background service, machinery by class.
-        "automation:webhook-registration-startup",
         // Story 39-17: per-tenant orchestrator agent host — background service, machinery by class.
         "automation:orchestrator-agent-host",
 
@@ -180,7 +177,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(77, "23 + 43 + 11 = 77 (43-11's count check, amended through Story 39-17 [67], Story 35-3 [+2], Story 35-8 [+1], and Story 34-10 [+1 effect:pricing.backfill.run])");
+        MachineryInventory.Should().HaveCount(76, "23 + 42 + 11 = 76 after Story 47-8 removed the local-startup actor");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

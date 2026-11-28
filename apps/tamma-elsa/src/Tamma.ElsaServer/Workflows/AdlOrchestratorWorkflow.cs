@@ -67,11 +67,6 @@ public class AdlOrchestratorWorkflow : WorkflowBase
         var emergencyStop = builder.WithVariable<bool>("EmergencyStop", false).Persisted();
         var maxSpendUsd = builder.WithVariable<decimal>("MaxSpendUsd", 0m).Persisted();
 
-        // Deployment mode + tenant threaded to each dispatched cycle (and from
-        // there into the deployment pipeline's production-approval gate). These
-        // are PASS-THROUGH from the orchestrator's own input: at the engine/
-        // Empty workflow input selects the business deployment policy.
-        var mode = builder.WithVariable<string>("Mode", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
 
         // Selected work item data
@@ -87,6 +82,8 @@ public class AdlOrchestratorWorkflow : WorkflowBase
             Name = "Load Config",
             Repository = new Input<string?>(ctx => ctx.GetInput<string>("repository")),
             ConfigJson = new Input<string?>(ctx => ctx.GetInput<string>("configJson")),
+            TenantId = new Input<string?>(ctx => ctx.GetInput<string>("tenantId")),
+            ResolvedTenantId = new Output<string>(tenantId),
             IssueLabels = new Input<string[]?>(ctx => ctx.GetInput<string[]>("issueLabels")),
             BotAssignee = new Input<string?>(ctx => ctx.GetInput<string>("botAssignee")),
             BaseBranch = new Input<string?>(ctx => ctx.GetInput<string>("baseBranch")),
@@ -159,15 +156,7 @@ public class AdlOrchestratorWorkflow : WorkflowBase
             IssueNumber = new Input<int>(ctx => selectedIssueNumber.Get(ctx)),
             BotAssignee = new Input<string>(ctx => botAssignee.Get(ctx)),
             BaseBranch = new Input<string>(ctx => baseBranch.Get(ctx)),
-            // Thread the operating mode + tenant end-to-end for audit rows and
-            // every mode-sensitive consumer. Pass-through from the orchestrator
-            // input (empty in the self-restart loop); DispatchCycleActivity
-            // derives the real mode from config when empty, fail-safe to
-            // "business". (Since 2026-08-18 the pipeline's prod-approval gate
-            // routes on the autonomy dial, not mode; the gate's own unreadable
-            // arm fails closed, so no config state silently auto-deploys prod.)
-            Mode = new Input<string>(ctx => ctx.GetInput<string>("mode") ?? mode.Get(ctx)),
-            TenantId = new Input<string>(ctx => ctx.GetInput<string>("tenantId") ?? tenantId.Get(ctx)),
+            TenantId = new Input<string>(ctx => tenantId.Get(ctx)),
         };
         dispatchCycle.SetDisplayText("Dispatch Issue Cycle");
 
@@ -225,6 +214,7 @@ public class AdlOrchestratorWorkflow : WorkflowBase
             Id = "DispatchAdl",
             Name = "Dispatch ADL",
             ConfigJson = new Input<string>(ctx => configJson.Get(ctx)),
+            TenantId = new Input<string>(ctx => tenantId.Get(ctx)),
         };
         dispatchAdl.SetDisplayText("Dispatch ADL");
 

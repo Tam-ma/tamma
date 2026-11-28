@@ -3,30 +3,12 @@ namespace Tamma.Activities.AgentDispatch.Models;
 // ================================================================
 // Epic 19 — Agent Dispatch shared types
 //
-// These models flow through four activities / two executors:
-//   DispatchAgentWorkflowActivity  (story 19-2)
-//   MonitorAgentWorkflowActivity   (story 19-3)
-//   CollectAgentResultsActivity    (story 19-4)
-//   IAgentExecutor (Local / GHA)   (story 19-5)
+// These models flow through the dispatch, monitor, collect, and executor activities.
 //
 // Kept in a single file so the contract surface is easy to grok.
 // Records are used intentionally — these values are immutable once a
 // pipeline step completes, and equality-by-value keeps tests simple.
 // ================================================================
-
-/// <summary>
-/// Execution mode for an agent request. Resolved by
-/// <c>AgentExecutorFactory.Create</c> at workflow runtime based on
-/// configuration and installation availability.
-/// </summary>
-public enum ExecutionMode
-{
-    /// <summary>Run the agent in-process on the Tamma host.</summary>
-    Local,
-
-    /// <summary>Dispatch to the user's GitHub Actions runner.</summary>
-    GitHubActions
-}
 
 /// <summary>
 /// Stable string keys used in events + diagnostics to identify the
@@ -35,23 +17,14 @@ public enum ExecutionMode
 /// </summary>
 public static class ExecutionModeNames
 {
-    public const string Local = "local";
     public const string GitHubActions = "github_actions";
-
-    public static string From(ExecutionMode mode) => mode switch
-    {
-        ExecutionMode.Local => Local,
-        ExecutionMode.GitHubActions => GitHubActions,
-        _ => "unknown"
-    };
 }
 
 /// <summary>
 /// Input to <see cref="IAgentExecutor.ExecuteAsync"/>. Contains everything
 /// an agent needs to know to perform its task on the target branch.
 ///
-/// <para>Story 19-5 AC-7: shared between Local + GitHubActions executors and
-/// the <c>ExecuteAgentActivity</c> ELSA wrapper.</para>
+/// <para>Shared by the executor and the <c>ExecuteAgentActivity</c> ELSA wrapper.</para>
 /// </summary>
 public sealed record AgentExecutionRequest(
     string Repository,

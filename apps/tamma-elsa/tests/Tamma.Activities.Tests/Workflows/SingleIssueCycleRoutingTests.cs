@@ -305,7 +305,7 @@ public class SingleIssueCycleRoutingTests
     public void TddForTask_IsWaitForAgentRunActivity_NotDispatchWorkflow()
     {
         // 40-2 AC7: the per-task agent run suspends on a durable bookmark
-        // (WaitForAgentRunActivity), still mode-aware via AgentExecutorFactory.
+        // (WaitForAgentRunActivity), using the supported GitHub Actions executor.
         var tddForTask = _flowchart.Activities
             .FirstOrDefault(a => a.Id == "TddForTask");
 

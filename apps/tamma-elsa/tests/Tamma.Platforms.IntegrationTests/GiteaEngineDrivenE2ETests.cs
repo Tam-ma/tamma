@@ -16,7 +16,7 @@ namespace Tamma.Platforms.IntegrationTests;
 /// Tamma.ElsaServer engine binary to the P5 topology (Gitea + 2× Postgres +
 /// the real Tamma.Api, zero GitHub configuration), configured with the
 /// scripted LLM provider (no network LLM) and the scripted agent executor
-/// (LocalExecutor's process seam). One issue is seeded in Gitea; the ACTUAL
+/// (agent process's process seam). One issue is seeded in Gitea; the ACTUAL
 /// AdlOrchestrator → SingleIssueCycle workflows drive it.
 ///
 /// <para><b>What the harness plays, and why that is honest.</b> Four seams

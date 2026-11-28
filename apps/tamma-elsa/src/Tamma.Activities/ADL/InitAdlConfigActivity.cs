@@ -33,6 +33,12 @@ public class InitAdlConfigActivity : TammaActivity
     [Input(Description = "JSON configuration string")]
     public Input<string?> ConfigJson { get; set; } = default!;
 
+    [Input(Description = "Verified owning tenant id")]
+    public Input<string?> TenantId { get; set; } = default!;
+
+    [Output(Description = "Canonical verified tenant id")]
+    public Output<string> ResolvedTenantId { get; set; } = default!;
+
     [Input(Description = "Override: issue labels to filter")]
     public Input<string[]?> IssueLabels { get; set; } = default!;
 
@@ -141,6 +147,7 @@ public class InitAdlConfigActivity : TammaActivity
             config.BaseBranch = branchInput;
 
         // Set all outputs
+        ResolvedTenantId.Set(context, TenantRunScope.Require(TenantId.GetOrDefault(context)).ToString("D"));
         ResolvedRepository.Set(context, config.Repository);
         ResolvedIssueLabels.Set(context, config.IssueLabels);
         ResolvedBotAssignee.Set(context, config.BotAssignee);

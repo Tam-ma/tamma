@@ -13,15 +13,7 @@ using Tamma.Activities.LlmCall;
 namespace Tamma.Activities.AgentDispatch;
 
 /// <summary>
-/// Story 19-5 AC-5 — Elsa activity wrapper around
-/// <see cref="IAgentExecutor"/>. Selects Local vs GitHubActions via
-/// <see cref="AgentExecutorFactory"/>, then runs the request through
-/// whichever executor was chosen.
-///
-/// <para>The workflow sees a single activity with a single output
-/// (<see cref="AgentExecutionResult"/>) regardless of mode. This is the
-/// integration point that makes the same workflow behave identically in
-/// CLI, self-hosted, and SaaS deployments.</para>
+/// Elsa activity wrapper around the supported GitHub Actions executor.
 ///
 /// <para>Outcomes:
 /// <list type="bullet">
@@ -34,13 +26,13 @@ namespace Tamma.Activities.AgentDispatch;
 [Activity(
     "Tamma.AgentDispatch",
     "Execute Agent",
-    "Execute an AI agent via the configured execution mode (local or GitHub Actions)",
+    "Execute an AI agent through the supported GitHub Actions runner",
     Kind = ActivityKind.Task)]
 [FlowNode("Completed", "Failed")]
 public class ExecuteAgentActivity : Activity, ITammaActivity
 {
     private readonly ILogger<ExecuteAgentActivity>? _logger;
-    private readonly AgentExecutorFactory? _factory;
+    private readonly GitHubActionsExecutor? _executor;
 
     public string? EventType => "AGENT.EXECUTION";
 
@@ -53,7 +45,7 @@ public class ExecuteAgentActivity : Activity, ITammaActivity
         ["task"] = Task.Get(context),
         ["agentProvider"] = AgentProvider.Get(context),
         ["timeoutMinutes"] = TimeoutMinutes.Get(context),
-        ["mode"] = context.GetVariable<string>("AgentExecutionMode") ?? "auto"
+        ["mode"] = ExecutionModeNames.GitHubActions
     };
 
     public Dictionary<string, object?> BuildEndData(ActivityExecutionContext context)
@@ -110,14 +102,14 @@ public class ExecuteAgentActivity : Activity, ITammaActivity
     [Input(Description = "Timeout in minutes")]
     public Input<int> TimeoutMinutes { get; set; } = new(30);
 
-    [Input(Description = "Override the execution mode (local, github_actions)")]
-    public Input<string?> ModeOverride { get; set; } = default!;
+    [Input(Description = "Verified owning tenant id")]
+    public Input<string?> TenantId { get; set; } = default!;
 
     // ─── Outputs (mirror AgentExecutionResult) ──────────────────────────
     [Output(Description = "Whether the agent completed successfully")]
     public Output<bool> Success { get; set; } = default!;
 
-    [Output(Description = "Execution mode used (local / github_actions)")]
+    [Output(Description = "Execution mode recorded on the result")]
     public Output<string> ExecutionMode { get; set; } = default!;
 
     [Output(Description = "PR number if created")]
@@ -155,10 +147,10 @@ public class ExecuteAgentActivity : Activity, ITammaActivity
 
     public ExecuteAgentActivity(
         ILogger<ExecuteAgentActivity> logger,
-        AgentExecutorFactory factory)
+        GitHubActionsExecutor executor)
     {
         _logger = logger;
-        _factory = factory;
+        _executor = executor;
     }
 
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
@@ -169,12 +161,12 @@ public class ExecuteAgentActivity : Activity, ITammaActivity
         // 2026-08-13 (engine-driven E2E run 38): store-rehydrated activities are
         // built by the [JsonConstructor] with NULL ctor-injected members — the
         // ctor-or-GetService idiom, or EVERY agent execution in a real engine
-        // fails instantly ("AgentExecutorFactory not registered") and the task
+        // fails instantly ("GitHubActionsExecutor not registered") and the task
         // loop silently degrades to its debug-retry leg.
-        var factory = _factory ?? context.GetService<AgentExecutorFactory>();
-        if (factory is null)
+        var executor = _executor ?? context.GetService<GitHubActionsExecutor>();
+        if (executor is null)
         {
-            const string msg = "AgentExecutorFactory not registered — ExecuteAgentActivity requires DI.";
+            const string msg = "GitHubActionsExecutor not registered — ExecuteAgentActivity requires DI.";
             _logger?.LogError(msg);
             SetOutputs(context, AgentExecutionResult.Failed(msg, AgentProvider.Get(context), "unknown"));
             TammaEventEmitter.EmitFailure(context, this, this, _logger, DateTime.UtcNow - startedAt, msg);
@@ -193,11 +185,11 @@ public class ExecuteAgentActivity : Activity, ITammaActivity
             AgentProvider: AgentProvider.Get(context),
             AgentConfigJson: AgentConfigJson.GetOrDefault(context),
             WorkflowFileName: "tamma-agent.yml",
-            TimeoutMinutes: TimeoutMinutes.Get(context));
+            TimeoutMinutes: TimeoutMinutes.Get(context),
+            TenantId: TenantRunScope.Require(TenantId.GetOrDefault(context)));
 
         try
         {
-            var executor = factory.Create(ModeOverride.GetOrDefault(context));
             context.SetVariable("AgentExecutionMode", executor.Mode);
 
             _logger?.LogInformation(
