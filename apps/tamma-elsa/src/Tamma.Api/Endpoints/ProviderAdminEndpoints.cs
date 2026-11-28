@@ -65,12 +65,7 @@ public static class ProviderAdminEndpoints
         {
             var baseUrl = httpClientFactory.CreateClient(d.HttpClientName).BaseAddress?.ToString()
                 ?? (string.IsNullOrWhiteSpace(d.DefaultBaseUrl) ? null : d.DefaultBaseUrl);
-            // Review F4 — skipPrincipal: this is the PLATFORM surface, so the
-            // roster reports the platform-layer resolution (platform DB →
-            // config → descriptor). A mere tenantId:null is NOT enough: in
-            // single-user mode the store maps any tenant argument to the sole
-            // user's override row, which would leak a personal override into
-            // the platform roster as its "current model".
+            // The platform surface reports only platform-layer resolution.
             var resolution = runner.ResolveDefaultModelWithSource(
                 d.Key, tenantId: null, skipPrincipal: true);
 
@@ -132,9 +127,7 @@ public static class ProviderAdminEndpoints
 
         var list = await modelCatalog.ListModelsAsync(norm!, tenantId: null, http.RequestAborted)
             .ConfigureAwait(false);
-        // F4 — the "current" pin on the ADMIN list is the platform-layer
-        // model (skip-principal): in single-user mode a plain tenantId:null
-        // resolve would surface the sole user's personal override instead.
+        // The admin list always uses platform-layer model resolution.
         var currentModel = runner
             .ResolveDefaultModelWithSource(norm!, tenantId: null, skipPrincipal: true)
             .Model;
@@ -174,10 +167,7 @@ public static class ProviderAdminEndpoints
             if (modelError is not null) return modelError;
         }
 
-        // F4 — the audited previousModel is the PLATFORM-layer value
-        // (skip-principal). In single-user mode a plain tenantId:null resolve
-        // would record the sole user's override as "previous", falsifying the
-        // audit trail of a platform mutation.
+        // Audit the platform-layer value that this mutation replaces.
         var previous = runner.ResolveDefaultModelWithSource(
             norm!, tenantId: null, skipPrincipal: true);
         var actor = principal.GetUserId();
@@ -260,7 +250,7 @@ public static class ProviderAdminEndpoints
 
         try
         {
-            _ = await credentials.ResolveAsync(null, canonicalKey, ct).ConfigureAwait(false);
+            _ = await credentials.ResolvePlatformAsync(canonicalKey, ct).ConfigureAwait(false);
             return "configured"; // resolved credential discarded — never surfaced
         }
         catch (OperationCanceledException) { throw; }
@@ -380,7 +370,7 @@ public static class ProviderAdminEndpoints
     /// <summary>
     /// Story 46-1 (AC8) — emit the curated
     /// <c>PROVIDER.SETTINGS_CHANGED.SUCCESS</c> DCB event for a settings
-    /// mutation. Tags: provider, scope (platform|tenant|user), operation
+    /// mutation. Tags: provider, scope (platform|tenant), operation
     /// (set|removed|enabled|disabled), mode; data: previous→new model +
     /// enabled. Never any key material. Resolved best-effort off the request
     /// scope (mirrors <c>EmitByokChangeAsync</c>); never throws.

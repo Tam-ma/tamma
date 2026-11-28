@@ -67,9 +67,9 @@ public class CallLlmInlineActivity : CodeActivity
     /// Story 32-3 (AC3) — tenant id (GUID string) threaded from
     /// <c>LlmCallWorkflow</c>'s existing <c>TenantId</c> variable. It is sent as
     /// the <c>X-Tenant-Id</c> header — the authoritative scope the endpoint
-    /// asserts (Finding C1). Empty / whitespace ⇒ single-user / platform scope.
+    /// asserts (Finding C1). Empty / whitespace is denied by the managed endpoint.
     /// </summary>
-    [Input(Description = "Tenant id (GUID string) for BYOK credential resolution; empty = single-user/platform")]
+    [Input(Description = "Tenant id (GUID string) for managed provider execution; required")]
     public Input<string?> TenantIdProp { get; set; } = new((string?)null);
 
     // ─────────────────────────────────────────────────────────────────────

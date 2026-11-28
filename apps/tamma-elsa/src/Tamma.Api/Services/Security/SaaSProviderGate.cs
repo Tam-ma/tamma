@@ -42,6 +42,22 @@ public sealed class SaaSProviderGate : ISaaSProviderGate
         // Contract violation — the ONLY case the gate may throw.
         ArgumentNullException.ThrowIfNull(ctx);
 
+        if (ctx.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+        {
+            const string reason = "TENANT_CONTEXT_REQUIRED";
+            _logger.LogWarning(
+                "SaaS provider gate denied a call without tenant context: "
+                + "provider={Provider}, role={Role}, action={Action}, reason={Reason}",
+                ctx.ProviderName, ctx.Role, ctx.Action, reason);
+            await EmitGatedAsync(ctx, authModel: null, reason, ct);
+            return new ProviderGateDecision(
+                false,
+                ProviderGateOutcome.SaasProviderNotAllowed,
+                Reason: "Tenant context is required for managed provider calls.",
+                AuthModel: null,
+                HttpStatusHint: 400);
+        }
+
         // AC4: eligibility that CANNOT be determined (the entity read throws —
         //    a transient Npgsql/DbException, the future Epic-34 lookup, etc.) ⇒
         //    DENY, never a leaked 500 and never a silent allow. Cancellation is

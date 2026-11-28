@@ -378,6 +378,8 @@ public class TenantProviderBillingServiceTests
         public List<(Guid?, string)> Invalidated { get; } = new();
         public Task<ProviderCredential> ResolveAsync(Guid? tenantId, string providerName, CancellationToken ct = default) =>
             throw new NotSupportedException("34-3 never resolves keys.");
+        public Task<ProviderCredential> ResolvePlatformAsync(string providerName, CancellationToken ct = default) =>
+            throw new NotSupportedException("34-3 never resolves keys.");
         public void Invalidate(Guid? tenantId, string providerName) => Invalidated.Add((tenantId, providerName));
     }
 }

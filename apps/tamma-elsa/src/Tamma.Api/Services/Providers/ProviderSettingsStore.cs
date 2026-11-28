@@ -23,21 +23,14 @@ namespace Tamma.Api.Services.Providers;
 /// UI change may take up to 60 s to be honoured by other instances.</b> That
 /// is well within "no redeploy" and matches the existing BYOK cache posture.</para>
 ///
-/// <para><b>Scoping (per mode, CLAUDE.md universal rule):</b> SaaS requests
-/// carry a <c>TenantId</c> — <see cref="TryGetModel"/> reads the tenant-keyed
-/// row for it. Single-user installs key their override row by <c>user_id</c>;
-/// rather than teach the egress path a new principal type, the store resolves
-
-/// single-user mode (46-1 plan D3) — call sites stay one optional-Guid wide,
-/// the same shape as <c>IProviderCredentialResolver.ResolveAsync</c>. Any
-/// future scoping change (e.g. per-user rows in SaaS) lands here, in the
-/// snapshot lookup — not at the call sites.</para>
+/// <para><b>Scoping:</b> <see cref="TryGetModel"/> reads only a row keyed by the
+/// supplied non-empty <c>TenantId</c>. Null context and legacy user-keyed rows
+/// never produce an override. Platform defaults remain explicit separate rows.</para>
 /// </summary>
 public interface IProviderSettingsStore
 {
-    /// <summary>The PRINCIPAL leg only (tenant row in SaaS; the sole user's
-    /// row in single-user mode). Null when no override row exists. Sync
-    /// snapshot read — never blocks, never throws.</summary>
+    /// <summary>The tenant override only. Null when tenant context is missing or
+    /// no tenant-keyed override exists. Sync snapshot read — never blocks.</summary>
     string? TryGetModel(string providerKey, Guid? tenantId);
 
     /// <summary>The PLATFORM row's model. Null when no platform row (or the
@@ -66,14 +59,13 @@ public interface IProviderSettingsStore
     /// config/descriptor. Returns false when no row existed.</summary>
     Task<bool> RemovePlatformAsync(string providerKey, CancellationToken ct = default);
 
-    /// <summary>Upsert a principal override row — tenant-keyed (SaaS) or
-    /// user-keyed (single-user), exactly one of the two ids non-null.</summary>
+    /// <summary>Upsert a tenant-keyed override. User-keyed and missing-tenant
+    /// writes are rejected.</summary>
     Task SetPrincipalModelAsync(
         string providerKey, Guid? tenantId, Guid? userId, string model, Guid? updatedBy,
         CancellationToken ct = default);
 
-    /// <summary>Delete a principal override row. Returns false when no row
-    /// existed.</summary>
+    /// <summary>Delete a tenant-keyed override. Returns false when no row existed.</summary>
     Task<bool> RemovePrincipalModelAsync(
         string providerKey, Guid? tenantId, Guid? userId, CancellationToken ct = default);
 
@@ -107,14 +99,6 @@ public interface IProviderSettingsStore
 /// TTL load that started before a write can never complete AFTER the write's
 /// refresh and swap the pre-write snapshot back in.</para>
 ///
-/// <para><b>Known limitation (review F7):</b> in single-user mode the
-/// snapshot collapses ALL user-keyed rows into one provider→model map,
-/// most-recently-updated wins. More than one distinct <c>user_id</c> among
-/// those rows should be impossible in a genuine single-user install (one
-/// user owns everything); if it happens anyway (e.g. a DB restored from a
-/// SaaS instance), the extra users' overrides are silently shadowed —
-/// <see cref="RefreshAsync"/> logs a warning naming the row count so the
-/// operator can clean up.</para>
 /// </remarks>
 public sealed class ProviderSettingsStore : IProviderSettingsStore
 {
@@ -160,9 +144,9 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
     {
         var snapshot = CurrentSnapshot();
 
-        if (tenantId is not Guid tid)
+        if (tenantId is not Guid tid || tid == Guid.Empty)
         {
-            return null; // SaaS with no tenant context → no principal leg
+            return null;
         }
         return snapshot.TenantModels.TryGetValue((tid, Canonical(providerKey)), out var model)
             ? model
@@ -225,13 +209,13 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
         CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(model);
-        if ((tenantId is null) == (userId is null))
+        if (tenantId is not Guid tid || tid == Guid.Empty || userId is not null)
         {
             throw new ArgumentException(
-                "A principal override row is keyed by exactly ONE of tenantId / userId.");
+                "A provider override requires a non-empty tenantId and no userId.");
         }
         await RequireRepository()
-            .UpsertAsync(tenantId, userId, Canonical(providerKey), model, enabled: null, updatedBy, ct)
+            .UpsertAsync(tid, userId: null, Canonical(providerKey), model, enabled: null, updatedBy, ct)
             .ConfigureAwait(false);
         await RefreshAsync(ct).ConfigureAwait(false);
     }
@@ -240,13 +224,13 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
     public async Task<bool> RemovePrincipalModelAsync(
         string providerKey, Guid? tenantId, Guid? userId, CancellationToken ct = default)
     {
-        if ((tenantId is null) == (userId is null))
+        if (tenantId is not Guid tid || tid == Guid.Empty || userId is not null)
         {
             throw new ArgumentException(
-                "A principal override row is keyed by exactly ONE of tenantId / userId.");
+                "A provider override requires a non-empty tenantId and no userId.");
         }
         var removed = await RequireRepository()
-            .DeleteAsync(tenantId, userId, Canonical(providerKey), ct)
+            .DeleteAsync(tid, userId: null, Canonical(providerKey), ct)
             .ConfigureAwait(false);
         await RefreshAsync(ct).ConfigureAwait(false);
         return removed;
@@ -329,36 +313,23 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
     {
         public static readonly Snapshot Empty = new(
             new Dictionary<string, (string?, bool)>(StringComparer.OrdinalIgnoreCase),
-            new Dictionary<(Guid, string), string>(),
-            new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
+            new Dictionary<(Guid, string), string>());
 
         private Snapshot(
             IReadOnlyDictionary<string, (string? Model, bool Enabled)> platformRows,
-            IReadOnlyDictionary<(Guid TenantId, string Provider), string> tenantModels,
-            IReadOnlyDictionary<string, string> userModelByProvider)
+            IReadOnlyDictionary<(Guid TenantId, string Provider), string> tenantModels)
         {
             PlatformRows = platformRows;
             TenantModels = tenantModels;
-            UserModelByProvider = userModelByProvider;
         }
 
         public IReadOnlyDictionary<string, (string? Model, bool Enabled)> PlatformRows { get; }
         public IReadOnlyDictionary<(Guid TenantId, string Provider), string> TenantModels { get; }
 
-        /// <summary>Single-user lookup: provider → the sole user's model. If
-        /// multiple user rows somehow exist per provider (should not happen in
-        /// single-user mode), the most recently updated wins —
-        /// deterministically. <see cref="RefreshAsync"/> logs a warning when
-        /// more than one distinct user id contributes rows (review F7): the
-        /// shadowed users' overrides are silently dropped by this collapse.</summary>
-        public IReadOnlyDictionary<string, string> UserModelByProvider { get; }
-
         public static Snapshot Build(IReadOnlyList<ProviderSetting> rows)
         {
             var platform = new Dictionary<string, (string?, bool)>(StringComparer.OrdinalIgnoreCase);
             var tenants = new Dictionary<(Guid, string), string>();
-            var users = new Dictionary<string, (string Model, DateTime UpdatedAt)>(
-                StringComparer.OrdinalIgnoreCase);
 
             foreach (var row in rows)
             {
@@ -368,28 +339,16 @@ public sealed class ProviderSettingsStore : IProviderSettingsStore
                         string.IsNullOrWhiteSpace(row.DefaultModel) ? null : row.DefaultModel,
                         row.Enabled);
                 }
-                else if (row.TenantId is Guid tid)
+                else if (row.UserId is null
+                    && row.TenantId is Guid tid
+                    && tid != Guid.Empty
+                    && !string.IsNullOrWhiteSpace(row.DefaultModel))
                 {
-                    if (!string.IsNullOrWhiteSpace(row.DefaultModel))
-                    {
-                        tenants[(tid, row.ProviderKey)] = row.DefaultModel!;
-                    }
-                }
-                else if (!string.IsNullOrWhiteSpace(row.DefaultModel))
-                {
-                    if (!users.TryGetValue(row.ProviderKey, out var existing)
-                        || row.UpdatedAt > existing.UpdatedAt)
-                    {
-                        users[row.ProviderKey] = (row.DefaultModel!, row.UpdatedAt);
-                    }
+                    tenants[(tid, row.ProviderKey)] = row.DefaultModel!;
                 }
             }
 
-            return new Snapshot(
-                platform,
-                tenants,
-                users.ToDictionary(
-                    kv => kv.Key, kv => kv.Value.Model, StringComparer.OrdinalIgnoreCase));
+            return new Snapshot(platform, tenants);
         }
     }
 }

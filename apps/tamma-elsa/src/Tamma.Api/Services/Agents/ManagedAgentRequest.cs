@@ -27,8 +27,8 @@ public sealed record DocumentContentValidation(
 /// (<c>ManagedAgent</c>, T3) never depends on HTTP-binding concerns — the
 /// endpoint owns tenant resolution and produces a fully-resolved request.
 ///
-/// <para>Per CLAUDE.md's two-scoping rule, <see cref="TenantId"/> == null means
-/// single-user / platform scope; a non-null value is the SaaS tenant.</para>
+/// <para><see cref="TenantId"/> is required for managed execution. Null or empty
+/// context is denied by the SaaS gate before credential resolution.</para>
 ///
 /// <para><b>Finding C1 (cross-tenant credential spoofing).</b>
 /// <see cref="TenantId"/> is the AUTHORITATIVE, auth-derived tenant — it is
@@ -41,9 +41,8 @@ public sealed record DocumentContentValidation(
 /// </summary>
 public sealed record ManagedAgentRequest
 {
-    /// <summary>Authoritative, auth-derived tenant scope. <c>null</c>
-    /// ⇒ single-user / platform. NEVER sourced from the wire body
-    /// (see <see cref="From"/> / Finding C1).</summary>
+    /// <summary>Authoritative, auth-derived tenant scope. NEVER sourced from the
+    /// wire body (see <see cref="From"/> / Finding C1).</summary>
     public Guid? TenantId { get; init; }
 
     /// <summary>Explicit custom/persona agent; <c>null</c> ⇒ resolve by role.</summary>

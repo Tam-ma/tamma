@@ -314,6 +314,7 @@ public class ManagedAgentTests
         run.FailureCode.Should().Be(AgentRunFailureCodes.TenantNotEntitled);
         run.HttpStatusCode.Should().Be(403);
         _runner.VerifyNoOtherCalls();
+        _credentials.VerifyNoOtherCalls();
         AssertExactlyOneTerminalFailed();
     }
 

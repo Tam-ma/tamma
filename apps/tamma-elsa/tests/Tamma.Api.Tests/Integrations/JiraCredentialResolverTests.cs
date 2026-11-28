@@ -1,39 +1,38 @@
 using FluentAssertions;
 using Microsoft.Extensions.Configuration;
-using Microsoft.Extensions.Logging.Abstractions;
-using Moq;
+using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
 using Tamma.Api.Services.Integrations;
-using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.Providers;
 
 namespace Tamma.Api.Tests.Integrations;
 
-/// <summary>
-/// JIRA BYOK resolver — tenant→system→fail-loud, mirroring git BYOK's
-/// GitTokenResolver. Pins: tenant cabinet bundle wins (SaaS); single-user config
-/// is the system tier; SaaS with no bundle fails loud (NO config fallback); a
-/// malformed stored bundle is treated as absent; Invalidate re-reads.
-/// </summary>
 [TestFixture]
 public class JiraCredentialResolverTests
 {
-    // Obvious fakes — never a real token/secret literal.
     private const string FakeToken = "fake-jira-api-token-value";
     private const string BaseUrl = "https://jira.example.com";
     private const string Email = "bot@example.com";
     private static readonly Guid Tenant = Guid.NewGuid();
+    private static readonly Guid OtherTenant = Guid.NewGuid();
 
     private FakeCabinetReader _cabinet = null!;
+    private ServiceProvider? _provider;
 
     [SetUp]
     public void SetUp() => _cabinet = new FakeCabinetReader();
 
+    [TearDown]
+    public void TearDown() => _provider?.Dispose();
+
     private JiraCredentialResolver Build(IConfiguration? config = null)
     {
-        return new JiraCredentialResolver(
-            _cabinet, config ?? Empty(),
-            NullLogger<JiraCredentialResolver>.Instance);
+        var services = new ServiceCollection();
+        services.AddSingleton<ITenantProviderKeyReader>(_cabinet);
+        services.AddSingleton(config ?? Empty());
+        services.AddLogging();
+        _provider = services.BuildServiceProvider();
+        return ActivatorUtilities.CreateInstance<JiraCredentialResolver>(_provider);
     }
 
     private static IConfiguration Empty() =>
@@ -51,7 +50,7 @@ public class JiraCredentialResolverTests
         JiraCredentialCodec.Serialize(new JiraCredential(baseUrl, email, token));
 
     [Test]
-    public async Task Saas_TenantBundlePresent_ResolvesTenantTier()
+    public async Task TenantBundlePresent_ResolvesTenantTier()
     {
         _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle());
         var sut = Build();
@@ -66,53 +65,111 @@ public class JiraCredentialResolverTests
     }
 
     [Test]
-    public async Task Saas_NoBundle_FailsLoud_NoConfigFallback()
+    public async Task LegacyConfig_CannotSupplyTenantCredential()
     {
-        // Config is present but SaaS must NOT fall back to it (confused-deputy).
         var sut = Build(JiraConfig());
 
         var res = await sut.ResolveAsync(Tenant);
 
-        res.Should().BeNull("SaaS with no tenant BYOK bundle fails loud, never the shared config");
+        res.Should().BeNull("tenant Jira resolves only from the tenant cabinet");
+        _cabinet.ReadCount.Should().Be(1);
+    }
+
+    [TestCase(null)]
+    [TestCase("00000000-0000-0000-0000-000000000000")]
+    public async Task MissingTenant_FailsClosedWithoutCabinetRead(string? rawTenant)
+    {
+        Guid? tenantId = rawTenant is null ? null : Guid.Parse(rawTenant);
+        _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle());
+        var sut = Build(JiraConfig());
+
+        var res = await sut.ResolveAsync(tenantId);
+
+        res.Should().BeNull();
+        _cabinet.ReadCount.Should().Be(0);
     }
 
     [Test]
-    public async Task Saas_MalformedBundle_TreatedAsAbsent_FailsLoud()
+    public async Task MalformedBundle_TreatedAsAbsent_FailsLoud()
     {
         _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, "{ not valid json ");
         var sut = Build();
 
-        var res = await sut.ResolveAsync(Tenant);
-
-        res.Should().BeNull();
+        (await sut.ResolveAsync(Tenant)).Should().BeNull();
     }
 
     [Test]
-    public async Task Invalidate_ReReadsCabinet()
+    public async Task PartialBundle_TreatedAsAbsent_FailsLoud()
     {
-        _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle(token: "fake-old-token"));
+        var partial = """{"baseUrl":"https://jira.example.com","email":"bot@example.com"}""";
+        _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, partial);
         var sut = Build();
 
-        (await sut.ResolveAsync(Tenant))!.Credential.ApiToken.Should().Be("fake-old-token");
-
-        _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle(token: "fake-new-token"));
-        // Cached — still old until invalidated.
-        (await sut.ResolveAsync(Tenant))!.Credential.ApiToken.Should().Be("fake-old-token");
-
-        sut.Invalidate(Tenant);
-        (await sut.ResolveAsync(Tenant))!.Credential.ApiToken.Should().Be("fake-new-token");
+        (await sut.ResolveAsync(Tenant)).Should().BeNull();
     }
 
-    /// <summary>Minimal mutable fake for the tenant-scoped cabinet read seam.</summary>
+    [Test]
+    public async Task ForeignTenantBundle_IsNeverResolved()
+    {
+        _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle());
+        var sut = Build();
+
+        var res = await sut.ResolveAsync(OtherTenant);
+
+        res.Should().BeNull();
+        _cabinet.ReadTenants.Should().ContainSingle().Which.Should().Be(OtherTenant);
+    }
+
+    [Test]
+    public async Task CacheAndInvalidation_AreTenantIsolated()
+    {
+        _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle(token: "fake-a-old"));
+        _cabinet.Set(OtherTenant, IntegrationCabinetNames.JiraConfig, Bundle(token: "fake-b"));
+        var sut = Build();
+
+        (await sut.ResolveAsync(Tenant))!.Credential.ApiToken.Should().Be("fake-a-old");
+        (await sut.ResolveAsync(OtherTenant))!.Credential.ApiToken.Should().Be("fake-b");
+        (await sut.ResolveAsync(Tenant))!.Credential.ApiToken.Should().Be("fake-a-old");
+        _cabinet.ReadCount.Should().Be(2, "the second tenant A read was cached");
+
+        _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle(token: "fake-a-new"));
+        sut.Invalidate(Tenant);
+
+        (await sut.ResolveAsync(Tenant))!.Credential.ApiToken.Should().Be("fake-a-new");
+        (await sut.ResolveAsync(OtherTenant))!.Credential.ApiToken.Should().Be("fake-b");
+        _cabinet.ReadCount.Should().Be(3, "tenant B remained cached");
+    }
+
+    [Test]
+    public async Task DeleteAndInvalidate_DoesNotServeTheDeletedBundle()
+    {
+        _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle());
+        var sut = Build();
+        (await sut.ResolveAsync(Tenant)).Should().NotBeNull();
+
+        _cabinet.Remove(Tenant, IntegrationCabinetNames.JiraConfig);
+        sut.Invalidate(Tenant);
+
+        (await sut.ResolveAsync(Tenant)).Should().BeNull();
+    }
+
     private sealed class FakeCabinetReader : ITenantProviderKeyReader
     {
         private readonly Dictionary<(Guid, string), string> _rows = new();
+        public int ReadCount { get; private set; }
+        public List<Guid> ReadTenants { get; } = new();
 
         public void Set(Guid tenantId, string name, string plaintext) => _rows[(tenantId, name)] = plaintext;
+        public void Remove(Guid tenantId, string name) => _rows.Remove((tenantId, name));
 
-        public Task<TenantProviderKey?> TryReadAsync(Guid tenantId, string cabinetName, CancellationToken ct = default)
-            => Task.FromResult(_rows.TryGetValue((tenantId, cabinetName), out var v)
+        public Task<TenantProviderKey?> TryReadAsync(
+            Guid tenantId, string cabinetName, CancellationToken ct = default)
+        {
+            ReadCount++;
+            ReadTenants.Add(tenantId);
+            return Task.FromResult(_rows.TryGetValue((tenantId, cabinetName), out var v)
                 ? new TenantProviderKey(v, 1)
                 : null);
+        }
     }
 }

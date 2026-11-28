@@ -8,8 +8,7 @@ namespace Tamma.Api.Tests.Security;
 
 /// <summary>
 /// Story 32-4 — branch + side-effect tests for <see cref="SaaSProviderGate"/>.
-/// Covers: single-user hard no-op (zero side effects, lookup never consulted);
-/// the four SaaS outcomes (api-key+entitled allow, cli-token deny, unknown deny
+/// Covers: unconditional SaaS gating, api-key+entitled allow, cli-token deny, unknown deny
 /// fail-closed, not-entitled deny); the AGENT.PROVIDER.GATED event + metric
 /// shape; event-append-failure swallow; and the "never throws on denial"
 /// invariant.
@@ -37,8 +36,6 @@ public class SaaSProviderGateTests
 
     private static ProviderGateContext Ctx(string provider) =>
         new(provider, Role: "developer", Action: "implement", TenantId: Guid.NewGuid());
-
-    // ── Single-user: hard no-op ─────────────────────────────────────────
 
     // ── SaaS: api-key + entitled ⇒ allow ────────────────────────────────
 

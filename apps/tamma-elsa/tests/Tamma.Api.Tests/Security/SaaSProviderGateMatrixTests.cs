@@ -8,8 +8,8 @@ using Tamma.Api.Services.Security;
 namespace Tamma.Api.Tests.Security;
 
 /// <summary>
-/// Story 32-4 — the canonical regression guards: the full
-/// mode × auth-model × known/unknown × entitlement matrix; the typed-decision →
+/// Story 47-6 — the canonical regression guards: the full
+/// auth-model × known/unknown × entitlement matrix; the typed-decision →
 /// §2.4 status mapping; the 34-11 entity-swap contract-neutrality; and the
 /// credential-safety assertion (the gate has NO secret/credential dependency).
 /// </summary>
@@ -90,6 +90,33 @@ public class SaaSProviderGateMatrixTests
         metrics.GatedTotal.Should().Be(cell.ExpectMetric);
     }
 
+    [TestCase(null)]
+    [TestCase("00000000-0000-0000-0000-000000000000")]
+    public async Task MissingTenant_DeniesBeforeProviderOrEntitlementLookup(string? rawTenant)
+    {
+        Guid? tenantId = rawTenant is null ? null : Guid.Parse(rawTenant);
+        var lookup = FakeAuthLookup.Default();
+        var entitlement = new FakeEntitlement(true);
+        var events = new RecordingGateEventRepository();
+        using var metrics = new ProviderGatingMetrics();
+        var gate = GateTestHelpers.Build(lookup, entitlement, events, metrics);
+
+        var decision = await gate.InspectAsync(
+            new ProviderGateContext("anthropic", "developer", "implement", tenantId));
+
+        decision.Allowed.Should().BeFalse();
+        decision.Outcome.Should().Be(ProviderGateOutcome.SaasProviderNotAllowed);
+        decision.HttpStatusHint.Should().Be(400);
+        decision.Reason.Should().Contain("Tenant context is required");
+        lookup.Calls.Should().BeEmpty();
+        entitlement.Calls.Should().BeEmpty();
+        events.Appended.Should().ContainSingle();
+        events.Appended[0].Data.Should().Contain("TENANT_CONTEXT_REQUIRED");
+        events.Appended[0].Metadata.Should().Contain("workflowVersion");
+        events.Appended[0].Metadata.Should().Contain("eventSource");
+        metrics.GatedTotal.Should().Be(1);
+    }
+
     // ── Endpoint-mapping contract: typed decision drives the §2.4 status ────
 
     [Test]
@@ -139,8 +166,7 @@ public class SaaSProviderGateMatrixTests
                 $"the gate must have no '{bad}'-shaped dependency (credential safety, AC9)");
         }
 
-        // Sanity: the gate's dependency set is exactly the mode + auth lookup +
-        // entitlement + events + metrics + logger — nothing secret-bearing.
+        // Sanity: only auth lookup + entitlement + events + metrics + logger.
         ctor.GetParameters().Select(p => p.ParameterType).Should().BeEquivalentTo(new[]
         {
             typeof(IProviderAuthLookup),

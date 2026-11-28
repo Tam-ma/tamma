@@ -1607,7 +1607,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// <summary>
     /// Story 46-1 (AC3, plan D4) — THE single implementation of the
     /// default-model precedence (epic 46 D2, binding):
-    /// <b>tenant/user override → platform DB row → configuration → descriptor</b>.
+    /// <b>tenant override → platform DB row → configuration → descriptor</b>.
     /// Called from <see cref="LoadProviderConfig(string, Guid?)"/> for every
     /// egress path AND surfaced (with provenance) to the settings endpoints —
     /// one implementation, two consumers, no restatement (the 43-1 lesson).
@@ -1624,13 +1624,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// make the UI a lie) and are never empty (validated on write).</para>
     /// </summary>
     /// <param name="canonicalName">Canonical provider key (alias-normalized).</param>
-    /// <param name="tenantId">Tenant context when the caller has one; the
-    /// store maps single-user installs to the sole user's row internally.</param>
+    /// <param name="tenantId">Verified tenant context; null never selects a user override.</param>
     internal ProviderDefaultModelResolution ResolveDefaultModel(
         string canonicalName, Guid? tenantId)
     {
-        // 1) Principal override (tenant row in SaaS / sole user's row in
-        //    single-user mode). Store rows are validated non-empty on write.
+        // 1) Tenant override. Store rows are validated non-empty on write.
         var overrideModel = _settingsStore?.TryGetModel(canonicalName, tenantId);
         if (!string.IsNullOrWhiteSpace(overrideModel))
         {

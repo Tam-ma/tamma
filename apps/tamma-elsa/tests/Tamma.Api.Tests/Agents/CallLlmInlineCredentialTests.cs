@@ -203,6 +203,9 @@ public class CallLlmInlineCredentialTests
             return Task.FromResult(cred);
         }
 
+        public Task<ProviderCredential> ResolvePlatformAsync(
+            string providerName, CancellationToken ct = default) => Task.FromResult(cred);
+
         public void Invalidate(Guid? tenantId, string providerName) { }
     }
 
@@ -210,6 +213,12 @@ public class CallLlmInlineCredentialTests
     {
         public Task<ProviderCredential> ResolveAsync(
             Guid? tenantId, string providerName, CancellationToken ct = default) =>
+            throw new Tamma.Core.TammaError(
+                "PROVIDER_CREDENTIAL_UNAVAILABLE", "no key",
+                retryable: false, severity: Tamma.Core.TammaErrorSeverity.High);
+
+        public Task<ProviderCredential> ResolvePlatformAsync(
+            string providerName, CancellationToken ct = default) =>
             throw new Tamma.Core.TammaError(
                 "PROVIDER_CREDENTIAL_UNAVAILABLE", "no key",
                 retryable: false, severity: Tamma.Core.TammaErrorSeverity.High);

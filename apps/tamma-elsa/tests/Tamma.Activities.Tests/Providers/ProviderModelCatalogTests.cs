@@ -68,12 +68,23 @@ public class ProviderModelCatalogTests
     {
         private readonly string? _key;
         public List<(Guid? TenantId, string Provider)> Calls { get; } = new();
+        public List<string> PlatformCalls { get; } = new();
 
         /// <param name="key">null ⇒ throw PROVIDER_CREDENTIAL_UNAVAILABLE.</param>
         public FakeResolver(string? key) => _key = key;
 
         public Task<ProviderCredential> ResolveAsync(
-            Guid? tenantId, string providerName, CancellationToken ct = default)
+            Guid? tenantId, string providerName, CancellationToken ct = default) =>
+            Resolve(tenantId, providerName);
+
+        public Task<ProviderCredential> ResolvePlatformAsync(
+            string providerName, CancellationToken ct = default)
+        {
+            PlatformCalls.Add(providerName);
+            return Resolve(null, providerName);
+        }
+
+        private Task<ProviderCredential> Resolve(Guid? tenantId, string providerName)
         {
             Calls.Add((tenantId, providerName));
             if (_key is null)
@@ -273,6 +284,20 @@ public class ProviderModelCatalogTests
         list.ErrorCode.Should().BeNull();
         resolver.Calls.Should().ContainSingle().Which.Provider.Should().Be("moonshot");
         handler.Requests[0].RequestUri.Should().Be(new Uri("https://api.moonshot.ai/v1/models"));
+    }
+
+    [Test]
+    public async Task PlatformListing_UsesExplicitPlatformCredentialPath()
+    {
+        var handler = new CapturingHandler();
+        handler.EnqueueJson(OpenAiFixture);
+        var resolver = new FakeResolver(Sentinel);
+        var service = Service(handler, resolver);
+
+        await service.ListModelsAsync("openai", null);
+
+        resolver.PlatformCalls.Should().ContainSingle().Which.Should().Be("openai");
+        resolver.Calls.Should().ContainSingle().Which.TenantId.Should().BeNull();
     }
 
     // ── unlistable providers ────────────────────────────────────────────────

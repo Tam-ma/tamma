@@ -8,8 +8,8 @@ namespace Tamma.Api.Tests.Security;
 
 /// <summary>
 /// Story 32-4 — shared test doubles for the SaaS provider gate suites.
-/// Deliberately minimal: the gate touches mode + auth-lookup + entitlement +
-/// events + metrics only — there is NO credential/secret seam anywhere in the
+/// Deliberately minimal: the gate touches auth-lookup + entitlement + events +
+/// metrics only — there is NO credential/secret seam anywhere in the
 /// fixture (the credential-safety guard).
 /// </summary>
 internal static class GateTestHelpers
@@ -24,11 +24,9 @@ internal static class GateTestHelpers
             NullLogger<SaaSProviderGate>.Instance);
 }
 
-/// <summary>A process-stable mode stub.</summary>
-
 /// <summary>
 /// An <see cref="IProviderAuthLookup"/> double driven by an explicit map. Records
-/// every call so single-user tests can assert the lookup is NEVER consulted.
+/// every call so denial tests can assert the lookup is NEVER consulted.
 /// </summary>
 internal sealed class FakeAuthLookup : IProviderAuthLookup
 {

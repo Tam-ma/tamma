@@ -1,5 +1,4 @@
 using System.Collections.Concurrent;
-using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.Providers;
@@ -13,14 +12,9 @@ namespace Tamma.Api.Services.Integrations;
 /// → active-version plaintext), which honours the "<c>ISecretStore</c> never
 /// surfaces plaintext" boundary by reading through the backend directly.
 ///
-/// <para>Resolution order (tenant→system→fail-loud):</para>
-/// <list type="number">
-///   <item>tenant BYOK bundle from <c>integration/jira/config</c> (only when a
-///     tenant is present).</item>
-///   <item>process <c>Jira:*</c> config — ONLY in single-user mode.</item>
-///   <item>otherwise null ⇒ the mediation fails loud
-///     (<c>JIRA_CREDENTIAL_UNAVAILABLE</c>).</item>
-/// </list>
+/// <para>Only a complete tenant BYOK bundle from
+/// <c>integration/jira/config</c> resolves. Missing tenant context and absent or
+/// partial bundles return null; process <c>Jira:*</c> configuration is never read.</para>
 ///
 /// <para>A short-TTL in-process cache (keyed by tenant) mirrors the provider
 /// resolver; the write endpoints call <see cref="Invalidate"/> after a mutation.
@@ -39,8 +33,6 @@ public sealed class JiraCredentialResolver : IJiraCredentialResolver
     public static readonly TimeSpan DefaultCacheTtl = TimeSpan.FromSeconds(60);
 
     private readonly ITenantProviderKeyReader _cabinet;
-    private readonly IConfiguration _configuration;
-
     private readonly ILogger<JiraCredentialResolver> _logger;
     private readonly TimeProvider _timeProvider;
     private readonly TimeSpan _cacheTtl;
@@ -49,14 +41,11 @@ public sealed class JiraCredentialResolver : IJiraCredentialResolver
 
     public JiraCredentialResolver(
         ITenantProviderKeyReader cabinet,
-        IConfiguration configuration,
         ILogger<JiraCredentialResolver> logger,
         TimeProvider? timeProvider = null,
         TimeSpan? cacheTtl = null)
     {
         _cabinet = cabinet ?? throw new ArgumentNullException(nameof(cabinet));
-        _configuration = configuration ?? throw new ArgumentNullException(nameof(configuration));
-
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
         _timeProvider = timeProvider ?? TimeProvider.System;
         _cacheTtl = cacheTtl ?? DefaultCacheTtl;
@@ -66,8 +55,7 @@ public sealed class JiraCredentialResolver : IJiraCredentialResolver
     public async Task<JiraCredentialResolution?> ResolveAsync(
         Guid? tenantId, CancellationToken ct = default)
     {
-        // ── tenant tier (BYOK) ──
-        if (tenantId is { } tid)
+        if (tenantId is Guid tid && tid != Guid.Empty)
         {
             var now = _timeProvider.GetUtcNow();
             if (_cache.TryGetValue(tid, out var cached) && cached.ExpiresAt > now)
@@ -83,13 +71,10 @@ public sealed class JiraCredentialResolver : IJiraCredentialResolver
             }
         }
 
-        // ── system tier (single-user config) ──
-
-        // ── fail-loud tier ──
         _logger.LogWarning(
-            "JIRA credential unresolvable for tenant {TenantId} (mode {Mode}): no tenant BYOK bundle" +
-            " and no single-user Jira:* config — failing loud (JIRA_CREDENTIAL_UNAVAILABLE).",
-            tenantId, "SaaS");
+            "JIRA credential unresolvable for tenant {TenantId}: no complete tenant BYOK bundle; " +
+            "failing loud (JIRA_CREDENTIAL_UNAVAILABLE).",
+            tenantId);
         return null;
     }
 
@@ -110,20 +95,6 @@ public sealed class JiraCredentialResolver : IJiraCredentialResolver
         // A malformed/partial stored bundle deserializes to null → treated as
         // absent (never a partial credential).
         return row is null ? null : JiraCredentialCodec.TryDeserialize(row.Plaintext);
-    }
-
-    private JiraCredential? TryReadSystemConfig()
-    {
-        var baseUrl = _configuration["Jira:BaseUrl"];
-        var email = _configuration["Jira:Email"];
-        var apiToken = _configuration["Jira:ApiToken"];
-        if (string.IsNullOrWhiteSpace(baseUrl)
-            || string.IsNullOrWhiteSpace(email)
-            || string.IsNullOrWhiteSpace(apiToken))
-        {
-            return null;
-        }
-        return new JiraCredential(baseUrl.Trim(), email.Trim(), apiToken);
     }
 
     private readonly record struct CacheEntry(JiraCredential Credential, DateTimeOffset ExpiresAt);

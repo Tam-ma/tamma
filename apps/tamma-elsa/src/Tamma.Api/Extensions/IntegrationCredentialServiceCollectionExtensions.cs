@@ -25,7 +25,7 @@ public static class IntegrationCredentialServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        // Per-request resolvers (tenant BYOK → single-user system config → fail-loud).
+        // Per-request tenant BYOK resolvers (no local-config fallback).
         // Singletons so the short-TTL cache is process-wide; Invalidate() keeps it
         // coherent after a write.
         services.TryAddSingleton<IJiraCredentialResolver, JiraCredentialResolver>();
