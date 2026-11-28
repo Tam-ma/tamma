@@ -61,20 +61,6 @@ public class AuthRegisterLogAssertionTests
         var passwordSvc = new Mock<IPasswordService>();
         passwordSvc.Setup(p => p.HashPassword(It.IsAny<string>())).Returns("hash");
 
-        var tenantRepo = new Mock<ITenantRepository>();
-        var createdTenantId = Guid.NewGuid();
-        tenantRepo.Setup(r => r.CreateAsync(It.IsAny<Tenant>()))
-            .ReturnsAsync((Tenant t) =>
-            {
-                t.Id = createdTenantId;
-                return t;
-            });
-
-        var membershipRepo = new Mock<ITenantMembershipRepository>();
-        membershipRepo.Setup(r => r.AddAsync(
-                It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<string>()))
-            .ReturnsAsync(new TenantMembership());
-
         // PF-S9 — bootstrap claim returns false for this test (any
         // already-existing user → no platform_admin promotion).
         var bootstrapRepo = new Mock<IPlatformBootstrapRepository>();
@@ -99,15 +85,11 @@ public class AuthRegisterLogAssertionTests
             DisplayName: "Test User");
 
         // ── Act ──
-        // Story 35-1 — billing hook deps. NullBillingProvider is a complete
-        // no-op (single-user), so registration behaviour is unchanged.
         await AuthEndpoints.Register(
             req, userRepo.Object, passwordSvc.Object,
-            tenantRepo.Object, membershipRepo.Object,
             bootstrapRepo.Object,
-            emailSvc.Object, config, _loggerFactory,
-            new Tamma.Api.Services.Billing.NullBillingProvider(),
-            Mock.Of<Tamma.Data.Repositories.IPlatformQueuedTaskRepository>());
+            emailSvc.Object, config, _loggerFactory);
+        userRepo.Verify(r => r.UpdateActiveTenantAsync(It.IsAny<Guid>(), It.IsAny<Guid>()), Times.Never);
 
         // ── Assert ──
         _logProvider.Messages.Should().Contain(

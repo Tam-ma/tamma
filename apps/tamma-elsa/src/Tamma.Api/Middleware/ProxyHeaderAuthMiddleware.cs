@@ -30,8 +30,7 @@ namespace Tamma.Api.Middleware;
 /// middleware:
 ///   1. Calls oauth2-proxy <c>/oauth2/userinfo</c> with the cookie to get
 ///      the user's GitHub <c>email</c> and login.
-///   2. Looks up the user by email; creates a new user + personal tenant
-///      if absent (same shape as the legacy /api/auth/github callback).
+///   2. Looks up the user by email; creates the user if absent.
 ///   3. Mints a <c>tamma_session</c> JWT and sets it as a cookie on the
 ///      response so subsequent requests skip the bridge entirely.
 ///   4. Builds a <see cref="ClaimsPrincipal"/> on
@@ -59,7 +58,6 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IConfiguration _config;
     private readonly IUserRepository _userRepo;
-    private readonly ITenantRepository _tenantRepo;
     private readonly ITenantMembershipRepository _membershipRepo;
     private readonly IPlatformBootstrapRepository _bootstrapRepo;
     private readonly IJwtService _jwt;
@@ -69,7 +67,6 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
         IHttpClientFactory httpClientFactory,
         IConfiguration config,
         IUserRepository userRepo,
-        ITenantRepository tenantRepo,
         ITenantMembershipRepository membershipRepo,
         IPlatformBootstrapRepository bootstrapRepo,
         IJwtService jwt,
@@ -78,7 +75,6 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
         _httpClientFactory = httpClientFactory;
         _config = config;
         _userRepo = userRepo;
-        _tenantRepo = tenantRepo;
         _membershipRepo = membershipRepo;
         _bootstrapRepo = bootstrapRepo;
         _jwt = jwt;
@@ -88,7 +84,7 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
     public async Task InvokeAsync(HttpContext context, RequestDelegate next)
     {
         // Already authenticated by JWT or API-key — let it through.
-        if (context.User.Identity?.IsAuthenticated == true)
+        if (context.User.Identity?.IsAuthenticated == true || context.Request.Headers.ContainsKey("Authorization"))
         {
             await next(context);
             return;
@@ -128,15 +124,9 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
                 "Proxy bridge: user upserted id={UserId} email={Email} tenantId={TenantId}",
                 user.Id, user.Email, user.TenantId);
 
-            var activeTenantId = user.TenantId ?? Guid.Empty;
-            var role = "member";
-            if (activeTenantId != Guid.Empty)
-            {
-                var memberRole = await _membershipRepo.GetRoleAsync(activeTenantId, user.Id);
-                if (memberRole is not null) role = memberRole;
-            }
-
             var memberships = await _membershipRepo.GetUserTenantsAsync(user.Id);
+            var selected = Tamma.Api.Endpoints.AuthEndpoints.ReadActiveTenantId(user);
+            var active = memberships.FirstOrDefault(m => m.TenantId == selected);
             var tenantClaims = memberships
                 .Where(m => m.TenantId != Guid.Empty)
                 .Select(m => new TenantClaim(m.TenantId, m.Role))
@@ -144,8 +134,8 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
 
             var jwt = _jwt.GenerateAccessToken(
                 user,
-                activeTenantId == Guid.Empty ? null : activeTenantId,
-                role,
+                active?.TenantId,
+                active?.Role ?? "member",
                 tenantClaims);
 
             context.Response.Cookies.Append(SessionCookieName, jwt, BuildSessionCookie());
@@ -218,18 +208,6 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
         {
             _log.LogWarning(ex, "Bootstrap-superadmin promotion failed for userId={UserId}", created.Id);
         }
-
-        // Auto-create personal tenant — same shape as Register / deleted callback.
-        var slug = login.ToLowerInvariant().Replace(".", "-").Replace("+", "-");
-        var personalTenant = await _tenantRepo.CreateAsync(new Tenant
-        {
-            Name = displayName,
-            Slug = $"personal-{slug}-{Guid.NewGuid().ToString()[..8]}",
-            Type = "personal",
-            OwnerId = created.Id,
-        });
-        await _membershipRepo.AddAsync(personalTenant.Id, created.Id, "owner");
-        await _userRepo.UpdateActiveTenantAsync(created.Id, personalTenant.Id);
 
         return await _userRepo.GetByIdAsync(created.Id) ?? created;
     }

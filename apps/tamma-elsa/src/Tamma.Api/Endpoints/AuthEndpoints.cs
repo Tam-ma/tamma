@@ -73,11 +73,9 @@ public static class AuthEndpoints
     /// <c>users.Settings.activeTenantId</c>, a JSON field already designed
     /// for per-user mutable preferences. First-time activation (when
     /// <c>users.TenantId</c> is still NULL) still uses
-    /// <c>UpdateActiveTenantAsync</c> because <c>NULL → uuid</c> IS allowed
-    /// and that path keeps the EnsurePersonalTenantMiddleware bootstrap
-    /// working.
+    /// <c>UpdateActiveTenantAsync</c> because <c>NULL → uuid</c> is allowed.
     /// </summary>
-    private static async Task PersistActiveTenantAsync(
+    internal static async Task PersistActiveTenantAsync(
         IUserRepository userRepo, Guid userId, Guid tenantId)
     {
         var user = await userRepo.GetByIdAsync(userId);
@@ -118,7 +116,7 @@ public static class AuthEndpoints
     /// switch-org on uuid→uuid moves), then the legacy <c>users.TenantId</c>
     /// column (still authoritative when the user has never switched).
     /// </summary>
-    private static Guid? ReadActiveTenantId(User user)
+    internal static Guid? ReadActiveTenantId(User user)
     {
         var settingsRaw = user.Settings ?? "{}";
         try
@@ -219,14 +217,10 @@ public static class AuthEndpoints
         RegisterRequest req,
         IUserRepository userRepo,
         IPasswordService passwordService,
-        ITenantRepository tenantRepo,
-        ITenantMembershipRepository membershipRepo,
         IPlatformBootstrapRepository bootstrapRepo,
         [FromServices] IEmailService emailService,
         [FromServices] IConfiguration config,
-        [FromServices] ILoggerFactory loggerFactory,
-        [FromServices] Tamma.Api.Services.Billing.IBillingProvider billing,
-        [FromServices] Tamma.Data.Repositories.IPlatformQueuedTaskRepository platformTasks)
+        [FromServices] ILoggerFactory loggerFactory)
     {
         if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
             return Results.BadRequest(new { error = "Email and password are required" });
@@ -279,33 +273,8 @@ public static class AuthEndpoints
         await TryPromoteBootstrapAdminAsync(
             userRepo, bootstrapRepo, user, loggerFactory);
 
-        // Auto-create personal tenant
-        var slug = user.Email.Split('@')[0].ToLowerInvariant().Replace(".", "-").Replace("+", "-");
-        var tenant = await tenantRepo.CreateAsync(new Tenant
-        {
-            Name = user.DisplayName ?? user.Email,
-            Slug = $"personal-{slug}-{Guid.NewGuid().ToString()[..8]}",
-            Type = "personal",
-            OwnerId = user.Id
-        });
-        await membershipRepo.AddAsync(tenant.Id, user.Id, "owner");
-        await userRepo.UpdateActiveTenantAsync(user.Id, tenant.Id);
-
-        // Story 35-1 (AC6) — non-blocking Stripe customer mapping on the
-        // registration tenant-create path (same hook as OrgEndpoints.CreateOrg).
-        // Single-user → no-op; SaaS Stripe failure → enqueue retry, never block
-        // registration.
-        await Tamma.Api.Services.Billing.BillingTenantCreateHook.RunAsync(
-            billing, platformTasks, loggerFactory, tenant, user.Email);
-
         var verifyUrl = BuildVerificationUrl(config, verificationToken);
-        // Story 28-1 PR B — registration verification email is
-        // platform-scope: no tenant schema exists yet to land the row in
-        // (the personal tenant we just minted has no placement until
-        // provisioning runs separately). Leaving TenantId unset
-        // routes through IPlatformEmailOutboxRepository →
-        // platform_email_outbox. UserId is preserved for correlation.
-        // Decision matrix: .dev/decisions/story-28-1-design-calls.md §5.
+        // Verification email uses the platform outbox before organization creation.
         var message = EmailTemplates.VerificationEmail(user.Email, verifyUrl) with
         {
             Template = "verification",
@@ -626,27 +595,13 @@ public static class AuthEndpoints
             await userRepo.UpdatePasswordHashAsync(user.Id, newHash);
         }
 
-        // Determine tenant
-        var tenantId = user.TenantId ?? Guid.Empty;
-        if (tenantId == Guid.Empty)
-        {
-            var memberships = await membershipRepo.GetUserTenantsAsync(user.Id);
-            if (memberships.Count > 0)
-                tenantId = memberships[0].TenantId;
-        }
-
-        // Determine role in current tenant
-        var role = "member";
-        if (tenantId != Guid.Empty)
-        {
-            var memberRole = await membershipRepo.GetRoleAsync(tenantId, user.Id);
-            if (memberRole is not null) role = memberRole;
-        }
-
-        // Story 28-9 — every access token carries the full tenants list so
-        // the dashboard can show a switcher and switch-org can validate
-        // membership against the token.
         var tenantClaims = await LoadTenantClaimsAsync(membershipRepo, user.Id);
+        var selected = ReadActiveTenantId(user);
+        var active = tenantClaims.FirstOrDefault(t => t.TenantId == selected);
+        if (active.TenantId == Guid.Empty)
+            active = tenantClaims.FirstOrDefault();
+        var tenantId = active.TenantId;
+        var role = active.Role ?? "member";
 
         var accessToken = jwtService.GenerateAccessToken(
             user, tenantId == Guid.Empty ? null : tenantId, role, tenantClaims);

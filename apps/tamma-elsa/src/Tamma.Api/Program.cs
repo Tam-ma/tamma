@@ -1079,13 +1079,11 @@ builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunWaitRecorde
     new Tamma.Api.Services.AgentDispatch.AgentRunWaitRecorder(
         sp.GetRequiredService<Tamma.Data.Repositories.IAgentRunWaitRepository>(),
         sp.GetRequiredService<Tamma.Data.Repositories.IInstallationRepository>(),
-        sp.GetService<Tamma.Api.Services.Actions.ISoleUserProvider>(),
         sp.GetRequiredService<ILogger<Tamma.Api.Services.AgentDispatch.AgentRunWaitRecorder>>()));
 builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunResumer>(sp =>
     new Tamma.Api.Services.AgentDispatch.AgentRunResumer(
         sp.GetRequiredService<Tamma.Data.Repositories.IAgentRunWaitRepository>(),
         sp.GetRequiredService<Tamma.Data.Repositories.IInstallationRepository>(),
-        sp.GetService<Tamma.Api.Services.Actions.ISoleUserProvider>(),
         sp.GetRequiredService<IHttpClientFactory>(),
         sp.GetRequiredService<Tamma.Data.Repositories.IEventRepository>(),
         sp.GetRequiredService<ILogger<Tamma.Api.Services.AgentDispatch.AgentRunResumer>>()));
@@ -1627,7 +1625,7 @@ var jwtSecret = startup.JwtSecret;
                     }
                 }
 
-                if (string.IsNullOrEmpty(ctx.Token) &&
+                if (string.IsNullOrEmpty(ctx.Token) && !ctx.Request.Headers.ContainsKey("Authorization") &&
                     ctx.Request.Cookies.TryGetValue("tamma_session", out var cookieJwt) &&
                     !string.IsNullOrEmpty(cookieJwt))
                 {
@@ -2043,13 +2041,11 @@ app.MapGet("/api/auth/role-check", AuthEndpoints.RoleCheck).RequireAuthorization
 // ── Admin ──
 var admin = app.MapGroup("/api/admin").RequireAuthorization("AdminAccess");
 admin.MapGet("/health", AdminEndpoints.GetHealth);
-// Service keys are platform credentials (Elsa → API, BFF → API). Per Story
-// 16-7 they are owner-only — admins must NOT be able to mint or rotate them.
-// SettingsManage maps to settings:manage (owner-only) in the RBAC matrix.
-admin.MapPost("/service-keys", AdminEndpoints.CreateServiceKey).RequireAuthorization("SettingsManage");
-admin.MapGet("/service-keys", AdminEndpoints.ListServiceKeys).RequireAuthorization("SettingsManage");
-admin.MapPost("/service-keys/{id}/rotate", AdminEndpoints.RotateServiceKey).RequireAuthorization("SettingsManage");
-admin.MapDelete("/service-keys/{id}", AdminEndpoints.DeleteServiceKey).RequireAuthorization("SettingsManage");
+// Platform service credentials can only be managed by platform owners.
+admin.MapPost("/service-keys", AdminEndpoints.CreateServiceKey).RequireAuthorization("PlatformOwnerAccess");
+admin.MapGet("/service-keys", AdminEndpoints.ListServiceKeys).RequireAuthorization("PlatformOwnerAccess");
+admin.MapPost("/service-keys/{id}/rotate", AdminEndpoints.RotateServiceKey).RequireAuthorization("PlatformOwnerAccess");
+admin.MapDelete("/service-keys/{id}", AdminEndpoints.DeleteServiceKey).RequireAuthorization("PlatformOwnerAccess");
 admin.MapGet("/users", AdminEndpoints.ListUsers);
 // SelfOrUsersView allows a regular member to GET their own profile via the
 // admin-prefixed route (audit finding 016 — TS requireSelfOrRole behavior).

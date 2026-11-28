@@ -1,3 +1,5 @@
+using System.Net;
+using System.Net.Http.Json;
 using System.Security.Claims;
 using FluentAssertions;
 using Microsoft.AspNetCore.Http;
@@ -175,6 +177,27 @@ public class OrgEndpointHandlerTests
 
         var events = await _events.QueryAsync(refreshed.TenantId, "TENANT.CREATED.SUCCESS", null, 10);
         events.Should().HaveCountGreaterThan(0);
+    }
+
+    [Test]
+    public async Task TenantRequest_UsesCurrentMembershipForTheSelectedTenant()
+    {
+        var (tenant, _, member) = await SeedTenantWithOwnerAndMember();
+        var (otherTenant, _, _) = await SeedTenantWithOwnerAndMember();
+        await _membershipRepo.AddAsync(otherTenant, member, "owner");
+
+        var user = (await _userRepo.GetByIdAsync(member))!;
+        var token = _scope.ServiceProvider.GetRequiredService<IJwtService>().GenerateAccessToken(user, tenant, "member");
+        using var client = ApiTestFixture.Factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new("Bearer", token);
+
+        (await client.GetAsync($"/api/v1/orgs/{tenant}")).StatusCode.Should().Be(HttpStatusCode.OK);
+        (await client.PutAsJsonAsync($"/api/v1/orgs/{tenant}/settings", new { name = "New name" }))
+            .StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        (await client.GetAsync($"/api/v1/orgs/{otherTenant}")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
+
+        await _membershipRepo.RemoveAsync(tenant, member);
+        (await client.GetAsync($"/api/v1/orgs/{tenant}")).StatusCode.Should().Be(HttpStatusCode.Forbidden);
     }
 
     // ── UpdateMemberRole (finding 012) ──────────────────────────────────────

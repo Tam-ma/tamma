@@ -39,23 +39,9 @@ namespace Tamma.Api.Middleware;
 ///     elsewhere. Falls back to a tag on the current activity if no
 ///     baggage support is wired (no allocations on null-Activity hosts).
 ///     </description></item>
-///   <item><description>Fails fast with HTTP 401 when the JWT carries a
-///     tenant claim but the resolver throws
-///     <see cref="TenantNotFoundException"/> — a stale token whose tenant
-///     was deleted is no longer trustworthy and must trigger a re-login
-///     rather than silently fall through to the personal-tenant bootstrap
-///     flow. <see cref="TenantNotProvisionedException"/> is treated the
-///     same way: the principal-asserted tenant exists but is not in a
-///     state we can serve from, and the request must surface that to the
-///     client immediately.</description></item>
 /// </list></para>
-///
-/// <para>Note on fail-closed behavior for unresolved tenants: this middleware
-/// still does NOT 403 when no source resolves a tenant id (the next
-/// middleware in the pipeline,
-/// <see cref="EnsurePersonalTenantMiddleware"/>, owns the personal-tenant
-/// bootstrap path). The fail-fast above is scoped to the case where a
-/// resolver lookup ACTIVELY failed, not where no claim was present.</para>
+/// Tenant-scoped requests require a resolved tenant. A human caller also needs
+/// a current membership with the role used by authorization.
 /// </summary>
 public class TenantContextMiddleware(RequestDelegate next)
 {
@@ -103,7 +89,7 @@ public class TenantContextMiddleware(RequestDelegate next)
         // The SignalR negotiate/connect requests must therefore bypass DB-backed
         // tenant resolution (which would 404 `tenant_not_found` before the hub ever
         // runs) — the same self-scoping posture as the engine callbacks.
-        "/hubs",
+        "/hubs/orchestrator",
     };
 
     public async Task InvokeAsync(
@@ -111,14 +97,41 @@ public class TenantContextMiddleware(RequestDelegate next)
         ITenantContext tenantContext,
         ITenantRepository tenantRepo,
         IUserRepository userRepo,
+        ITenantMembershipRepository memberships,
         ITenantConnectionResolver connectionResolver,
         ITenantStatusCache statusCache,
         ControlPlaneDbContext controlPlane,
         ILogger<TenantContextMiddleware> logger)
     {
+        // Preserve routing's native 404/405 response when no handler matched.
+        if (context.GetEndpoint() is not RouteEndpoint)
+        {
+            await next(context);
+            return;
+        }
+
         var path = context.Request.Path.Value ?? string.Empty;
 
-        if (IsTenantFreePath(path))
+        var isAdminPath = context.Request.Path.StartsWithSegments("/api/admin")
+            || context.Request.Path.StartsWithSegments("/api/v1/admin");
+        var platformCaller = context.User.HasClaim("platformRole", "platform_admin")
+            || context.GetAuthPrincipal() is ServiceAuthPrincipal { TenantId: null, Permissions: var grants }
+                && grants.Contains("*");
+        var normalizedPath = path.TrimEnd('/');
+        var listMemberships = HttpMethods.IsGet(context.Request.Method)
+            && string.Equals(normalizedPath, "/api/v1/tenants", StringComparison.OrdinalIgnoreCase);
+        var onboarding = HttpMethods.IsPost(context.Request.Method)
+            && (string.Equals(normalizedPath, "/api/v1/orgs", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(normalizedPath, "/api/v1/orgs/invites/accept", StringComparison.OrdinalIgnoreCase));
+        if ((onboarding || listMemberships) && context.GetAuthPrincipal() is ServiceAuthPrincipal or InstallationAuthPrincipal)
+        {
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
+            return;
+        }
+        // The engine writes control-plane events with its unscoped service credential.
+        var platformEvents = context.GetAuthPrincipal() is ServiceAuthPrincipal { TenantId: null }
+            && string.Equals(normalizedPath, "/api/engine/platform-events", StringComparison.OrdinalIgnoreCase);
+        if (onboarding || listMemberships || platformEvents || IsTenantFreePath(path) && (!isAdminPath || platformCaller))
         {
             await next(context);
             return;
@@ -133,16 +146,31 @@ public class TenantContextMiddleware(RequestDelegate next)
         var (resolved, source) = await ResolveTenantIdAsync(
             context, tenantRepo, userRepo).ConfigureAwait(false);
 
-        if (!resolved.HasValue)
+        if (resolved is not Guid tenantId || tenantId == Guid.Empty
+            || context.User.Claims.Where(c => c.Type is "active_tenant_id" or "tenantId" or "tid")
+                .Any(c => c.Value.Length > 0 && (!Guid.TryParse(c.Value, out var id) || id != tenantId))
+            || context.Request.Headers.TryGetValue("X-Tenant-Id", out var header)
+                && (!Guid.TryParse(header.ToString(), out var headerId) || headerId != tenantId)
+            || context.Request.RouteValues.TryGetValue("tenantId", out var route)
+                && (!Guid.TryParse(route?.ToString(), out var routeId) || routeId != tenantId))
         {
-            // No source produced a tenant id. Defer to
-            // EnsurePersonalTenantMiddleware which owns the personal-tenant
-            // bootstrap path.
-            await next(context);
+            context.Response.StatusCode = StatusCodes.Status403Forbidden;
             return;
         }
 
-        var tenantId = resolved.Value;
+        var principal = context.GetAuthPrincipal();
+        if (principal is null or UserAuthPrincipal)
+        {
+            var userId = (principal as UserAuthPrincipal)?.UserId ?? context.User.GetUserId();
+            var role = userId.HasValue ? await memberships.GetRoleAsync(tenantId, userId.Value) : null;
+            var assertedRole = (principal as UserAuthPrincipal)?.Role
+                ?? context.User.FindFirst("role")?.Value ?? context.User.FindFirst(ClaimTypes.Role)?.Value;
+            if (role is null || role != assertedRole)
+            {
+                context.Response.StatusCode = StatusCodes.Status403Forbidden;
+                return;
+            }
+        }
 
         // Story 28-8 H7 — short-TTL status cache. On hit, gate the
         // request with the proper non-active HTTP code WITHOUT touching
@@ -281,9 +309,11 @@ public class TenantContextMiddleware(RequestDelegate next)
     /// </summary>
     internal static bool IsTenantFreePath(string path)
     {
+        // The reverse proxy delegates tenant-role authorization to this auth route.
+        if (new PathString(path).StartsWithSegments("/api/auth/role-check")) return false;
         foreach (var prefix in TenantFreePathPrefixes)
         {
-            if (path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
+            if (new PathString(path).StartsWithSegments(prefix.TrimEnd('/')))
                 return true;
         }
         return false;
@@ -308,12 +338,11 @@ public class TenantContextMiddleware(RequestDelegate next)
             var tenant = await tenantRepo
                 .GetByExternalIdAsync(ip.InstallationId.ToString())
                 .ConfigureAwait(false);
-            if (tenant is not null)
-                return (tenant.Id, "api_key_installation_lookup");
+            return (tenant?.Id, "api_key_installation_lookup");
         }
 
-        if (principal is ServiceAuthPrincipal sp && sp.TenantId.HasValue)
-            return (sp.TenantId.Value, "api_key_service");
+        if (principal is ServiceAuthPrincipal sp)
+            return (sp.TenantId, "api_key_service");
 
         // Source 2: JWT claim. Story 28-9 promoted `active_tenant_id` to
         // the canonical claim name; `tenantId` and `tid` are kept as
@@ -329,8 +358,8 @@ public class TenantContextMiddleware(RequestDelegate next)
         if (context.User.GetUserId() is Guid userId)
         {
             var user = await userRepo.GetByIdAsync(userId).ConfigureAwait(false);
-            if (user?.TenantId is not null && user.TenantId.Value != Guid.Empty)
-                return (user.TenantId.Value, "user_row_fallback");
+            if (user is not null && Tamma.Api.Endpoints.AuthEndpoints.ReadActiveTenantId(user) is Guid activeTenant)
+                return (activeTenant, "user_row_fallback");
         }
 
         return (null, "none");

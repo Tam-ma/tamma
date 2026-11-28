@@ -531,6 +531,15 @@ public class ApiKeyAuthHandler(
         AuthPrincipal? typedPrincipal = null;
         Guid? effectiveTenantId = prefixedTenantId ?? apiKey.TenantId;
 
+        Guid? headerTenantId = null;
+        if (Request.Headers.TryGetValue("X-Tenant-Id", out var requested))
+        {
+            if (!Guid.TryParse(requested.ToString(), out var selected) || selected == Guid.Empty
+                || effectiveTenantId.HasValue && effectiveTenantId != selected)
+                return AuthenticateResult.Fail("Invalid X-Tenant-Id");
+            headerTenantId = selected;
+        }
+
         // Per-key RPM gate. Resolved from the CP shadow column via the EF
         // model; null means "no operator-set limit" — preserves back-compat
         // with keys minted before Story 28-7's shadow column landed.
@@ -571,8 +580,18 @@ public class ApiKeyAuthHandler(
                         "Auth failure: user not found (or soft-deleted) for key keyId={KeyId}", apiKey.Id);
                     return AuthenticateResult.Fail("Invalid API key scope");
                 }
+                effectiveTenantId ??= headerTenantId;
+                var role = "member";
+                if (effectiveTenantId is Guid tid)
+                {
+                    var membershipRole = await scope.ServiceProvider.GetRequiredService<ITenantMembershipRepository>()
+                        .GetRoleAsync(tid, userId);
+                    if (membershipRole is null)
+                        return AuthenticateResult.Fail("No current tenant membership");
+                    role = membershipRole;
+                }
                 typedPrincipal = new UserAuthPrincipal(
-                    apiKey.Id, userId, user.Role, effectiveTenantId ?? Guid.Empty);
+                    apiKey.Id, userId, role, effectiveTenantId ?? Guid.Empty);
                 break;
             }
             case "installation":
@@ -625,40 +644,24 @@ public class ApiKeyAuthHandler(
                         installationId, apiKey.Id);
                     return AuthenticateResult.Fail("Installation is suspended");
                 }
+                if (effectiveTenantId.HasValue && inst.TenantId.HasValue && effectiveTenantId != inst.TenantId)
+                    return AuthenticateResult.Fail("Conflicting installation tenant");
+                effectiveTenantId ??= inst.TenantId;
                 typedPrincipal = new InstallationAuthPrincipal(
                     apiKey.Id, installationId, effectiveTenantId);
                 break;
             }
             case "service":
             {
-                Guid? tenantFromHeader = null;
-                if (Request.Headers.TryGetValue("X-Tenant-Id", out var headerVals))
+                if (headerTenantId is Guid selected)
                 {
-                    var raw = headerVals.ToString();
-                    if (!string.IsNullOrEmpty(raw))
-                    {
-                        if (!Guid.TryParse(raw, out var tid))
-                        {
-                            Logger.LogWarning(
-                                "Auth failure: malformed X-Tenant-Id={Value} keyId={KeyId}",
-                                LogSanitizer.Clean(raw), apiKey.Id);
-                            return AuthenticateResult.Fail("Invalid X-Tenant-Id");
-                        }
-                        var tenantRepo = scope.ServiceProvider.GetRequiredService<ITenantRepository>();
-                        var tenant = await tenantRepo.GetByIdAsync(tid);
-                        if (tenant is null)
-                        {
-                            Logger.LogWarning(
-                                "Auth failure: X-Tenant-Id not found tenantId={TenantId} keyId={KeyId}",
-                                tid, apiKey.Id);
-                            return AuthenticateResult.Fail("Invalid X-Tenant-Id: tenant not found");
-                        }
-                        tenantFromHeader = tid;
-                        effectiveTenantId = tid;
-                    }
+                    var tenantRepo = scope.ServiceProvider.GetRequiredService<ITenantRepository>();
+                    if (await tenantRepo.GetByIdAsync(selected) is null)
+                        return AuthenticateResult.Fail("Invalid X-Tenant-Id: tenant not found");
+                    effectiveTenantId = selected;
                 }
                 typedPrincipal = new ServiceAuthPrincipal(
-                    apiKey.Id, apiKey.OwnerId, apiKey.Permissions, tenantFromHeader);
+                    apiKey.Id, apiKey.OwnerId, apiKey.Permissions, effectiveTenantId);
                 break;
             }
             default:
@@ -705,7 +708,14 @@ public class ApiKeyAuthHandler(
         if (typedPrincipal is UserAuthPrincipal up)
             claims.Add(new Claim("role", up.Role));
         foreach (var perm in apiKey.Permissions)
+        {
+            if (typedPrincipal is UserAuthPrincipal userKey
+                && (!effectiveTenantId.HasValue || !Permissions.HasPermission(userKey.Role, perm)))
+                continue;
+            if (perm == "*" && typedPrincipal is not ServiceAuthPrincipal)
+                continue;
             claims.Add(new Claim("permission", perm));
+        }
 
         var identity = new ClaimsIdentity(claims, Scheme.Name);
         var principal = new ClaimsPrincipal(identity);

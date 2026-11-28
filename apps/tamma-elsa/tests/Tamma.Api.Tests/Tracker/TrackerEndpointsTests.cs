@@ -768,8 +768,7 @@ public class TrackerEndpointsTests
         var memberB = Guid.NewGuid();
         var resolver = new TrackerAssigneeResolver(
             new InitiatorOnlyTaskAudienceResolver(),
-            new FakeMemberships([(memberA, "owner"), (memberB, "member")]),
-            new FakeSoleUser(Guid.NewGuid()));
+            new FakeMemberships([(memberA, "owner"), (memberB, "member")]));
 
         var result = await resolver.ResolveAsync(tenant, Guid.NewGuid());
 
@@ -785,8 +784,7 @@ public class TrackerEndpointsTests
         var eligible = Guid.NewGuid();
         var resolver = new TrackerAssigneeResolver(
             new FakeAudienceResolver(audience: [new AudienceMember(eligible, "member")]),
-            new FakeMemberships([(Guid.NewGuid(), "owner")]),
-            new FakeSoleUser(Guid.NewGuid()));
+            new FakeMemberships([(Guid.NewGuid(), "owner")]));
 
         var result = await resolver.ResolveAsync(tenant, Guid.NewGuid());
 
@@ -1435,10 +1433,5 @@ public class TrackerEndpointsTests
         public Task<int> CountOwnersAsync(Guid tenantId) => throw new NotSupportedException();
         public Task<List<SoleOwnedTenant>> ListSoleOwnedTenantsAsync(Guid userId) => throw new NotSupportedException();
         public Task RemoveAllForUserAsync(Guid userId) => throw new NotSupportedException();
-    }
-
-    private sealed class FakeSoleUser(Guid id) : ISoleUserProvider
-    {
-        public Task<Guid> GetSoleUserIdAsync(CancellationToken ct = default) => Task.FromResult(id);
     }
 }

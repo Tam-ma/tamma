@@ -64,8 +64,7 @@ public interface IAgentRunResumer
 ///
 /// <para><b>Principal from the installation, never from ambient state.</b>
 /// <c>/api/github/webhooks</c> is tenant-free. SaaS: the installation row's tenant (an
-/// unknown installation, or none on the payload, resolves nothing). single-user: the sole
-/// user. The row lookup then also matches the installation id (review-finding-5).</para>
+/// unknown installation, or none on the payload, resolves nothing). The row lookup then also matches the installation id (review-finding-5).</para>
 ///
 /// <para><b>Exactly once.</b> The engine claims the bookmark atomically; the row moves
 /// <c>pending → received</c> by CAS. A redelivery finds no pending row (no-op).</para>
@@ -83,7 +82,6 @@ public sealed class AgentRunResumer : IAgentRunResumer
     private readonly IAgentRunWaitRepository _waits;
     private readonly IInstallationRepository _installations;
 
-    private readonly ISoleUserProvider? _soleUser;
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IEventRepository _events;
     private readonly ILogger<AgentRunResumer> _logger;
@@ -91,7 +89,6 @@ public sealed class AgentRunResumer : IAgentRunResumer
     public AgentRunResumer(
         IAgentRunWaitRepository waits,
         IInstallationRepository installations,
-        ISoleUserProvider? soleUser,
         IHttpClientFactory httpClientFactory,
         IEventRepository events,
         ILogger<AgentRunResumer> logger)
@@ -99,7 +96,6 @@ public sealed class AgentRunResumer : IAgentRunResumer
         _waits = waits ?? throw new ArgumentNullException(nameof(waits));
         _installations = installations ?? throw new ArgumentNullException(nameof(installations));
 
-        _soleUser = soleUser;
         _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -112,12 +108,13 @@ public sealed class AgentRunResumer : IAgentRunResumer
         if (string.IsNullOrWhiteSpace(completion.HeadBranch) || string.IsNullOrWhiteSpace(completion.Repository))
             return AgentRunResumeOutcome.NoMatch;
 
-        var principal = await ResolvePrincipalAsync(completion.InstallationId, ct).ConfigureAwait(false);
-        if (principal is null) return AgentRunResumeOutcome.NoMatch;
+        if (completion.InstallationId is not long installationId) return AgentRunResumeOutcome.NoMatch;
+        var installation = await _installations.GetByInstallationIdAsync(installationId).ConfigureAwait(false);
+        if (installation?.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return AgentRunResumeOutcome.NoMatch;
 
-        var rows = principal.TenantId is { } tid
-            ? await _waits.ListPendingByTenantAsync(tid, completion.InstallationId, completion.Repository, completion.HeadBranch, ct).ConfigureAwait(false)
-            : await _waits.ListPendingByUserAsync(principal.UserId!.Value, completion.InstallationId, completion.Repository, completion.HeadBranch, ct).ConfigureAwait(false);
+        var rows = await _waits.ListPendingByTenantAsync(tenantId, installationId,
+            completion.Repository, completion.HeadBranch, ct).ConfigureAwait(false);
 
         if (rows.Count == 0) return AgentRunResumeOutcome.NoMatch;
 
@@ -148,13 +145,13 @@ public sealed class AgentRunResumer : IAgentRunResumer
         // row's own durable fields, and (SaaS) folded with THIS tenant.
         var recomputed = LifecycleBookmarks.ForAgentRun(
             row.BookmarkTenantId?.ToString(), row.Repository, row.BranchName, row.SessionId);
-        var foreignTenant = principal.TenantId is { } t && row.BookmarkTenantId != t;
+        var foreignTenant = row.BookmarkTenantId != tenantId;
         if (foreignTenant || !string.Equals(recomputed, row.BookmarkName, StringComparison.Ordinal))
         {
             _logger.LogError(
                 "agent-run wait {WaitId} refused: stored bookmark does not match the recomputed {Recomputed} for this principal",
                 row.Id, recomputed);
-            await EmitAsync(ResumeUnresolvedEventType, principal, row, completion, "bookmark_name_drift", ct).ConfigureAwait(false);
+            await EmitAsync(ResumeUnresolvedEventType, tenantId, row, completion, "bookmark_name_drift", ct).ConfigureAwait(false);
             return AgentRunResumeOutcome.Refused;
         }
 
@@ -194,7 +191,7 @@ public sealed class AgentRunResumer : IAgentRunResumer
             case HttpStatusCode.Accepted:
             case HttpStatusCode.NotFound:
             {
-                var won = await MarkReceivedAsync(principal, row, completion.WorkflowRunId, ct).ConfigureAwait(false);
+                var won = await _waits.TryMarkReceivedByTenantAsync(tenantId, row.Id, completion.WorkflowRunId, ct).ConfigureAwait(false);
                 if (status == HttpStatusCode.NotFound || !won)
                 {
                     _logger.LogInformation(
@@ -210,7 +207,7 @@ public sealed class AgentRunResumer : IAgentRunResumer
 
             case HttpStatusCode.Conflict:
                 _logger.LogError("Engine refused agent-run resume for wait {WaitId} (409) — row stays pending", row.Id);
-                await EmitAsync(ResumeUnresolvedEventType, principal, row, completion, "engine_conflict", ct).ConfigureAwait(false);
+                await EmitAsync(ResumeUnresolvedEventType, tenantId, row, completion, "engine_conflict", ct).ConfigureAwait(false);
                 return AgentRunResumeOutcome.Refused;
 
             default:
@@ -262,22 +259,8 @@ public sealed class AgentRunResumer : IAgentRunResumer
         return before[0];
     }
 
-    private sealed record Principal(Guid? TenantId, Guid? UserId);
-
-    private async Task<Principal?> ResolvePrincipalAsync(long? installationId, CancellationToken ct)
-    {
-        if (installationId is not { } iid) return null;
-        var install = await _installations.GetByInstallationIdAsync(iid).ConfigureAwait(false);
-        return install?.TenantId is { } tid && tid != Guid.Empty ? new Principal(tid, null) : null;
-    }
-
-    private Task<bool> MarkReceivedAsync(Principal principal, AgentRunWait row, long runId, CancellationToken ct)
-        => principal.TenantId is { } tid
-            ? _waits.TryMarkReceivedByTenantAsync(tid, row.Id, runId, ct)
-            : _waits.TryMarkReceivedByUserAsync(principal.UserId!.Value, row.Id, runId, ct);
-
     private async Task EmitAsync(
-        string type, Principal principal, AgentRunWait row, AgentRunCompletion completion, string detail, CancellationToken ct)
+        string type, Guid tenantId, AgentRunWait row, AgentRunCompletion completion, string detail, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
         try
@@ -294,12 +277,12 @@ public sealed class AgentRunResumer : IAgentRunResumer
             {
                 Id = Guid.NewGuid(),
                 Type = type,
-                TenantId = principal.TenantId,
+                TenantId = tenantId,
                 IssueNumber = issueNumber,
                 Tags = JsonSerializer.Serialize(new
                 {
-                    tenantId = principal.TenantId?.ToString(),
-                    userId = principal.UserId?.ToString(),
+                    tenantId = tenantId.ToString(),
+                    userId = (string?)null,
                     correlationId = row.SessionId,
                     issueNumber = issueNumber?.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     repository = row.Repository,

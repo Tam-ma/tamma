@@ -545,7 +545,6 @@ public static class ActionPolicyEndpoints
         IGovernancePolicySnapshotProvider snapshots,
         IAcceptanceRulesResolver acceptanceRules,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
         IActionLevelOverrideRepository? levelOverrides = null)
@@ -575,8 +574,7 @@ public static class ActionPolicyEndpoints
             });
         }
 
-        var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext);
+        var (tid, uid, resolveError) = ResolvePrincipalKeys(tenantContext);
         if (resolveError is not null) return resolveError;
 
         // (3) Level-ownership 409 — key on the ladder WITHOUT this action row,
@@ -621,7 +619,6 @@ public static class ActionPolicyEndpoints
         IActionAssignmentRepository repository,
         IGovernancePolicySnapshotProvider snapshots,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
         IActionLevelOverrideRepository? levelOverrides = null)
@@ -630,14 +627,13 @@ public static class ActionPolicyEndpoints
                 repo, tid, uid, wire, body!.Enforce, enabled: null, allowedRoles: null,
                 actor, levelOverrides, snapshots, ct),
             validate: null,
-            repository, snapshots, events, soleUser, principal, tenantContext);
+            repository, snapshots, events, principal, tenantContext);
 
     public static Task<IResult> PutActionEnabled(
         string ns, string key, SetActionEnabledRequest body,
         IActionAssignmentRepository repository,
         IGovernancePolicySnapshotProvider snapshots,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
         IActionLevelOverrideRepository? levelOverrides = null)
@@ -646,14 +642,13 @@ public static class ActionPolicyEndpoints
                 repo, tid, uid, wire, enforce: null, body!.Enabled, allowedRoles: null,
                 actor, levelOverrides, snapshots, ct),
             validate: null,
-            repository, snapshots, events, soleUser, principal, tenantContext);
+            repository, snapshots, events, principal, tenantContext);
 
     public static Task<IResult> PutActionRoles(
         string ns, string key, SetActionRolesRequest body,
         IActionAssignmentRepository repository,
         IGovernancePolicySnapshotProvider snapshots,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
         IActionLevelOverrideRepository? levelOverrides = null)
@@ -662,7 +657,7 @@ public static class ActionPolicyEndpoints
                 repo, tid, uid, wire, enforce: null, enabled: null, body!.AllowedRoles,
                 actor, levelOverrides, snapshots, ct),
             validate: null,
-            repository, snapshots, events, soleUser, principal, tenantContext);
+            repository, snapshots, events, principal, tenantContext);
 
     public static async Task<IResult> DeleteAction(
         string ns, string key,
@@ -670,15 +665,13 @@ public static class ActionPolicyEndpoints
         IGovernancePolicySnapshotProvider snapshots,
         IAcceptanceRulesResolver acceptanceRules,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
         IActionLevelOverrideRepository? levelOverrides = null)
     {
         if (TryResolveAction(ns, key, out var descriptor, out var error))
         {
-            var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-                soleUser, principal, tenantContext);
+            var (tid, uid, resolveError) = ResolvePrincipalKeys(tenantContext);
             if (resolveError is not null) return resolveError;
 
             var wire = descriptor!.Key.ToWire();
@@ -719,7 +712,6 @@ public static class ActionPolicyEndpoints
         IActionAssignmentRepository repository,
         IGovernancePolicySnapshotProvider snapshots,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
@@ -731,8 +723,7 @@ public static class ActionPolicyEndpoints
         if (InvalidGroupThreshold(g, minAutonomy) is IResult invalidForMembers)
             return invalidForMembers;
 
-        var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext);
+        var (tid, uid, resolveError) = ResolvePrincipalKeys(tenantContext);
         if (resolveError is not null) return resolveError;
 
         await repository.UpsertAsync(
@@ -763,7 +754,6 @@ public static class ActionPolicyEndpoints
         IActionAssignmentRepository repository,
         IGovernancePolicySnapshotProvider snapshots,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
@@ -780,8 +770,7 @@ public static class ActionPolicyEndpoints
             });
         }
 
-        var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext);
+        var (tid, uid, resolveError) = ResolvePrincipalKeys(tenantContext);
         if (resolveError is not null) return resolveError;
 
         var wire = g.ToWire();
@@ -805,14 +794,12 @@ public static class ActionPolicyEndpoints
         IActionAssignmentRepository repository,
         IGovernancePolicySnapshotProvider snapshots,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
         if (!TryResolveGroup(group, out var g, out var error)) return error!;
 
-        var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext);
+        var (tid, uid, resolveError) = ResolvePrincipalKeys(tenantContext);
         if (resolveError is not null) return resolveError;
 
         var deleted = await repository.DeleteAsync(tid, uid, "group", g.ToWire());
@@ -831,12 +818,10 @@ public static class ActionPolicyEndpoints
         IActionAssignmentRepository repository,
         IGovernancePolicySnapshotProvider snapshots,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
-        var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext);
+        var (tid, uid, resolveError) = ResolvePrincipalKeys(tenantContext);
         if (resolveError is not null) return resolveError;
 
         // Story 43-15 (AC7, D4) — BULK REVOKE of named action-scope rows. Present
@@ -1145,7 +1130,6 @@ public static class ActionPolicyEndpoints
         IActionAssignmentRepository repository,
         IGovernancePolicySnapshotProvider snapshots,
         ActionGateEventsService events,
-        ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
@@ -1154,8 +1138,7 @@ public static class ActionPolicyEndpoints
         var invalid = validate?.Invoke(descriptor!);
         if (invalid is not null) return invalid;
 
-        var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext);
+        var (tid, uid, resolveError) = ResolvePrincipalKeys(tenantContext);
         if (resolveError is not null) return resolveError;
 
         var wire = descriptor!.Key.ToWire();
@@ -1441,11 +1424,7 @@ public static class ActionPolicyEndpoints
     /// for an unresolvable principal would either be lost or, worse, land on
     /// the platform scope.
     /// </summary>
-    private static async Task<(Guid? TenantId, Guid? UserId, IResult? Error)>
-        ResolvePrincipalKeysAsync(
-            ISoleUserProvider soleUser,
-            ClaimsPrincipal principal,
-            ITenantContext tenantContext)
+    private static (Guid? TenantId, Guid? UserId, IResult? Error) ResolvePrincipalKeys(ITenantContext tenantContext)
     {
         if (tenantContext.TenantId is Guid tenantId)
             return (tenantId, null, null);

@@ -120,7 +120,7 @@ public class PlatformOwnerAccessPolicyTests
             {
                 new Claim(JwtRegisteredClaimNames.Sub,
                     (userId ?? Guid.NewGuid()).ToString()),
-                new Claim("tenantId", Guid.NewGuid().ToString()),
+                new Claim("tenantId", string.Empty),
                 new Claim("role", role),
                 new Claim("platformRole", platformRole),
                 new Claim(JwtRegisteredClaimNames.Email, "actor@example.com"),
@@ -158,6 +158,7 @@ public class PlatformOwnerAccessPolicyTests
         "/api/admin/diagnostics/platform-queues",
         "/api/admin/kek/rotate/status",
         "/api/admin/api-keys",
+        "/api/admin/service-keys",
         "/api/admin/analytics/summary",
         "/api/admin/tenants",
         // Story 34-1 follow-up — the plan price-book is platform-global
@@ -348,7 +349,7 @@ public class PlatformOwnerAccessPolicyTests
             claims: new[]
             {
                 new Claim(JwtRegisteredClaimNames.Sub, Guid.NewGuid().ToString()),
-                new Claim("tenantId", Guid.NewGuid().ToString()),
+                new Claim("tenantId", string.Empty),
                 new Claim("role", "owner"),
                 // PF-S3: scope-reduced. NOT "platform_admin".
                 new Claim("platformRole", "user"),
