@@ -16,8 +16,7 @@ namespace Tamma.Api.Tests.Billing;
 /// <c>billing_mode</c> token by reading Story 34-3's owner and reconciling Story
 /// 32-3's runtime credential source. On disagreement 32-3 WINS (it is the wire
 /// credential) + WARN + one <c>BILLING.MODE.MISMATCH</c> event; an out-of-domain
-/// token fails loud (AC11). The single-user <see cref="NullBillingModeTagger"/>
-/// yields platform with no billable implication.
+/// token fails loud (AC11).
 /// </summary>
 [TestFixture]
 public class BillingModeTaggerTests
@@ -94,11 +93,4 @@ public class BillingModeTaggerTests
         (await act.Should().ThrowAsync<TammaError>()).Which.Code.Should().Be("BILLING_MODE_INVALID_SOURCE");
     }
 
-    [Test]
-    public async Task NullTagger_AlwaysPlatform_NoEvents()
-    {
-        var tagger = new NullBillingModeTagger();
-        (await tagger.ResolveTagAsync(null, "anthropic", credentialSource: "byok"))
-            .Should().Be(BillingModeTokens.Platform, "single-user has no billable-mode implication (AC8)");
-    }
 }

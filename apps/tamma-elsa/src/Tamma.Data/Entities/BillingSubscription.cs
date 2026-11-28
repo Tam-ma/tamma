@@ -5,8 +5,7 @@ namespace Tamma.Data.Entities;
 /// non-terminal row per tenant (a partial-unique index over
 /// <see cref="TenantId"/> filtered to non-terminal <see cref="Status"/> values
 /// enforces "at most one live subscription"; historical <c>canceled</c> /
-/// <c>incomplete_expired</c> rows may accumulate). SaaS only — single-user never
-/// writes here (<c>NullBillingProvider</c>).
+/// <c>incomplete_expired</c> rows may accumulate).
 ///
 /// <para><b>Mirror is the enforcement source of truth; Stripe is the state
 /// source of truth.</b> The mirror exists so Story 35-6 can enforce quota

@@ -23,8 +23,8 @@ namespace Tamma.Api.Tests.Billing;
 /// <summary>
 /// Story 35-6 (AC2, AC3, AC5, AC7, AC8, AC9, AC10, AC13, AC14) — unit tests for
 /// <see cref="QuotaService"/>, <see cref="QuotaNotifier"/>,
-/// <see cref="NullQuotaService"/>, <see cref="LlmProxyService"/> token-quota
-/// enforcement, and <see cref="SubscriptionMirrorUpdater"/> cache invalidation.
+/// <see cref="LlmProxyService"/> token-quota enforcement, and
+/// <see cref="SubscriptionMirrorUpdater"/> cache invalidation.
 /// </summary>
 [TestFixture]
 public class QuotaServiceTests
@@ -76,7 +76,8 @@ public class QuotaServiceTests
             _resolver,
             _notifier,
             _clock,
-            Mock.Of<ILogger<QuotaService>>());
+            Mock.Of<ILogger<QuotaService>>(),
+            Mock.Of<ITenantDbContextFactory>());
     }
 
     [TearDown]
@@ -377,23 +378,21 @@ public class QuotaServiceTests
     }
 
     [Test]
-    public async Task NullQuotaService_Always_Allows_With_Zero_DbReads()
+    public async Task Empty_Tenant_Id_Fails_Explicitly_Instead_Of_Allowing()
     {
-        var nullSvc = new NullQuotaService();
-        var tenantId = Guid.NewGuid();
+        var token = async () => await _sut.CheckTokenQuotaAsync(Guid.Empty, BillingModeTokens.Platform);
+        var concurrent = async () => await _sut.CheckConcurrentWorkflowQuotaAsync(Guid.Empty);
+        var seats = async () => await _sut.CheckSeatQuotaAsync(Guid.Empty);
+        var repos = async () => await _sut.CheckConnectedRepoQuotaAsync(Guid.Empty);
+        var quota = async () => await _sut.GetQuotaAsync(Guid.Empty);
+        var snapshot = async () => await _sut.GetQuotaSnapshotAsync(Guid.Empty);
 
-        (await nullSvc.CheckTokenQuotaAsync(tenantId, BillingModeTokens.Platform, 10_000_000)).Allowed.Should().BeTrue();
-        (await nullSvc.CheckConcurrentWorkflowQuotaAsync(tenantId)).Allowed.Should().BeTrue();
-        (await nullSvc.CheckSeatQuotaAsync(tenantId)).Allowed.Should().BeTrue();
-        (await nullSvc.CheckConnectedRepoQuotaAsync(tenantId)).Allowed.Should().BeTrue();
-
-        var quota = await nullSvc.GetQuotaAsync(tenantId);
-        quota.PlanSlug.Should().Be("single-user");
-        quota.PlatformTokenAllowance.Should().BeNull();
-
-        var snap = await nullSvc.GetQuotaSnapshotAsync(tenantId);
-        snap.Plan.Should().Be("single-user");
-        snap.TokenAllowance.Should().BeNull();
+        await token.Should().ThrowAsync<ArgumentException>();
+        await concurrent.Should().ThrowAsync<ArgumentException>();
+        await seats.Should().ThrowAsync<ArgumentException>();
+        await repos.Should().ThrowAsync<ArgumentException>();
+        await quota.Should().ThrowAsync<ArgumentException>();
+        await snapshot.Should().ThrowAsync<ArgumentException>();
     }
 
     [Test]

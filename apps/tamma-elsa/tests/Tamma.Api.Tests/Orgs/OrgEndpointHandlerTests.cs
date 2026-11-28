@@ -43,9 +43,7 @@ public class OrgEndpointHandlerTests
     private InMemoryEmailService _emailInbox = null!;
     private DeleteConfirmationService _confirmation = null!;
     private ITenantProvisioningService _provisioning = null!;
-    // Story 35-1 — the tenant-create hook deps. The fixture runs single-user
-    // (no Tamma:Mode/shared-secret), so billing is the NullBillingProvider no-op;
-    // these are wired so the (unchanged) tenant-create behaviour still holds.
+    // Story 35-1 — tenant-create billing hook dependencies.
     private Tamma.Api.Services.Billing.IBillingProvider _billing = null!;
     private IPlatformQueuedTaskRepository _platformTasks = null!;
 #pragma warning disable NUnit1032 // Owned by the DI scope (_scope), disposed there.

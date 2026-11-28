@@ -7,8 +7,8 @@ using Tamma.Api.Services.Billing;
 namespace Tamma.Api.Tests.Billing;
 
 /// <summary>
-/// Story 35-1 (AC7, AC9) — <see cref="SeedBillingCommand"/> arg matching and the
-/// single-user no-op (prints SaaS-only, exits 0, makes no Stripe call).
+/// Story 35-1 (AC7, AC9) — <see cref="SeedBillingCommand"/> arg matching and
+/// catalog-sync outcomes.
 /// </summary>
 [TestFixture]
 public class SeedBillingCommandTests
@@ -30,27 +30,9 @@ public class SeedBillingCommandTests
     }
 
     [Test]
-    public async Task RunAsync_SingleUser_Is_NoOp_Exit0()
+    public async Task RunAsync_Runs_Sync_Exit0()
     {
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(false);
-
-        var services = new ServiceCollection();
-        services.AddScoped(_ => billing.Object);
-        await using var sp = services.BuildServiceProvider();
-
-        var exit = await SeedBillingCommand.RunAsync(sp);
-
-        exit.Should().Be(0);
-        billing.Verify(b => b.SyncCatalogAsync(It.IsAny<CancellationToken>()), Times.Never,
-            "single-user makes no Stripe catalog call");
-    }
-
-    [Test]
-    public async Task RunAsync_Saas_Runs_Sync_Exit0()
-    {
-        var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
         billing.Setup(b => b.SyncCatalogAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CatalogSyncResult(new[]
             {
@@ -68,10 +50,9 @@ public class SeedBillingCommandTests
     }
 
     [Test]
-    public async Task RunAsync_Saas_Failure_Exit1()
+    public async Task RunAsync_Failure_Exit1()
     {
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
         billing.Setup(b => b.SyncCatalogAsync(It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("stripe boom"));
 

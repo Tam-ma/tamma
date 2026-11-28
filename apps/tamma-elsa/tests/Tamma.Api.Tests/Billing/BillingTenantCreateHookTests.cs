@@ -18,8 +18,7 @@ namespace Tamma.Api.Tests.Billing;
 /// Story 35-1 (AC6, AC9, AC14) — the non-blocking tenant-create billing hook
 /// (shared by <c>OrgEndpoints.CreateOrg</c> and <c>AuthEndpoints.Register</c>):
 /// happy path creates the customer; a Stripe failure enqueues a retry task and
-/// does NOT throw (tenant creation is never blocked); single-user is a complete
-/// no-op (no Stripe call, no enqueue).
+/// does NOT throw (tenant creation is never blocked).
 /// </summary>
 [TestFixture]
 public class BillingTenantCreateHookTests
@@ -30,24 +29,10 @@ public class BillingTenantCreateHookTests
         new() { Id = Guid.NewGuid(), Name = "Acme", Slug = "acme" };
 
     [Test]
-    public async Task SingleUser_Is_Complete_NoOp()
-    {
-        var billing = new NullBillingProvider(); // IsEnabled == false
-        var tasks = new Mock<IPlatformQueuedTaskRepository>(MockBehavior.Strict);
-
-        await BillingTenantCreateHook.RunAsync(
-            billing, tasks.Object, LoggerFactory, NewTenant(), "owner@example.com");
-
-        // No enqueue, no Stripe — strict mock would throw on any call.
-        tasks.VerifyNoOtherCalls();
-    }
-
-    [Test]
     public async Task Saas_HappyPath_Creates_Customer_No_Enqueue()
     {
         var tenant = NewTenant();
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
         billing.Setup(b => b.CreateCustomerAsync(
                 tenant.Id, It.IsAny<CustomerDescriptor>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new BillingCustomer { TenantId = tenant.Id, StripeCustomerId = "cus_ok" });
@@ -69,7 +54,6 @@ public class BillingTenantCreateHookTests
     {
         var tenant = NewTenant();
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
         billing.Setup(b => b.CreateCustomerAsync(
                 tenant.Id, It.IsAny<CustomerDescriptor>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new TimeoutException("stripe down"));
@@ -96,7 +80,6 @@ public class BillingTenantCreateHookTests
     {
         var tenant = NewTenant();
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
         billing.Setup(b => b.CreateCustomerAsync(
                 tenant.Id, It.IsAny<CustomerDescriptor>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new OperationCanceledException("request aborted"));
@@ -117,7 +100,6 @@ public class BillingTenantCreateHookTests
     {
         var tenant = NewTenant();
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
         // A genuine defect (not a Stripe/transient failure).
         billing.Setup(b => b.CreateCustomerAsync(
                 tenant.Id, It.IsAny<CustomerDescriptor>(), It.IsAny<CancellationToken>()))

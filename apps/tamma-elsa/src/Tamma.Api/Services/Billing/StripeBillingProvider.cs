@@ -47,9 +47,6 @@ public sealed class StripeBillingProvider : IBillingProvider
         _logger = logger;
     }
 
-    /// <inheritdoc />
-    public bool IsEnabled => true;
-
     /// <summary>Deterministic Stripe idempotency key for a tenant's customer create.</summary>
     public static string CustomerIdempotencyKey(Guid tenantId) => $"billing-customer-{tenantId:D}";
 

@@ -18,7 +18,7 @@ namespace Tamma.Api.Tests.Billing;
 /// <summary>
 /// Story 35-3 (AC6, AC7, AC10, AC12, AC13, AC14) — tests for
 /// <see cref="MeterEventFlushTaskHandler"/>, plus <see cref="StripeBillingProvider"/>
-/// meter-event / summary delegation and <see cref="NullBillingProvider"/> SaaS-only guards.
+/// meter-event / summary delegation.
 /// </summary>
 [TestFixture]
 public class MeterEventFlushTaskHandlerTests
@@ -42,7 +42,6 @@ public class MeterEventFlushTaskHandlerTests
         _cp = new ControlPlaneDbContext(opts);
 
         _billing = new Mock<IBillingProvider>();
-        _billing.SetupGet(b => b.IsEnabled).Returns(true);
 
         _events = new Mock<IEventRepository>();
         _events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
@@ -216,18 +215,6 @@ public class MeterEventFlushTaskHandlerTests
     }
 
     [Test]
-    public async Task HandleAsync_Disabled_Provider_Throws_TerminalException_With_Zero_Stripe_Calls()
-    {
-        _billing.SetupGet(b => b.IsEnabled).Returns(false);
-
-        var act = async () => await _sut.HandleAsync(MakeTask(), CancellationToken.None);
-        await act.Should().ThrowAsync<PlatformTaskTerminalException>();
-
-        _billing.Verify(b => b.ReportMeterEventAsync(
-            It.IsAny<MeterEventReportRequest>(), It.IsAny<CancellationToken>()), Times.Never);
-    }
-
-    [Test]
     public async Task StripeBillingProvider_Delegates_MeterEvent_And_Summaries_To_StripeServices()
     {
         var meterEvents = new Mock<MeterEventService>();
@@ -280,18 +267,4 @@ public class MeterEventFlushTaskHandlerTests
         total.Should().Be(4200);
     }
 
-    [Test]
-    public async Task NullBillingProvider_Rejects_Meter_Calls_With_SaasOnly_Error()
-    {
-        var nullProvider = new NullBillingProvider();
-        nullProvider.IsEnabled.Should().BeFalse();
-
-        var reportAct = async () => await nullProvider.ReportMeterEventAsync(
-            new MeterEventReportRequest(BillingMeterNames.PlatformTokensInput, "cus_1", "10", "k", FixedNow));
-        (await reportAct.Should().ThrowAsync<TammaError>()).Which.Code.Should().Be("BILLING.SAAS_ONLY");
-
-        var summaryAct = async () => await nullProvider.GetMeterEventSummaryTotalAsync(
-            "mtr_1", "cus_1", PeriodStart, PeriodStart.AddMonths(1));
-        (await summaryAct.Should().ThrowAsync<TammaError>()).Which.Code.Should().Be("BILLING.SAAS_ONLY");
-    }
 }

@@ -56,7 +56,6 @@ public class UsageReconciliationTaskHandlerTests
         _cp.SaveChanges();
 
         _billing = new Mock<IBillingProvider>();
-        _billing.SetupGet(b => b.IsEnabled).Returns(true);
 
         _events = new Mock<IEventRepository>();
         _events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
@@ -214,12 +213,4 @@ public class UsageReconciliationTaskHandlerTests
             Times.Never);
     }
 
-    [Test]
-    public async Task HandleAsync_Disabled_Provider_Throws_TerminalException()
-    {
-        _billing.SetupGet(b => b.IsEnabled).Returns(false);
-
-        var act = async () => await _sut.HandleAsync(MakeTask(), CancellationToken.None);
-        await act.Should().ThrowAsync<PlatformTaskTerminalException>();
-    }
 }

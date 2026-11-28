@@ -25,7 +25,7 @@ namespace Tamma.Api.Services.Billing;
 public sealed class QuotaService : IQuotaService
 {
     private readonly ControlPlaneDbContext _cp;
-    private readonly ITenantDbContextFactory? _tenantDbFactory;
+    private readonly ITenantDbContextFactory _tenantDbFactory;
     private readonly QuotaResolver _resolver;
     private readonly QuotaNotifier _notifier;
     private readonly TimeProvider _clock;
@@ -37,13 +37,14 @@ public sealed class QuotaService : IQuotaService
         QuotaNotifier notifier,
         TimeProvider clock,
         ILogger<QuotaService> logger,
-        ITenantDbContextFactory? tenantDbFactory = null)
+        ITenantDbContextFactory tenantDbFactory)
     {
         ArgumentNullException.ThrowIfNull(cp);
         ArgumentNullException.ThrowIfNull(resolver);
         ArgumentNullException.ThrowIfNull(notifier);
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(logger);
+        ArgumentNullException.ThrowIfNull(tenantDbFactory);
 
         _cp = cp;
         _resolver = resolver;
@@ -55,7 +56,10 @@ public sealed class QuotaService : IQuotaService
 
     /// <inheritdoc />
     public Task<PlanQuota> GetQuotaAsync(Guid tenantId, CancellationToken ct = default)
-        => _resolver.ResolveAsync(tenantId, ct);
+    {
+        RequireTenant(tenantId);
+        return _resolver.ResolveAsync(tenantId, ct);
+    }
 
     /// <inheritdoc />
     public void Invalidate(Guid tenantId) => _resolver.Invalidate(tenantId);
@@ -64,10 +68,7 @@ public sealed class QuotaService : IQuotaService
     public async Task<QuotaDecision> CheckTokenQuotaAsync(
         Guid tenantId, string billingMode, long projectedTokens = 0, CancellationToken ct = default)
     {
-        if (tenantId == Guid.Empty)
-        {
-            return QuotaDecision.Allow(QuotaDimension.PlatformTokens);
-        }
+        RequireTenant(tenantId);
 
         // AC3 — BYOK tenants are NEVER blocked on token volume: short-circuit
         // before any rollup, dunning, or plan DB read.
@@ -149,10 +150,7 @@ public sealed class QuotaService : IQuotaService
     public async Task<QuotaDecision> CheckConcurrentWorkflowQuotaAsync(
         Guid tenantId, CancellationToken ct = default)
     {
-        if (tenantId == Guid.Empty)
-        {
-            return QuotaDecision.Allow(QuotaDimension.ConcurrentWorkflows);
-        }
+        RequireTenant(tenantId);
 
         var quota = await _resolver.ResolveAsync(tenantId, ct).ConfigureAwait(false);
         if (quota.MaxConcurrentWorkflows is not int limit)
@@ -173,10 +171,7 @@ public sealed class QuotaService : IQuotaService
     public async Task<QuotaDecision> CheckSeatQuotaAsync(
         Guid tenantId, CancellationToken ct = default)
     {
-        if (tenantId == Guid.Empty)
-        {
-            return QuotaDecision.Allow(QuotaDimension.Seats);
-        }
+        RequireTenant(tenantId);
 
         var quota = await _resolver.ResolveAsync(tenantId, ct).ConfigureAwait(false);
         if (quota.MaxSeats is not int limit)
@@ -201,10 +196,7 @@ public sealed class QuotaService : IQuotaService
     public async Task<QuotaDecision> CheckConnectedRepoQuotaAsync(
         Guid tenantId, CancellationToken ct = default)
     {
-        if (tenantId == Guid.Empty)
-        {
-            return QuotaDecision.Allow(QuotaDimension.ConnectedRepos);
-        }
+        RequireTenant(tenantId);
 
         var quota = await _resolver.ResolveAsync(tenantId, ct).ConfigureAwait(false);
         if (quota.MaxConnectedRepos is not int limit)
@@ -225,6 +217,7 @@ public sealed class QuotaService : IQuotaService
     public async Task<QuotaSnapshotDto> GetQuotaSnapshotAsync(
         Guid tenantId, CancellationToken ct = default)
     {
+        RequireTenant(tenantId);
         var quota = await _resolver.ResolveAsync(tenantId, ct).ConfigureAwait(false);
         var mode = await ResolveBillingModeTokenAsync(tenantId, ct).ConfigureAwait(false);
         var period = await ResolveCurrentPeriodAsync(tenantId, ct).ConfigureAwait(false);
@@ -323,11 +316,6 @@ public sealed class QuotaService : IQuotaService
 
     private async Task<int> CountActiveWorkflowsAsync(Guid tenantId, CancellationToken ct)
     {
-        if (_tenantDbFactory is null)
-        {
-            return 0;
-        }
-
         await using var tenantDb = await _tenantDbFactory
             .CreateAsync(tenantId, ct)
             .ConfigureAwait(false);
@@ -347,6 +335,14 @@ public sealed class QuotaService : IQuotaService
                 r => r.IsActive && r.Installation.TenantId == tenantId,
                 ct)
             .ConfigureAwait(false);
+
+    private static void RequireTenant(Guid tenantId)
+    {
+        if (tenantId == Guid.Empty)
+        {
+            throw new ArgumentException("A non-empty tenant id is required for quota enforcement.", nameof(tenantId));
+        }
+    }
 
     private static bool IsByok(string? billingMode) =>
         string.Equals(billingMode, BillingModeTokens.Byok, StringComparison.OrdinalIgnoreCase) ||

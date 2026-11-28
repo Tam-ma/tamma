@@ -36,7 +36,6 @@ public sealed class UsageMeteringService : IUsageMeteringService
     private readonly IEventRepository _events;
     private readonly IUsagePricingEngine _pricingEngine;
     private readonly IMarginPolicyResolver _marginResolver;
-    private readonly IBillingProvider _billing;
     private readonly TimeProvider _clock;
     private readonly ILogger<UsageMeteringService> _logger;
 
@@ -45,7 +44,6 @@ public sealed class UsageMeteringService : IUsageMeteringService
         IEventRepository events,
         IUsagePricingEngine pricingEngine,
         IMarginPolicyResolver marginResolver,
-        IBillingProvider billing,
         TimeProvider clock,
         ILogger<UsageMeteringService> logger)
     {
@@ -53,7 +51,6 @@ public sealed class UsageMeteringService : IUsageMeteringService
         ArgumentNullException.ThrowIfNull(events);
         ArgumentNullException.ThrowIfNull(pricingEngine);
         ArgumentNullException.ThrowIfNull(marginResolver);
-        ArgumentNullException.ThrowIfNull(billing);
         ArgumentNullException.ThrowIfNull(clock);
         ArgumentNullException.ThrowIfNull(logger);
 
@@ -61,7 +58,6 @@ public sealed class UsageMeteringService : IUsageMeteringService
         _events = events;
         _pricingEngine = pricingEngine;
         _marginResolver = marginResolver;
-        _billing = billing;
         _clock = clock;
         _logger = logger;
     }
@@ -71,10 +67,7 @@ public sealed class UsageMeteringService : IUsageMeteringService
         Guid tenantId, BillingPeriod period, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(period);
-        if (!_billing.IsEnabled || tenantId == Guid.Empty)
-        {
-            return;
-        }
+        RequireTenant(tenantId);
 
         var periodStart = EnsureUtc(period.StartUtc);
         var periodEnd = EnsureUtc(period.EndUtc);
@@ -186,6 +179,7 @@ public sealed class UsageMeteringService : IUsageMeteringService
     public async Task<UsageSummaryDto> GetCurrentUsageAsync(
         Guid tenantId, CancellationToken ct = default)
     {
+        RequireTenant(tenantId);
         var now = _clock.GetUtcNow().UtcDateTime;
         var subscription = await FindActiveSubscriptionAsync(tenantId, ct)
             .ConfigureAwait(false);
@@ -234,10 +228,7 @@ public sealed class UsageMeteringService : IUsageMeteringService
         Guid tenantId, BillingPeriod period, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(period);
-        if (!_billing.IsEnabled || tenantId == Guid.Empty)
-        {
-            return;
-        }
+        RequireTenant(tenantId);
 
         var periodStart = EnsureUtc(period.StartUtc);
 
@@ -701,6 +692,14 @@ public sealed class UsageMeteringService : IUsageMeteringService
 
     private static int ClampToInt(long value) =>
         value <= 0 ? 0 : value >= int.MaxValue ? int.MaxValue : (int)value;
+
+    private static void RequireTenant(Guid tenantId)
+    {
+        if (tenantId == Guid.Empty)
+        {
+            throw new ArgumentException("A non-empty tenant id is required for billing usage metering.", nameof(tenantId));
+        }
+    }
 
     private static DateTime EnsureUtc(DateTime dt) =>
         dt.Kind == DateTimeKind.Utc ? dt : DateTime.SpecifyKind(dt, DateTimeKind.Utc);

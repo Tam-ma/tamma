@@ -39,7 +39,6 @@ public class CreateBillingCustomerTaskHandlerTests
         await db.SaveChangesAsync();
 
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
         billing.Setup(b => b.CreateCustomerAsync(
                 tenant.Id, It.IsAny<CustomerDescriptor>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new BillingCustomer { TenantId = tenant.Id, StripeCustomerId = "cus_x" });
@@ -63,7 +62,6 @@ public class CreateBillingCustomerTaskHandlerTests
     {
         await using var db = NewDb(nameof(HandleAsync_Malformed_Payload_Is_Terminal));
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
 
         var task = new PlatformQueuedTask
         {
@@ -80,7 +78,6 @@ public class CreateBillingCustomerTaskHandlerTests
     {
         await using var db = NewDb(nameof(HandleAsync_Unknown_Tenant_Is_Terminal));
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
 
         var task = new PlatformQueuedTask
         {
@@ -102,7 +99,6 @@ public class CreateBillingCustomerTaskHandlerTests
         await db.SaveChangesAsync();
 
         var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(true);
         billing.Setup(b => b.CreateCustomerAsync(
                 tenant.Id, It.IsAny<CustomerDescriptor>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new TimeoutException("stripe unreachable"));
@@ -119,24 +115,6 @@ public class CreateBillingCustomerTaskHandlerTests
         // A NON-terminal exception so the worker retries per its budget.
         var ex = await act.Should().ThrowAsync<Exception>();
         ex.And.Should().NotBeOfType<PlatformTaskTerminalException>();
-    }
-
-    [Test]
-    public async Task HandleAsync_Disabled_Provider_Is_Terminal()
-    {
-        await using var db = NewDb(nameof(HandleAsync_Disabled_Provider_Is_Terminal));
-        var billing = new Mock<IBillingProvider>();
-        billing.SetupGet(b => b.IsEnabled).Returns(false);
-
-        var task = new PlatformQueuedTask
-        {
-            Type = CreateBillingCustomerTaskHandler.TaskTypeName,
-            Payload = System.Text.Json.JsonSerializer.Serialize(
-                new CreateBillingCustomerTaskPayload(Guid.NewGuid())),
-        };
-
-        var act = async () => await Build(db, billing.Object).HandleAsync(task, CancellationToken.None);
-        await act.Should().ThrowAsync<PlatformTaskTerminalException>();
     }
 
     [Test]

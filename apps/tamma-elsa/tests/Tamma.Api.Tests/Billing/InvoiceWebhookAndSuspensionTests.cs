@@ -11,6 +11,7 @@ using Tamma.Api.Services.Billing.Handlers;
 using TammaInvoiceService = Tamma.Api.Services.Billing.InvoiceService;
 using Tamma.Core.Billing;
 using Tamma.Data;
+using Tamma.Data.Abstractions;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -62,7 +63,8 @@ public class InvoiceWebhookAndSuspensionTests
         var resolver = new QuotaResolver(
             _cp, cache, Options.Create(new QuotaOptions()), _clock, Mock.Of<ILogger<QuotaResolver>>());
         var notifier = new QuotaNotifier(_cp, _events.Object, _clock, Mock.Of<ILogger<QuotaNotifier>>());
-        _quotaService = new QuotaService(_cp, resolver, notifier, _clock, Mock.Of<ILogger<QuotaService>>());
+        _quotaService = new QuotaService(
+            _cp, resolver, notifier, _clock, Mock.Of<ILogger<QuotaService>>(), Mock.Of<ITenantDbContextFactory>());
 
         _invoiceService = new TammaInvoiceService(_cp, _events.Object, _clock, Mock.Of<ILogger<TammaInvoiceService>>());
         _dunning = new DunningStateMachine(

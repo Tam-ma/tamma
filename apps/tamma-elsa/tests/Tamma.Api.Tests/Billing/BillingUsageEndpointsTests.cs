@@ -26,7 +26,7 @@ namespace Tamma.Api.Tests.Billing;
 
 /// <summary>
 /// Story 35-3 (AC1, AC8, AC12, AC13, AC14) — host-level endpoint, tenant
-/// isolation, single-user no-op seam, DI registration, and EF model-shape tests
+/// isolation, DI registration, and EF model-shape tests
 /// for <c>GET /api/v1/billing/usage</c> and the new control-plane billing usage
 /// tables.
 /// </summary>
@@ -208,28 +208,4 @@ public class BillingUsageEndpointsTests
             .Should().Contain("ck_billing_meter_event_buffer_billing_mode");
     }
 
-    private static ServiceProvider BuildMeteringProvider(string mode)
-    {
-        var cfg = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:Mode"] = mode })
-            .Build();
-
-        var services = new ServiceCollection();
-        services.AddLogging();
-        services.AddSingleton<IConfiguration>(cfg);
-
-        services.AddDbContextFactory<ControlPlaneDbContext>(
-            o => o.UseInMemoryDatabase($"usage-di-{Guid.NewGuid():N}"));
-        services.AddScoped(sp =>
-            sp.GetRequiredService<IDbContextFactory<ControlPlaneDbContext>>().CreateDbContext());
-        services.AddScoped(_ => Moq.Mock.Of<IEventRepository>());
-        services.AddScoped(_ => Moq.Mock.Of<IUsagePricingEngine>());
-        services.AddScoped(_ => Moq.Mock.Of<IMarginPolicyResolver>());
-        services.AddScoped(_ => Moq.Mock.Of<IBillingProvider>());
-        services.AddScoped(_ => Moq.Mock.Of<IAlertSink>());
-        services.AddScoped(_ => Moq.Mock.Of<IPlatformQueuedTaskRepository>());
-        services.AddPlatformTaskWorker(cfg);
-        services.AddBillingUsageMetering(cfg);
-        return services.BuildServiceProvider();
-    }
 }

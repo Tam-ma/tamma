@@ -2,14 +2,11 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Tamma.Api.Services.Billing;
 using Tamma.Api.Services.Billing.Handlers;
 using Tamma.Api.Services.PlatformTasks;
-using Tamma.Api.Services.PromptStore;
 
 namespace Tamma.Api.Extensions;
 
 /// <summary>
-/// Story 35-5 — mode-gated DI for the Stripe webhook ingestion pipeline. Wired
-
-/// <c>NullBillingProvider</c> means zero Stripe surface — 35-1 AC7 / 35-5 AC13).
+/// Story 35-5 — DI for the Stripe webhook ingestion pipeline.
 ///
 /// <para>Registers the processor, the handler registry + the four default
 /// DCB-emitting handlers, the <see cref="NullBillingEventHandler"/> fallthrough,
@@ -19,7 +16,7 @@ namespace Tamma.Api.Extensions;
 /// </summary>
 public static class BillingWebhookServiceCollectionExtensions
 {
-    /// <summary>Register the webhook pipeline when the process runs in SaaS mode.</summary>
+    /// <summary>Register the Stripe webhook ingestion pipeline.</summary>
     public static IServiceCollection AddBillingWebhookIngestion(
         this IServiceCollection services, IConfiguration configuration)
     {
