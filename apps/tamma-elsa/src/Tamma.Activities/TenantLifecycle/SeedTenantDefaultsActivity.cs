@@ -24,8 +24,7 @@ namespace Tamma.Activities.TenantLifecycle;
 ///     per-tenant agent enablement: the platform <c>DefaultPersonaName</c>
 ///     persona is enabled for the freshly provisioned tenant so its catalog is
 ///     usable out of the box (enablement is otherwise default-deny for public
-///     personas). This closes the SaaS half of AC10 — the single-user half is
-///     wired in <c>EnsurePersonalTenantMiddleware</c>. Insert-missing-only +
+///     personas). Insert-missing-only +
 ///     best-effort/non-fatal: a seed failure must NOT abort tenant
 ///     creation.</description></item>
 /// </list>
@@ -105,9 +104,7 @@ public sealed class SeedTenantDefaultsActivity : TenantLifecycleActivity
     /// Story 32-16 (AC10) — enable the platform default persona for a freshly
     /// provisioned SaaS <paramref name="tenantId"/> (tenant-keyed CP enablement
     /// row), insert-missing-only. <b>Best-effort/non-fatal</b>: a seed failure is
-    /// WARN-logged and swallowed so it cannot abort tenant creation — mirroring
-    /// how <c>EnsurePersonalTenantMiddleware</c> calls the seeder for the
-    /// single-user (user-keyed) path. Directly callable (no Elsa runtime) so the
+    /// WARN-logged and swallowed so it cannot abort tenant creation. Directly callable (no Elsa runtime) so the
     /// wiring is unit-testable.
     /// </summary>
     public static async Task SeedTenantDefaultPersonaAsync(

@@ -58,8 +58,7 @@ public static class PlatformEventsServiceCollectionExtensions
 
         // Unified-tenancy Phase 2 — the ONE provisioning step engine
         // (placement → role → schema → conn-string → migrate → encrypt →
-        // active) shared by the SaaS CreateTenantWorkflow activities and
-        // the single-user EnsurePersonalTenantMiddleware. Stateless over
+        // active) used by the SaaS CreateTenantWorkflow activities. Stateless over
         // singleton seams, so singleton is safe.
         services.TryAddSingleton<ITenantProvisioningService, TenantProvisioningService>();
 

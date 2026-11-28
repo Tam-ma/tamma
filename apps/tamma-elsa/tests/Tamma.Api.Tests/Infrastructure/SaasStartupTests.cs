@@ -54,6 +54,8 @@ public class SaasStartupTests
         };
         info.ArgumentList.Add(typeof(Program).Assembly.Location);
         info.Environment.Clear();
+        if (Environment.GetEnvironmentVariable("DOTNET_ROLL_FORWARD") is { } rollForward)
+            info.Environment["DOTNET_ROLL_FORWARD"] = rollForward;
         info.Environment["DOTNET_ENVIRONMENT"] = environment;
         info.Environment["ConnectionStrings__TammaDb"] = Valid["ConnectionStrings__ControlPlane"];
         foreach (var pair in Valid)

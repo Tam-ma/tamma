@@ -31,14 +31,14 @@ public class AuditProjectorTests
     public void NonCatalog_Event_Yields_Null()
     {
         var raw = Raw("WORKFLOW.STEP_COMPLETED", tenantId: Guid.NewGuid());
-        _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null).Should().BeNull();
+        _projector.TryBuildRecord(raw).Should().BeNull();
     }
 
     [Test]
     public void Catalog_Event_Yields_Record_With_Classification()
     {
         var raw = Raw("SECRET.REVEAL", tenantId: Guid.NewGuid());
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null);
+        var rec = _projector.TryBuildRecord(raw);
 
         rec.Should().NotBeNull();
         rec!.ActionCode.Should().Be("SECRET.REVEAL");
@@ -59,7 +59,7 @@ public class AuditProjectorTests
         var tenantId = Guid.NewGuid();
         var raw = Raw("TENANT.MEMBER_ROLE_CHANGED.SUCCESS", tenantId: tenantId);
 
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!;
+        var rec = _projector.TryBuildRecord(raw)!;
 
         rec.TenantId.Should().Be(tenantId);
         rec.UserId.Should().BeNull();
@@ -71,43 +71,21 @@ public class AuditProjectorTests
         // TenantId null = platform-only (e.g. impersonation against the
         // platform); the host routes it to the CP store with tenant_id null.
         var raw = Raw("IMPERSONATION.STARTED", tenantId: null);
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!;
+        var rec = _projector.TryBuildRecord(raw)!;
 
         rec.TenantId.Should().BeNull();
         rec.UserId.Should().BeNull();
     }
 
     [Test]
-    public void SingleUser_Event_Keys_UserId_Only()
+    public void ArchivedModeTag_PreservesTenantOwnership()
     {
-        var ownerId = Guid.NewGuid();
-        var raw = Raw("SECRET.REVEAL", tenantId: Guid.NewGuid());
-
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SingleUser, ownerId)!;
-
-        rec.UserId.Should().Be(ownerId);
-        rec.TenantId.Should().BeNull("single-user rows have no tenant dimension");
-    }
-
-    [Test]
-    public void SingleUser_Falls_Back_To_Actor_When_No_Owner_Provided()
-    {
-        var actorId = Guid.NewGuid();
-        var raw = Raw("SECRET.REVEAL", tenantId: Guid.NewGuid(),
-            tags: new { actorUserId = actorId.ToString() });
-
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SingleUser, null)!;
-
-        rec.UserId.Should().Be(actorId);
-        rec.TenantId.Should().BeNull();
-    }
-
-    [Test]
-    public void SingleUser_With_No_Owner_And_No_Actor_Throws()
-    {
-        var raw = Raw("SECRET.REVEAL", tenantId: Guid.NewGuid());
-        var act = () => _projector.TryBuildRecord(raw, AuditOwnershipMode.SingleUser, null);
-        act.Should().Throw<InvalidOperationException>();
+        var tenant = Guid.NewGuid();
+        var raw = Raw("SECRET.REVEAL", tenantId: tenant, tags: new { mode = "single-user" });
+        var record = _projector.TryBuildRecord(raw)!;
+        record.TenantId.Should().Be(tenant);
+        record.UserId.Should().BeNull();
+        record.PayloadJson.Should().Contain("single-user");
     }
 
     // ── AC10 — redaction BEFORE persistence; plaintext never lands ──
@@ -124,7 +102,7 @@ public class AuditProjectorTests
                 connection = "password=hunter2supersecret",
             });
 
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!;
+        var rec = _projector.TryBuildRecord(raw)!;
 
         rec.PayloadJson.Should().Contain("[REDACTED]");
         rec.PayloadJson.Should().NotContain(plaintext);
@@ -138,7 +116,7 @@ public class AuditProjectorTests
         var raw = Raw("SECRET.REVEAL", tenantId: Guid.NewGuid(),
             tags: new { note = "Authorization: Bearer ghp_0123456789abcdefABCDEF" });
 
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!;
+        var rec = _projector.TryBuildRecord(raw)!;
 
         rec.PayloadJson.Should().Contain("[REDACTED]");
         rec.PayloadJson.Should().NotContain("ghp_0123456789abcdefABCDEF");
@@ -155,7 +133,7 @@ public class AuditProjectorTests
             tags: new { userId = actorId.ToString(), actorEmail = "admin@example.com" },
             data: new { targetUserId = targetId.ToString() });
 
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!;
+        var rec = _projector.TryBuildRecord(raw)!;
 
         rec.ActorUserId.Should().Be(actorId);
         rec.ActorEmailSnapshot.Should().Be("admin@example.com");
@@ -167,7 +145,7 @@ public class AuditProjectorTests
     public void Failure_Suffix_Sets_Outcome_Failure()
     {
         var raw = Raw("AGENT.DISPATCH.FAILED", tenantId: Guid.NewGuid());
-        _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!
+        _projector.TryBuildRecord(raw)!
             .Outcome.Should().Be("failure");
     }
 
@@ -175,7 +153,7 @@ public class AuditProjectorTests
     public void ReuseDetected_Sets_Outcome_Denied()
     {
         var raw = Raw("AUTH.REFRESH_REUSE_DETECTED", tenantId: null);
-        _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!
+        _projector.TryBuildRecord(raw)!
             .Outcome.Should().Be("denied");
     }
 
@@ -183,7 +161,7 @@ public class AuditProjectorTests
     public void Default_Outcome_Is_Success()
     {
         var raw = Raw("SECRET.READ", tenantId: Guid.NewGuid());
-        _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!
+        _projector.TryBuildRecord(raw)!
             .Outcome.Should().Be("success");
     }
 
@@ -191,7 +169,7 @@ public class AuditProjectorTests
     public void OccurredAt_Mirrors_RawEvent_CreatedAt_Utc()
     {
         var raw = Raw("SECRET.READ", tenantId: Guid.NewGuid());
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!;
+        var rec = _projector.TryBuildRecord(raw)!;
         rec.OccurredAt.Should().Be(raw.CreatedAt);
         rec.OccurredAt.Kind.Should().Be(DateTimeKind.Utc);
     }
@@ -205,7 +183,7 @@ public class AuditProjectorTests
         var raw = Raw("SECRET.REVEAL", tenantId: Guid.NewGuid(),
             data: new { apiKey = plaintext });
 
-        var rec = _projector.BuildQuarantineRecord(raw, AuditOwnershipMode.SaaS, null);
+        var rec = _projector.BuildQuarantineRecord(raw);
 
         // Idempotency key preserved so a quarantine row dedups like any other.
         rec.SourceEventId.Should().Be(raw.Id);
@@ -221,19 +199,14 @@ public class AuditProjectorTests
     }
 
     [Test]
-    public void Quarantine_Record_Routes_Ownership_Per_Mode()
+    public void Quarantine_Record_Retains_Tenant_Ownership()
     {
         var tenantId = Guid.NewGuid();
         var saas = _projector.BuildQuarantineRecord(
-            Raw("SECRET.REVEAL", tenantId: tenantId), AuditOwnershipMode.SaaS, null);
+            Raw("SECRET.REVEAL", tenantId: tenantId));
         saas.TenantId.Should().Be(tenantId);
         saas.UserId.Should().BeNull();
 
-        var ownerId = Guid.NewGuid();
-        var single = _projector.BuildQuarantineRecord(
-            Raw("SECRET.REVEAL", tenantId: tenantId), AuditOwnershipMode.SingleUser, ownerId);
-        single.UserId.Should().Be(ownerId);
-        single.TenantId.Should().BeNull();
     }
 
     // ── C2 — quarantine of an event with NO catalog descriptor ──
@@ -253,7 +226,7 @@ public class AuditProjectorTests
         // and the quarantine builder takes its fallback branch.
         var raw = Raw("WORKFLOW.STEP_COMPLETED", tenantId: Guid.NewGuid());
 
-        var rec = _projector.BuildQuarantineRecord(raw, AuditOwnershipMode.SaaS, null);
+        var rec = _projector.BuildQuarantineRecord(raw);
 
         // Category comes from the category-dimension constant — proven by binding
         // the assertion to that exact constant, not the target-type one.
@@ -285,7 +258,7 @@ public class AuditProjectorTests
         var raw = Raw("AUTH.LOGIN.FAILURE", tenantId: null,
             data: new { actorEmail = longEmail, reason = "bad_credentials" });
 
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!;
+        var rec = _projector.TryBuildRecord(raw)!;
 
         rec.ActorEmailSnapshot!.Length.Should().Be(320,
             "ActorEmailSnapshot must be capped to its varchar(320) column length");
@@ -304,7 +277,7 @@ public class AuditProjectorTests
                 userAgent = new string('u', 1000), // varchar(512)
             });
 
-        var rec = _projector.TryBuildRecord(raw, AuditOwnershipMode.SaaS, null)!;
+        var rec = _projector.TryBuildRecord(raw)!;
 
         rec.TargetType!.Length.Should().Be(64);
         rec.TargetId!.Length.Should().Be(255);
@@ -319,7 +292,7 @@ public class AuditProjectorTests
         var raw = Raw("SECRET.REVEAL", tenantId: Guid.NewGuid(),
             data: new { actorEmail = longEmail });
 
-        var rec = _projector.BuildQuarantineRecord(raw, AuditOwnershipMode.SaaS, null);
+        var rec = _projector.BuildQuarantineRecord(raw);
 
         rec.ActorEmailSnapshot!.Length.Should().Be(320,
             "the quarantine builder must also cap fields so the placeholder row cannot 22001");
