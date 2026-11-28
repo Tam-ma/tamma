@@ -337,6 +337,19 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.PricingBackfillRun] = new(SiteKind.RouteOnly, null,
                 "POST /api/admin/pricing/backfill — platform-owner pricing backfill re-run trigger (machinery member), no TammaApiClient method"),
 
+            [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
+                "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
+            [ExternalEffect.BillingWebhookReplay] = new(SiteKind.RouteOnly, null,
+                "POST /api/v1/admin/billing/webhook-events/{id:guid}/replay — Replay a stored billing event as a platform operator."),
+            [ExternalEffect.BillingSubscriptionCheckout] = new(SiteKind.RouteOnly, null,
+                "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/checkout — Create a subscription checkout session for the member tenant."),
+            [ExternalEffect.BillingSubscriptionChangePlan] = new(SiteKind.RouteOnly, null,
+                "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/change — Change the subscription plan for the member tenant."),
+            [ExternalEffect.BillingSubscriptionCancel] = new(SiteKind.RouteOnly, null,
+                "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/cancel — Cancel the subscription for the member tenant."),
+            [ExternalEffect.BillingSubscriptionChangeSeats] = new(SiteKind.RouteOnly, null,
+                "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/seats — Update the subscription seat count for the member tenant."),
+
             // ── In-process: no HTTP hop, so no route sweep can ever see them ──
             [ExternalEffect.ProcessSpawn] = new(SiteKind.InProcess, null,
                 "ShellExecuteTool's ProcessStartInfo, inside the tool loop — invisible to any route sweep"),

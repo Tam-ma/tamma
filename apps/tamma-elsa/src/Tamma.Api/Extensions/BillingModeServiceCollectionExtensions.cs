@@ -13,7 +13,7 @@ namespace Tamma.Api.Extensions;
 /// dimension) — the same Null-seam pattern Story 35-1 uses for
 /// <c>NullBillingProvider</c>, so request handlers never branch on mode.
 ///
-/// <para>Mode is read once from <see cref="ITammaModeProvider"/> at composition
+
 /// time (process-stable). The owner reader
 /// (<see cref="ITenantProviderBillingResolver"/>) is registered by
 /// <c>AddUsagePricingEngine</c>; a <see cref="ServiceCollectionDescriptorExtensions.TryAddScoped{TService,TImplementation}"/>
@@ -30,25 +30,9 @@ public static class BillingModeServiceCollectionExtensions
         // The 34-3 owner reader (Reader A also uses it). Idempotent.
         services.TryAddScoped<ITenantProviderBillingResolver, TenantProviderBillingResolver>();
 
-        var mode = ResolveMode(services, configuration);
-        if (mode == TammaMode.SaaS)
-        {
-            services.TryAddScoped<IBillingModeTagger, BillingModeTagger>();
-        }
-        else
-        {
-            services.TryAddScoped<IBillingModeTagger, NullBillingModeTagger>();
-        }
+        services.TryAddScoped<IBillingModeTagger, BillingModeTagger>();
 
         return services;
     }
 
-    private static TammaMode ResolveMode(
-        IServiceCollection services, IConfiguration configuration)
-    {
-        var registered = services
-            .FirstOrDefault(d => d.ServiceType == typeof(ITammaModeProvider))?
-            .ImplementationInstance as ITammaModeProvider;
-        return registered?.Mode ?? TammaModeProvider.Resolve(configuration);
-    }
 }

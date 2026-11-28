@@ -42,7 +42,6 @@ public class AddTammaBillingTests
         services.AddLogging();
         services.AddSingleton<IConfiguration>(configuration);
         services.AddSingleton<IHostEnvironment>(new FakeHostEnvironment());
-        services.AddSingleton<ITammaModeProvider, TammaModeProvider>();
 
         // Billing depends on a CP context + event repo + secret resolver for the
         // SaaS provider; register lightweight in-memory / mock doubles so the
@@ -70,20 +69,6 @@ public class AddTammaBillingTests
 
         scope.ServiceProvider.GetRequiredService<IBillingProvider>()
             .Should().BeOfType<StripeBillingProvider>();
-    }
-
-    [Test]
-    public void SingleUser_Config_Resolves_NullBillingProvider()
-    {
-        using var sp = BuildProvider(new Dictionary<string, string?>
-        {
-            ["Tamma:Mode"] = "single-user",
-        });
-        using var scope = sp.CreateScope();
-
-        var provider = scope.ServiceProvider.GetRequiredService<IBillingProvider>();
-        provider.Should().BeOfType<NullBillingProvider>();
-        provider.IsEnabled.Should().BeFalse();
     }
 
     [Test]

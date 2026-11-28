@@ -28,7 +28,6 @@ public class PricingBackfillServiceTests
     private ControlPlaneDbContext _cp = null!;
     private List<PlatformEvent> _emitted = null!;
     private Mock<IPlatformEventPublisher> _events = null!;
-    private Mock<ITammaModeProvider> _mode = null!;
     private StubTimeProvider _clock = null!;
     private PricingBackfillService _sut = null!;
 
@@ -51,14 +50,11 @@ public class PricingBackfillServiceTests
                 return evt;
             });
 
-        _mode = new Mock<ITammaModeProvider>();
-        _mode.SetupGet(m => m.Mode).Returns(TammaMode.SaaS);
         _clock = new StubTimeProvider(new DateTimeOffset(FixedNow, TimeSpan.Zero));
 
         _sut = new PricingBackfillService(
             _cp,
             _events.Object,
-            _mode.Object,
             _clock,
             Mock.Of<ILogger<PricingBackfillService>>());
     }

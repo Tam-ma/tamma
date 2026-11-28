@@ -20,7 +20,7 @@ namespace Tamma.Api.Services.Agents;
 /// validates targets against the public <see cref="Agent"/> catalog (∪ the
 /// principal's own-private agents), and emits the DCB enablement events.
 ///
-/// <para>The process mode (<see cref="ITammaModeProvider"/>) settles the
+
 /// principal: SaaS ⇒ ambient tenant id; single-user ⇒ the calling user id —
 /// exactly one of <c>(TenantId, UserId)</c> per the entity XOR.</para>
 ///
@@ -38,7 +38,7 @@ public sealed class TenantAgentEnablementService : ITenantAgentEnablementService
     private readonly ControlPlaneDbContext _db;
     private readonly IAgentRepository _agents;
     private readonly IEventRepository _events;
-    private readonly ITammaModeProvider _mode;
+
     private readonly ITenantContext _tenantContext;
     private readonly IHttpContextAccessor _httpContext;
     private readonly DefaultPersonaOptions _defaultPersona;
@@ -48,7 +48,6 @@ public sealed class TenantAgentEnablementService : ITenantAgentEnablementService
         ControlPlaneDbContext db,
         IAgentRepository agents,
         IEventRepository events,
-        ITammaModeProvider mode,
         ITenantContext tenantContext,
         IHttpContextAccessor httpContext,
         IOptions<DefaultPersonaOptions>? defaultPersona = null,
@@ -57,7 +56,7 @@ public sealed class TenantAgentEnablementService : ITenantAgentEnablementService
         _db = db;
         _agents = agents;
         _events = events;
-        _mode = mode;
+
         _tenantContext = tenantContext;
         _httpContext = httpContext;
         _defaultPersona = defaultPersona?.Value ?? new DefaultPersonaOptions();
@@ -240,13 +239,11 @@ public sealed class TenantAgentEnablementService : ITenantAgentEnablementService
 
     /// <summary>The calling principal derived from the process mode.</summary>
     private Principal ResolvePrincipal()
-        => _mode.Mode == TammaMode.SaaS
-            ? Principal.ForTenant(_tenantContext.TenantId)
-            : Principal.ForUser(_httpContext.HttpContext?.User?.GetUserId());
+        => Principal.ForTenant(_tenantContext.TenantId);
 
     private Guid? CurrentUserId() => _httpContext.HttpContext?.User?.GetUserId();
 
-    private string ModeWire() => _mode.Mode == TammaMode.SaaS ? "saas" : "single-user";
+    private string ModeWire() => "saas";
 
     /// <summary>
     /// Resolve an agent the principal may SEE for an enablement write: any public

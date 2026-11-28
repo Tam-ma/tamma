@@ -32,20 +32,10 @@ public static class InvoiceEndpoints
     internal static async Task<IResult> ListInvoices(
         int? limit,
         int? offset,
-        ITammaModeProvider mode,
         ITenantContext tenantContext,
         HttpContext httpContext,
         CancellationToken ct)
     {
-        if (mode.Mode != TammaMode.SaaS)
-        {
-            return Results.NotFound(new
-            {
-                error = "billing_saas_only",
-                message = "Billing is SaaS-only.",
-            });
-        }
-
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
         {
             return Results.NotFound(new { error = "no_active_tenant" });
@@ -93,20 +83,10 @@ public static class InvoiceEndpoints
 
     internal static async Task<IResult> GetInvoice(
         Guid id,
-        ITammaModeProvider mode,
         ITenantContext tenantContext,
         HttpContext httpContext,
         CancellationToken ct)
     {
-        if (mode.Mode != TammaMode.SaaS)
-        {
-            return Results.NotFound(new
-            {
-                error = "billing_saas_only",
-                message = "Billing is SaaS-only.",
-            });
-        }
-
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
         {
             return Results.NotFound(new { error = "no_active_tenant" });

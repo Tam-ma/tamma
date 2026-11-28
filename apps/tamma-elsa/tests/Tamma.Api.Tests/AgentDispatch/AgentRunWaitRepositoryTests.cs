@@ -357,11 +357,9 @@ public class AgentRunWaitRepositoryTests
     // ── AC5: cross-pod delivery ──
 
     [TestCase(Plane.SaaS)]
-    [TestCase(Plane.SingleUser)]
     public async Task Webhook_on_pod_B_resumes_the_wait_dispatched_on_pod_A(Plane plane)
     {
         var userId = Guid.NewGuid();
-        var mode = new AgentRunResumerTests.StubMode(plane == Plane.SaaS ? TammaMode.SaaS : TammaMode.SingleUser);
         var soleUser = new Mock<ISoleUserProvider>();
         soleUser.Setup(s => s.GetSoleUserIdAsync(It.IsAny<CancellationToken>())).ReturnsAsync(userId);
         var installations = new Mock<IInstallationRepository>();
@@ -379,7 +377,7 @@ public class AgentRunWaitRepositoryTests
         var (repoA, cpA) = NewPod();
         await using (cpA)
         {
-            var recorder = new AgentRunWaitRecorder(repoA, installations.Object, mode, soleUser.Object,
+            var recorder = new AgentRunWaitRecorder(repoA, installations.Object, soleUser.Object,
                 NullLogger<AgentRunWaitRecorder>.Instance);
             (await recorder.RecordAsync(plane == Plane.SaaS ? _tenantId : null, Repo, new DispatchAgentRunRequest
             {
@@ -392,7 +390,7 @@ public class AgentRunWaitRepositoryTests
         var (repoB, cpB) = NewPod();
         await using var _ = cpB;
         using var engine = new AgentRunResumerTests.StubEngine(HttpStatusCode.OK);
-        var resumer = new AgentRunResumer(repoB, installations.Object, mode, soleUser.Object,
+        var resumer = new AgentRunResumer(repoB, installations.Object, soleUser.Object,
             new AgentRunResumerTests.StubHttpClientFactory(engine), Mock.Of<IEventRepository>(),
             NullLogger<AgentRunResumer>.Instance);
         var router = new InstallationRouterService(

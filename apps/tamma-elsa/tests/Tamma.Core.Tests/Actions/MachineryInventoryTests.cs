@@ -74,6 +74,12 @@ public class MachineryInventoryTests
         "effect:orchestrator.config.delete",
         // Story 34-10: admin pricing backfill re-run trigger (machinery).
         "effect:pricing.backfill.run",
+        "effect:billing.webhook.receive",
+        "effect:billing.webhook.replay",
+        "effect:billing.subscription.checkout",
+        "effect:billing.subscription.change",
+        "effect:billing.subscription.cancel",
+        "effect:billing.subscription.seats",
 
         // ── Background services — all 32 automation:* ─────────────────────
         "automation:action-catalog-startup-validator",
@@ -174,7 +180,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(71, "23 + 37 + 11 = 71 (43-11's count check, amended through Story 39-17 [67], Story 35-3 [+2], Story 35-8 [+1], and Story 34-10 [+1 effect:pricing.backfill.run])");
+        MachineryInventory.Should().HaveCount(77, "23 + 43 + 11 = 77 (43-11's count check, amended through Story 39-17 [67], Story 35-3 [+2], Story 35-8 [+1], and Story 34-10 [+1 effect:pricing.backfill.run])");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

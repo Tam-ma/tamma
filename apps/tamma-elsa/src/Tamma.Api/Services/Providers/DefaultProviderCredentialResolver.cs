@@ -43,7 +43,7 @@ public sealed class DefaultProviderCredentialResolver : IProviderCredentialResol
     private readonly IRuntimeSecretResolver? _platformKeys;
     private readonly IPlatformFallbackPolicy _fallbackPolicy;
     private readonly IEventRepository _events;
-    private readonly ITammaModeProvider _mode;
+
     private readonly ProviderAllowlist _allowlist;
     private readonly ILogger<DefaultProviderCredentialResolver> _logger;
     private readonly TimeProvider _timeProvider;
@@ -56,7 +56,6 @@ public sealed class DefaultProviderCredentialResolver : IProviderCredentialResol
         IRuntimeSecretResolver? platformKeys,
         IPlatformFallbackPolicy fallbackPolicy,
         IEventRepository events,
-        ITammaModeProvider mode,
         ProviderAllowlist allowlist,
         ILogger<DefaultProviderCredentialResolver> logger,
         TimeProvider? timeProvider = null,
@@ -65,7 +64,6 @@ public sealed class DefaultProviderCredentialResolver : IProviderCredentialResol
         ArgumentNullException.ThrowIfNull(byokReader);
         ArgumentNullException.ThrowIfNull(fallbackPolicy);
         ArgumentNullException.ThrowIfNull(events);
-        ArgumentNullException.ThrowIfNull(mode);
         ArgumentNullException.ThrowIfNull(allowlist);
         ArgumentNullException.ThrowIfNull(logger);
 
@@ -73,7 +71,7 @@ public sealed class DefaultProviderCredentialResolver : IProviderCredentialResol
         _platformKeys = platformKeys;
         _fallbackPolicy = fallbackPolicy;
         _events = events;
-        _mode = mode;
+
         _allowlist = allowlist;
         _logger = logger;
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -154,7 +152,7 @@ public sealed class DefaultProviderCredentialResolver : IProviderCredentialResol
         _logger.LogError(
             "Provider credential unavailable: provider={Provider}, tenant={TenantId}, " +
             "reason={Reason}, mode={Mode}.",
-            provider, tenantId, reason, _mode.Mode);
+            provider, tenantId, reason, "SaaS");
 
         throw new TammaError(
             "PROVIDER_CREDENTIAL_UNAVAILABLE",
@@ -253,7 +251,7 @@ public sealed class DefaultProviderCredentialResolver : IProviderCredentialResol
                 provider,
                 source = tag.Source,
                 secretRef = tag.SecretRef,
-                mode = _mode.Mode.ToString(),
+                mode = "SaaS",
             }),
             Metadata = JsonSerializer.Serialize(new
             {
@@ -281,7 +279,7 @@ public sealed class DefaultProviderCredentialResolver : IProviderCredentialResol
                 tenantId = tenantId?.ToString(),
                 provider,
                 reason,
-                mode = _mode.Mode.ToString(),
+                mode = "SaaS",
             }),
             Metadata = JsonSerializer.Serialize(new
             {

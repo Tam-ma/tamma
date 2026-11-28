@@ -71,26 +71,6 @@ public class CallerKindSeamTests
         public Task RefreshAsync(CancellationToken ct = default) => Task.CompletedTask;
     }
 
-    private sealed class ShippedRules : IAcceptanceRulesResolver
-    {
-        private static ResolvedAcceptanceRules Resolved => new(
-            AcceptanceDefaults.Rules, AcceptanceRulesSource.SystemDefault, 1, "base",
-            DateTimeOffset.UtcNow);
-
-        public Task<ResolvedAcceptanceRules> ResolveAsync(
-            Guid? userId, DocumentTypeKey documentType, CancellationToken ct = default)
-            => Task.FromResult(Resolved);
-        public Task<ResolvedAcceptanceRules> ResolveForTenantAsync(
-            Guid tenantId, DocumentTypeKey documentType, CancellationToken ct = default)
-            => Task.FromResult(Resolved);
-        public Task<ResolvedAcceptanceRules> ResolveBaseAsync(
-            Guid? userId, CancellationToken ct = default)
-            => Task.FromResult(Resolved);
-        public Task<ResolvedAcceptanceRules> ResolveBaseForTenantAsync(
-            Guid tenantId, CancellationToken ct = default)
-            => Task.FromResult(Resolved);
-    }
-
     private sealed class RecordingEvents : IEventRepository
     {
         public List<DomainEvent> Appended { get; } = new();
@@ -126,7 +106,7 @@ public class CallerKindSeamTests
         services.AddScoped<IAutonomyGate>(sp => new AutonomyGateService(
             sp.GetRequiredService<IGovernancePrincipalResolver>(),
             new CeilingSnapshots(action.ToWire()),
-            new ShippedRules(),
+            new Infrastructure.TestAcceptanceRules(),
             sp.GetRequiredService<ActionGateEventsService>()));
 
         var http = new DefaultHttpContext

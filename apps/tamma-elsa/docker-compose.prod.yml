@@ -195,6 +195,10 @@ services:
       # unset, TammaAppDb falls back to the admin password — acceptable on
       # day-1 bring-up but the startup role check will WARN (non-prod) /
       # block readiness (prod) until tamma_app is wired.
+      - ConnectionStrings__ControlPlane=${TAMMA_CONTROL_PLANE_CONNECTION_STRING:?TAMMA_CONTROL_PLANE_CONNECTION_STRING is required}
+      - Jwt__Secret=${JWT_SECRET:?JWT_SECRET is required}
+      - Cranl__EncryptionKey=${CRANL_ENCRYPTION_KEY:?CRANL_ENCRYPTION_KEY is required}
+      - TAMMA_SECRET_STORE_KEK_PRIMARY=${TAMMA_SECRET_STORE_KEK_PRIMARY:?TAMMA_SECRET_STORE_KEK_PRIMARY is required}
       - ConnectionStrings__TammaDb=Server=postgres;Port=5432;Database=tamma;User Id=${TAMMA_ADMIN_DB_USER:-tamma};Password=${TAMMA_ADMIN_DB_PASSWORD:-${DB_PASSWORD}};
       - ConnectionStrings__TammaAppDb=Server=postgres;Port=5432;Database=tamma;User Id=tamma_app;Password=${TAMMA_APP_DB_PASSWORD:-${DB_PASSWORD}};
       - ConnectionStrings__Provisioner=Server=postgres;Port=5432;Database=tamma;User Id=tamma_provisioner;Password=${TAMMA_PROVISIONER_DB_PASSWORD:-${DB_PASSWORD}};
@@ -202,10 +206,8 @@ services:
       # Phase 2 placement pool + provisioning). base64-encoded 32 random
       # bytes. When empty, the API still boots (the tenant_databases
       # bootstrap seeder warn+skips) but tenant provisioning is unavailable.
-      - Cranl__EncryptionKey=${CRANL_ENCRYPTION_KEY:-}
       - SLACK_WEBHOOK=${SLACK_WEBHOOK}
       - GITHUB_TOKEN=${GITHUB_TOKEN}
-      - JWT_SECRET=${JWT_SECRET}
     depends_on:
       elsa-server:
         condition: service_healthy

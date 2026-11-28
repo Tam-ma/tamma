@@ -26,7 +26,6 @@ public interface IAuditQueryService
         Guid tenantId,
         Guid? callerUserId,
         AuditQueryFilter filter,
-        TammaMode mode,
         CancellationToken ct);
 
     /// <summary>
@@ -38,6 +37,5 @@ public interface IAuditQueryService
     Task<AuditQueryResponse> QueryPlatformAsync(
         Guid? callerUserId,
         AuditQueryFilter filter,
-        TammaMode mode,
         CancellationToken ct);
 }

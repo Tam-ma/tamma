@@ -59,17 +59,17 @@ public class ScheduledTriggerEndpointsTests
             "ConnectionStrings__DefaultConnection", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__TammaDb", ApiTestFixture.Postgres.GetConnectionString());
-        // Production + a ControlPlane connection string ⇒ TammaModeProvider
+
         // resolves SaaS, which is the mode whose RBAC this suite pins.
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__ControlPlane", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
         // The factory boots Program.cs, whose Epic 19 wipe would drop and
         // re-migrate the shared container's tables mid-assembly; preserve.
         Environment.SetEnvironmentVariable("TAMMA_PRESERVE_DB", "1");
 
-        _factory = new WebApplicationFactory<Program>()
+        _factory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");

@@ -201,12 +201,12 @@ public class AuditQueryServiceTests
 
         var svc = NewService(out _, out _);
 
-        var page1 = await svc.QueryPlatformAsync(null, F(limit: 1), TammaMode.SaaS, default);
+        var page1 = await svc.QueryPlatformAsync(null, F(limit: 1), default);
         page1.Records.Should().HaveCount(1);
         page1.NextCursor.Should().NotBeNull(
             "a second row shares the boundary sequence and must not be skipped");
 
-        var page2 = await svc.QueryPlatformAsync(null, F(limit: 1, cursor: page1.NextCursor), TammaMode.SaaS, default);
+        var page2 = await svc.QueryPlatformAsync(null, F(limit: 1, cursor: page1.NextCursor), default);
         page2.Records.Should().HaveCount(1,
             "the OTHER row sharing source_sequence_number=7 surfaces on the next page "
                 + "(a single-key cursor skipped it)");
@@ -276,28 +276,13 @@ public class AuditQueryServiceTests
         await SeedControlPlane(s => s with { Seq = 1, TargetId = "platform-row", TenantId = null, UserId = null });
 
         var svc = NewService(out _, out _);
-        var result = await svc.QueryPlatformAsync(null, F(), TammaMode.SaaS, default);
+        var result = await svc.QueryPlatformAsync(null, F(), default);
 
         result.Records.Should().ContainSingle().Which.TargetId.Should().Be("platform-row");
         result.Records.Should().NotContain(r => r.TargetId == "tenant-row");
     }
 
     // ════════════════════ per-mode scoping ════════════════════
-
-    [Test]
-    public async Task SingleUser_Tenant_Query_Reads_CP_Rows_Keyed_By_User()
-    {
-        var userX = Guid.NewGuid();
-        var userY = Guid.NewGuid();
-        await SeedControlPlane(s => s with { Seq = 1, TargetId = "mine", UserId = userX, TenantId = null });
-        await SeedControlPlane(s => s with { Seq = 2, TargetId = "theirs", UserId = userY, TenantId = null });
-
-        var svc = NewService(out _, out _);
-        var result = await svc.QueryTenantAsync(_tenantA, userX, F(), TammaMode.SingleUser, default);
-
-        result.Records.Should().ContainSingle().Which.TargetId.Should().Be("mine");
-        result.Records.Should().NotContain(r => r.TargetId == "theirs");
-    }
 
     // ════════════════════ total (estimate) ════════════════════
 
@@ -324,7 +309,7 @@ public class AuditQueryServiceTests
         await SeedTenant(_tenantA, s => s with { Seq = 1 });
         var svc = NewService(out var events, out var platform);
 
-        await svc.QueryTenantAsync(_tenantA, Guid.NewGuid(), F(category: "secret"), TammaMode.SaaS, default);
+        await svc.QueryTenantAsync(_tenantA, Guid.NewGuid(), F(category: "secret"), default);
 
         events.Appended.Should().ContainSingle();
         var evt = events.Appended[0];
@@ -340,7 +325,7 @@ public class AuditQueryServiceTests
         await SeedControlPlane(s => s with { Seq = 1, TenantId = null, UserId = null });
         var svc = NewService(out var events, out var platform);
 
-        await svc.QueryPlatformAsync(Guid.NewGuid(), F(), TammaMode.SaaS, default);
+        await svc.QueryPlatformAsync(Guid.NewGuid(), F(), default);
 
         platform.Appended.Should().ContainSingle();
         var evt = platform.Appended[0];
@@ -358,7 +343,7 @@ public class AuditQueryServiceTests
             new ThrowingEventRepository(), new RecordingPlatformEventRepository());
 
         // The read still succeeds even though the meta-audit append throws.
-        var result = await svc.QueryTenantAsync(_tenantA, Guid.NewGuid(), F(), TammaMode.SaaS, default);
+        var result = await svc.QueryTenantAsync(_tenantA, Guid.NewGuid(), F(), default);
         result.Records.Should().ContainSingle();
     }
 
@@ -378,7 +363,7 @@ public class AuditQueryServiceTests
 
     private Task<Tamma.Api.Dtos.Audit.AuditQueryResponse> QueryTenant(
         AuditQueryService svc, AuditQueryFilter f, Guid? tenantId = null) =>
-        svc.QueryTenantAsync(tenantId ?? _tenantA, Guid.NewGuid(), f, TammaMode.SaaS, default);
+        svc.QueryTenantAsync(tenantId ?? _tenantA, Guid.NewGuid(), f, default);
 
     private static AuditQueryFilter F(
         string? category = null, string? action = null, Guid? actorUserId = null,

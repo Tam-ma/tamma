@@ -38,23 +38,20 @@ public interface IGovernancePrincipalResolver
 /// <inheritdoc />
 public sealed class GovernancePrincipalResolver : IGovernancePrincipalResolver
 {
-    private readonly ITammaModeProvider _mode;
     private readonly ITenantContext _tenantContext;
     private readonly ISoleUserProvider _soleUser;
     private readonly ActionGateEventsService? _events;
     private readonly ILogger<GovernancePrincipalResolver>? _logger;
 
     public GovernancePrincipalResolver(
-        ITammaModeProvider mode,
         ITenantContext tenantContext,
         ISoleUserProvider soleUser,
         ActionGateEventsService? events = null,
         ILogger<GovernancePrincipalResolver>? logger = null)
     {
-        ArgumentNullException.ThrowIfNull(mode);
         ArgumentNullException.ThrowIfNull(tenantContext);
         ArgumentNullException.ThrowIfNull(soleUser);
-        _mode = mode;
+
         _tenantContext = tenantContext;
         _soleUser = soleUser;
         _events = events;
@@ -65,34 +62,20 @@ public sealed class GovernancePrincipalResolver : IGovernancePrincipalResolver
     public async Task<GovernancePrincipal> ResolveAsync(
         ClaimsPrincipal? caller = null, CancellationToken ct = default)
     {
-        if (_mode.Mode == TammaMode.SaaS)
+        if (_tenantContext.TenantId is Guid tenantId)
         {
-            if (_tenantContext.TenantId is Guid tenantId)
-            {
-                return GovernancePrincipal.ForTenant(tenantId);
-            }
-
-            // Platform scope ONLY — never a user row in SaaS (AC7/D9).
-            _logger?.LogWarning(
-                "Governance principal unresolved: SaaS request with no ambient tenant; "
-                + "resolving against the platform scope only.");
-            if (_events is not null)
-            {
-                await _events.EmitPrincipalUnresolvedAsync(
-                    "SaaS request with no ambient tenant context").ConfigureAwait(false);
-            }
-            return GovernancePrincipal.Platform;
+            return GovernancePrincipal.ForTenant(tenantId);
         }
 
-        // Single-user, human plane: the authenticated ClaimsPrincipal.
-        if (caller?.GetUserId() is Guid userId)
+        // Platform scope ONLY — never a user row in SaaS (AC7/D9).
+        _logger?.LogWarning(
+            "Governance principal unresolved: SaaS request with no ambient tenant; "
+            + "resolving against the platform scope only.");
+        if (_events is not null)
         {
-            return GovernancePrincipal.ForUser(userId);
+            await _events.EmitPrincipalUnresolvedAsync(
+                "SaaS request with no ambient tenant context").ConfigureAwait(false);
         }
-
-        // Single-user, engine / service / background plane: the sole user —
-        // fail-loud (GOVERNANCE.PRINCIPAL.NO_SOLE_USER) rather than guessing.
-        return GovernancePrincipal.ForUser(
-            await _soleUser.GetSoleUserIdAsync(ct).ConfigureAwait(false));
+        return GovernancePrincipal.Platform;
     }
 }

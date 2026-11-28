@@ -61,7 +61,7 @@ public sealed record ResetPolicyRequest(
 /// (every role-holder and the orchestrator need the effective policy);
 /// principal writes take <c>ActionsManage</c> (tenant_owner/tenant_admin —
 /// member → 403); ceiling writes take <c>PlatformOwnerAccess</c>. Handlers
-/// branch on <see cref="ITammaModeProvider.Mode"/> + <see cref="ITenantContext"/>
+
 /// INLINE, exactly like <c>AcceptanceRulesEndpoints</c> (no shared helper —
 /// six stores repeat it; introducing the first helper inside a safety story
 /// would be a half-migration).</para>
@@ -148,7 +148,6 @@ public static class ActionPolicyEndpoints
         IActionEnforcementSites enforcementSites,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IShippedLevelResolver? shippedLevels = null)
     {
         if (level is int l && !AutonomyDial.IsValidLevel(l))
@@ -549,7 +548,6 @@ public static class ActionPolicyEndpoints
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IActionLevelOverrideRepository? levelOverrides = null)
     {
         if (!TryResolveAction(ns, key, out var descriptor, out var error)) return error!;
@@ -578,7 +576,7 @@ public static class ActionPolicyEndpoints
         }
 
         var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext, modeProvider);
+            soleUser, principal, tenantContext);
         if (resolveError is not null) return resolveError;
 
         // (3) Level-ownership 409 — key on the ladder WITHOUT this action row,
@@ -626,14 +624,13 @@ public static class ActionPolicyEndpoints
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IActionLevelOverrideRepository? levelOverrides = null)
         => WriteActionField(ns, key, "enforce", body?.Enforce,
             (repo, tid, uid, wire, actor, ct) => UpsertNonThresholdFieldAsync(
                 repo, tid, uid, wire, body!.Enforce, enabled: null, allowedRoles: null,
                 actor, levelOverrides, snapshots, ct),
             validate: null,
-            repository, snapshots, events, soleUser, principal, tenantContext, modeProvider);
+            repository, snapshots, events, soleUser, principal, tenantContext);
 
     public static Task<IResult> PutActionEnabled(
         string ns, string key, SetActionEnabledRequest body,
@@ -643,14 +640,13 @@ public static class ActionPolicyEndpoints
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IActionLevelOverrideRepository? levelOverrides = null)
         => WriteActionField(ns, key, "enabled", body?.Enabled,
             (repo, tid, uid, wire, actor, ct) => UpsertNonThresholdFieldAsync(
                 repo, tid, uid, wire, enforce: null, body!.Enabled, allowedRoles: null,
                 actor, levelOverrides, snapshots, ct),
             validate: null,
-            repository, snapshots, events, soleUser, principal, tenantContext, modeProvider);
+            repository, snapshots, events, soleUser, principal, tenantContext);
 
     public static Task<IResult> PutActionRoles(
         string ns, string key, SetActionRolesRequest body,
@@ -660,14 +656,13 @@ public static class ActionPolicyEndpoints
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IActionLevelOverrideRepository? levelOverrides = null)
         => WriteActionField(ns, key, "allowedRoles", (object?)body?.AllowedRoles,
             (repo, tid, uid, wire, actor, ct) => UpsertNonThresholdFieldAsync(
                 repo, tid, uid, wire, enforce: null, enabled: null, body!.AllowedRoles,
                 actor, levelOverrides, snapshots, ct),
             validate: null,
-            repository, snapshots, events, soleUser, principal, tenantContext, modeProvider);
+            repository, snapshots, events, soleUser, principal, tenantContext);
 
     public static async Task<IResult> DeleteAction(
         string ns, string key,
@@ -678,13 +673,12 @@ public static class ActionPolicyEndpoints
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         IActionLevelOverrideRepository? levelOverrides = null)
     {
         if (TryResolveAction(ns, key, out var descriptor, out var error))
         {
             var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-                soleUser, principal, tenantContext, modeProvider);
+                soleUser, principal, tenantContext);
             if (resolveError is not null) return resolveError;
 
             var wire = descriptor!.Key.ToWire();
@@ -727,8 +721,7 @@ public static class ActionPolicyEndpoints
         ActionGateEventsService events,
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (!TryResolveGroup(group, out var g, out var error)) return error!;
         if (body?.MinAutonomy is not int minAutonomy)
@@ -739,7 +732,7 @@ public static class ActionPolicyEndpoints
             return invalidForMembers;
 
         var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext, modeProvider);
+            soleUser, principal, tenantContext);
         if (resolveError is not null) return resolveError;
 
         await repository.UpsertAsync(
@@ -772,8 +765,7 @@ public static class ActionPolicyEndpoints
         ActionGateEventsService events,
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (!TryResolveGroup(group, out var g, out var error)) return error!;
         if (body?.Enforce is not bool enforce) return MissingField("enforce");
@@ -789,7 +781,7 @@ public static class ActionPolicyEndpoints
         }
 
         var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext, modeProvider);
+            soleUser, principal, tenantContext);
         if (resolveError is not null) return resolveError;
 
         var wire = g.ToWire();
@@ -815,13 +807,12 @@ public static class ActionPolicyEndpoints
         ActionGateEventsService events,
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (!TryResolveGroup(group, out var g, out var error)) return error!;
 
         var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext, modeProvider);
+            soleUser, principal, tenantContext);
         if (resolveError is not null) return resolveError;
 
         var deleted = await repository.DeleteAsync(tid, uid, "group", g.ToWire());
@@ -842,11 +833,10 @@ public static class ActionPolicyEndpoints
         ActionGateEventsService events,
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext, modeProvider);
+            soleUser, principal, tenantContext);
         if (resolveError is not null) return resolveError;
 
         // Story 43-15 (AC7, D4) — BULK REVOKE of named action-scope rows. Present
@@ -1157,8 +1147,7 @@ public static class ActionPolicyEndpoints
         ActionGateEventsService events,
         ISoleUserProvider soleUser,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         if (!TryResolveAction(ns, key, out var descriptor, out var error)) return error!;
         if (fieldValue is null) return MissingField(field);
@@ -1166,7 +1155,7 @@ public static class ActionPolicyEndpoints
         if (invalid is not null) return invalid;
 
         var (tid, uid, resolveError) = await ResolvePrincipalKeysAsync(
-            soleUser, principal, tenantContext, modeProvider);
+            soleUser, principal, tenantContext);
         if (resolveError is not null) return resolveError;
 
         var wire = descriptor!.Key.ToWire();
@@ -1456,31 +1445,15 @@ public static class ActionPolicyEndpoints
         ResolvePrincipalKeysAsync(
             ISoleUserProvider soleUser,
             ClaimsPrincipal principal,
-            ITenantContext tenantContext,
-            ITammaModeProvider modeProvider)
+            ITenantContext tenantContext)
     {
-        if (modeProvider.Mode == TammaMode.SaaS)
+        if (tenantContext.TenantId is Guid tenantId)
+            return (tenantId, null, null);
+        return (null, null, Results.Conflict(new
         {
-            if (tenantContext.TenantId is Guid tenantId)
-                return (tenantId, null, null);
-            return (null, null, Results.Conflict(new
-            {
-                error = "No tenant context — a SaaS policy write requires a resolvable tenant",
-                code = "ACTION_POLICY.PRINCIPAL_UNRESOLVED",
-            }));
-        }
-
-        if (principal.GetUserId() is Guid userId)
-            return (null, userId, null);
-
-        try
-        {
-            return (null, await soleUser.GetSoleUserIdAsync(), null);
-        }
-        catch (TammaError te)
-        {
-            return (null, null, Results.Conflict(new { error = te.Message, code = te.Code }));
-        }
+            error = "No tenant context — a SaaS policy write requires a resolvable tenant",
+            code = "ACTION_POLICY.PRINCIPAL_UNRESOLVED",
+        }));
     }
 
     private static async Task<ResolvedAcceptanceRules> ResolveBaseAsync(

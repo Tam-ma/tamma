@@ -56,7 +56,6 @@ public static class ActionCatalogGovernanceServiceCollectionExtensions
         services.TryAddSingleton<GovernancePolicySnapshotStore>(sp =>
             new GovernancePolicySnapshotStore(
                 sp.GetService<IActionAssignmentRepository>(),
-                sp.GetRequiredService<Services.PromptStore.ITammaModeProvider>(),
                 sp.GetRequiredService<ILogger<GovernancePolicySnapshotStore>>(),
                 sp.GetService<TimeProvider>(),
                 sp.GetService<IActionLevelOverrideRepository>()));

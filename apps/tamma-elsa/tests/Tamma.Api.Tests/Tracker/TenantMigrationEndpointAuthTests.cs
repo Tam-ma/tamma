@@ -87,12 +87,12 @@ public class TenantMigrationEndpointAuthTests
         // seeder encrypts the central pool row's admin connection string).
         // Any base64 32-byte value works — nothing under test decrypts it.
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
         // Program.cs's Epic 19 wipe would drop and re-migrate the shared
         // container's tables mid-assembly; preserve.
         Environment.SetEnvironmentVariable("TAMMA_PRESERVE_DB", "1");
 
-        _factory = new WebApplicationFactory<Program>()
+        _factory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");

@@ -50,8 +50,7 @@ public class PricingByokEnableConflictTests
         // Single-user mode skips the SaaS eligibility gate → straight to the service,
         // whose SaveChanges throws the simulated 23505.
         var result = await PricingEndpoints.EnableByok(
-            "anthropic", new EnableByokRequest(Key), Principal(), new StubTenant(tenant),
-            new StubMode(TammaMode.SingleUser), FakeAuthLookup.Default(), service,
+            "anthropic", new EnableByokRequest(Key), Principal(), new StubTenant(tenant), FakeAuthLookup.Default(), service,
             NullLoggerFactory.Instance, CancellationToken.None);
 
         await AssertConflict(result);

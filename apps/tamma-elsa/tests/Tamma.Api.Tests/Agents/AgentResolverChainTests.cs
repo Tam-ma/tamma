@@ -79,8 +79,7 @@ public class AgentResolverChainTests
     /// here we validate the discriminator-column routing, mirroring how
     /// audit/prompt repos test the shared-DB transitional phase).
     /// </summary>
-    private Harness BuildHarness(
-        TammaMode mode, Guid? tenantId, Guid? userId, string defaultPersonaName = "tamma-developer",
+    private Harness BuildHarness(Guid? tenantId, Guid? userId, string defaultPersonaName = "tamma-developer",
         IPersonaPromptResolver? personaPrompts = null,
         ICustomAgentPromptResolver? customPrompts = null)
     {
@@ -94,7 +93,6 @@ public class AgentResolverChainTests
         var factory = new SameDbTenantFactory(_connectionString);
         var selectionRepo = new AgentSelectionRepository(cpCtx, factory, tenantContext);
 
-        var modeProvider = new StubMode(mode);
         var httpAccessor = new HttpContextAccessor
         {
             HttpContext = new DefaultHttpContext { User = Principal(userId) },
@@ -107,7 +105,7 @@ public class AgentResolverChainTests
             new DefaultPersonaOptions { DefaultPersonaName = defaultPersonaName });
 
         var registry = new AgentRegistryService(
-            agentRepo, selectionRepo, events, modeProvider, tenantContext, httpAccessor,
+            agentRepo, selectionRepo, events, tenantContext, httpAccessor,
             personaOptions, enablement: null, NullLogger<AgentRegistryService>.Instance);
 
         // The legacy JSONB repo is never exercised by the entity-aware chain; a
@@ -165,7 +163,7 @@ public class AgentResolverChainTests
     {
         // Story 32-15 — the default is the configured persona (by name). Point it
         // at the seeded handle so the role-independent default resolves.
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, defaultPersonaName: "tamma-architect");
+        var h = BuildHarness(TenantA, null, defaultPersonaName: "tamma-architect");
         await using (h.Ctx)
         {
             var pub = await SeedPublicAsync(h.Agents, "architect", "tamma-architect");
@@ -185,7 +183,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task Resolve_SelectedPublic_Wins_Source_TenantPublic()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             // Two public agents for the role; selecting one must override the
@@ -207,7 +205,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task Resolve_SelectedPrivate_Wins_Source_TenantPrivate()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             await SeedPublicAsync(h.Agents, "developer", "tamma-developer");
@@ -228,7 +226,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task Resolve_NoSelection_NoSystemDefault_FailsLoud_NoBlankConfig()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             // No agent seeded for "tester" at all.
@@ -246,7 +244,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task Resolve_FailLoud_Event_CarriesRoleAndMode()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             try { await h.Resolver.ResolveForRoleAsync("security"); }
@@ -265,7 +263,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task Resolve_StaleArchivedSelection_DegradesToSystemDefault()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             var pub = await SeedPublicAsync(h.Agents, "developer", "tamma-developer");
@@ -287,7 +285,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task Resolve_AfterRollbackToPriorVersion_ReturnsPriorVersionConfig()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             var priv = await h.Agents.CreateAsync(
@@ -313,29 +311,12 @@ public class AgentResolverChainTests
 
     // ── Mode-parameterized principal (AC 10) ──
 
-    [Test]
-    public async Task Resolve_SingleUserMode_UsesUserPrincipal_PrivateSelection()
-    {
-        var h = BuildHarness(TammaMode.SingleUser, null, UserA);
-        await using (h.Ctx)
-        {
-            await SeedPublicAsync(h.Agents, "developer", "tamma-developer");
-            var priv = await SeedUserPrivateAsync(h.Agents, UserA, "developer", "myagent");
-            await h.Registry.SelectForRoleAsync("developer", priv.Id, UserA);
-
-            var resolved = await h.Resolver.ResolveForRoleAsync("developer");
-
-            resolved.AgentId.Should().Be(priv.Id);
-            resolved.Source.Should().Be("tenant-private");
-        }
-    }
-
     // ── Unknown role / phase → ArgumentException before resolution ──
 
     [Test]
     public async Task Resolve_UnknownRole_Throws_ArgumentException()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             Func<Task> act = async () => await h.Resolver.ResolveForRoleAsync("wizard");
@@ -346,7 +327,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task ResolveForPhase_IneligibleRole_Throws_BeforeResolution()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             Func<Task> act = async () =>
@@ -362,7 +343,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task SelectForRole_CrossTenantPrivateTarget_ThrowsNotFound_NoSelectionRow()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             // A private agent owned by TenantB — TenantA must not be able to select it.
@@ -384,7 +365,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task SelectForRole_EmitsOne_SelectedForRole_Event()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             var pub = await SeedPublicAsync(h.Agents, "developer", "tamma-developer");
@@ -413,7 +394,7 @@ public class AgentResolverChainTests
         // The persona's ConfigJson carries NO prompt; MaterialiseAsync's public
         // branch sources the system prompt from the IPersonaPromptResolver seam.
         var capturing = new CapturingPersonaPrompts("[SEAM PROMPT]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null,
+        var h = BuildHarness(TenantA, null,
             defaultPersonaName: "claude", personaPrompts: capturing);
         await using (h.Ctx)
         {
@@ -440,7 +421,7 @@ public class AgentResolverChainTests
         // PROMPT_UNRESOLVED; MaterialiseAsync must NOT swallow it into an
         // empty/plain prompt.
         var failing = new ThrowingPersonaPrompts();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null,
+        var h = BuildHarness(TenantA, null,
             defaultPersonaName: "claude", personaPrompts: failing);
         await using (h.Ctx)
         {
@@ -458,7 +439,7 @@ public class AgentResolverChainTests
     public async Task Resolve_StampsAgentIdAndVersion_AndMergesDefault()
     {
         // Merge + stamp are preserved (Story 32-2 behaviour kept through 32-15).
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, defaultPersonaName: "claude");
+        var h = BuildHarness(TenantA, null, defaultPersonaName: "claude");
         await using (h.Ctx)
         {
             var persona = await h.Agents.CreateAsync(
@@ -488,7 +469,7 @@ public class AgentResolverChainTests
             await Tamma.Data.Seeders.AgentEntitySeeder.SeedAsync(seedCtx);
         }
 
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, defaultPersonaName: "gemini");
+        var h = BuildHarness(TenantA, null, defaultPersonaName: "gemini");
         await using (h.Ctx)
         {
             var resolved = await h.Resolver.ResolveForRoleAsync("architect");
@@ -523,7 +504,7 @@ public class AgentResolverChainTests
     public async Task Resolve_CustomPrivateAgent_PromptFromOwnPrompts_PersonaSeamNotConsulted()
     {
         var persona = new CountingPersonaPrompts("[SHOULD NOT BE USED]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, personaPrompts: persona);
+        var h = BuildHarness(TenantA, null, personaPrompts: persona);
         await using (h.Ctx)
         {
             var priv = await h.Agents.CreateAsync(
@@ -547,7 +528,7 @@ public class AgentResolverChainTests
     public async Task Resolve_CustomPrivateAgent_RoleOnly_FallsToSystem()
     {
         var persona = new CountingPersonaPrompts("[SHOULD NOT BE USED]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, personaPrompts: persona);
+        var h = BuildHarness(TenantA, null, personaPrompts: persona);
         await using (h.Ctx)
         {
             var priv = await h.Agents.CreateAsync(
@@ -568,7 +549,7 @@ public class AgentResolverChainTests
     public async Task Resolve_CustomPrivateAgent_NoMatch_FailsLoud_PersonaSeamNotConsulted()
     {
         var persona = new CountingPersonaPrompts("[SHOULD NOT BE USED]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, personaPrompts: persona);
+        var h = BuildHarness(TenantA, null, personaPrompts: persona);
         await using (h.Ctx)
         {
             // Prompts block carries ONLY a byRoleAction for developer:implement-feature
@@ -600,7 +581,7 @@ public class AgentResolverChainTests
     public async Task Resolve_PrivateAgent_EmptyPromptsBlock_DelegatesToPersonaBranch()
     {
         var persona = new CountingPersonaPrompts("[PERSONA PROMPT]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, personaPrompts: persona);
+        var h = BuildHarness(TenantA, null, personaPrompts: persona);
         await using (h.Ctx)
         {
             // Private agent with an EMPTY prompts block → custom branch NOT
@@ -625,7 +606,7 @@ public class AgentResolverChainTests
     public async Task Resolve_PrivateAgent_NoPromptsKey_DelegatesToPersonaBranch()
     {
         var persona = new CountingPersonaPrompts("[PERSONA PROMPT]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, personaPrompts: persona);
+        var h = BuildHarness(TenantA, null, personaPrompts: persona);
         await using (h.Ctx)
         {
             // Private agent with NO prompts key at all → persona branch.
@@ -642,7 +623,7 @@ public class AgentResolverChainTests
     [Test]
     public async Task Resolve_CustomPrivateAgent_NoTemplateBody_InEmittedEvents()
     {
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null);
+        var h = BuildHarness(TenantA, null);
         await using (h.Ctx)
         {
             var priv = await h.Agents.CreateAsync(
@@ -679,7 +660,7 @@ public class AgentResolverChainTests
         // prompts (not a fresh re-fetch) closes the stale/torn-read window.
         var capturing = new CapturingCustomPrompts("CAPTURED");
         var persona = new CountingPersonaPrompts("[SHOULD NOT BE USED]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null,
+        var h = BuildHarness(TenantA, null,
             personaPrompts: persona, customPrompts: capturing);
         await using (h.Ctx)
         {
@@ -708,7 +689,7 @@ public class AgentResolverChainTests
     public async Task Resolve_PublicPersona_PromptSourceTag_IsEpic27Store()
     {
         var persona = new CapturingPersonaPrompts("[SEAM PROMPT]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null,
+        var h = BuildHarness(TenantA, null,
             defaultPersonaName: "claude", personaPrompts: persona);
         await using (h.Ctx)
         {
@@ -755,11 +736,6 @@ public class AgentResolverChainTests
     }
 
     // ── test doubles ──
-
-    private sealed class StubMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
 
     private sealed class CapturingPersonaPrompts(string prompt) : IPersonaPromptResolver
     {

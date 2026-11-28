@@ -56,13 +56,13 @@ public class PricingContractAndBackfillIntegrationTests
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__ControlPlane", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
 
-        _saasFactory = new WebApplicationFactory<Program>()
+        _saasFactory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");
-                b.UseSetting("Tamma:Mode", "saas");
+
                 b.DisableAlertHostedServices();
             });
     }

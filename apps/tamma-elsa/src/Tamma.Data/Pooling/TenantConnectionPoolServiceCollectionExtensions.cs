@@ -49,6 +49,8 @@ namespace Tamma.Data.Pooling;
 /// </summary>
 public static class TenantConnectionPoolServiceCollectionExtensions
 {
+    public const string ControlPlaneDataSourceKey = "control-plane";
+
     /// <summary>
     /// Register the production tenant-connection LRU resolver +
     /// supporting infrastructure. Idempotent — calling twice in the
@@ -188,7 +190,9 @@ public static class TenantConnectionPoolServiceCollectionExtensions
         // EF-DbContext-only (no DI-resolvable NpgsqlDataSource). Keep
         // this localised: the bus + listener share one source built
         // from the same connection string the EF factory uses.
-        services.TryAddSingleton(sp =>
+        // An unkeyed source is automatically picked up by Npgsql EF contexts,
+        // including contexts configured for a different database.
+        services.TryAddKeyedSingleton<NpgsqlDataSource>(ControlPlaneDataSourceKey, (sp, _) =>
         {
             var loggerFactory = sp.GetService<ILoggerFactory>();
             var dataSourceBuilder = new NpgsqlDataSourceBuilder(controlPlaneConnectionString);

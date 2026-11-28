@@ -242,7 +242,10 @@ services:
       # engine accepts (the same value nginx injects as ELSA_ADMIN_API_KEY).
       Elsa__ApiKey: ${ELSA_ADMIN_API_KEY:-}
       TAMMA_SERVICE_API_KEY: ${TAMMA_SERVICE_API_KEY:-}
-      Jwt__Secret: ${JWT_SECRET:-tamma-internal-jwt-secret-change-in-production}
+      ConnectionStrings__ControlPlane: ${TAMMA_CONTROL_PLANE_CONNECTION_STRING:?TAMMA_CONTROL_PLANE_CONNECTION_STRING is required}
+      Jwt__Secret: ${JWT_SECRET:?JWT_SECRET is required}
+      Cranl__EncryptionKey: ${CRANL_ENCRYPTION_KEY:?CRANL_ENCRYPTION_KEY is required}
+      TAMMA_SECRET_STORE_KEK_PRIMARY: ${TAMMA_SECRET_STORE_KEK_PRIMARY:?TAMMA_SECRET_STORE_KEK_PRIMARY is required}
       GitHub__AppId: ${GITHUB_APP_ID:?GITHUB_APP_ID is required}
       GitHub__PrivateKeyPath: /etc/tamma/private-key.pem
       GitHub__WebhookSecret: ${GITHUB_WEBHOOK_SECRET:?GITHUB_WEBHOOK_SECRET is required}

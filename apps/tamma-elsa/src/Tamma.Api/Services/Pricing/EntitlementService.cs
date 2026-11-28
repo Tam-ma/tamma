@@ -27,7 +27,7 @@ public sealed class EntitlementService : IEntitlementService
     private readonly IActivePlanAssignmentSource _assignments;
     private readonly IPlanCatalogService _catalog;
     private readonly IEntitlementSnapshotCache _cache;
-    private readonly ITammaModeProvider _mode;
+
     private readonly IUserRepository _users;
     private readonly IPlatformEventPublisher _events;
     private readonly ILogger<EntitlementService> _logger;
@@ -36,7 +36,6 @@ public sealed class EntitlementService : IEntitlementService
         IActivePlanAssignmentSource assignments,
         IPlanCatalogService catalog,
         IEntitlementSnapshotCache cache,
-        ITammaModeProvider mode,
         IUserRepository users,
         IPlatformEventPublisher events,
         ILogger<EntitlementService> logger)
@@ -44,7 +43,7 @@ public sealed class EntitlementService : IEntitlementService
         _assignments = assignments ?? throw new ArgumentNullException(nameof(assignments));
         _catalog = catalog ?? throw new ArgumentNullException(nameof(catalog));
         _cache = cache ?? throw new ArgumentNullException(nameof(cache));
-        _mode = mode ?? throw new ArgumentNullException(nameof(mode));
+
         _users = users ?? throw new ArgumentNullException(nameof(users));
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
@@ -78,7 +77,7 @@ public sealed class EntitlementService : IEntitlementService
                 new Dictionary<string, object?>
                 {
                     ["tenantId"] = tenantId.ToString(),
-                    ["mode"] = _mode.Mode.ToString(),
+                    ["mode"] = "SaaS",
                 },
                 retryable: false,
                 severity: TammaErrorSeverity.High);
@@ -100,7 +99,7 @@ public sealed class EntitlementService : IEntitlementService
                 {
                     ["tenantId"] = tenantId.ToString(),
                     ["planId"] = assignment.PlanId.ToString(),
-                    ["mode"] = _mode.Mode.ToString(),
+                    ["mode"] = "SaaS",
                 },
                 retryable: false,
                 severity: TammaErrorSeverity.High);
@@ -124,7 +123,7 @@ public sealed class EntitlementService : IEntitlementService
 
         _logger.LogInformation(
             "Entitlements resolved (cache miss): tenant {TenantId} plan {PlanId} v{Version} (custom={IsCustom}) mode {Mode}",
-            tenantId, snapshot.PlanId, snapshot.Version, snapshot.IsCustom, _mode.Mode);
+            tenantId, snapshot.PlanId, snapshot.Version, snapshot.IsCustom, "SaaS");
 
         return resolved;
     }
@@ -169,7 +168,7 @@ public sealed class EntitlementService : IEntitlementService
                 new Dictionary<string, object?>
                 {
                     ["userId"] = userId.ToString(),
-                    ["mode"] = _mode.Mode.ToString(),
+                    ["mode"] = "SaaS",
                 },
                 retryable: false,
                 severity: TammaErrorSeverity.High);
@@ -180,7 +179,7 @@ public sealed class EntitlementService : IEntitlementService
         throw new TammaError(
             "ENTITLEMENT.RESOLVE.NO_PRINCIPAL",
             "EntitlementPrincipal has neither a tenant id nor a user id.",
-            new Dictionary<string, object?> { ["mode"] = _mode.Mode.ToString() },
+            new Dictionary<string, object?> { ["mode"] = "SaaS" },
             retryable: false,
             severity: TammaErrorSeverity.High);
     }
@@ -192,7 +191,7 @@ public sealed class EntitlementService : IEntitlementService
             ["tenantId"] = resolved.TenantId.ToString(),
             ["planId"] = resolved.PlanId.ToString(),
             ["planVersion"] = resolved.PlanVersion.ToString(),
-            ["mode"] = _mode.Mode.ToString(),
+            ["mode"] = "SaaS",
             ["source"] = source,
         };
         return EmitAsync(EntitlementEventTypes.ResolvedSuccess, resolved.TenantId, tags, ct);
@@ -203,7 +202,7 @@ public sealed class EntitlementService : IEntitlementService
         var tags = new Dictionary<string, string?>
         {
             ["tenantId"] = tenantId?.ToString(),
-            ["mode"] = _mode.Mode.ToString(),
+            ["mode"] = "SaaS",
             ["reason"] = reason,
         };
         return EmitAsync(EntitlementEventTypes.ResolvedFailed, tenantId, tags, ct);

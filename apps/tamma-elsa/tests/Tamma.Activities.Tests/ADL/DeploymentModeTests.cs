@@ -16,7 +16,7 @@ namespace Tamma.Activities.Tests.ADL;
 [TestFixture]
 public class DeploymentModeTests
 {
-    // ── Explicit Tamma:Mode override wins ──────────────────────────────────
+    // ── Explicit workflow input ──────────────────────────────────
 
     [TestCase("saas")]
     [TestCase("SaaS")]
@@ -24,7 +24,7 @@ public class DeploymentModeTests
     [TestCase("business")]
     public void Resolve_ExplicitSaaSOrBusiness_IsBusiness(string explicitMode)
     {
-        DeploymentMode.Resolve(explicitMode, false, false).Should().Be(DeploymentMode.Business);
+        DeploymentMode.Resolve(explicitMode).Should().Be(DeploymentMode.Business);
     }
 
     [TestCase("single-user")]
@@ -34,16 +34,9 @@ public class DeploymentModeTests
     [TestCase("DEV")]
     public void Resolve_ExplicitSingleUser_IsDev(string explicitMode)
     {
-        DeploymentMode.Resolve(explicitMode, false, false).Should().Be(DeploymentMode.Dev);
+        DeploymentMode.Resolve(explicitMode).Should().Be(DeploymentMode.Dev);
     }
 
-    [Test]
-    public void Resolve_ExplicitModeWins_OverConfigSignals()
-    {
-        // An explicit single-user override beats SaaS-signal presence — explicit wins.
-        DeploymentMode.Resolve("single-user", hasTenantSharedSecret: true, hasControlPlaneConnection: true)
-            .Should().Be(DeploymentMode.Dev);
-    }
 
     // ── Fail-safe: unknown explicit mode REQUIRES approval ─────────────────
 
@@ -52,34 +45,15 @@ public class DeploymentModeTests
     [TestCase("xyz")]
     public void Resolve_UnknownExplicitMode_FailsSafeToBusiness_NotDev(string bad)
     {
-        DeploymentMode.Resolve(bad, false, false).Should().Be(DeploymentMode.Business,
+        DeploymentMode.Resolve(bad).Should().Be(DeploymentMode.Business,
             "an unrecognised explicit mode must REQUIRE approval (fail-safe) — never a silent prod auto-deploy");
-    }
-
-    // ── Inferred from SaaS-only config signals ─────────────────────────────
-
-    [Test]
-    public void Resolve_TenantSharedSecretPresent_IsBusiness()
-    {
-        DeploymentMode.Resolve(null, hasTenantSharedSecret: true, hasControlPlaneConnection: false)
-            .Should().Be(DeploymentMode.Business, "Tamma:TenantSharedSecret is a SaaS-only signal");
-    }
-
-    [Test]
-    public void Resolve_ControlPlaneConnectionPresent_IsBusiness()
-    {
-        DeploymentMode.Resolve(null, hasTenantSharedSecret: false, hasControlPlaneConnection: true)
-            .Should().Be(DeploymentMode.Business, "ConnectionStrings:ControlPlane is a SaaS-only signal");
     }
 
     [TestCase(null)]
     [TestCase("")]
     [TestCase("   ")]
-    public void Resolve_NoExplicitModeNoSignals_DefaultsToDev_SingleUser(string? explicitMode)
-    {
-        DeploymentMode.Resolve(explicitMode, hasTenantSharedSecret: false, hasControlPlaneConnection: false)
-            .Should().Be(DeploymentMode.Dev, "a self-hosted deployment with no SaaS signals is single-user/dev");
-    }
+    public void AbsentInputDefaultsToBusiness(string? input) =>
+        DeploymentMode.Resolve(input).Should().Be(DeploymentMode.Business);
 
     // ── Gate semantics: business → the pipeline gate engages ───────────────
 

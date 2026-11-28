@@ -17,10 +17,8 @@ namespace Tamma.Activities.Security;
 ///
 /// <para><b>Impossible to enable in production, structurally.</b>
 /// <see cref="AssertAllowed"/> THROWS at host startup when the flag is set on
-/// a deployment carrying any SaaS/production signal (explicit
-/// <c>Tamma:Mode=saas</c>, a <c>Tamma:TenantSharedSecret</c>, or a
-/// <c>ConnectionStrings:ControlPlane</c> — the exact CLAUDE.md mode-detection
-/// signals mirrored by <c>TammaModeProvider.Resolve</c>). Defense in depth:
+/// a host with a control-plane connection or a tenant shared secret.
+/// As a second check,
 /// even if a host skipped the assert, the SaaS provider gate fails closed on
 /// an unknown provider (<c>SaaSProviderGate</c> denies non-catalogued keys)
 /// and <c>HttpProviderClient</c> refuses the non-HTTP transport.</para>
@@ -42,18 +40,10 @@ public static class ScriptedProviderPosture
         => string.Equals(configuration[FlagKey], "true", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Whether this configuration carries any SaaS/production deployment signal
-    /// (mirrors <c>TammaModeProvider.Resolve</c>'s inference exactly).
+    /// Whether this configuration carries any SaaS/production deployment signal.
     /// </summary>
     public static bool HasProductionSignal(IConfiguration configuration)
     {
-        var explicitMode = configuration["Tamma:Mode"];
-        if (!string.IsNullOrWhiteSpace(explicitMode)
-            && explicitMode.Trim().Equals("saas", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
         return !string.IsNullOrWhiteSpace(configuration["Tamma:TenantSharedSecret"])
             || !string.IsNullOrWhiteSpace(configuration.GetConnectionString("ControlPlane"));
     }
@@ -73,7 +63,7 @@ public static class ScriptedProviderPosture
         {
             throw new InvalidOperationException(
                 $"{FlagKey}=true is refused on this deployment: a SaaS/production signal is present " +
-                "(Tamma:Mode=saas, Tamma:TenantSharedSecret, or ConnectionStrings:ControlPlane). " +
+                "(Tamma:TenantSharedSecret, or ConnectionStrings:ControlPlane). " +
                 "The scripted LLM provider is a deterministic TEST provider and must never be " +
                 "registrable on a production-shaped host. Remove the flag or the SaaS config.");
         }

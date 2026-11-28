@@ -235,7 +235,7 @@ public class SensitiveActionEmissionCoverageTests
     {
         var services = new ServiceCollection();
         services.AddDbContext<ControlPlaneDbContext>(o => o.UseNpgsql(_cs));
-        services.AddSingleton<ITammaModeProvider>(new FixedModeProvider(TammaMode.SaaS));
+
         services.AddSingleton<ITenantDbContextFactory>(new SearchPathTenantFactory(_cs));
         services.AddSingleton<IAuditProjector, AuditProjector>();
         services.AddSingleton<IAuditRecordRepository, AuditRecordRepository>();
@@ -297,11 +297,6 @@ public class SensitiveActionEmissionCoverageTests
     {
         await using var cmd = new NpgsqlCommand(sql, conn);
         await cmd.ExecuteNonQueryAsync();
-    }
-
-    private sealed class FixedModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     private sealed class SearchPathTenantFactory(string baseCs) : ITenantDbContextFactory

@@ -22,12 +22,11 @@ public static class OrchestratorConfigEndpoints
         IOrchestratorConfigService service,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct)
     {
         try
         {
-            if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+            if (tenantContext.TenantId is Guid tenantId)
                 return Results.Ok(await service.ResolveForTenantAsync(tenantId, ct));
 
             if (tenantContext.TenantId is null)
@@ -57,7 +56,6 @@ public static class OrchestratorConfigEndpoints
         IOrchestratorConfigService service,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct)
     {
         if (request is null)
@@ -66,7 +64,7 @@ public static class OrchestratorConfigEndpoints
         var userId = principal.GetUserId();
         try
         {
-            if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+            if (tenantContext.TenantId is Guid tenantId)
             {
                 var saved = await service.UpsertForTenantAsync(tenantId, userId, request, ct);
                 return Results.Ok(saved);
@@ -88,12 +86,11 @@ public static class OrchestratorConfigEndpoints
         IOrchestratorConfigService service,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct)
     {
         var userId = principal.GetUserId();
         bool deleted;
-        if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+        if (tenantContext.TenantId is Guid tenantId)
         {
             deleted = await service.DeleteForTenantAsync(tenantId, userId, ct);
         }

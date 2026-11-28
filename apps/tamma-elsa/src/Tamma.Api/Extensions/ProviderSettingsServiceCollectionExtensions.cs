@@ -42,7 +42,6 @@ public static class ProviderSettingsServiceCollectionExtensions
 
         services.TryAddSingleton<IProviderSettingsStore>(sp => new ProviderSettingsStore(
             sp.GetService<IProviderSettingsRepository>(),
-            sp.GetRequiredService<ITammaModeProvider>(),
             sp.GetRequiredService<ILogger<ProviderSettingsStore>>(),
             sp.GetService<TimeProvider>()));
 

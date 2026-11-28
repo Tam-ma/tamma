@@ -573,7 +573,6 @@ public static class OrgEndpoints
     public static async Task<IResult> ListTenantAudit(
         Guid tenantId,
         IAuditQueryService auditQuery,
-        ITammaModeProvider modeProvider,
         ClaimsPrincipal principal,
         HttpContext httpContext,
         ILoggerFactory loggerFactory,
@@ -619,7 +618,7 @@ public static class OrgEndpoints
 
         var callerUserId = principal.GetUserId();
         var result = await auditQuery.QueryTenantAsync(
-            tenantId, callerUserId, filter, modeProvider.Mode, ct);
+            tenantId, callerUserId, filter, ct);
         return Results.Ok(result);
     }
 

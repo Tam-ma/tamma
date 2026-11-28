@@ -838,12 +838,11 @@ public static class TrackerEndpoints
         ITrackerService tracker,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         HttpContext http)
     {
         try
         {
-            var resolved = modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId
+            var resolved = tenantContext.TenantId is Guid tenantId
                 ? await tracker.GetPreferencesForTenantAsync(tenantId)
                 : await tracker.GetPreferencesAsync(principal.GetUserId());
             SetETag(http, resolved.Version);
@@ -860,7 +859,6 @@ public static class TrackerEndpoints
         ITrackerService tracker,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         HttpContext http)
     {
         if (!TryReadIfMatch(http, out var ifMatch, out var precondition))
@@ -868,7 +866,7 @@ public static class TrackerEndpoints
         try
         {
             var userId = principal.GetUserId();
-            var saas = modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid;
+            var saas = tenantContext.TenantId is Guid;
 
             // The eager check gives the caller the ACTUAL current version in the
             // 409 body (the atomic guard below can only say "you lost"). It is
@@ -913,14 +911,13 @@ public static class TrackerEndpoints
         ITrackerService tracker,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         HttpContext http)
     {
         if (!TryReadIfMatch(http, out var ifMatch, out var precondition))
             return precondition!;
         try
         {
-            var deleted = modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId
+            var deleted = tenantContext.TenantId is Guid tenantId
                 ? await tracker.DeletePreferencesForTenantAsync(tenantId, ifMatch)
                 : await tracker.DeletePreferencesAsync(principal.GetUserId(), ifMatch);
 

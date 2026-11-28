@@ -79,8 +79,7 @@ public class TenantAgentEnablementServiceTests
         Principal Principal);
 
     /// <summary>Build the service for a principal, parameterized by mode.</summary>
-    private Svc BuildService(
-        TammaMode mode, Guid? tenantId, Guid? userId, string defaultPersonaName = "claude")
+    private Svc BuildService(Guid? tenantId, Guid? userId, string defaultPersonaName = "claude")
     {
         var ctx = NewContext();
         var events = new CapturingEvents();
@@ -103,12 +102,10 @@ public class TenantAgentEnablementServiceTests
             new DefaultPersonaOptions { DefaultPersonaName = defaultPersonaName });
 
         var svc = new TenantAgentEnablementService(
-            ctx, agents, events, new StubMode(mode), tenantContext, http,
+            ctx, agents, events, tenantContext, http,
             personaOptions, NullLogger<TenantAgentEnablementService>.Instance);
 
-        var principal = mode == TammaMode.SaaS
-            ? Principal.ForTenant(tenantId)
-            : Principal.ForUser(userId);
+        var principal = Principal.ForTenant(tenantId);
 
         return new Svc(svc, events, agents, ctx, principal);
     }
@@ -132,7 +129,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task EnableAsync_PublicPersona_CreatesRow_And_EmitsOneEvent()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             var claude = await SeedPersonaAsync(s.Agents, "claude");
@@ -170,8 +167,8 @@ public class TenantAgentEnablementServiceTests
 
         // Two independent services (independent contexts/connections) for the SAME
         // principal+agent — the exact shape of two concurrent first-time enable calls.
-        var a = BuildService(TammaMode.SaaS, TenantA, null);
-        var b = BuildService(TammaMode.SaaS, TenantA, null);
+        var a = BuildService(TenantA, null);
+        var b = BuildService(TenantA, null);
         await using (a.Ctx)
         await using (b.Ctx)
         {
@@ -199,7 +196,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task EnableAsync_Reenable_IsIdempotent_SingleRow()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             var claude = await SeedPersonaAsync(s.Agents, "claude");
@@ -214,7 +211,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task DisableAsync_PublicPersona_SetsFalse_And_EmitsOneEvent()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             var claude = await SeedPersonaAsync(s.Agents, "claude");
@@ -236,7 +233,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task DisableAsync_OwnPrivateAgent_Throws409Equivalent()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             var atlas = await SeedTenantPrivateAsync(s.Agents, TenantA, "atlas");
@@ -253,7 +250,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task EnableAsync_OwnPrivateAgent_NoOpConfirm_NoRow_NoEvent()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             var atlas = await SeedTenantPrivateAsync(s.Agents, TenantA, "atlas");
@@ -270,7 +267,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task EnableAsync_UnseenTarget_Throws404Equivalent()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             // Cross-tenant private target — TenantA can't see TenantB's private agent.
@@ -292,7 +289,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task IsEnabledForPrincipal_TruthTable()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             var claudeEnabled = await SeedPersonaAsync(s.Agents, "claude");
@@ -324,7 +321,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task IsEnabledForPrincipal_RetiredEnabledPersona_IsFalse()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             var claude = await SeedPersonaAsync(s.Agents, "claude");
@@ -343,7 +340,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task ListEnabledPublicAgentIds_ReturnsOnlyEnabledPublic()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             var claude = await SeedPersonaAsync(s.Agents, "claude");
@@ -366,7 +363,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task GetEnabledDefaultPersona_ConfiguredDefaultEnabled_ReturnsIt()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null, defaultPersonaName: "claude");
+        var s = BuildService(TenantA, null, defaultPersonaName: "claude");
         await using (s.Ctx)
         {
             var claude = await SeedPersonaAsync(s.Agents, "claude");
@@ -382,7 +379,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task GetEnabledDefaultPersona_DefaultNotEnabled_SingleEnabled_ReturnsThatOne()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null, defaultPersonaName: "claude");
+        var s = BuildService(TenantA, null, defaultPersonaName: "claude");
         await using (s.Ctx)
         {
             await SeedPersonaAsync(s.Agents, "claude"); // configured default, NOT enabled
@@ -397,7 +394,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task GetEnabledDefaultPersona_NothingEnabled_ReturnsNull()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null, defaultPersonaName: "claude");
+        var s = BuildService(TenantA, null, defaultPersonaName: "claude");
         await using (s.Ctx)
         {
             await SeedPersonaAsync(s.Agents, "claude");
@@ -411,7 +408,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task GetEnabledDefaultPersona_Ambiguous_ReturnsNull()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null, defaultPersonaName: "claude");
+        var s = BuildService(TenantA, null, defaultPersonaName: "claude");
         await using (s.Ctx)
         {
             await SeedPersonaAsync(s.Agents, "claude"); // default NOT enabled
@@ -428,7 +425,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task GetEnabledDefaultPersona_IsPureRead_NoWritesOrEvents()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null, defaultPersonaName: "claude");
+        var s = BuildService(TenantA, null, defaultPersonaName: "claude");
         await using (s.Ctx)
         {
             var claude = await SeedPersonaAsync(s.Agents, "claude");
@@ -447,7 +444,7 @@ public class TenantAgentEnablementServiceTests
     [Test]
     public async Task ListAsync_ShowsPublicFlags_And_PrivateImplicit()
     {
-        var s = BuildService(TammaMode.SaaS, TenantA, null);
+        var s = BuildService(TenantA, null);
         await using (s.Ctx)
         {
             var claude = await SeedPersonaAsync(s.Agents, "claude");
@@ -469,54 +466,25 @@ public class TenantAgentEnablementServiceTests
     // ── mode-parameterized principal keying (single-user vs SaaS) ──
 
     [Test]
-    public async Task EnableAsync_ModeParameterized_KeysCorrectColumn(
-        [Values(TammaMode.SingleUser, TammaMode.SaaS)] TammaMode mode)
+    public async Task EnableAsync_ModeParameterized_KeysCorrectColumn()
     {
-        var tenantId = mode == TammaMode.SaaS ? TenantA : (Guid?)null;
-        var userId = mode == TammaMode.SingleUser ? UserA : (Guid?)null;
-        var s = BuildService(mode, tenantId, userId);
+        var tenantId = TenantA;
+        var userId = (Guid?)null;
+        var s = BuildService(tenantId, userId);
         await using (s.Ctx)
         {
             var claude = await SeedPersonaAsync(s.Agents, "claude");
             await s.Service.EnableAsync(claude.Id);
 
             var row = await s.Ctx.TenantAgentEnablements.SingleAsync(r => r.AgentId == claude.Id);
-            if (mode == TammaMode.SaaS)
-            {
-                row.TenantId.Should().Be(TenantA);
-                row.UserId.Should().BeNull("XOR — only TenantId is set in SaaS");
-            }
-            else
-            {
-                row.UserId.Should().Be(UserA);
-                row.TenantId.Should().BeNull("XOR — only UserId is set in single-user");
-            }
+            row.TenantId.Should().Be(TenantA);
+            row.UserId.Should().BeNull("XOR — only TenantId is set in SaaS");
 
             // Event tags the correct principal.
             var tags = Tags(s.Events.OfType(AgentEnablementEventTypes.Enabled).Single());
-            tags["mode"].Should().Be(mode == TammaMode.SaaS ? "saas" : "single-user");
-            if (mode == TammaMode.SaaS)
-            {
-                tags["tenantId"].Should().Be(TenantA.ToString());
-                tags.Should().NotContainKey("userId");
-            }
-            else
-            {
-                tags["userId"].Should().Be(UserA.ToString());
-                tags.Should().NotContainKey("tenantId");
-            }
-        }
-    }
-
-    [Test]
-    public async Task IsEnabledForPrincipal_SingleUser_OwnPrivate_Implicit()
-    {
-        var s = BuildService(TammaMode.SingleUser, null, UserA);
-        await using (s.Ctx)
-        {
-            var ownPriv = await SeedUserPrivateAsync(s.Agents, UserA, "atlas");
-            (await s.Service.IsEnabledForPrincipalAsync(ownPriv.Id, s.Principal))
-                .Should().BeTrue("the sole user's own private agent is implicitly enabled");
+            tags["mode"].Should().Be("saas");
+            tags["tenantId"].Should().Be(TenantA.ToString());
+            tags.Should().NotContainKey("userId");
         }
     }
 
@@ -524,11 +492,6 @@ public class TenantAgentEnablementServiceTests
 
     private static Dictionary<string, string?> Tags(DomainEvent evt)
         => JsonSerializer.Deserialize<Dictionary<string, string?>>(evt.Tags)!;
-
-    private sealed class StubMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
 
     private sealed class CapturingEvents : IEventRepository
     {

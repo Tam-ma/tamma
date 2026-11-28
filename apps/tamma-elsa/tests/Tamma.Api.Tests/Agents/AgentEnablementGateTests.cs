@@ -79,8 +79,7 @@ public class AgentEnablementGateTests
 
     // ── harness ──
 
-    private Harness BuildHarness(
-        TammaMode mode, Guid? tenantId, Guid? userId,
+    private Harness BuildHarness(Guid? tenantId, Guid? userId,
         FakeEnablement enablement,
         string defaultPersonaName = "claude",
         IPersonaPromptResolver? personaPrompts = null,
@@ -96,7 +95,6 @@ public class AgentEnablementGateTests
         var factory = new SameDbTenantFactory(_connectionString);
         var selectionRepo = new AgentSelectionRepository(cpCtx, factory, tenantContext);
 
-        var modeProvider = new StubMode(mode);
         var httpAccessor = new HttpContextAccessor
         {
             HttpContext = new DefaultHttpContext { User = Principal(userId) },
@@ -106,7 +104,7 @@ public class AgentEnablementGateTests
             new DefaultPersonaOptions { DefaultPersonaName = defaultPersonaName });
 
         var registry = new AgentRegistryService(
-            agentRepo, selectionRepo, events, modeProvider, tenantContext, httpAccessor,
+            agentRepo, selectionRepo, events, tenantContext, httpAccessor,
             personaOptions, enablement, NullLogger<AgentRegistryService>.Instance);
 
         var legacyRepo = new AgentConfigRepository(factory);
@@ -154,7 +152,7 @@ public class AgentEnablementGateTests
     public async Task Select_EnabledPublicPersona_Succeeds()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement);
+        var h = BuildHarness(TenantA, null, enablement);
         await using (h.Ctx)
         {
             var persona = await SeedPersonaAsync(h.Agents, "claude");
@@ -173,7 +171,7 @@ public class AgentEnablementGateTests
     public async Task Select_DisabledPublicPersona_Throws_NotEnabled_EmitsEvent()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement);
+        var h = BuildHarness(TenantA, null, enablement);
         await using (h.Ctx)
         {
             var persona = await SeedPersonaAsync(h.Agents, "claude");
@@ -196,7 +194,7 @@ public class AgentEnablementGateTests
     public async Task Select_DisabledPersona_Event_CarriesPersonaNameAndRole()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement);
+        var h = BuildHarness(TenantA, null, enablement);
         await using (h.Ctx)
         {
             var persona = await SeedPersonaAsync(h.Agents, "claude");
@@ -218,7 +216,7 @@ public class AgentEnablementGateTests
     public async Task Select_OwnPrivateAgent_Succeeds_GateSkipped()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement);
+        var h = BuildHarness(TenantA, null, enablement);
         await using (h.Ctx)
         {
             var priv = await SeedTenantPrivateAsync(h.Agents, TenantA, "developer", "atlas");
@@ -236,7 +234,7 @@ public class AgentEnablementGateTests
     public async Task Select_CrossTenantPrivateTarget_Returns_NotFound_Not409()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement);
+        var h = BuildHarness(TenantA, null, enablement);
         await using (h.Ctx)
         {
             var foreign = await SeedTenantPrivateAsync(h.Agents, TenantB, "developer", "their-atlas");
@@ -254,7 +252,7 @@ public class AgentEnablementGateTests
     public async Task CanUseAsync_PublicEnabled_True_PublicDisabled_False()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement);
+        var h = BuildHarness(TenantA, null, enablement);
         await using (h.Ctx)
         {
             var enabled = await SeedPersonaAsync(h.Agents, "claude");
@@ -271,7 +269,7 @@ public class AgentEnablementGateTests
     public async Task CanUseAsync_OwnPrivate_True_OtherTenantPrivate_False()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement);
+        var h = BuildHarness(TenantA, null, enablement);
         await using (h.Ctx)
         {
             var own = await SeedTenantPrivateAsync(h.Agents, TenantA, "developer", "atlas");
@@ -289,7 +287,7 @@ public class AgentEnablementGateTests
     {
         var enablement = new FakeEnablement();
         var persona = new CapturingPersonaPrompts("[SEAM PROMPT]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement,
+        var h = BuildHarness(TenantA, null, enablement,
             defaultPersonaName: "claude", personaPrompts: persona);
         await using (h.Ctx)
         {
@@ -323,7 +321,7 @@ public class AgentEnablementGateTests
         // A persona-prompt resolver that records which roles it was asked for —
         // proving the disabled persona is never materialised.
         var persona = new CapturingPersonaPrompts("[SEAM PROMPT]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement,
+        var h = BuildHarness(TenantA, null, enablement,
             defaultPersonaName: "claude", personaPrompts: persona);
         await using (h.Ctx)
         {
@@ -348,7 +346,7 @@ public class AgentEnablementGateTests
     public async Task GetSystemDefault_ConfiguredDefaultEnabled_Returned()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement, defaultPersonaName: "claude");
+        var h = BuildHarness(TenantA, null, enablement, defaultPersonaName: "claude");
         await using (h.Ctx)
         {
             var claude = await SeedPersonaAsync(h.Agents, "claude");
@@ -365,7 +363,7 @@ public class AgentEnablementGateTests
     public async Task GetSystemDefault_ConfiguredDisabled_FallsToEnabledDefault()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement, defaultPersonaName: "claude");
+        var h = BuildHarness(TenantA, null, enablement, defaultPersonaName: "claude");
         await using (h.Ctx)
         {
             await SeedPersonaAsync(h.Agents, "claude");     // configured but NOT enabled
@@ -384,7 +382,7 @@ public class AgentEnablementGateTests
     public async Task GetSystemDefault_NothingEnabled_ReturnsNull()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement, defaultPersonaName: "claude");
+        var h = BuildHarness(TenantA, null, enablement, defaultPersonaName: "claude");
         await using (h.Ctx)
         {
             await SeedPersonaAsync(h.Agents, "claude"); // seeded but NOT enabled
@@ -399,7 +397,7 @@ public class AgentEnablementGateTests
     public async Task Resolve_NothingEnabled_FailsLoud_NoEnabledDefault()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement, defaultPersonaName: "claude");
+        var h = BuildHarness(TenantA, null, enablement, defaultPersonaName: "claude");
         await using (h.Ctx)
         {
             await SeedPersonaAsync(h.Agents, "claude"); // seeded, NOT enabled, no own-private
@@ -421,7 +419,7 @@ public class AgentEnablementGateTests
         var enablement = new FakeEnablement();
         var persona = new CapturingPersonaPrompts("[SEAM PROMPT]");
         var custom = new CountingCustomPrompts("[SHOULD NOT BE USED]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement,
+        var h = BuildHarness(TenantA, null, enablement,
             defaultPersonaName: "claude", personaPrompts: persona, customPrompts: custom);
         await using (h.Ctx)
         {
@@ -441,7 +439,7 @@ public class AgentEnablementGateTests
     public async Task Resolve_EnabledPersona_SeamFailsLoud_Propagates_NoEmptyFallback()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement,
+        var h = BuildHarness(TenantA, null, enablement,
             defaultPersonaName: "claude", personaPrompts: new ThrowingPersonaPrompts());
         await using (h.Ctx)
         {
@@ -461,7 +459,7 @@ public class AgentEnablementGateTests
     {
         var enablement = new FakeEnablement();
         var persona = new CapturingPersonaPrompts("[SEAM PROMPT]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement,
+        var h = BuildHarness(TenantA, null, enablement,
             defaultPersonaName: "claude", personaPrompts: persona);
         await using (h.Ctx)
         {
@@ -481,7 +479,7 @@ public class AgentEnablementGateTests
     {
         var enablement = new FakeEnablement();
         var persona = new CapturingPersonaPrompts("[SEAM PROMPT]");
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement,
+        var h = BuildHarness(TenantA, null, enablement,
             defaultPersonaName: "claude", personaPrompts: persona);
         await using (h.Ctx)
         {
@@ -497,14 +495,12 @@ public class AgentEnablementGateTests
     // ── (8) Mode-parameterized principal ──
 
     [Test]
-    [TestCase(TammaMode.SaaS)]
-    [TestCase(TammaMode.SingleUser)]
-    public async Task Resolve_Gate_EvaluatedAgainstModePrincipal(TammaMode mode)
+    public async Task Resolve_Gate_EvaluatedAgainstModePrincipal()
     {
         var enablement = new FakeEnablement();
-        var tenantId = mode == TammaMode.SaaS ? (Guid?)TenantA : null;
-        var userId = mode == TammaMode.SingleUser ? (Guid?)UserA : null;
-        var h = BuildHarness(mode, tenantId, userId, enablement, defaultPersonaName: "claude");
+        var tenantId = (Guid?)TenantA;
+        Guid? userId = null;
+        var h = BuildHarness(tenantId, userId, enablement, defaultPersonaName: "claude");
         await using (h.Ctx)
         {
             var claude = await SeedPersonaAsync(h.Agents, "claude");
@@ -515,16 +511,8 @@ public class AgentEnablementGateTests
             resolved.Handle.Should().Be("claude");
             // The gate consulted the principal matching the mode.
             var lastPrincipal = enablement.LastPrincipal;
-            if (mode == TammaMode.SaaS)
-            {
-                lastPrincipal.TenantId.Should().Be(TenantA);
-                lastPrincipal.UserId.Should().BeNull();
-            }
-            else
-            {
-                lastPrincipal.UserId.Should().Be(UserA);
-                lastPrincipal.TenantId.Should().BeNull();
-            }
+            lastPrincipal.TenantId.Should().Be(TenantA);
+            lastPrincipal.UserId.Should().BeNull();
         }
     }
 
@@ -534,7 +522,7 @@ public class AgentEnablementGateTests
     public async Task Resolve_NeverCarriesACredential_ProviderAndModelOnly()
     {
         var enablement = new FakeEnablement();
-        var h = BuildHarness(TammaMode.SaaS, TenantA, null, enablement, defaultPersonaName: "claude");
+        var h = BuildHarness(TenantA, null, enablement, defaultPersonaName: "claude");
         await using (h.Ctx)
         {
             var claude = await h.Agents.CreateAsync(
@@ -624,11 +612,6 @@ public class AgentEnablementGateTests
             CallCount++;
             return Task.FromResult(prompt);
         }
-    }
-
-    private sealed class StubMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     private sealed class SameDbTenantFactory(string conn) : ITenantDbContextFactory

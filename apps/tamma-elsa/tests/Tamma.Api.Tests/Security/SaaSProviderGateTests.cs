@@ -32,34 +32,13 @@ public class SaaSProviderGateTests
     [TearDown]
     public void TearDown() => _metrics.Dispose();
 
-    private SaaSProviderGate BuildGate(TammaMode mode, bool entitled = true) =>
-        GateTestHelpers.Build(
-            new StubMode(mode), _lookup, new FakeEntitlement(entitled), _events, _metrics);
+    private SaaSProviderGate BuildGate(bool entitled = true) =>
+        GateTestHelpers.Build(_lookup, new FakeEntitlement(entitled), _events, _metrics);
 
     private static ProviderGateContext Ctx(string provider) =>
         new(provider, Role: "developer", Action: "implement", TenantId: Guid.NewGuid());
 
     // ── Single-user: hard no-op ─────────────────────────────────────────
-
-    [TestCase("anthropic")]
-    [TestCase("claude-code")]
-    [TestCase("opencode")]
-    [TestCase("definitely-unknown")]
-    public async Task SingleUser_allows_every_provider_with_zero_side_effects(string provider)
-    {
-        var gate = BuildGate(TammaMode.SingleUser);
-
-        var decision = await gate.InspectAsync(Ctx(provider));
-
-        decision.Allowed.Should().BeTrue();
-        decision.Outcome.Should().Be(ProviderGateOutcome.Allowed);
-        decision.HttpStatusHint.Should().Be(200);
-        decision.Reason.Should().BeNull();
-
-        _lookup.Calls.Should().BeEmpty("single-user short-circuits before any lookup");
-        _events.Appended.Should().BeEmpty("single-user emits no events");
-        _metrics.GatedTotal.Should().Be(0, "single-user increments no metric");
-    }
 
     // ── SaaS: api-key + entitled ⇒ allow ────────────────────────────────
 
@@ -69,7 +48,7 @@ public class SaaSProviderGateTests
     [TestCase("gemini")]
     public async Task SaaS_apiKey_entitled_allows_with_no_event_or_metric(string provider)
     {
-        var gate = BuildGate(TammaMode.SaaS, entitled: true);
+        var gate = BuildGate(entitled: true);
 
         var decision = await gate.InspectAsync(Ctx(provider));
 
@@ -90,7 +69,7 @@ public class SaaSProviderGateTests
     public async Task SaaS_cliToken_denies_400_with_one_event_and_one_metric(string provider)
     {
         var ctx = Ctx(provider);
-        var gate = BuildGate(TammaMode.SaaS);
+        var gate = BuildGate();
 
         var decision = await gate.InspectAsync(ctx);
 
@@ -131,7 +110,7 @@ public class SaaSProviderGateTests
     public async Task SaaS_unknown_denies_400_failclosed_with_one_event_and_metric()
     {
         var ctx = Ctx("totally-unknown-provider");
-        var gate = BuildGate(TammaMode.SaaS);
+        var gate = BuildGate();
 
         var decision = await gate.InspectAsync(ctx);
 
@@ -154,7 +133,7 @@ public class SaaSProviderGateTests
     public async Task SaaS_apiKey_notEntitled_denies_403_with_one_event_and_metric()
     {
         var ctx = Ctx("anthropic");
-        var gate = BuildGate(TammaMode.SaaS, entitled: false);
+        var gate = BuildGate(entitled: false);
 
         var decision = await gate.InspectAsync(ctx);
 
@@ -175,8 +154,7 @@ public class SaaSProviderGateTests
     public async Task SaaS_cliToken_does_not_consult_entitlement()
     {
         var entitlement = new FakeEntitlement(entitled: true);
-        var gate = GateTestHelpers.Build(
-            new StubMode(TammaMode.SaaS), _lookup, entitlement, _events, _metrics);
+        var gate = GateTestHelpers.Build(_lookup, entitlement, _events, _metrics);
 
         await gate.InspectAsync(Ctx("claude-code"));
 
@@ -190,8 +168,7 @@ public class SaaSProviderGateTests
     public async Task SaaS_denial_swallows_event_append_failure_and_still_returns_decision()
     {
         var throwingEvents = new RecordingGateEventRepository(throwOnAppend: true);
-        var gate = GateTestHelpers.Build(
-            new StubMode(TammaMode.SaaS), _lookup, new FakeEntitlement(true), throwingEvents, _metrics);
+        var gate = GateTestHelpers.Build(_lookup, new FakeEntitlement(true), throwingEvents, _metrics);
 
         // Should NOT throw — the typed decision is still returned.
         var decision = await gate.InspectAsync(Ctx("claude-code"));
@@ -210,8 +187,7 @@ public class SaaSProviderGateTests
         var ctx = Ctx("anthropic");
         var throwingLookup = FakeAuthLookup.Throwing(
             () => new InvalidOperationException("simulated transient DB failure"));
-        var gate = GateTestHelpers.Build(
-            new StubMode(TammaMode.SaaS), throwingLookup, new FakeEntitlement(true), _events, _metrics);
+        var gate = GateTestHelpers.Build(throwingLookup, new FakeEntitlement(true), _events, _metrics);
 
         // Must NOT throw — a lookup failure is a typed fail-closed DENY, never a 500.
         var decision = await gate.InspectAsync(ctx);
@@ -235,8 +211,7 @@ public class SaaSProviderGateTests
         var ctx = Ctx("anthropic"); // api-key provider — reaches the entitlement check
         var throwingEntitlement = FakeEntitlement.Throwing(
             () => new InvalidOperationException("simulated entitlement-engine failure"));
-        var gate = GateTestHelpers.Build(
-            new StubMode(TammaMode.SaaS), _lookup, throwingEntitlement, _events, _metrics);
+        var gate = GateTestHelpers.Build(_lookup, throwingEntitlement, _events, _metrics);
 
         // Must NOT throw — an entitlement failure means we cannot determine the
         // tenant is entitled ⇒ fail-closed DENY (400), never a 500.
@@ -260,8 +235,7 @@ public class SaaSProviderGateTests
     public async Task SaaS_lookup_cancellation_propagates_and_is_not_a_denial()
     {
         var cancelledLookup = FakeAuthLookup.Throwing(() => new OperationCanceledException());
-        var gate = GateTestHelpers.Build(
-            new StubMode(TammaMode.SaaS), cancelledLookup, new FakeEntitlement(true), _events, _metrics);
+        var gate = GateTestHelpers.Build(cancelledLookup, new FakeEntitlement(true), _events, _metrics);
 
         // A cancellation is NOT a gate denial — it must propagate, not become a DENY.
         var act = async () => await gate.InspectAsync(Ctx("anthropic"));
@@ -275,8 +249,7 @@ public class SaaSProviderGateTests
     public async Task SaaS_entitlement_cancellation_propagates_and_is_not_a_denial()
     {
         var cancelledEntitlement = FakeEntitlement.Throwing(() => new TaskCanceledException());
-        var gate = GateTestHelpers.Build(
-            new StubMode(TammaMode.SaaS), _lookup, cancelledEntitlement, _events, _metrics);
+        var gate = GateTestHelpers.Build(_lookup, cancelledEntitlement, _events, _metrics);
 
         var act = async () => await gate.InspectAsync(Ctx("anthropic"));
         await act.Should().ThrowAsync<OperationCanceledException>();
@@ -287,13 +260,12 @@ public class SaaSProviderGateTests
 
     // ── Never throws to signal a denial ─────────────────────────────────
 
-    [TestCase(TammaMode.SaaS, "claude-code")]
-    [TestCase(TammaMode.SaaS, "unknown-x")]
-    [TestCase(TammaMode.SaaS, "anthropic")]
-    [TestCase(TammaMode.SingleUser, "claude-code")]
-    public async Task InspectAsync_never_throws_for_a_valid_context(TammaMode mode, string provider)
+    [TestCase("claude-code")]
+    [TestCase("unknown-x")]
+    [TestCase("anthropic")]
+    public async Task InspectAsync_never_throws_for_a_valid_context(string provider)
     {
-        var gate = BuildGate(mode, entitled: true);
+        var gate = BuildGate(entitled: true);
         var act = async () => await gate.InspectAsync(Ctx(provider));
         await act.Should().NotThrowAsync();
     }
@@ -303,7 +275,7 @@ public class SaaSProviderGateTests
     [Test]
     public async Task Null_context_throws_ArgumentNullException()
     {
-        var gate = BuildGate(TammaMode.SaaS);
+        var gate = BuildGate();
         var act = async () => await gate.InspectAsync(null!);
         await act.Should().ThrowAsync<ArgumentNullException>();
     }
@@ -313,7 +285,7 @@ public class SaaSProviderGateTests
     [Test]
     public async Task SaaS_classification_is_case_insensitive_and_trimmed()
     {
-        var gate = BuildGate(TammaMode.SaaS);
+        var gate = BuildGate();
 
         var decision = await gate.InspectAsync(Ctx("Claude-Code "));
 

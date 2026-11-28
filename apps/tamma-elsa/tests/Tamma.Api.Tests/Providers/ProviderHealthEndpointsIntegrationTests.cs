@@ -60,7 +60,7 @@ public class ProviderHealthEndpointsIntegrationTests
 
         _clock = new TestSystemClock(StartClock);
 
-        _factory = new WebApplicationFactory<Program>()
+        _factory = new SaasTestFactory(authenticatedClient: true, controlPlane: ProvidersSetUpFixture.Postgres.GetConnectionString())
             .WithWebHostBuilder(builder =>
             {
                 builder.UseEnvironment("Development");

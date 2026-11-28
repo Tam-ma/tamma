@@ -62,7 +62,6 @@ public class ConventionStoreUpsertConflictTests
             store: store.Object,
             principal: PrincipalWith(AdminUserId),
             tenantContext: tenantContext,
-            modeProvider: new StubModeProvider(TammaMode.SaaS),
             ct: CancellationToken.None);
 
         await AssertIsConflict(result);
@@ -125,11 +124,6 @@ public class ConventionStoreUpsertConflictTests
     {
         var claims = new[] { new Claim(ClaimTypes.NameIdentifier, userId.ToString()) };
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"));
-    }
-
-    private sealed class StubModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     /// <summary>

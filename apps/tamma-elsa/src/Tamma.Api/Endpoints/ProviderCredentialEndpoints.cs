@@ -313,7 +313,6 @@ public static class ProviderCredentialEndpoints
     public static async Task<IResult> GetTenantProviderModels(
         string provider,
         ITenantContext tenantContext,
-        [FromServices] ITammaModeProvider mode,
         [FromServices] IProviderSettingsStore settings,
         [FromServices] IProviderModelCatalog modelCatalog,
         [FromServices] IInlineToolLoopRunner runner,
@@ -325,7 +324,7 @@ public static class ProviderCredentialEndpoints
         if (disabled is not null) return disabled;
 
         var tenantId = tenantContext.TenantId;
-        if (mode.Mode == TammaMode.SaaS && tenantId is null)
+        if (tenantId is null)
         {
             // Consistent with ListProviders' no-tenant-context behaviour —
             // no provider data is fetched for an unresolved SaaS caller.
@@ -355,7 +354,6 @@ public static class ProviderCredentialEndpoints
     /// </summary>
     public static async Task<IResult> GetTenantProviderRoster(
         ITenantContext tenantContext,
-        [FromServices] ITammaModeProvider mode,
         [FromServices] IProviderSettingsStore settings,
         [FromServices] IInlineToolLoopRunner runner,
         [FromServices] ISecretQueryService query,
@@ -444,7 +442,6 @@ public static class ProviderCredentialEndpoints
         PutTenantProviderModelRequest body,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        [FromServices] ITammaModeProvider mode,
         [FromServices] IProviderSettingsStore settings,
         [FromServices] IInlineToolLoopRunner runner,
         [FromServices] IProviderPricingService pricing,
@@ -458,7 +455,7 @@ public static class ProviderCredentialEndpoints
         var model = body!.Model!.Trim();
 
         var (tenantId, userId, principalError) = ResolveSettingsPrincipal(
-            mode, tenantContext, principal);
+            tenantContext, principal);
         if (principalError is not null) return principalError;
 
         if (!settings.IsEnabled(norm!))
@@ -496,7 +493,6 @@ public static class ProviderCredentialEndpoints
         string provider,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        [FromServices] ITammaModeProvider mode,
         [FromServices] IProviderSettingsStore settings,
         [FromServices] IInlineToolLoopRunner runner,
         HttpContext http)
@@ -505,7 +501,7 @@ public static class ProviderCredentialEndpoints
         if (err is not null) return err;
 
         var (tenantId, userId, principalError) = ResolveSettingsPrincipal(
-            mode, tenantContext, principal);
+            tenantContext, principal);
         if (principalError is not null) return principalError;
 
         var previous = runner.ResolveDefaultModelWithSource(norm!, tenantId);
@@ -536,23 +532,8 @@ public static class ProviderCredentialEndpoints
     /// from the JWT; no user id → 400). Exactly one of the two ids is non-null
     /// on success.
     /// </summary>
-    private static (Guid? TenantId, Guid? UserId, IResult? Error) ResolveSettingsPrincipal(
-        ITammaModeProvider mode, ITenantContext tenantContext, ClaimsPrincipal principal)
+    private static (Guid? TenantId, Guid? UserId, IResult? Error) ResolveSettingsPrincipal(ITenantContext tenantContext, ClaimsPrincipal principal)
     {
-        if (mode.Mode == TammaMode.SingleUser)
-        {
-            var userId = principal.GetUserId();
-            if (userId is null)
-            {
-                return (null, null, Results.BadRequest(new
-                {
-                    error = "no_user_context",
-                    detail = "a model override requires an authenticated user.",
-                }));
-            }
-            return (null, userId, null);
-        }
-
         if (tenantContext.TenantId is not Guid tid)
         {
             return (null, null, Results.NotFound());

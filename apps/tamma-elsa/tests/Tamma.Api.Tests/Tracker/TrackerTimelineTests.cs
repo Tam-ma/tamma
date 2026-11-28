@@ -94,7 +94,6 @@ public class TrackerTimelineTests
         _workItems,
         _preferences,
         new InitiatorOnlyTaskAudienceResolver(),
-        new FixedModeProvider(TammaMode.SingleUser),
         _tenantContext,
         new TrackerEventsService(_eventRepo, _tenantContext));
 
@@ -264,8 +263,4 @@ public class TrackerTimelineTests
         seenSeqs.Distinct().Should().HaveCount(5);
     }
 
-    private sealed class FixedModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
 }

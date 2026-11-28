@@ -47,8 +47,8 @@ public class AgentRunWaitRecorderTests
             .ReturnsAsync(new AgentRunWait());
     }
 
-    private AgentRunWaitRecorder Sut(TammaMode mode) => new(
-        _waits.Object, _installations.Object, new AgentRunResumerTests.StubMode(mode), _soleUser.Object,
+    private AgentRunWaitRecorder Sut() => new(
+        _waits.Object, _installations.Object, _soleUser.Object,
         NullLogger<AgentRunWaitRecorder>.Instance);
 
     private static DispatchAgentRunRequest Body(string? bookmarkTenant, string? bookmarkName = null) => new()
@@ -63,7 +63,7 @@ public class AgentRunWaitRecorderTests
     [Test]
     public async Task SaaS_writes_a_tenant_row_with_the_installation_id()
     {
-        var written = await Sut(TammaMode.SaaS).RecordAsync(_tenantId, Repo, Body(_tenantId.ToString()), At);
+        var written = await Sut().RecordAsync(_tenantId, Repo, Body(_tenantId.ToString()), At);
 
         written.Should().BeTrue();
         _waits.Verify(w => w.UpsertPendingByTenantAsync(_tenantId, It.Is<AgentRunWaitRegistration>(r =>
@@ -89,21 +89,10 @@ public class AgentRunWaitRecorderTests
             WorkflowFileName = requested,
         };
 
-        await Sut(TammaMode.SaaS).RecordAsync(_tenantId, Repo, body, At);
+        await Sut().RecordAsync(_tenantId, Repo, body, At);
 
         _waits.Verify(w => w.UpsertPendingByTenantAsync(_tenantId,
             It.Is<AgentRunWaitRegistration>(r => r.WorkflowFile == expected), It.IsAny<CancellationToken>()), Times.Once);
-    }
-
-    [Test]
-    public async Task Single_user_writes_a_user_row_with_a_null_tenant()
-    {
-        var written = await Sut(TammaMode.SingleUser).RecordAsync(null, Repo, Body(bookmarkTenant: null), At);
-
-        written.Should().BeTrue("single-user mode must not need a tenant id");
-        _waits.Verify(w => w.UpsertPendingByUserAsync(_userId, It.Is<AgentRunWaitRegistration>(r =>
-            r.BookmarkTenantId == null && r.InstallationId == 4242), It.IsAny<CancellationToken>()), Times.Once);
-        _waits.Verify(w => w.UpsertPendingByTenantAsync(It.IsAny<Guid>(), It.IsAny<AgentRunWaitRegistration>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
@@ -111,7 +100,7 @@ public class AgentRunWaitRecorderTests
     {
         var other = Guid.NewGuid().ToString();
 
-        var written = await Sut(TammaMode.SaaS).RecordAsync(_tenantId, Repo, Body(other), At);
+        var written = await Sut().RecordAsync(_tenantId, Repo, Body(other), At);
 
         written.Should().BeFalse("tenant A's dispatch may not register a resume for tenant B's bookmark");
         _waits.VerifyNoOtherCalls();
@@ -120,7 +109,7 @@ public class AgentRunWaitRecorderTests
     [Test]
     public async Task A_name_the_API_cannot_recompute_is_refused()
     {
-        var written = await Sut(TammaMode.SaaS).RecordAsync(_tenantId, Repo, Body(_tenantId.ToString(), bookmarkName: "agent-run-forged"), At);
+        var written = await Sut().RecordAsync(_tenantId, Repo, Body(_tenantId.ToString(), bookmarkName: "agent-run-forged"), At);
 
         written.Should().BeFalse();
         _waits.VerifyNoOtherCalls();
@@ -132,7 +121,7 @@ public class AgentRunWaitRecorderTests
         _installations.Setup(i => i.GetByRepoFullNameAsync(Repo))
             .ReturnsAsync(new GitHubInstallation { InstallationId = 9999, TenantId = Guid.NewGuid(), AccountLogin = "x", AccountType = "User" });
 
-        await Sut(TammaMode.SaaS).RecordAsync(_tenantId, Repo, Body(_tenantId.ToString()), At);
+        await Sut().RecordAsync(_tenantId, Repo, Body(_tenantId.ToString()), At);
 
         _waits.Verify(w => w.UpsertPendingByTenantAsync(_tenantId,
             It.Is<AgentRunWaitRegistration>(r => r.InstallationId == null), It.IsAny<CancellationToken>()), Times.Once);
@@ -143,7 +132,7 @@ public class AgentRunWaitRecorderTests
     {
         var body = Body(_tenantId.ToString()) with { BookmarkName = null };
 
-        var written = await Sut(TammaMode.SaaS).RecordAsync(_tenantId, Repo, body, At);
+        var written = await Sut().RecordAsync(_tenantId, Repo, body, At);
 
         written.Should().BeFalse("a non-suspending caller (legacy ExecuteAgent path) never registers a wait");
         _waits.VerifyNoOtherCalls();
@@ -152,7 +141,7 @@ public class AgentRunWaitRecorderTests
     [Test]
     public async Task SaaS_without_a_tenant_is_refused()
     {
-        var written = await Sut(TammaMode.SaaS).RecordAsync(null, Repo, Body(bookmarkTenant: null), At);
+        var written = await Sut().RecordAsync(null, Repo, Body(bookmarkTenant: null), At);
 
         written.Should().BeFalse();
         _waits.VerifyNoOtherCalls();
@@ -164,7 +153,7 @@ public class AgentRunWaitRecorderTests
         _waits.Setup(w => w.UpsertPendingByTenantAsync(It.IsAny<Guid>(), It.IsAny<AgentRunWaitRegistration>(), It.IsAny<CancellationToken>()))
             .ThrowsAsync(new InvalidOperationException("db down"));
 
-        var written = await Sut(TammaMode.SaaS).RecordAsync(_tenantId, Repo, Body(_tenantId.ToString()), At);
+        var written = await Sut().RecordAsync(_tenantId, Repo, Body(_tenantId.ToString()), At);
 
         written.Should().BeFalse();
     }

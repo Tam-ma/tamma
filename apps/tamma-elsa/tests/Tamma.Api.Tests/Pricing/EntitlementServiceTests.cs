@@ -24,11 +24,6 @@ namespace Tamma.Api.Tests.Pricing;
 [TestFixture]
 public class EntitlementServiceTests
 {
-    private sealed class FakeMode : ITammaModeProvider
-    {
-        public TammaMode Mode { get; init; }
-    }
-
     private static PlanSnapshot Snapshot(
         Guid planId, int version, bool isCustom, params PlanEntitlementView[] ents) =>
         new(planId, "team", "Team", version, "active", isCustom, "month", null,
@@ -40,7 +35,6 @@ public class EntitlementServiceTests
             .ToArray();
 
     private static EntitlementService Build(
-        TammaMode mode,
         Mock<IActivePlanAssignmentSource> assignments,
         Mock<IPlanCatalogService> catalog,
         RecordingPlatformEventPublisher events,
@@ -52,7 +46,6 @@ public class EntitlementServiceTests
             assignments.Object,
             catalog.Object,
             cache,
-            new FakeMode { Mode = mode },
             users.Object,
             events,
             NullLogger<EntitlementService>.Instance);
@@ -74,7 +67,7 @@ public class EntitlementServiceTests
             .ReturnsAsync(Snapshot(planId, 3, false, AllSeven()));
         var events = new RecordingPlatformEventPublisher();
 
-        var svc = Build(TammaMode.SaaS, assignments, catalog, events, NewCache());
+        var svc = Build(assignments, catalog, events, NewCache());
 
         var resolved = await svc.ResolveAsync(EntitlementPrincipal.ForTenant(tenant));
 
@@ -91,32 +84,6 @@ public class EntitlementServiceTests
         var evt = events.Events.Single(e => e.Type == EntitlementEventTypes.ResolvedSuccess);
         evt.Tags.Should().Contain("cache-miss");
         evt.TenantId.Should().Be(tenant);
-    }
-
-    [Test]
-    public async Task Resolve_SingleUser_ByUserId_ResolvesPersonalTenant()
-    {
-        var user = Guid.NewGuid();
-        var tenant = Guid.NewGuid();
-        var planId = Guid.NewGuid();
-
-        var users = new Mock<IUserRepository>();
-        users.Setup(u => u.GetByIdAsync(user)).ReturnsAsync(new User { Id = user, TenantId = tenant });
-
-        var assignments = new Mock<IActivePlanAssignmentSource>();
-        assignments.Setup(a => a.GetActiveAsync(tenant, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ActivePlanAssignment(planId, null));
-        var catalog = new Mock<IPlanCatalogService>();
-        catalog.Setup(c => c.GetByIdAsync(planId, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(Snapshot(planId, 1, false, AllSeven()));
-
-        var svc = Build(TammaMode.SingleUser, assignments, catalog,
-            new RecordingPlatformEventPublisher(), NewCache(), users);
-
-        var resolved = await svc.ResolveAsync(EntitlementPrincipal.ForUser(user));
-
-        resolved.TenantId.Should().Be(tenant);
-        assignments.Verify(a => a.GetActiveAsync(tenant, It.IsAny<CancellationToken>()), Times.Once);
     }
 
     [Test]
@@ -138,7 +105,7 @@ public class EntitlementServiceTests
         catalog.Setup(c => c.GetByIdAsync(planId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Snapshot(planId, 1, false, present));
 
-        var svc = Build(TammaMode.SaaS, assignments, catalog,
+        var svc = Build(assignments, catalog,
             new RecordingPlatformEventPublisher(), NewCache());
 
         var resolved = await svc.ResolveAsync(EntitlementPrincipal.ForTenant(tenant));
@@ -170,7 +137,7 @@ public class EntitlementServiceTests
         catalog.Setup(c => c.GetByIdAsync(planId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Snapshot(planId, 1, false, ents));
 
-        var svc = Build(TammaMode.SaaS, assignments, catalog,
+        var svc = Build(assignments, catalog,
             new RecordingPlatformEventPublisher(), NewCache());
 
         var resolved = await svc.ResolveAsync(EntitlementPrincipal.ForTenant(tenant));
@@ -192,7 +159,7 @@ public class EntitlementServiceTests
         var events = new RecordingPlatformEventPublisher();
         var cache = NewCache();
 
-        var svc = Build(TammaMode.SaaS, assignments, catalog, events, cache);
+        var svc = Build(assignments, catalog, events, cache);
 
         var act = async () => await svc.ResolveAsync(EntitlementPrincipal.ForTenant(tenant));
 
@@ -220,7 +187,7 @@ public class EntitlementServiceTests
             .ReturnsAsync((PlanSnapshot?)null);
         var events = new RecordingPlatformEventPublisher();
 
-        var svc = Build(TammaMode.SaaS, assignments, catalog, events, NewCache());
+        var svc = Build(assignments, catalog, events, NewCache());
 
         var act = async () => await svc.ResolveAsync(EntitlementPrincipal.ForTenant(tenant));
 
@@ -248,7 +215,7 @@ public class EntitlementServiceTests
         catalog.Setup(c => c.GetByIdAsync(planId, It.IsAny<CancellationToken>()))
             .ReturnsAsync(Snapshot(planId, 2, isCustom: true, ents));
 
-        var svc = Build(TammaMode.SaaS, assignments, catalog,
+        var svc = Build(assignments, catalog,
             new RecordingPlatformEventPublisher(), NewCache());
 
         var resolved = await svc.ResolveAsync(EntitlementPrincipal.ForTenant(tenant));
@@ -271,7 +238,7 @@ public class EntitlementServiceTests
             .ReturnsAsync(Snapshot(planId, 1, false, AllSeven()));
         var events = new RecordingPlatformEventPublisher();
 
-        var svc = Build(TammaMode.SaaS, assignments, catalog, events, NewCache());
+        var svc = Build(assignments, catalog, events, NewCache());
 
         await svc.ResolveAsync(EntitlementPrincipal.ForTenant(tenant));
         await svc.ResolveAsync(EntitlementPrincipal.ForTenant(tenant));
@@ -281,19 +248,4 @@ public class EntitlementServiceTests
         events.Events.Count(e => e.Type == EntitlementEventTypes.ResolvedSuccess).Should().Be(1);
     }
 
-    [Test]
-    public void Resolve_SingleUser_NoActiveTenant_FailsLoud()
-    {
-        var user = Guid.NewGuid();
-        var users = new Mock<IUserRepository>();
-        users.Setup(u => u.GetByIdAsync(user)).ReturnsAsync(new User { Id = user, TenantId = null });
-
-        var svc = Build(TammaMode.SingleUser,
-            new Mock<IActivePlanAssignmentSource>(), new Mock<IPlanCatalogService>(),
-            new RecordingPlatformEventPublisher(), NewCache(), users);
-
-        var act = async () => await svc.ResolveAsync(EntitlementPrincipal.ForUser(user));
-        act.Should().ThrowAsync<TammaError>()
-            .Result.Which.Code.Should().Be("ENTITLEMENT.RESOLVE.NO_ASSIGNMENT");
-    }
 }

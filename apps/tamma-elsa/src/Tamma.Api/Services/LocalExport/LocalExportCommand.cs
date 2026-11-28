@@ -1,7 +1,6 @@
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Tamma.Api.Infrastructure;
-using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.Secrets;
 using Tamma.Data;
 using Tamma.Data.Abstractions;
@@ -44,10 +43,16 @@ internal static class LocalExportCommand
                 return 0;
             }
 
-            if (TammaModeProvider.Resolve(configuration) == TammaMode.SaaS)
+            var legacyMode = configuration["Tamma:Mode"]?.Trim().ToLowerInvariant();
+            if (!string.IsNullOrWhiteSpace(configuration.GetConnectionString("ControlPlane"))
+                || !string.IsNullOrWhiteSpace(configuration["Tamma:TenantSharedSecret"])
+                || legacyMode == "saas")
             {
                 throw new LocalExportException("EXPORT.MODE.SAAS", "Local export is unavailable in SaaS deployment mode.");
             }
+
+            if (legacyMode is not (null or "" or "single-user" or "singleuser" or "single_user"))
+                throw new LocalExportException("EXPORT.MODE.INVALID", "Unrecognized legacy deployment mode.");
 
             var output = Option(args, "--output")
                 ?? Path.Combine(Directory.GetCurrentDirectory(), LocalExportFormat.ArchiveFileName);

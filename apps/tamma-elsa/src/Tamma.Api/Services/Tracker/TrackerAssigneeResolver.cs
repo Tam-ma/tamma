@@ -34,7 +34,6 @@ namespace Tamma.Api.Services.Tracker;
 /// </summary>
 public sealed class TrackerAssigneeResolver(
     ITaskAudienceResolver audienceResolver,
-    ITammaModeProvider modeProvider,
     ITenantMembershipRepository memberships,
     ISoleUserProvider soleUser)
 {
@@ -57,17 +56,6 @@ public sealed class TrackerAssigneeResolver(
     /// <summary>Resolve the assignable set for the current principal/tenant.</summary>
     public async Task<AssignableResponse> ResolveAsync(Guid? tenantId, Guid? callerUserId)
     {
-        if (modeProvider.Mode != TammaMode.SaaS)
-        {
-            // Single-user: the sole user. Prefer the authenticated caller, then
-            // the sole-user provider; a hard failure there is a real
-            // misconfiguration (GOVERNANCE.PRINCIPAL.NO_SOLE_USER) and is not
-            // swallowed.
-            var sole = callerUserId ?? await soleUser.GetSoleUserIdAsync();
-            return new AssignableResponse(
-                [new AssignableMemberResponse(sole, "owner")], SourceSingleUser);
-        }
-
         if (tenantId is not Guid tenant)
         {
             throw new TammaError(

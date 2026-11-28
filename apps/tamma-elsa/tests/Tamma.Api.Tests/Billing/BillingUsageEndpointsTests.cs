@@ -57,13 +57,13 @@ public class BillingUsageEndpointsTests
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__ControlPlane", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
 
-        _saasFactory = new WebApplicationFactory<Program>()
+        _saasFactory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");
-                b.UseSetting("Tamma:Mode", "saas");
+
                 b.DisableAlertHostedServices();
             });
     }
@@ -203,30 +203,6 @@ public class BillingUsageEndpointsTests
     }
 
     [Test]
-    public void AddBillingUsageMetering_ModeGating_Registers_In_SaaS_And_NoOp_In_SingleUser()
-    {
-        using var saasSp = BuildMeteringProvider("saas");
-        using (var scope = saasSp.CreateScope())
-        {
-            var s = scope.ServiceProvider;
-            s.GetService<IUsageMeteringService>().Should().NotBeNull();
-            var handlers = s.GetServices<IPlatformTaskHandler>().ToList();
-            handlers.Should().Contain(h => h is MeterEventFlushTaskHandler);
-            handlers.Should().Contain(h => h is UsageReconciliationTaskHandler);
-        }
-
-        using var singleSp = BuildMeteringProvider("single-user");
-        using (var scope = singleSp.CreateScope())
-        {
-            var s = scope.ServiceProvider;
-            s.GetService<IUsageMeteringService>().Should().BeNull("single-user has zero Stripe/metering surface");
-            var handlers = s.GetServices<IPlatformTaskHandler>().ToList();
-            handlers.Should().NotContain(h => h is MeterEventFlushTaskHandler);
-            handlers.Should().NotContain(h => h is UsageReconciliationTaskHandler);
-        }
-    }
-
-    [Test]
     public void ControlPlane_Model_Maps_UsageRollup_And_MeterEventBuffer_With_Constraints()
     {
         using var ctx = new ControlPlaneDbContext(
@@ -266,7 +242,7 @@ public class BillingUsageEndpointsTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IConfiguration>(cfg);
-        services.AddSingleton<ITammaModeProvider, TammaModeProvider>();
+
         services.AddDbContextFactory<ControlPlaneDbContext>(
             o => o.UseInMemoryDatabase($"usage-di-{Guid.NewGuid():N}"));
         services.AddScoped(sp =>
@@ -280,22 +256,5 @@ public class BillingUsageEndpointsTests
         services.AddPlatformTaskWorker(cfg);
         services.AddBillingUsageMetering(cfg);
         return services.BuildServiceProvider();
-    }
-}
-
-/// <summary>
-/// Story 35-3 (AC12) — single-user mode leaves <c>GET /api/v1/billing/usage</c>
-/// unmapped (returns 404). Mirrors <see cref="BillingWebhookSingleUserModeTests"/>.
-/// </summary>
-[TestFixture]
-public class BillingUsageSingleUserModeTests
-{
-    [Test]
-    public async Task Usage_Endpoint_Is_Unmapped_In_SingleUser()
-    {
-        using var client = ApiTestFixture.CreateClient();
-        var resp = await client.GetAsync("/api/v1/billing/usage");
-        resp.StatusCode.Should().Be(HttpStatusCode.NotFound,
-            "single-user mode maps no Stripe/billing usage surface");
     }
 }

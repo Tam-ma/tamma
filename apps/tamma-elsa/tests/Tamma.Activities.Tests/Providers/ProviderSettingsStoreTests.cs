@@ -120,12 +120,6 @@ public class ProviderSettingsStoreTests
             => throw new NotSupportedException();
     }
 
-    private sealed class FixedMode : ITammaModeProvider
-    {
-        public FixedMode(TammaMode mode) => Mode = mode;
-        public TammaMode Mode { get; }
-    }
-
     private sealed class RecordingLogger<T> : ILogger<T>
     {
         public List<(LogLevel Level, string Message)> Entries { get; } = new();
@@ -138,9 +132,9 @@ public class ProviderSettingsStoreTests
     }
 
     private static ProviderSettingsStore Store(
-        IProviderSettingsRepository? repo, TammaMode mode = TammaMode.SaaS,
+        IProviderSettingsRepository? repo,
         TimeProvider? time = null) =>
-        new(repo, new FixedMode(mode), NullLogger<ProviderSettingsStore>.Instance, time);
+        new(repo, NullLogger<ProviderSettingsStore>.Instance, time);
 
     // ── AC9 test 5: write → same-instance read is immediate ────────────────
 
@@ -181,7 +175,7 @@ public class ProviderSettingsStoreTests
     {
         var time = new FakeTimeProvider(DateTimeOffset.Parse("2026-07-27T12:00:00Z"));
         var repo = new FakeRepository();
-        var store = Store(repo, TammaMode.SaaS, time);
+        var store = Store(repo, time);
 
         await store.RefreshAsync();
         var loadsAfterPrime = repo.LoadCount;
@@ -222,25 +216,10 @@ public class ProviderSettingsStoreTests
     // ── AC9 test 7 + plan D3: per-mode principal resolution ────────────────
 
     [Test]
-    public async Task SingleUser_UserKeyedRow_ResolvesRegardlessOfTenantArgument()
-    {
-        var repo = new FakeRepository();
-        var store = Store(repo, TammaMode.SingleUser);
-        var soleUser = Guid.NewGuid();
-
-        await store.SetPrincipalModelAsync("anthropic", null, soleUser, "claude-opus-4-7", soleUser);
-
-        // The egress path may pass null OR the personal-tenant id — the sole
-        // user's row is the principal leg either way (plan D3).
-        store.TryGetModel("anthropic", null).Should().Be("claude-opus-4-7");
-        store.TryGetModel("anthropic", Guid.NewGuid()).Should().Be("claude-opus-4-7");
-    }
-
-    [Test]
     public async Task SaaS_TenantKeyedRows_AreIsolatedPerTenant()
     {
         var repo = new FakeRepository();
-        var store = Store(repo, TammaMode.SaaS);
+        var store = Store(repo);
         var tenantA = Guid.NewGuid();
         var tenantB = Guid.NewGuid();
 
@@ -396,43 +375,6 @@ public class ProviderSettingsStoreTests
     // ── review F7: single-user multi-user-row collapse warning ──────────────
 
     [Test]
-    public async Task SingleUser_RowsForMultipleUserIds_CollapseLastWriteWins_AndWarn()
-    {
-        var repo = new FakeRepository();
-        repo.Rows.Add(new ProviderSetting
-        {
-            Id = Guid.NewGuid(),
-            UserId = Guid.NewGuid(),
-            Scope = "principal",
-            ProviderKey = "openai",
-            DefaultModel = "older-users-model",
-            Enabled = true,
-            UpdatedAt = DateTime.UtcNow.AddMinutes(-10),
-        });
-        repo.Rows.Add(new ProviderSetting
-        {
-            Id = Guid.NewGuid(),
-            UserId = Guid.NewGuid(),
-            Scope = "principal",
-            ProviderKey = "openai",
-            DefaultModel = "newest-users-model",
-            Enabled = true,
-            UpdatedAt = DateTime.UtcNow,
-        });
-        var logger = new RecordingLogger<ProviderSettingsStore>();
-        var store = new ProviderSettingsStore(
-            repo, new FixedMode(TammaMode.SingleUser), logger);
-
-        await store.RefreshAsync();
-
-        store.TryGetModel("openai", null).Should().Be("newest-users-model",
-            "the documented collapse is deterministic: most recently updated wins");
-        logger.Entries.Should().Contain(
-            e => e.Level == LogLevel.Warning && e.Message.Contains("2 distinct user ids"),
-            "F7: shadowing another user's override must be surfaced, not silent");
-    }
-
-    [Test]
     public async Task SaaS_RowsForMultipleUserIds_NoCollapseWarning()
     {
         // The collapse (and its warning) is a single-user-mode concern; user
@@ -449,7 +391,7 @@ public class ProviderSettingsStoreTests
             ProviderKey = "openai", DefaultModel = "b", Enabled = true, UpdatedAt = DateTime.UtcNow,
         });
         var logger = new RecordingLogger<ProviderSettingsStore>();
-        var store = new ProviderSettingsStore(repo, new FixedMode(TammaMode.SaaS), logger);
+        var store = new ProviderSettingsStore(repo, logger);
 
         await store.RefreshAsync();
 

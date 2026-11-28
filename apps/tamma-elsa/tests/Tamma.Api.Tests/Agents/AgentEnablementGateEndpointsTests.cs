@@ -87,7 +87,7 @@ public class AgentEnablementGateEndpointsTests
 
         var factory = new SameDbTenantFactory(_connectionString);
         var selectionRepo = new AgentSelectionRepository(cpCtx, factory, tenantContext);
-        var modeProvider = new StubMode(TammaMode.SaaS);
+
         var principal = Principal(admin);
         var httpAccessor = new HttpContextAccessor
         {
@@ -98,7 +98,7 @@ public class AgentEnablementGateEndpointsTests
             new DefaultPersonaOptions { DefaultPersonaName = defaultPersonaName });
 
         var registry = new AgentRegistryService(
-            agentRepo, selectionRepo, events, modeProvider, tenantContext, httpAccessor,
+            agentRepo, selectionRepo, events, tenantContext, httpAccessor,
             personaOptions, enablement, NullLogger<AgentRegistryService>.Instance);
         var resolver = new AgentResolverService(
             new AgentConfigRepository(factory), null, NullLogger<AgentResolverService>.Instance,
@@ -223,7 +223,7 @@ public class AgentEnablementGateEndpointsTests
             enablement.Enable(enabled.Id);
 
             var (status, body) = await ExecuteAsync(await AgentEndpoints.ListAgents(
-                s.Agents, enablement, s.Principal, s.TenantContext, new StubMode(TammaMode.SaaS)));
+                s.Agents, enablement, s.Principal, s.TenantContext));
 
             status.Should().Be(StatusCodes.Status200OK);
             var ids = body.EnumerateArray().Select(e => e.GetProperty("id").GetGuid()).ToList();
@@ -247,7 +247,7 @@ public class AgentEnablementGateEndpointsTests
             enablement.Enable(enabled.Id);
 
             var (status, body) = await ExecuteAsync(await AgentEndpoints.ListAgents(
-                s.Agents, enablement, s.Principal, s.TenantContext, new StubMode(TammaMode.SaaS),
+                s.Agents, enablement, s.Principal, s.TenantContext,
                 includeDisabled: true));
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -276,7 +276,7 @@ public class AgentEnablementGateEndpointsTests
             enablement.Enable(enabled.Id);
 
             var (status, body) = await ExecuteAsync(await AgentEndpoints.ListAgents(
-                s.Agents, enablement, s.Principal, s.TenantContext, new StubMode(TammaMode.SaaS),
+                s.Agents, enablement, s.Principal, s.TenantContext,
                 includeDisabled: true));
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -306,11 +306,6 @@ public class AgentEnablementGateEndpointsTests
         public Task<string> ResolveAsync(
             Principal principal, string role, string? action, CancellationToken ct = default)
             => Task.FromResult($"[persona system prompt for role={role}]");
-    }
-
-    private sealed class StubMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     private sealed class SameDbTenantFactory(string conn) : ITenantDbContextFactory

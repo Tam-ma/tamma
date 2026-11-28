@@ -64,16 +64,11 @@ public static class AgentResolverServiceCollectionExtensions
             sp.GetRequiredService<IAgentRepository>(),
             sp.GetRequiredService<IAgentSelectionRepository>(),
             sp.GetRequiredService<IEventRepository>(),
-            sp.GetRequiredService<ITammaModeProvider>(),
             sp.GetRequiredService<ITenantContext>(),
             sp.GetRequiredService<IHttpContextAccessor>(),
             sp.GetService<IOptions<DefaultPersonaOptions>>(),
             sp.GetRequiredService<ITenantAgentEnablementReader>(),
             sp.GetService<ILogger<AgentRegistryService>>(),
-            // 2026-08-13 — single-user service-plane principal fallback (the
-            // engine's claims-less mediation calls resolve the sole user, the
-            // same seam the autonomy gate uses). Optional: unregistered on
-            // hosts without the governance extension.
             sp.GetService<Tamma.Api.Services.Actions.ISoleUserProvider>()));
 
         // Story 32-15 — the persona/public prompt seam over the Epic 27 store.

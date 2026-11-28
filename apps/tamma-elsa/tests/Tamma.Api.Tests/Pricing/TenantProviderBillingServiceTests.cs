@@ -370,8 +370,7 @@ public class TenantProviderBillingServiceTests
 
     private static DefaultProviderCredentialResolver NewCredentialResolver(ITenantProviderKeyReader byok) =>
         new(
-            byok, platformKeys: null, new DenyFallback(), new RecordingGateEventRepository(),
-            new StubMode(TammaMode.SaaS), new ProviderAllowlist(),
+            byok, platformKeys: null, new DenyFallback(), new RecordingGateEventRepository(), new ProviderAllowlist(),
             NullLogger<DefaultProviderCredentialResolver>.Instance);
 
     private sealed class SpyCredentialResolver : IProviderCredentialResolver

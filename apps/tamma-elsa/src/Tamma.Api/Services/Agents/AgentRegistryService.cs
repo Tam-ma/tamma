@@ -16,7 +16,7 @@ namespace Tamma.Api.Services.Agents;
 /// resolution over the Story 32-1 <see cref="IAgentRepository"/> (CP-resident
 /// agent identities) and the dual-scoped <see cref="IAgentSelectionRepository"/>
 /// (CP for single-user, tenant schema for SaaS). The process mode
-/// (<see cref="ITammaModeProvider"/>) settles the principal: SaaS ⇒ ambient
+
 /// tenant id; single-user ⇒ the calling user id.
 /// </summary>
 public sealed class AgentRegistryService : IAgentRegistryService
@@ -26,7 +26,7 @@ public sealed class AgentRegistryService : IAgentRegistryService
     private readonly IAgentRepository _agents;
     private readonly IAgentSelectionRepository _selections;
     private readonly IEventRepository _events;
-    private readonly ITammaModeProvider _mode;
+
     private readonly ITenantContext _tenantContext;
     private readonly IHttpContextAccessor _httpContext;
     private readonly DefaultPersonaOptions _defaultPersona;
@@ -46,7 +46,6 @@ public sealed class AgentRegistryService : IAgentRegistryService
         IAgentRepository agents,
         IAgentSelectionRepository selections,
         IEventRepository events,
-        ITammaModeProvider mode,
         ITenantContext tenantContext,
         IHttpContextAccessor httpContext,
         IOptions<DefaultPersonaOptions>? defaultPersona = null,
@@ -57,7 +56,7 @@ public sealed class AgentRegistryService : IAgentRegistryService
         _agents = agents;
         _selections = selections;
         _events = events;
-        _mode = mode;
+
         _tenantContext = tenantContext;
         _httpContext = httpContext;
         _defaultPersona = defaultPersona?.Value ?? new DefaultPersonaOptions();
@@ -79,9 +78,7 @@ public sealed class AgentRegistryService : IAgentRegistryService
 
     /// <inheritdoc />
     public (Guid? TenantId, Guid? UserId) ResolvePrincipal()
-        => _mode.Mode == TammaMode.SaaS
-            ? (_tenantContext.TenantId, (Guid?)null)
-            : ((Guid?)null, CurrentUserId());
+        => (_tenantContext.TenantId, (Guid?)null);
 
     /// <inheritdoc />
     public bool IsEnablementGateActive => _enablement is not null;
@@ -249,30 +246,15 @@ public sealed class AgentRegistryService : IAgentRegistryService
 
         AgentRoleSelection saved;
         bool wasCreated;
-        if (_mode.Mode == TammaMode.SaaS)
+        if (tenantId is not Guid tid)
         {
-            if (tenantId is not Guid tid)
-            {
-                throw new TammaError(
-                    "AGENT.SELECT.NO_TENANT",
-                    "A role selection in SaaS mode requires tenant context.",
-                    severity: TammaErrorSeverity.Medium);
-            }
-            (saved, wasCreated) = await _selections.UpsertByTenantAsync(
-                tid, role, agentId, visibility, actingUserId, ct);
+            throw new TammaError(
+                "AGENT.SELECT.NO_TENANT",
+                "A role selection in SaaS mode requires tenant context.",
+                severity: TammaErrorSeverity.Medium);
         }
-        else
-        {
-            if (userId is not Guid uid)
-            {
-                throw new TammaError(
-                    "AGENT.SELECT.NO_USER",
-                    "A role selection in single-user mode requires a user id.",
-                    severity: TammaErrorSeverity.Medium);
-            }
-            (saved, wasCreated) = await _selections.UpsertByUserAsync(
-                uid, role, agentId, visibility, actingUserId, ct);
-        }
+        (saved, wasCreated) = await _selections.UpsertByTenantAsync(
+            tid, role, agentId, visibility, actingUserId, ct);
 
         _logger?.LogInformation(
             "agent.selected_for_role role={Role} agentId={AgentId} source={Source} created={Created}",
@@ -288,18 +270,9 @@ public sealed class AgentRegistryService : IAgentRegistryService
     {
         var (tenantId, userId) = ResolvePrincipal();
         IReadOnlyList<AgentRoleSelection> rows;
-        if (_mode.Mode == TammaMode.SaaS)
-        {
-            rows = tenantId is Guid tid
-                ? await _selections.ListByTenantAsync(tid, ct)
-                : Array.Empty<AgentRoleSelection>();
-        }
-        else
-        {
-            rows = userId is Guid uid
-                ? await _selections.ListByUserAsync(uid, ct)
-                : Array.Empty<AgentRoleSelection>();
-        }
+        rows = tenantId is Guid tid
+            ? await _selections.ListByTenantAsync(tid, ct)
+            : Array.Empty<AgentRoleSelection>();
 
         // One selection per (principal, role) by the unique index — but defend
         // against a duplicate by taking the most recent.
@@ -314,26 +287,7 @@ public sealed class AgentRegistryService : IAgentRegistryService
     private Guid? CurrentUserId()
     {
         var fromClaims = _httpContext.HttpContext?.User?.GetUserId();
-        if (fromClaims is not null || _mode.Mode == TammaMode.SaaS || _soleUsers is null)
-        {
-            return fromClaims;
-        }
-
-        // Single-user, no user claim (service-plane call): the principal IS the
-        // sole user — the same resolution the autonomy gate applies to this
-        // request. SoleUserProvider caches its success, so the sync bridge
-        // blocks at most once per process (config-first resolution never
-        // blocks at all).
-        try
-        {
-            return _soleUsers.GetSoleUserIdAsync().GetAwaiter().GetResult();
-        }
-        catch
-        {
-            // Pre-setup deployment (no owner configured, users table empty) —
-            // behave exactly as before this fallback existed.
-            return null;
-        }
+        return fromClaims;
     }
 
     /// <summary>The calling principal as the 32-15/32-16 <see cref="Principal"/>
@@ -344,7 +298,7 @@ public sealed class AgentRegistryService : IAgentRegistryService
         return new Principal(tenantId, userId);
     }
 
-    private string ModeLabel() => _mode.Mode == TammaMode.SaaS ? "tenant" : "user";
+    private string ModeLabel() => "tenant";
 
     /// <summary>
     /// True if the agent is OWNED by the calling principal's scope (an own
@@ -382,7 +336,7 @@ public sealed class AgentRegistryService : IAgentRegistryService
         AgentRoleSelection sel, string source, CancellationToken ct)
     {
         _ = ct;
-        var mode = _mode.Mode == TammaMode.SaaS ? "saas" : "single-user";
+        var mode = "saas";
         var tags = new Dictionary<string, object?>
         {
             ["agentId"] = sel.AgentId.ToString(),
@@ -429,7 +383,7 @@ public sealed class AgentRegistryService : IAgentRegistryService
             ["agentId"] = agent.Id.ToString(),
             ["personaName"] = agent.Name,
             ["role"] = role,
-            ["mode"] = _mode.Mode == TammaMode.SaaS ? "saas" : "single-user",
+            ["mode"] = "saas",
         };
         if (tenantId is Guid tid) tags["tenantId"] = tid.ToString();
         if (userId is Guid uid) tags["userId"] = uid.ToString();

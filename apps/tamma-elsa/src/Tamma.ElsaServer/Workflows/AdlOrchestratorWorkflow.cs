@@ -70,11 +70,7 @@ public class AdlOrchestratorWorkflow : WorkflowBase
         // Deployment mode + tenant threaded to each dispatched cycle (and from
         // there into the deployment pipeline's production-approval gate). These
         // are PASS-THROUGH from the orchestrator's own input: at the engine/
-        // orchestrator layer the process-wide operating mode is a CONFIG concern,
-        // not a per-instance input, so the current self-restart loop carries them
-        // empty and DispatchCycleActivity derives the real mode from configuration
-        // (mirrors TammaModeProvider). A SaaS dispatcher / operator may still set
-        // `mode`/`tenantId` on the orchestrator input to override per-instance.
+        // Empty workflow input selects the business deployment policy.
         var mode = builder.WithVariable<string>("Mode", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
 

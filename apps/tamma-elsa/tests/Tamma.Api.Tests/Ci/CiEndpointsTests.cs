@@ -44,6 +44,7 @@ public class CiEndpointsTests
     {
         _ci = new CapturingCiMediationService();
         _tenantContext = new StubTenantContext();
+        _tenantContext.SetTenantId(Guid.NewGuid());
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -51,6 +52,8 @@ public class CiEndpointsTests
             builder.DisableAlertHostedServices();
             builder.ConfigureTestServices(services =>
             {
+                // These endpoint contracts use a synthetic tenant with no policy database.
+                services.AddSingleton<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver>(new TestAcceptanceRules(100));
                 services.RemoveAll<ICiMediationService>();
                 services.AddSingleton<ICiMediationService>(_ci);
 
@@ -95,6 +98,7 @@ public class CiEndpointsTests
     public async Task Post_NoBearer_Returns401_HandlerNotReached()
     {
         using var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
         var resp = await client.PostAsJsonAsync(TriggerRoute, TriggerBody());
         resp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         _ci.LastRepo.Should().BeNull();

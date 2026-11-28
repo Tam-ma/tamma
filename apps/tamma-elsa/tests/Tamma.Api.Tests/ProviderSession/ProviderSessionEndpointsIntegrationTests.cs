@@ -36,7 +36,7 @@ public class ProviderSessionEndpointsIntegrationTests
             Next = new ProviderInvocationResult("hello from stub", 17, 0.0015m, 42),
         };
 
-        _factory = new WebApplicationFactory<Program>()
+        _factory = new SaasTestFactory(authenticatedClient: true, controlPlane: ProviderSessionSetUpFixture.Postgres.GetConnectionString())
             .WithWebHostBuilder(builder =>
             {
                 builder.UseEnvironment("Development");

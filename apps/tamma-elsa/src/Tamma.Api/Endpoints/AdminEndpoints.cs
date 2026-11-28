@@ -535,7 +535,6 @@ public static class AdminEndpoints
     /// </summary>
     public static async Task<IResult> ListPlatformAudit(
         IAuditQueryService auditQuery,
-        ITammaModeProvider modeProvider,
         ClaimsPrincipal principal,
         ILoggerFactory loggerFactory,
         [FromQuery] string? category,
@@ -573,7 +572,7 @@ public static class AdminEndpoints
 
         var callerUserId = principal.GetUserId();
         var result = await auditQuery.QueryPlatformAsync(
-            callerUserId, filter, modeProvider.Mode, ct);
+            callerUserId, filter, ct);
         return Results.Ok(result);
     }
 

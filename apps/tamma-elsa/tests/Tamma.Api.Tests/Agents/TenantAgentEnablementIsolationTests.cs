@@ -73,7 +73,7 @@ public class TenantAgentEnablementIsolationTests
         var http = new HttpContextAccessor { HttpContext = new DefaultHttpContext() };
         var personaOptions = Options.Create(new DefaultPersonaOptions { DefaultPersonaName = "claude" });
         return new TenantAgentEnablementService(
-            ctx, agents, events, new StubMode(TammaMode.SaaS), tenantContext, http,
+            ctx, agents, events, tenantContext, http,
             personaOptions, NullLogger<TenantAgentEnablementService>.Instance);
     }
 
@@ -137,11 +137,6 @@ public class TenantAgentEnablementIsolationTests
         (await ServiceFor(ctx, TenantB, events)
             .IsEnabledForPrincipalAsync(claude.Id, Principal.ForTenant(TenantB)))
             .Should().BeTrue("B's enablement survives A's disable");
-    }
-
-    private sealed class StubMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     private sealed class CapturingEvents : IEventRepository

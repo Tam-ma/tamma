@@ -485,7 +485,7 @@ public sealed class KekRotationCoordinator
         // in-process _lock as the only guard, which matches the
         // single-process scope of those tests.
         await using var lockScope = _scopeFactory.CreateAsyncScope();
-        var dataSource = lockScope.ServiceProvider.GetService<NpgsqlDataSource>();
+        var dataSource = lockScope.ServiceProvider.GetKeyedService<NpgsqlDataSource>(TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey);
 
         PostgresAdvisoryLockLease? lockLease = null;
         bool acquired;

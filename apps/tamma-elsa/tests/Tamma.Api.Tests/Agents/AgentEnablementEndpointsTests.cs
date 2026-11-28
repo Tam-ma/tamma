@@ -86,7 +86,7 @@ public class AgentEnablementEndpointsTests
         var http = new HttpContextAccessor { HttpContext = new DefaultHttpContext() };
         var personaOptions = Options.Create(new DefaultPersonaOptions { DefaultPersonaName = "claude" });
         var svc = new TenantAgentEnablementService(
-            ctx, agents, events, new StubMode(TammaMode.SaaS), tenantContext, http,
+            ctx, agents, events, tenantContext, http,
             personaOptions, NullLogger<TenantAgentEnablementService>.Instance);
         return new Stack(svc, agents, ctx);
     }
@@ -244,11 +244,6 @@ public class AgentEnablementEndpointsTests
             "members cannot enable/disable — reads only");
         Permissions.HasPermission("admin", "agents:manage").Should().BeTrue();
         Permissions.HasPermission("owner", "agents:manage").Should().BeTrue();
-    }
-
-    private sealed class StubMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     private sealed class CapturingEvents : IEventRepository

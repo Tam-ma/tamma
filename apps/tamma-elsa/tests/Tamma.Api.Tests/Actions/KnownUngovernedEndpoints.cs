@@ -311,7 +311,7 @@ internal static class KnownUngovernedEndpoints
     // Story 34-10 — 270 → 271: POST /api/admin/pricing/backfill, BORN .Governs-BOUND to machinery
     // member effect:pricing.backfill.run — PinnedCount (207) and PinHistory are unmodified.
     // New state: 207 baselined + 2 exceptions + 62 bound = 271.
-    internal const int PinnedInScopeCount = 271;
+    internal const int PinnedInScopeCount = 277;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set

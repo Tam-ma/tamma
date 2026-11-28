@@ -71,7 +71,6 @@ public static class ProviderCredentialServiceCollectionExtensions
                 sp.GetService<IRuntimeSecretResolver>(),
                 sp.GetRequiredService<IPlatformFallbackPolicy>(),
                 new ScopePerCallEventRepository(sp.GetRequiredService<IServiceScopeFactory>()),
-                sp.GetRequiredService<ITammaModeProvider>(),
                 sp.GetRequiredService<ProviderAllowlist>(),
                 sp.GetRequiredService<ILogger<DefaultProviderCredentialResolver>>(),
                 sp.GetService<TimeProvider>()));

@@ -70,16 +70,9 @@ public class PlanAssignmentServiceTests
             => Task.FromResult(_value);
     }
 
-    private sealed class FakeModeProvider : ITammaModeProvider
-    {
-        public FakeModeProvider(TammaMode mode) => Mode = mode;
-        public TammaMode Mode { get; }
-    }
-
     private (PlanAssignmentService svc, RecordingPlatformEventPublisher events,
         RecordingPlatformQueuedTaskRepository queue, PricingTestClock clock)
-        Build(ControlPlaneDbContext ctx, ITenantUsageReader? usage = null,
-              TammaMode mode = TammaMode.SaaS)
+        Build(ControlPlaneDbContext ctx, ITenantUsageReader? usage = null)
     {
         var events = new RecordingPlatformEventPublisher();
         var queue = new RecordingPlatformQueuedTaskRepository();
@@ -88,7 +81,7 @@ public class PlanAssignmentServiceTests
             ctx,
             new PlanCatalogService(ctx, NullLogger<PlanCatalogService>.Instance),
             usage ?? new NullTenantUsageReader(NullLogger<NullTenantUsageReader>.Instance),
-            events, queue, new FakeModeProvider(mode), clock,
+            events, queue, clock,
             NullLogger<PlanAssignmentService>.Instance);
         return (svc, events, queue, clock);
     }

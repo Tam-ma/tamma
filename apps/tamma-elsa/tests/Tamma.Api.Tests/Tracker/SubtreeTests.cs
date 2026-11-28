@@ -94,13 +94,7 @@ public class SubtreeTests
 
     private TrackerService Service() => new(
         _projects, _workItems, _preferences,
-        new InitiatorOnlyTaskAudienceResolver(),
-        new StubModeProvider(), _tenantContext);
-
-    private sealed class StubModeProvider : ITammaModeProvider
-    {
-        public TammaMode Mode => TammaMode.SingleUser;
-    }
+        new InitiatorOnlyTaskAudienceResolver(), _tenantContext);
 
     private Task<ProjectEntity> NewProjectAsync(string key = "TAM") =>
         _projects.CreateAsync(new ProjectEntity { Key = key, Name = key, EstimateScale = "not_used" });

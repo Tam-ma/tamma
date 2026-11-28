@@ -41,43 +41,33 @@ public sealed class AuditQueryService(
     private const string PlatformScope = "platform";
 
     public async Task<AuditQueryResponse> QueryTenantAsync(
-        Guid tenantId, Guid? callerUserId, AuditQueryFilter filter, TammaMode mode, CancellationToken ct)
+        Guid tenantId, Guid? callerUserId, AuditQueryFilter filter, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
 
         AuditQueryResponse response;
-        if (mode == TammaMode.SaaS)
-        {
-            // Pin the ambient tenant context so any tenant-context-aware seam
-            // engages, then read the tenant's OWN schema. The explicit
-            // WHERE tenant_id == tid is the second wall behind the per-tenant
-            // physical connection.
-            tenantContext.SetTenantId(tenantId);
-            await using var db = await tenantDbFactory.CreateAsync(tenantId, ct).ConfigureAwait(false);
-            response = await RunAsync(db, filter, r => r.TenantId == tenantId, ct).ConfigureAwait(false);
-        }
-        else
-        {
-            // single-user — the sole user owns every row; their rows live in the
-            // control plane keyed by user_id.
-            response = await RunAsync(
-                controlPlane, filter, r => r.UserId == callerUserId, ct).ConfigureAwait(false);
-        }
+        // Pin the ambient tenant context so any tenant-context-aware seam
+        // engages, then read the tenant's OWN schema. The explicit
+        // WHERE tenant_id == tid is the second wall behind the per-tenant
+        // physical connection.
+        tenantContext.SetTenantId(tenantId);
+        await using var db = await tenantDbFactory.CreateAsync(tenantId, ct).ConfigureAwait(false);
+        response = await RunAsync(db, filter, r => r.TenantId == tenantId, ct).ConfigureAwait(false);
 
         logger.LogInformation(
             "Audit query served: scope={Scope} tenantId={TenantId} actorUserId={ActorUserId} "
                 + "filterKeys={FilterKeys} resultCount={ResultCount} total={Total} "
                 + "mode={Mode} durationMs={DurationMs}",
             TenantScope, tenantId, callerUserId, filter.AppliedFilterKeys(),
-            response.Records.Count, response.Total, mode, sw.ElapsedMilliseconds);
+            response.Records.Count, response.Total, "SaaS", sw.ElapsedMilliseconds);
 
-        await EmitMetaAuditAsync(TenantScope, tenantId, callerUserId, filter, response.Records.Count, mode, ct)
+        await EmitMetaAuditAsync(TenantScope, tenantId, callerUserId, filter, response.Records.Count, ct)
             .ConfigureAwait(false);
         return response;
     }
 
     public async Task<AuditQueryResponse> QueryPlatformAsync(
-        Guid? callerUserId, AuditQueryFilter filter, TammaMode mode, CancellationToken ct)
+        Guid? callerUserId, AuditQueryFilter filter, CancellationToken ct)
     {
         var sw = Stopwatch.StartNew();
 
@@ -92,9 +82,9 @@ public sealed class AuditQueryService(
                 + "filterKeys={FilterKeys} resultCount={ResultCount} total={Total} "
                 + "mode={Mode} durationMs={DurationMs}",
             PlatformScope, (Guid?)null, callerUserId, filter.AppliedFilterKeys(),
-            response.Records.Count, response.Total, mode, sw.ElapsedMilliseconds);
+            response.Records.Count, response.Total, "SaaS", sw.ElapsedMilliseconds);
 
-        await EmitMetaAuditAsync(PlatformScope, null, callerUserId, filter, response.Records.Count, mode, ct)
+        await EmitMetaAuditAsync(PlatformScope, null, callerUserId, filter, response.Records.Count, ct)
             .ConfigureAwait(false);
         return response;
     }
@@ -231,7 +221,7 @@ public sealed class AuditQueryService(
     /// </summary>
     private async Task EmitMetaAuditAsync(
         string scope, Guid? tenantId, Guid? actorUserId,
-        AuditQueryFilter filter, int resultCount, TammaMode mode, CancellationToken ct)
+        AuditQueryFilter filter, int resultCount, CancellationToken ct)
     {
         try
         {
@@ -240,7 +230,7 @@ public sealed class AuditQueryService(
                 ["tenantId"] = tenantId?.ToString(),
                 ["actorUserId"] = actorUserId?.ToString(),
                 ["scope"] = scope,
-                ["mode"] = mode == TammaMode.SaaS ? "saas" : "single-user",
+                ["mode"] = "saas",
             });
             var data = JsonSerializer.Serialize(new
             {
@@ -254,7 +244,7 @@ public sealed class AuditQueryService(
             });
             var now = timeProvider.GetUtcNow().UtcDateTime;
 
-            if (scope == TenantScope && mode == TammaMode.SaaS && tenantId is Guid tid)
+            if (scope == TenantScope && tenantId is Guid tid)
             {
                 await events.AppendAsync(new DomainEvent
                 {

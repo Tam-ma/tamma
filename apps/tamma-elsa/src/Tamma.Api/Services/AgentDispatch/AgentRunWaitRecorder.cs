@@ -37,7 +37,6 @@ public interface IAgentRunWaitRecorder
 public sealed class AgentRunWaitRecorder(
     IAgentRunWaitRepository waits,
     IInstallationRepository installations,
-    ITammaModeProvider mode,
     ISoleUserProvider? soleUser,
     ILogger<AgentRunWaitRecorder> logger) : IAgentRunWaitRecorder
 {
@@ -66,15 +65,6 @@ public sealed class AgentRunWaitRecorder(
             }
 
             var install = await installations.GetByRepoFullNameAsync(repo).ConfigureAwait(false);
-
-            if (mode.Mode == TammaMode.SingleUser)
-            {
-                if (soleUser is null) return Refuse(repo, "no sole-user provider registered");
-                var userId = await soleUser.GetSoleUserIdAsync(ct).ConfigureAwait(false);
-                await waits.UpsertPendingByUserAsync(userId,
-                    Registration(repo, body, install?.InstallationId, bookmarkTenant, dispatchedAt), ct).ConfigureAwait(false);
-                return true;
-            }
 
             if (tenantId is not { } tid || tid == Guid.Empty)
                 return Refuse(repo, "SaaS dispatch carried no tenant");

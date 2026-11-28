@@ -92,7 +92,7 @@ public class TenancySetUpFixture
         // No extension bootstrap needed: both migration baselines apply on
         // bare Postgres (gen_random_uuid() is a pg_catalog builtin since PG13).
 
-        Factory = new WebApplicationFactory<Program>()
+        Factory = new SaasTestFactory(authenticatedClient: true, controlPlane: Postgres.GetConnectionString())
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Development");

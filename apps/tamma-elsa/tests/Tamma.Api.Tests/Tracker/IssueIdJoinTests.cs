@@ -102,7 +102,6 @@ public class IssueIdJoinTests
         _workItems,
         _preferences,
         new InitiatorOnlyTaskAudienceResolver(),
-        new FixedModeProvider(TammaMode.SingleUser),
         _tenantContext,
         new TrackerEventsService(_eventRepo, _tenantContext));
 
@@ -199,8 +198,4 @@ public class IssueIdJoinTests
         statusEvtData.GetProperty("actor").GetString().Should().Be("loop");
     }
 
-    private sealed class FixedModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
 }

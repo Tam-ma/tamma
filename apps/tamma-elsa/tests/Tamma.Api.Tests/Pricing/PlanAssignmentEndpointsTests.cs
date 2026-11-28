@@ -73,12 +73,6 @@ public class PlanAssignmentEndpointsTests
         public void ClearTenantId() => TenantId = null;
     }
 
-    private sealed class FakeModeProvider : ITammaModeProvider
-    {
-        public FakeModeProvider(TammaMode mode) => Mode = mode;
-        public TammaMode Mode { get; }
-    }
-
     private IPlanCatalogService Catalog(ControlPlaneDbContext ctx) =>
         new PlanCatalogService(ctx, NullLogger<PlanCatalogService>.Instance);
 
@@ -88,7 +82,6 @@ public class PlanAssignmentEndpointsTests
             new NullTenantUsageReader(NullLogger<NullTenantUsageReader>.Instance),
             new RecordingPlatformEventPublisher(),
             new RecordingPlatformQueuedTaskRepository(),
-            new FakeModeProvider(TammaMode.SaaS),
             TimeProvider.System,
             NullLogger<PlanAssignmentService>.Instance);
 
@@ -243,7 +236,6 @@ public class PlanAssignmentEndpointsTests
             new SubscribeRequest("team"),
             Principal(),
             new FakeTenantContext(tenantId),
-            new FakeModeProvider(TammaMode.SaaS),
             Catalog(ctx), Assignments(ctx),
             NullLoggerFactory.Instance, CancellationToken.None);
 
@@ -261,7 +253,6 @@ public class PlanAssignmentEndpointsTests
             new SubscribeRequest("team"),
             Principal(),
             new FakeTenantContext(null),
-            new FakeModeProvider(TammaMode.SaaS),
             Catalog(ctx), Assignments(ctx),
             NullLoggerFactory.Instance, CancellationToken.None);
 
@@ -280,7 +271,6 @@ public class PlanAssignmentEndpointsTests
             new SubscribeRequest(customSlug),
             Principal(),
             new FakeTenantContext(tenantId),
-            new FakeModeProvider(TammaMode.SaaS),
             Catalog(ctx), Assignments(ctx),
             NullLoggerFactory.Instance, CancellationToken.None);
 
@@ -300,7 +290,6 @@ public class PlanAssignmentEndpointsTests
             new SubscribeRequest("team"),
             Principal(),
             new FakeTenantContext(tenantA),
-            new FakeModeProvider(TammaMode.SaaS),
             Catalog(ctx), Assignments(ctx),
             NullLoggerFactory.Instance, CancellationToken.None);
 

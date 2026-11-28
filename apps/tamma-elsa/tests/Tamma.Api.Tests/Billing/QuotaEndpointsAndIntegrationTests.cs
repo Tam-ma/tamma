@@ -52,13 +52,13 @@ public class QuotaEndpointsAndIntegrationTests
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__ControlPlane", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
 
-        _saasFactory = new WebApplicationFactory<Program>()
+        _saasFactory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");
-                b.UseSetting("Tamma:Mode", "saas");
+
                 b.DisableAlertHostedServices();
             });
     }
@@ -473,33 +473,5 @@ public class QuotaEndpointsAndIntegrationTests
 
         entity.GetCheckConstraints().Should().Contain(ck =>
             ck.Name == "ck_quota_notifications_level");
-    }
-}
-
-/// <summary>
-/// Story 35-6 (AC10) — verifies single-user mode registers
-/// <see cref="NullQuotaService"/> and leaves SaaS quota routes unmapped (404).
-/// </summary>
-[TestFixture]
-public class QuotaSingleUserModeTests
-{
-    [Test]
-    public async Task SingleUser_Registers_NullQuotaService_And_Leaves_SaaS_Quota_Routes_Unmapped()
-    {
-        await using var scope = ApiTestFixture.Factory.Services.CreateAsyncScope();
-        var mode = scope.ServiceProvider.GetRequiredService<ITammaModeProvider>().Mode;
-        mode.Should().Be(TammaMode.SingleUser);
-        scope.ServiceProvider.GetRequiredService<IQuotaService>().Should().BeOfType<NullQuotaService>();
-
-        var client = ApiTestFixture.CreateClient();
-        var id = Guid.NewGuid();
-
-        (await client.GetAsync($"/api/v1/admin/quota/{id:D}")).StatusCode.Should().Be(HttpStatusCode.NotFound);
-        (await client.GetAsync($"/api/v1/orgs/{id:D}/quota")).StatusCode.Should().Be(HttpStatusCode.NotFound);
-
-        var engineResp = await client.GetAsync($"/api/v1/billing/quota/{id:D}/token");
-        engineResp.StatusCode.Should().Be(HttpStatusCode.OK);
-        using var doc = JsonDocument.Parse(await engineResp.Content.ReadAsStringAsync());
-        doc.RootElement.GetProperty("allowed").GetBoolean().Should().BeTrue();
     }
 }

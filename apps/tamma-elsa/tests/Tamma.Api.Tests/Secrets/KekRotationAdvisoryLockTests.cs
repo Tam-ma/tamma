@@ -111,7 +111,7 @@ public class KekRotationAdvisoryLockTests
             opts.UseNpgsql(_connectionString));
         services.AddLogging();
         services.AddSingleton<IPlatformEventRepository, NoopPlatformEventRepository>();
-        services.AddSingleton(NpgsqlDataSource.Create(_connectionString));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(_connectionString));
         // 2026-07-30 advisory-lock audit: the coordinator now opens its
         // cluster-wide lock on a dedicated NON-POOLED session, which means it
         // needs a connection string that still carries the password. Neither

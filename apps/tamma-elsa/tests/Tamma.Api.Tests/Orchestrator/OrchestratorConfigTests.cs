@@ -58,11 +58,6 @@ public class OrchestratorConfigTests
         return new ClaimsPrincipal(new ClaimsIdentity(claims, "Test"));
     }
 
-    private sealed class StubModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
-    }
-
     private static async Task<(int Status, string Body)> Exec(IResult result)
     {
         var services = new ServiceCollection().AddLogging().AddOptions().BuildServiceProvider();
@@ -133,53 +128,33 @@ public class OrchestratorConfigTests
         var adminId = Guid.NewGuid();
         var tc = new TenantContext();
         tc.SetTenantId(tenantId);
-        var mode = new StubModeProvider(TammaMode.SaaS);
+
         var admin = Principal(adminId, "admin");
 
         // Before upsert: returns system-default
-        var initial = await Exec(await OrchestratorConfigEndpoints.GetEffective(_service, admin, tc, mode, default));
+        var initial = await Exec(await OrchestratorConfigEndpoints.GetEffective(_service, admin, tc, default));
         initial.Status.Should().Be(StatusCodes.Status200OK);
         initial.Body.Should().Contain("system-default");
 
         // Upsert tenant override
         var custom = OrchestratorAgentDefaults.Config with { Model = "claude-opus-4-20250514", MaxUsdPerDay = 50m };
-        var putRes = await Exec(await OrchestratorConfigEndpoints.Upsert(custom, _service, admin, tc, mode, default));
+        var putRes = await Exec(await OrchestratorConfigEndpoints.Upsert(custom, _service, admin, tc, default));
         putRes.Status.Should().Be(StatusCodes.Status200OK);
         putRes.Body.Should().Contain("claude-opus-4-20250514");
         _emitted.Should().Contain(e => e.Type == OrchestratorEvents.ConfigUpdated && e.TenantId == tenantId);
 
         // Effective read returns tenant override
-        var getRes = await Exec(await OrchestratorConfigEndpoints.GetEffective(_service, Principal(Guid.NewGuid(), "member"), tc, mode, default));
+        var getRes = await Exec(await OrchestratorConfigEndpoints.GetEffective(_service, Principal(Guid.NewGuid(), "member"), tc, default));
         getRes.Status.Should().Be(StatusCodes.Status200OK);
         getRes.Body.Should().Contain("claude-opus-4-20250514");
 
         // Delete resets to system-default
-        var delRes = await Exec(await OrchestratorConfigEndpoints.Delete(_service, admin, tc, mode, default));
+        var delRes = await Exec(await OrchestratorConfigEndpoints.Delete(_service, admin, tc, default));
         delRes.Status.Should().Be(StatusCodes.Status200OK);
         _emitted.Should().Contain(e => e.Type == OrchestratorEvents.ConfigDeleted && e.TenantId == tenantId);
 
-        var afterDel = await Exec(await OrchestratorConfigEndpoints.GetEffective(_service, admin, tc, mode, default));
+        var afterDel = await Exec(await OrchestratorConfigEndpoints.GetEffective(_service, admin, tc, default));
         afterDel.Body.Should().Contain("system-default");
-    }
-
-    [Test]
-    public async Task Endpoints_SingleUser_writes_user_keyed_row_and_isolates_users()
-    {
-        var userA = Guid.NewGuid();
-        var userB = Guid.NewGuid();
-        var tc = new TenantContext();
-        tc.SetTenantId(Guid.NewGuid());
-        var mode = new StubModeProvider(TammaMode.SingleUser);
-
-        var custom = OrchestratorAgentDefaults.Config with { MaxToolSteps = 20 };
-        var putRes = await Exec(await OrchestratorConfigEndpoints.Upsert(custom, _service, Principal(userA, "owner"), tc, mode, default));
-        putRes.Status.Should().Be(StatusCodes.Status200OK);
-
-        var readA = await Exec(await OrchestratorConfigEndpoints.GetEffective(_service, Principal(userA, "owner"), tc, mode, default));
-        readA.Body.Should().Contain("\"maxToolSteps\":20");
-
-        var readB = await Exec(await OrchestratorConfigEndpoints.GetEffective(_service, Principal(userB, "owner"), tc, mode, default));
-        readB.Body.Should().Contain("system-default");
     }
 
     [Test]

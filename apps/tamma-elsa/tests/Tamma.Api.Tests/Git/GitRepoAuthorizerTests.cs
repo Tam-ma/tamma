@@ -34,12 +34,10 @@ public class GitRepoAuthorizerTests
         _installations = new Mock<IInstallationRepository>(MockBehavior.Strict);
     }
 
-    private GitRepoAuthorizer Build(TammaMode mode)
+    private GitRepoAuthorizer Build()
     {
-        var modeProvider = new Mock<ITammaModeProvider>();
-        modeProvider.SetupGet(m => m.Mode).Returns(mode);
         return new GitRepoAuthorizer(
-            _installations.Object, modeProvider.Object, NullLogger<GitRepoAuthorizer>.Instance);
+            _installations.Object, NullLogger<GitRepoAuthorizer>.Instance);
     }
 
     private void InstallationForRepo(Guid? tenantId)
@@ -62,56 +60,6 @@ public class GitRepoAuthorizerTests
 
     // ── single-user ────────────────────────────────────────────────────
 
-    [Test]
-    public async Task SingleUser_NullActing_NullInstallTenant_Allows()
-    {
-        // The legit sole-user case: both sides null (no tenancy) ⇒ Allow.
-        InstallationForRepo(tenantId: null);
-
-        var result = await Build(TammaMode.SingleUser).AuthorizeAsync(null, Repo);
-
-        result.Allowed.Should().BeTrue("single-user both-null is the sole-user case");
-    }
-
-    [Test]
-    public async Task SingleUser_MatchingTenant_Allows()
-    {
-        InstallationForRepo(tenantId: TenantA);
-
-        var result = await Build(TammaMode.SingleUser).AuthorizeAsync(TenantA, Repo);
-
-        result.Allowed.Should().BeTrue();
-    }
-
-    [Test]
-    public async Task SingleUser_PersonalTenantActing_NullInstallTenant_Allows()
-    {
-        // 2026-08-13 (engine-driven E2E): single-user is grant-EXISTENCE, not id
-        // equality. The sole user's PERSONAL tenant now binds ambient on
-        // service-plane calls (EnsurePersonalTenantMiddleware), while grant rows
-        // registered before/outside that tenant carry TenantId=null — strict
-        // equality made the sole user "cross-tenant" against their own grant.
-        InstallationForRepo(tenantId: null);
-
-        var result = await Build(TammaMode.SingleUser)
-            .AuthorizeAsync(TenantA, Repo);
-
-        result.Allowed.Should().BeTrue(
-            "in single-user mode there is exactly one principal — the sole user "
-            + "owns every installation row regardless of which tenant id is acting");
-    }
-
-    [Test]
-    public async Task SingleUser_NoInstallation_StillDenies()
-    {
-        // The grant-existence deny is unchanged: no registry row, no access.
-        NoInstallationForRepo();
-
-        var result = await Build(TammaMode.SingleUser).AuthorizeAsync(TenantA, Repo);
-
-        result.Allowed.Should().BeFalse("no installation row means no grant, in every mode");
-    }
-
     // ── SaaS: the F1 fail-open cases ────────────────────────────────────
 
     [Test]
@@ -121,7 +69,7 @@ public class GitRepoAuthorizerTests
         // tenant-owned install — plain nullable equality would fail open here.
         InstallationForRepo(tenantId: TenantA);
 
-        var result = await Build(TammaMode.SaaS).AuthorizeAsync(null, Repo);
+        var result = await Build().AuthorizeAsync(null, Repo);
 
         result.Allowed.Should().BeFalse("a null acting tenant must be denied in SaaS");
     }
@@ -133,7 +81,7 @@ public class GitRepoAuthorizerTests
         // null == null fail-open the F1 fix closes.
         InstallationForRepo(tenantId: null);
 
-        var result = await Build(TammaMode.SaaS).AuthorizeAsync(TenantA, Repo);
+        var result = await Build().AuthorizeAsync(TenantA, Repo);
 
         result.Allowed.Should().BeFalse("an orphan (null-TenantId) install must be denied in SaaS");
     }
@@ -144,7 +92,7 @@ public class GitRepoAuthorizerTests
         // The precise reported hole: null acting tenant + orphan install = null==null.
         InstallationForRepo(tenantId: null);
 
-        var result = await Build(TammaMode.SaaS).AuthorizeAsync(null, Repo);
+        var result = await Build().AuthorizeAsync(null, Repo);
 
         result.Allowed.Should().BeFalse("both-null must NOT fail open in SaaS");
     }
@@ -154,7 +102,7 @@ public class GitRepoAuthorizerTests
     {
         InstallationForRepo(tenantId: TenantB);
 
-        var result = await Build(TammaMode.SaaS).AuthorizeAsync(TenantA, Repo);
+        var result = await Build().AuthorizeAsync(TenantA, Repo);
 
         result.Allowed.Should().BeFalse("a cross-tenant attempt is the write this guard exists to prevent");
     }
@@ -164,7 +112,7 @@ public class GitRepoAuthorizerTests
     {
         InstallationForRepo(tenantId: TenantA);
 
-        var result = await Build(TammaMode.SaaS).AuthorizeAsync(TenantA, Repo);
+        var result = await Build().AuthorizeAsync(TenantA, Repo);
 
         result.Allowed.Should().BeTrue("both present and equal ⇒ allow");
     }
@@ -176,7 +124,7 @@ public class GitRepoAuthorizerTests
     {
         NoInstallationForRepo();
 
-        var result = await Build(TammaMode.SaaS).AuthorizeAsync(TenantA, Repo);
+        var result = await Build().AuthorizeAsync(TenantA, Repo);
 
         result.Allowed.Should().BeFalse("no installation grants access ⇒ fail-closed deny");
     }
@@ -184,7 +132,7 @@ public class GitRepoAuthorizerTests
     [Test]
     public async Task BlankRepo_Denies_WithoutLookup()
     {
-        var result = await Build(TammaMode.SaaS).AuthorizeAsync(TenantA, "  ");
+        var result = await Build().AuthorizeAsync(TenantA, "  ");
 
         result.Allowed.Should().BeFalse();
         _installations.Verify(r => r.GetByRepoFullNameAsync(It.IsAny<string>()), Times.Never);
@@ -201,7 +149,7 @@ public class GitRepoAuthorizerTests
         // registry's resolved install, then re-checks tenancy).
         InstallationForRepo(tenantId: TenantB);
 
-        var result = await Build(TammaMode.SaaS).AuthorizeAsync(TenantA, Repo);
+        var result = await Build().AuthorizeAsync(TenantA, Repo);
 
         result.Allowed.Should().BeFalse();
     }

@@ -21,7 +21,7 @@ namespace Tamma.Api.Tests.Agents;
 /// Story 32-1 (Task 5) — endpoint + RBAC + cross-tenant-isolation tests for the
 /// first-class agent surface on <see cref="AgentEndpoints"/>. Drives the public
 /// endpoint methods directly against constructed
-/// <see cref="ClaimsPrincipal"/> / <see cref="ITammaModeProvider"/> stubs (the
+
 /// same delegates Program.cs wires into the minimal API) backed by a real
 /// Postgres testcontainer — dev-mode permissive auth short-circuits named
 /// policies, so HTTP-level RBAC is pinned via the <see cref="Permissions"/>
@@ -74,13 +74,6 @@ public class AgentEndpointsTests
     {
         var ctx = NewContext();
         return (new AgentRepository(ctx, new CapturingEventRepository()), ctx);
-    }
-
-    private static ITammaModeProvider Mode(TammaMode m) => new StubModeProvider(m);
-
-    private sealed class StubModeProvider(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     private static TenantContext TenantCtx(Guid? tenantId = null)
@@ -170,7 +163,7 @@ public class AgentEndpointsTests
             var req = new CreateAgentRequest("atlas", "architect", "private", ValidConfig, null);
 
             var create = await AgentEndpoints.CreateAgent(
-                req, repo, admin, TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                req, repo, admin, TenantCtx(TenantA));
             var (status, body) = await ExecuteAsync(create);
 
             status.Should().Be(StatusCodes.Status201Created);
@@ -185,26 +178,6 @@ public class AgentEndpointsTests
     }
 
     [Test]
-    public async Task CreateAgent_Private_SingleUser_SetsUserOwner()
-    {
-        var (repo, ctx) = BuildRepo();
-        await using (ctx)
-        {
-            var userId = Guid.NewGuid();
-            var req = new CreateAgentRequest("atlas", "architect", "private", ValidConfig, null);
-
-            var create = await AgentEndpoints.CreateAgent(
-                req, repo, Principal(userId), TenantCtx(), Mode(TammaMode.SingleUser));
-            var (status, body) = await ExecuteAsync(create);
-
-            status.Should().Be(StatusCodes.Status201Created);
-            var agent = await repo.GetByIdAsync(body.GetProperty("id").GetGuid());
-            agent!.OwnerUserId.Should().Be(userId);
-            agent.OwnerTenantId.Should().BeNull();
-        }
-    }
-
-    [Test]
     public async Task CreateAgent_Public_AsPlatformAdmin_Succeeds()
     {
         var (repo, ctx) = BuildRepo();
@@ -213,7 +186,7 @@ public class AgentEndpointsTests
             var req = new CreateAgentRequest("tamma-architect", "architect", "public", ValidConfig, null);
             var create = await AgentEndpoints.CreateAgent(
                 req, repo, Principal(Guid.NewGuid(), platformAdmin: true),
-                TenantCtx(), Mode(TammaMode.SaaS));
+                TenantCtx());
             var (status, _) = await ExecuteAsync(create);
             status.Should().Be(StatusCodes.Status201Created);
         }
@@ -228,7 +201,7 @@ public class AgentEndpointsTests
             var req = new CreateAgentRequest("tamma-architect", "architect", "public", ValidConfig, null);
             // tenant admin (no platformRole claim) — public create is platform-only.
             var create = await AgentEndpoints.CreateAgent(
-                req, repo, Principal(Guid.NewGuid()), TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                req, repo, Principal(Guid.NewGuid()), TenantCtx(TenantA));
             var (status, _) = await ExecuteAsync(create);
             status.Should().Be(StatusCodes.Status403Forbidden);
 
@@ -246,7 +219,7 @@ public class AgentEndpointsTests
                 "atlas", "architect", "private",
                 Config("""{ "temperature": 9 }"""), null);
             var create = await AgentEndpoints.CreateAgent(
-                req, repo, Principal(Guid.NewGuid()), TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                req, repo, Principal(Guid.NewGuid()), TenantCtx(TenantA));
             var (status, _) = await ExecuteAsync(create);
 
             status.Should().Be(StatusCodes.Status400BadRequest);
@@ -276,7 +249,7 @@ public class AgentEndpointsTests
             var req = new CreateAgentRequest("tamma-architect", "architect", "public", PromptedConfig, null);
 
             var create = await AgentEndpoints.CreateAgent(
-                req, repo, pa, TenantCtx(), Mode(TammaMode.SaaS));
+                req, repo, pa, TenantCtx());
             var (status, body) = await ExecuteAsync(create);
 
             status.Should().Be(StatusCodes.Status400BadRequest);
@@ -296,7 +269,7 @@ public class AgentEndpointsTests
         {
             var req = new CreateAgentRequest("atlas", "architect", "private", PromptedConfig, null);
             var create = await AgentEndpoints.CreateAgent(
-                req, repo, Principal(Guid.NewGuid()), TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                req, repo, Principal(Guid.NewGuid()), TenantCtx(TenantA));
             var (status, _) = await ExecuteAsync(create);
 
             status.Should().Be(StatusCodes.Status201Created, "a private agent may carry prompts");
@@ -312,13 +285,13 @@ public class AgentEndpointsTests
             var pa = Principal(Guid.NewGuid(), platformAdmin: true);
             var created = await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("tamma-architect", "architect", "public", ValidConfig, null),
-                repo, pa, TenantCtx(), Mode(TammaMode.SaaS)));
+                repo, pa, TenantCtx()));
             var id = created.Body.GetProperty("id").GetGuid();
 
             // A later version trying to smuggle prompts onto a PUBLIC persona is rejected.
             var pub = await AgentEndpoints.PublishVersion(
                 id, new PublishVersionRequest(PromptedConfig, "smuggle"),
-                repo, pa, TenantCtx(), Mode(TammaMode.SaaS));
+                repo, pa, TenantCtx());
             var (status, body) = await ExecuteAsync(pub);
 
             status.Should().Be(StatusCodes.Status400BadRequest);
@@ -338,12 +311,12 @@ public class AgentEndpointsTests
             var admin = Principal(Guid.NewGuid());
             var created = await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("atlas", "architect", "private", ValidConfig, null),
-                repo, admin, TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+                repo, admin, TenantCtx(TenantA)));
             var id = created.Body.GetProperty("id").GetGuid();
 
             var pub = await AgentEndpoints.PublishVersion(
                 id, new PublishVersionRequest(PromptedConfig, "v2 with prompts"),
-                repo, admin, TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                repo, admin, TenantCtx(TenantA));
             var (status, _) = await ExecuteAsync(pub);
 
             status.Should().Be(StatusCodes.Status200OK, "a private agent may publish prompts");
@@ -358,7 +331,7 @@ public class AgentEndpointsTests
         {
             var req = new CreateAgentRequest("x", "wizard", "private", ValidConfig, null);
             var create = await AgentEndpoints.CreateAgent(
-                req, repo, Principal(Guid.NewGuid()), TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                req, repo, Principal(Guid.NewGuid()), TenantCtx(TenantA));
             var (status, _) = await ExecuteAsync(create);
             status.Should().Be(StatusCodes.Status400BadRequest);
         }
@@ -373,9 +346,9 @@ public class AgentEndpointsTests
             var pa = Principal(Guid.NewGuid(), platformAdmin: true);
             var req = new CreateAgentRequest("tamma-architect", "architect", "public", ValidConfig, null);
 
-            await ExecuteAsync(await AgentEndpoints.CreateAgent(req, repo, pa, TenantCtx(), Mode(TammaMode.SaaS)));
+            await ExecuteAsync(await AgentEndpoints.CreateAgent(req, repo, pa, TenantCtx()));
             var (status, _) = await ExecuteAsync(
-                await AgentEndpoints.CreateAgent(req, repo, pa, TenantCtx(), Mode(TammaMode.SaaS)));
+                await AgentEndpoints.CreateAgent(req, repo, pa, TenantCtx()));
 
             status.Should().Be(StatusCodes.Status409Conflict);
         }
@@ -392,18 +365,18 @@ public class AgentEndpointsTests
             var admin = Principal(Guid.NewGuid());
             var created = await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("atlas", "architect", "private", ValidConfig, null),
-                repo, admin, TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+                repo, admin, TenantCtx(TenantA)));
             var id = created.Body.GetProperty("id").GetGuid();
 
             var pub = await AgentEndpoints.PublishVersion(
                 id, new PublishVersionRequest(Config("""{ "model": "v2" }"""), "second"),
-                repo, admin, TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                repo, admin, TenantCtx(TenantA));
             var (pubStatus, pubBody) = await ExecuteAsync(pub);
             pubStatus.Should().Be(StatusCodes.Status200OK);
             pubBody.GetProperty("version").GetInt32().Should().Be(2);
 
             var get = await AgentEndpoints.GetVersion(
-                id, 2, repo, admin, TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                id, 2, repo, admin, TenantCtx(TenantA));
             var (getStatus, getBody) = await ExecuteAsync(get);
             getStatus.Should().Be(StatusCodes.Status200OK);
             getBody.GetProperty("config").GetProperty("model").GetString().Should().Be("v2");
@@ -422,16 +395,16 @@ public class AgentEndpointsTests
             var adminA = Principal(Guid.NewGuid());
             await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("tamma-architect", "architect", "public", ValidConfig, null),
-                repo, pa, TenantCtx(), Mode(TammaMode.SaaS)));
+                repo, pa, TenantCtx()));
             await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("atlas-a", "architect", "private", ValidConfig, null),
-                repo, adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+                repo, adminA, TenantCtx(TenantA)));
             await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("atlas-b", "architect", "private", ValidConfig, null),
-                repo, Principal(Guid.NewGuid()), TenantCtx(TenantB), Mode(TammaMode.SaaS)));
+                repo, Principal(Guid.NewGuid()), TenantCtx(TenantB)));
 
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA));
             var (status, body) = await ExecuteAsync(list);
             status.Should().Be(StatusCodes.Status200OK);
 
@@ -457,30 +430,30 @@ public class AgentEndpointsTests
         // public architect (visible to everyone)
         await ExecuteAsync(await AgentEndpoints.CreateAgent(
             new CreateAgentRequest("pub-architect", "architect", "public", ValidConfig, null),
-            repo, pa, TenantCtx(), Mode(TammaMode.SaaS)));
+            repo, pa, TenantCtx()));
 
         // own-private architect (active)
         await ExecuteAsync(await AgentEndpoints.CreateAgent(
             new CreateAgentRequest("a-architect", "architect", "private", ValidConfig, null),
-            repo, adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+            repo, adminA, TenantCtx(TenantA)));
 
         // own-private developer (active)
         await ExecuteAsync(await AgentEndpoints.CreateAgent(
             new CreateAgentRequest("a-developer", "developer", "private", ValidConfig, null),
-            repo, adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+            repo, adminA, TenantCtx(TenantA)));
 
         // own-private tester, then archived
         var testerCreated = await ExecuteAsync(await AgentEndpoints.CreateAgent(
             new CreateAgentRequest("a-tester", "tester", "private", ValidConfig, null),
-            repo, adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+            repo, adminA, TenantCtx(TenantA)));
         await ExecuteAsync(await AgentEndpoints.ArchiveAgent(
             testerCreated.Body.GetProperty("id").GetGuid(), repo, adminA,
-            TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+            TenantCtx(TenantA)));
 
         // tenant-B private architect — must never surface for tenant A
         await ExecuteAsync(await AgentEndpoints.CreateAgent(
             new CreateAgentRequest("b-architect", "architect", "private", ValidConfig, null),
-            repo, Principal(Guid.NewGuid()), TenantCtx(TenantB), Mode(TammaMode.SaaS)));
+            repo, Principal(Guid.NewGuid()), TenantCtx(TenantB)));
 
         return adminA;
     }
@@ -496,7 +469,7 @@ public class AgentEndpointsTests
         {
             var adminA = await SeedFilterFixtureAsync(repo);
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA));
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -515,7 +488,7 @@ public class AgentEndpointsTests
         {
             var adminA = await SeedFilterFixtureAsync(repo);
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), role: "developer");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), role: "developer");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -533,7 +506,7 @@ public class AgentEndpointsTests
             // architect role matches a-architect (own private), pub-architect
             // (public), AND b-architect (tenant B private) — but B must be scoped out.
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), role: "architect");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), role: "architect");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -552,7 +525,7 @@ public class AgentEndpointsTests
         {
             var adminA = await SeedFilterFixtureAsync(repo);
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), visibility: "private");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), visibility: "private");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -572,7 +545,7 @@ public class AgentEndpointsTests
         {
             var adminA = await SeedFilterFixtureAsync(repo);
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), visibility: "public");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), visibility: "public");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -588,7 +561,7 @@ public class AgentEndpointsTests
         {
             var adminA = await SeedFilterFixtureAsync(repo);
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), status: "archived");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), status: "archived");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -604,7 +577,7 @@ public class AgentEndpointsTests
         {
             var adminA = await SeedFilterFixtureAsync(repo);
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), status: "active");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), status: "active");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -623,7 +596,7 @@ public class AgentEndpointsTests
             var adminA = await SeedFilterFixtureAsync(repo);
             // private AND architect AND active → only a-architect.
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS),
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA),
                 role: "architect", visibility: "private", status: "active");
             var (status, body) = await ExecuteAsync(list);
 
@@ -640,7 +613,7 @@ public class AgentEndpointsTests
         {
             var adminA = await SeedFilterFixtureAsync(repo);
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), role: "wizard");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), role: "wizard");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status400BadRequest);
@@ -656,7 +629,7 @@ public class AgentEndpointsTests
         {
             var adminA = await SeedFilterFixtureAsync(repo);
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), visibility: "secret");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), visibility: "secret");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status400BadRequest);
@@ -672,7 +645,7 @@ public class AgentEndpointsTests
         {
             var adminA = await SeedFilterFixtureAsync(repo);
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), status: "deleted");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), status: "deleted");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status400BadRequest);
@@ -689,7 +662,7 @@ public class AgentEndpointsTests
             var adminA = await SeedFilterFixtureAsync(repo);
             // Empty/whitespace params must NOT 400 and must NOT narrow.
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS),
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA),
                 role: "", visibility: "  ", status: null);
             var (status, body) = await ExecuteAsync(list);
 
@@ -708,7 +681,7 @@ public class AgentEndpointsTests
             var adminA = await SeedFilterFixtureAsync(repo);
             // 'implementer' is a legacy alias for 'developer' (RolePhaseMap).
             var list = await AgentEndpoints.ListAgents(
-                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), Mode(TammaMode.SaaS), role: "implementer");
+                repo, AllEnabled(repo), adminA, TenantCtx(TenantA), role: "implementer");
             var (status, body) = await ExecuteAsync(list);
 
             status.Should().Be(StatusCodes.Status200OK);
@@ -726,12 +699,12 @@ public class AgentEndpointsTests
         {
             var created = await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("atlas", "architect", "private", ValidConfig, null),
-                repo, Principal(Guid.NewGuid()), TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+                repo, Principal(Guid.NewGuid()), TenantCtx(TenantA)));
             var aAtlasId = created.Body.GetProperty("id").GetGuid();
 
             // Tenant B fetches tenant A's private agent → 404 (not 403).
             var get = await AgentEndpoints.GetAgent(
-                aAtlasId, repo, Principal(Guid.NewGuid()), TenantCtx(TenantB), Mode(TammaMode.SaaS));
+                aAtlasId, repo, Principal(Guid.NewGuid()), TenantCtx(TenantB));
             var (status, _) = await ExecuteAsync(get);
             status.Should().Be(StatusCodes.Status404NotFound);
         }
@@ -745,12 +718,12 @@ public class AgentEndpointsTests
         {
             var created = await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("atlas", "architect", "private", ValidConfig, null),
-                repo, Principal(Guid.NewGuid()), TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+                repo, Principal(Guid.NewGuid()), TenantCtx(TenantA)));
             var aAtlasId = created.Body.GetProperty("id").GetGuid();
 
             var pub = await AgentEndpoints.PublishVersion(
                 aAtlasId, new PublishVersionRequest(ValidConfig, null),
-                repo, Principal(Guid.NewGuid()), TenantCtx(TenantB), Mode(TammaMode.SaaS));
+                repo, Principal(Guid.NewGuid()), TenantCtx(TenantB));
             var (status, _) = await ExecuteAsync(pub);
             status.Should().Be(StatusCodes.Status404NotFound,
                 "an un-owned private agent must 404 (not 403) on write — don't leak existence");
@@ -765,10 +738,10 @@ public class AgentEndpointsTests
         {
             var a = await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("atlas", "architect", "private", ValidConfig, null),
-                repo, Principal(Guid.NewGuid()), TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+                repo, Principal(Guid.NewGuid()), TenantCtx(TenantA)));
             var b = await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("atlas", "architect", "private", ValidConfig, null),
-                repo, Principal(Guid.NewGuid()), TenantCtx(TenantB), Mode(TammaMode.SaaS)));
+                repo, Principal(Guid.NewGuid()), TenantCtx(TenantB)));
 
             a.Status.Should().Be(StatusCodes.Status201Created);
             b.Status.Should().Be(StatusCodes.Status201Created,
@@ -787,11 +760,11 @@ public class AgentEndpointsTests
             var admin = Principal(Guid.NewGuid());
             var created = await ExecuteAsync(await AgentEndpoints.CreateAgent(
                 new CreateAgentRequest("atlas", "architect", "private", ValidConfig, null),
-                repo, admin, TenantCtx(TenantA), Mode(TammaMode.SaaS)));
+                repo, admin, TenantCtx(TenantA)));
             var id = created.Body.GetProperty("id").GetGuid();
 
             var arch = await AgentEndpoints.ArchiveAgent(
-                id, repo, admin, TenantCtx(TenantA), Mode(TammaMode.SaaS));
+                id, repo, admin, TenantCtx(TenantA));
             var (status, body) = await ExecuteAsync(arch);
             status.Should().Be(StatusCodes.Status200OK);
             body.GetProperty("status").GetString().Should().Be("archived");

@@ -12,6 +12,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.IdentityModel.Tokens;
 using NUnit.Framework;
 using Tamma.Api.Tests.Infrastructure;
+using Tamma.Api.Services.Actions;
+using Microsoft.Extensions.DependencyInjection;
 using Tamma.Core.Documents.Policy;
 using Tamma.Data;
 
@@ -41,8 +43,10 @@ public class ActionPolicyEndpointsTests
 
     private WebApplicationFactory<Program> _factory = null!;
 
+    private static readonly Guid TenantId = Guid.NewGuid();
+
     [OneTimeSetUp]
-    public void OneTimeSetUp()
+    public async Task OneTimeSetUp()
     {
         Environment.SetEnvironmentVariable("Jwt__Secret", JwtSecret);
         Environment.SetEnvironmentVariable("Jwt__Issuer", "tamma");
@@ -52,21 +56,24 @@ public class ActionPolicyEndpointsTests
             "ConnectionStrings__DefaultConnection", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__TammaDb", ApiTestFixture.Postgres.GetConnectionString());
-        // SINGLE-USER mode, explicitly (a ControlPlane connection string would
-        // infer SaaS; none is set, and the explicit mode wins regardless).
-        Environment.SetEnvironmentVariable("Tamma__Mode", "single-user");
+
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
         // The factory boots Program.cs, whose Epic 19 wipe would drop and
         // re-migrate the shared container's tables mid-assembly; preserve.
         Environment.SetEnvironmentVariable("TAMMA_PRESERVE_DB", "1");
 
-        _factory = new WebApplicationFactory<Program>()
+        _factory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");
                 b.DisableAlertHostedServices();
             });
+
+        await using var db = Db();
+        db.Tenants.Add(new Tamma.Data.Entities.Tenant { Id = TenantId, Name = "Governance", Slug = $"gov-{TenantId:N}" });
+        await db.SaveChangesAsync();
+        await TestTenantProvisioning.ProvisionAsync(_factory.Services, TenantId);
     }
 
     [OneTimeTearDown]
@@ -76,7 +83,7 @@ public class ActionPolicyEndpointsTests
         Environment.SetEnvironmentVariable("Jwt__Secret", null);
         Environment.SetEnvironmentVariable("Jwt__Issuer", null);
         Environment.SetEnvironmentVariable("Jwt__Audience", null);
-        Environment.SetEnvironmentVariable("Tamma__Mode", null);
+
         Environment.SetEnvironmentVariable("Cranl__EncryptionKey", null);
         Environment.SetEnvironmentVariable("TAMMA_PRESERVE_DB", null);
     }
@@ -88,6 +95,7 @@ public class ActionPolicyEndpointsTests
         await using var db = Db();
         await db.Database.ExecuteSqlRawAsync(
             "TRUNCATE TABLE action_assignments; TRUNCATE TABLE action_authorizations;");
+        await _factory.Services.GetRequiredService<IGovernancePolicySnapshotProvider>().RefreshAsync();
     }
 
     private static ControlPlaneDbContext Db()
@@ -114,7 +122,7 @@ public class ActionPolicyEndpointsTests
                 new Claim(JwtRegisteredClaimNames.Email, "actor@example.com"),
                 new Claim("name", "Actor"),
                 new Claim("authMethod", "email"),
-                new Claim("tenants", "[]"),
+                new Claim("tenantId", TenantId.ToString()),
             },
             expires: DateTime.UtcNow.AddMinutes(15),
             signingCredentials: new SigningCredentials(SigningKey, SecurityAlgorithms.HmacSha256)));
@@ -238,8 +246,8 @@ public class ActionPolicyEndpointsTests
         row.Enforce.Should().BeFalse("a threshold-only PUT must not reset enforce");
         row.Enabled.Should().BeFalse("a threshold-only PUT must not re-enable");
         row.AllowedRoles.Should().BeEquivalentTo("developer");
-        row.UserId.Should().Be(user, "single-user writes key on the caller's user id");
-        row.TenantId.Should().BeNull();
+        row.UserId.Should().BeNull();
+        row.TenantId.Should().Be(TenantId);
     }
 
     [Test]
@@ -1085,7 +1093,6 @@ public class ActionPolicyEndpointsTests
         (await member.GetAsync("/api/actions/policy/actions/tool/file_write")).StatusCode.Should().Be(HttpStatusCode.OK);
     }
 
-
     // ── Story 43-6 AC1 — PUT /policy/groups/{group}/enforce ─────────────────
 
     private static JsonElement PolicyRow(JsonElement policy, string key) =>
@@ -1160,7 +1167,7 @@ public class ActionPolicyEndpointsTests
             row.MinAutonomy.Should().Be(101, "an enforce write never re-derives a stored threshold");
             row.Enforce.Should().BeFalse();
             row.Enabled.Should().BeNull("the write is single-field");
-            row.UserId.Should().Be(user);
+            row.TenantId.Should().Be(TenantId);
         }
     }
 

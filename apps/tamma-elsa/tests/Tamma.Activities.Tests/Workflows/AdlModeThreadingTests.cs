@@ -68,7 +68,7 @@ public class AdlModeThreadingTests
     public void DispatchCycleActivity_InjectsConfiguration_ToDeriveTheRealMode()
     {
         // The activity derives the real single-vs-SaaS mode from IConfiguration
-        // (mirrors TammaModeProvider) when the Mode input is empty. The DI ctor must
+
         // therefore take IConfiguration.
         var ctor = typeof(DispatchCycleActivity).GetConstructors()
             .FirstOrDefault(c => c.GetParameters()
@@ -132,18 +132,6 @@ public class AdlModeThreadingTests
             }).Build();
 
         DispatchCycleActivity.ResolveMode(null, cfg).Should().Be(DeploymentMode.Business);
-    }
-
-    [Test]
-    public void ResolveMode_SingleUserConfig_ProducesDev()
-    {
-        // No SaaS signals → single-user → dev. (Since 2026-08-18 mode no longer
-        // decides the prod gate — the autonomy dial does — so "dev" is an audit
-        // label here, not a bypass.)
-        var cfg = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>()).Build();
-
-        DispatchCycleActivity.ResolveMode(null, cfg).Should().Be(DeploymentMode.Dev);
     }
 
     [Test]

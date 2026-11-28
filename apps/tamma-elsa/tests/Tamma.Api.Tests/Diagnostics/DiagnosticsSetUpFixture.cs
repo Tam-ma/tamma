@@ -69,9 +69,6 @@ public class DiagnosticsSetUpFixture
         // Set env vars BEFORE the factory builds so they win over
         // appsettings.Development.json (which hard-codes a dev DB).
         //
-        // Deliberately leave Jwt:Secret empty in Development → Program.cs
-        // wires the permissive AllowAnonymous auth policy, bypassing the
-        // RequireAuthorization policies on the diagnostics endpoints.
         // Phase-3: point BOTH DefaultConnection and TammaDb at our container.
         // Program.cs reads TammaDb first then falls back to DefaultConnection;
         // clearing TammaDb would let appsettings.json's stale localhost
@@ -88,7 +85,7 @@ public class DiagnosticsSetUpFixture
         Environment.SetEnvironmentVariable("OpenSearch__Enabled", "false");
         Environment.SetEnvironmentVariable("Jwt__Secret", null);
 
-        Factory = new WebApplicationFactory<Program>()
+        Factory = new SaasTestFactory(authenticatedClient: true, controlPlane: Postgres.GetConnectionString())
             .WithWebHostBuilder(builder =>
             {
                 builder.UseEnvironment("Development");
@@ -100,8 +97,7 @@ public class DiagnosticsSetUpFixture
                     {
                         ["ConnectionStrings:DefaultConnection"] = Postgres.GetConnectionString(),
                         ["ConnectionStrings:TammaAppDb"] = TenantPostgres.GetConnectionString(),
-                        ["OpenSearch:Enabled"] = "false",
-                        ["Jwt:Secret"] = null
+                        ["OpenSearch:Enabled"] = "false"
                     });
                 });
                 builder.DisableAlertHostedServices();
@@ -111,6 +107,9 @@ public class DiagnosticsSetUpFixture
         // is a pg_catalog builtin since PG13; no extension bootstrap needed.
         using var scope = Factory.Services.CreateScope();
         var db = scope.ServiceProvider.GetRequiredService<ControlPlaneDbContext>();
+        var active = new NpgsqlConnectionStringBuilder(db.Database.GetDbConnection().ConnectionString);
+        var wanted = new NpgsqlConnectionStringBuilder(Postgres.GetConnectionString());
+        Assert.That(active.Port, Is.EqualTo(wanted.Port), "the scoped context must use this fixture's control plane");
         await db.Database.MigrateAsync();
 
         // Story 28-1 PR D — apply tenant migrations to the tenant container.

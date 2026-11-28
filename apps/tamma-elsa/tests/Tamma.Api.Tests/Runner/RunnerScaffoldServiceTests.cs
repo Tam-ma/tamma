@@ -36,7 +36,6 @@ public class RunnerScaffoldServiceTests
     private Mock<IPlatformResolver> _resolver = null!;
     private Mock<IGitPlatformClient> _client = null!;
     private Mock<IEventRepository> _events = null!;
-    private Mock<ITammaModeProvider> _mode = null!;
     private List<DomainEvent> _appended = null!;
     private FakeTemplate _template = null!;
     private Dictionary<(string Path, string Ref), byte[]> _repoFiles = null!;
@@ -108,15 +107,12 @@ public class RunnerScaffoldServiceTests
             .Callback<DomainEvent>(_appended.Add)
             .ReturnsAsync((DomainEvent e) => e);
 
-        _mode = new Mock<ITammaModeProvider>();
-        _mode.SetupGet(m => m.Mode).Returns(TammaMode.SaaS);
-
         Build();
     }
 
     private void Build() => _sut = new RunnerScaffoldService(
         _authorizer.Object, _resolver.Object, Mock.Of<IInstallationRepository>(), _events.Object,
-        _template, _mode.Object, NullLogger<RunnerScaffoldService>.Instance);
+        _template, NullLogger<RunnerScaffoldService>.Instance);
 
     private void UseDriver(IGitPlatformDriver? driver) => _resolver
         .Setup(r => r.ResolveForMediationAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
@@ -313,20 +309,6 @@ public class RunnerScaffoldServiceTests
         var status = await _sut.GetStatusAsync(_tenant, Repo);
 
         status.FailureCode.Should().Be(RunnerScaffoldFailureCodes.PlatformUnsupported);
-    }
-
-    [Test]
-    public async Task Status_SingleUser_IsNotApplicable_NoPlatformCall()
-    {
-        _mode.SetupGet(m => m.Mode).Returns(TammaMode.SingleUser);
-
-        var status = await _sut.GetStatusAsync(_tenant, Repo);
-
-        status.Success.Should().BeTrue();
-        status.Mode.Should().Be(RunnerScaffoldModes.SingleUser);
-        status.State.Should().BeNull();
-        status.Message.Should().Contain("locally");
-        _authorizer.Verify(a => a.AuthorizeAsync(It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     // ===================================================================
@@ -598,18 +580,4 @@ public class RunnerScaffoldServiceTests
         SingleEvent(RunnerScaffoldEventTypes.Failed);
     }
 
-    [Test]
-    public async Task Install_SingleUser_IsNoOp_EmitsSkipped()
-    {
-        _mode.SetupGet(m => m.Mode).Returns(TammaMode.SingleUser);
-
-        var result = await _sut.InstallAsync(_tenant, Repo, new RunnerInstallRequest(Force: true));
-
-        result.Success.Should().BeTrue();
-        result.Outcome.Should().Be(RunnerInstallOutcomes.NotApplicable);
-        result.Mode.Should().Be(RunnerScaffoldModes.SingleUser);
-        VerifyNoWrites();
-        _authorizer.Verify(a => a.AuthorizeAsync(It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
-        Tags(SingleEvent(RunnerScaffoldEventTypes.Skipped)).GetProperty("reason").GetString().Should().Be("single_user_mode");
-    }
 }

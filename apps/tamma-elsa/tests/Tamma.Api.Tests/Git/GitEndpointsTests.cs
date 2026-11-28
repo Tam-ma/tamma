@@ -47,6 +47,7 @@ public class GitEndpointsTests
     {
         _git = new CapturingGitMediationService();
         _tenantContext = new StubTenantContext();
+        _tenantContext.SetTenantId(Guid.NewGuid());
 
         _factory = ApiTestFixture.Factory.WithWebHostBuilder(builder =>
         {
@@ -54,6 +55,8 @@ public class GitEndpointsTests
             builder.DisableAlertHostedServices();
             builder.ConfigureTestServices(services =>
             {
+                // These endpoint contracts use a synthetic tenant with no policy database.
+                services.AddSingleton<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver>(new TestAcceptanceRules(100));
                 services.RemoveAll<IGitMediationService>();
                 services.AddSingleton<IGitMediationService>(_git);
 
@@ -111,6 +114,7 @@ public class GitEndpointsTests
     public async Task Post_NoBearer_Returns401_HandlerNotReached()
     {
         using var client = _factory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = null;
         var resp = await client.PostAsJsonAsync(BranchesRoute, BranchBody());
         resp.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
         _git.LastRepo.Should().BeNull("the handler must not run when the bearer is missing");

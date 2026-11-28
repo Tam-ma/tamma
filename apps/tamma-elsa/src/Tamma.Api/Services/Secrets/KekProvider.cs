@@ -369,7 +369,7 @@ public sealed class KekProvider
             newSecondaryVersion);
     }
 
-    private byte[]? LoadKek(string? configuredValue, string configKey)
+    internal static byte[]? LoadKek(string? configuredValue, string configKey)
     {
         if (string.IsNullOrWhiteSpace(configuredValue)) return null;
 

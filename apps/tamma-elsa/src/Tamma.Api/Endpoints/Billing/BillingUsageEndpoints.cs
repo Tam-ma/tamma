@@ -24,14 +24,8 @@ public static class BillingUsageEndpoints
     internal static async Task<IResult> GetCurrentUsage(
         IUsageMeteringService metering,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         CancellationToken ct)
     {
-        if (modeProvider.Mode != TammaMode.SaaS)
-        {
-            return Results.NotFound(new { error = "billing_saas_only" });
-        }
-
         if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
         {
             return Results.NotFound(new { error = "no_active_tenant" });

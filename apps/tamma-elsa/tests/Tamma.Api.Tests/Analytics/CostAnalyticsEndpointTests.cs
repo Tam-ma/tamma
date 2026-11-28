@@ -41,13 +41,6 @@ public class CostAnalyticsEndpointTests
         return ctx.Response.StatusCode;
     }
 
-    private static Mock<ITammaModeProvider> Mode(TammaMode mode)
-    {
-        var m = new Mock<ITammaModeProvider>();
-        m.SetupGet(x => x.Mode).Returns(mode);
-        return m;
-    }
-
     private static CostAnalyticsResponse EmptyResponse(Guid tenantId) => new(
         tenantId,
         new CostWindow(new DateOnly(2026, 7, 1), new DateOnly(2026, 8, 1)),
@@ -63,7 +56,7 @@ public class CostAnalyticsEndpointTests
     {
         var svc = new Mock<ICostAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetCost(
-            Guid.NewGuid(), From, To, "team", svc.Object, Mode(TammaMode.SaaS).Object,
+            Guid.NewGuid(), From, To, "team", svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
@@ -76,7 +69,7 @@ public class CostAnalyticsEndpointTests
     {
         var svc = new Mock<ICostAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetCost(
-            Guid.NewGuid(), From, To, "workflow", svc.Object, Mode(TammaMode.SaaS).Object,
+            Guid.NewGuid(), From, To, "workflow", svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
@@ -87,7 +80,7 @@ public class CostAnalyticsEndpointTests
     {
         var svc = new Mock<ICostAnalyticsService>(MockBehavior.Strict);
         var result = await TenantAnalyticsEndpoints.GetCost(
-            Guid.NewGuid(), To, From, null, svc.Object, Mode(TammaMode.SaaS).Object,
+            Guid.NewGuid(), To, From, null, svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status400BadRequest);
@@ -108,7 +101,7 @@ public class CostAnalyticsEndpointTests
             .ReturnsAsync(EmptyResponse(tenantId));
 
         var result = await TenantAnalyticsEndpoints.GetCost(
-            tenantId, null, null, null, svc.Object, Mode(TammaMode.SaaS).Object,
+            tenantId, null, null, null, svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status200OK);
@@ -118,7 +111,7 @@ public class CostAnalyticsEndpointTests
     }
 
     [Test]
-    public async Task GetCost_ThreadsTheProcessModeIntoTheServiceCall()
+    public async Task GetCost_UsesSaasScopeForTheServiceCall()
     {
         var tenantId = Guid.NewGuid();
         string? capturedMode = null;
@@ -130,10 +123,10 @@ public class CostAnalyticsEndpointTests
             .ReturnsAsync(EmptyResponse(tenantId));
 
         await TenantAnalyticsEndpoints.GetCost(
-            tenantId, From, To, "agent", svc.Object, Mode(TammaMode.SingleUser).Object,
+            tenantId, From, To, "agent", svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
-        capturedMode.Should().Be("single-user");
+        capturedMode.Should().Be("saas");
     }
 
     [Test]
@@ -149,7 +142,7 @@ public class CostAnalyticsEndpointTests
         // reaches the service (RBAC is MemberAccess + the membership filter at the
         // wiring site; NO owner/admin gate — AC8).
         var result = await TenantAnalyticsEndpoints.GetCost(
-            tenantId, From, To, "provider", svc.Object, Mode(TammaMode.SaaS).Object,
+            tenantId, From, To, "provider", svc.Object,
             new FixedClock(July15), NullLoggerFactory.Instance, default);
 
         (await Status(result)).Should().Be(StatusCodes.Status200OK);

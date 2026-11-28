@@ -79,9 +79,9 @@ public class PlatformOwnerAccessPolicyTests
         // Cranl__ApiKey stays unset so the Null provisioner seam still wins.
         Environment.SetEnvironmentVariable(
             "Cranl__EncryptionKey",
-            Convert.ToBase64String(new byte[32]));
+            SaasTestFactory.TestEncryptionKey);
 
-        _factory = new WebApplicationFactory<Program>()
+        _factory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");

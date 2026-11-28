@@ -1,5 +1,10 @@
 using System.Diagnostics;
 using System.Net.Sockets;
+using System.Security.Cryptography;
+using Tamma.Api.Auth;
+using Tamma.Api.Services.Secrets;
+using Tamma.Core.Documents.Policy;
+using Tamma.Data.Entities;
 using Microsoft.EntityFrameworkCore;
 using Tamma.Data;
 using Testcontainers.PostgreSql;
@@ -20,10 +25,10 @@ namespace Tamma.Platforms.IntegrationTests.Fixtures;
 ///   and the tenant/app store, exactly the two connection strings the
 ///   production API wants.</item>
 ///   <item><b>Tamma.Api</b> — the REAL production binary launched as a
-///   HOST process (<c>dotnet Tamma.Api.dll</c>) in single-user mode:
+///   HOST process (<c>dotnet Tamma.Api.dll</c>) with SaaS startup configuration:
 ///   <c>Platform:</c> config-tier activation (kind=gitea + the fixture
 ///   bot's PAT), <c>Tamma:PublicBaseUrl</c> pointing back through the
-///   container gateway, dev-permissive auth, and — the point — every
+///   container gateway, a tenant-bound engine API key, and every
 ///   <c>GitHub__*</c> variable scrubbed from the child environment.
 ///   The app self-migrates at startup (its wipe-and-recreate default),
 ///   registers the Gitea webhook via the P4 startup validator, and
@@ -40,7 +45,7 @@ namespace Tamma.Platforms.IntegrationTests.Fixtures;
 /// <para><b>Repo-grant seeding.</b> The git-mediation cross-tenant guard
 /// requires a repo-grant row (the <c>github_installations</c>/<c>*_repos</c>
 /// registry — HONEST NOTE: the table is GitHub-named but its guard role
-/// is platform-agnostic; a single-user Gitea deployment must seed it the
+/// is platform-agnostic; the Gitea fixture seeds it the
 /// same way today). The fixture seeds the grant for the fixture repo
 /// through the real EF model after the API has migrated.</para>
 /// </summary>
@@ -64,6 +69,18 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
     /// <summary>Config-tier webhook secret (Webhooks:Secrets:gitea).</summary>
     public string WebhookSecret { get; } =
         Convert.ToHexString(Guid.NewGuid().ToByteArray()).ToLowerInvariant();
+
+    public string EngineApiKey { get; } = ApiKeyHasher.NewKey();
+    public Guid TenantId { get; } = Guid.NewGuid();
+    private readonly byte[] _tenantKek = RandomNumberGenerator.GetBytes(32);
+
+    public HttpClient CreateEngineClient()
+    {
+        var client = new HttpClient { BaseAddress = new Uri(ApiBaseUrl), Timeout = TimeSpan.FromSeconds(60) };
+        client.DefaultRequestHeaders.Authorization = new("ApiKey", EngineApiKey);
+        client.DefaultRequestHeaders.Add("X-Tenant-Id", TenantId.ToString());
+        return client;
+    }
 
     public bool IsReady { get; private set; }
     public string NotReadyReason { get; private set; } = "StartAsync has not run";
@@ -148,7 +165,7 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
                 psi.Environment.Remove(key);
             }
 
-            psi.Environment["ASPNETCORE_ENVIRONMENT"] = "Development"; // dev-permissive auth branch
+            psi.Environment["ASPNETCORE_ENVIRONMENT"] = "Development";
             // 0.0.0.0 so the container-gateway leg (webhooks) can connect.
             psi.Environment["ASPNETCORE_URLS"] = $"http://0.0.0.0:{port}";
             psi.Environment["ConnectionStrings__DefaultConnection"] = ControlPlaneDb.GetConnectionString();
@@ -156,10 +173,12 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
             psi.Environment["ConnectionStrings__TammaAppDb"] = AppDb.GetConnectionString();
             psi.Environment["OpenSearch__Enabled"] = "false";
             psi.Environment["TenantConnectionPool__MaxEntries"] = "8";
-            psi.Environment.Remove("Jwt__Secret");
+            psi.Environment["ConnectionStrings__ControlPlane"] = ControlPlaneDb.GetConnectionString();
+            psi.Environment["Jwt__Secret"] = Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+            psi.Environment["Cranl__EncryptionKey"] = Convert.ToBase64String(_tenantKek);
+            psi.Environment["TAMMA_SECRET_STORE_KEK_PRIMARY"] = "1:" + Convert.ToBase64String(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
 
-            // Single-user activation: the Platform: config tier (owner point 1)
-            // — the ONLY platform this deployment knows is the fixture Gitea.
+            // The fixture uses Gitea as its configured platform.
             psi.Environment["Platform__Kind"] = "gitea";
             psi.Environment["Platform__BaseUrl"] = Gitea.BaseUrl;
             psi.Environment["Platform__Credential"] = Gitea.BotToken;
@@ -210,6 +229,9 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
             .Options;
         return new ControlPlaneDbContext(options);
     }
+
+    public TenantDbContext CreateTenantDbContext()
+        => new(new DbContextOptionsBuilder<TenantDbContext>().UseNpgsql(AppDb.GetConnectionString()).Options, TenantId);
 
     public string ApiLogTail(int maxChars = 4000)
     {
@@ -278,6 +300,22 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
     private async Task SeedRepoGrantAsync(CancellationToken ct)
     {
         await using var db = CreateDbContext();
+        var now = DateTime.UtcNow;
+        var tenant = db.Tenants.Add(new Tenant
+        {
+            Id = TenantId, Name = "Gitea fixture", Slug = "gitea-fixture", CreatedAt = now, UpdatedAt = now
+        });
+        tenant.Property("Status").CurrentValue = "active";
+        tenant.Property("EncryptedConnectionString").CurrentValue =
+            AesGcmConnectionStringDecryptor.EncryptWithKey(AppDb.GetConnectionString(), _tenantKek);
+        tenant.Property("KekVersion").CurrentValue = (short)1;
+        db.ApiKeys.Add(new ApiKey
+        {
+            Id = Guid.NewGuid(), Scope = "service", OwnerId = "engine", Label = "fixture-engine",
+            KeyPrefix = ApiKeyHasher.Prefix(EngineApiKey),
+            KeyHash = ApiKeyHasher.HashArgon2(EngineApiKey),
+            CreatedAt = DateTime.UtcNow
+        });
         var installationId = Guid.NewGuid();
         db.GitHubInstallations.Add(new Tamma.Data.Entities.GitHubInstallation
         {
@@ -287,7 +325,7 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
             AccountType = "User",
             AppId = 0,
             Permissions = "{}",
-            TenantId = null,             // single-user mode: null acting tenant
+            TenantId = TenantId,
             CreatedAt = DateTime.UtcNow,
             UpdatedAt = DateTime.UtcNow,
         });
@@ -304,6 +342,13 @@ public sealed class GiteaFullStackFixture : IAsyncDisposable
             UpdatedAt = DateTime.UtcNow,
         });
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
+        await using var appDb = CreateTenantDbContext();
+        appDb.AcceptanceRulesOverrides.Add(new AcceptanceRulesOverride
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, CreatedAt = now, UpdatedAt = now,
+            RulesJson = AcceptanceRulesJson.Serialize(AcceptanceDefaults.Rules with { AutonomyLevel = 100 })
+        });
+        await appDb.SaveChangesAsync(ct);
     }
 
     private static int FreeTcpPort()

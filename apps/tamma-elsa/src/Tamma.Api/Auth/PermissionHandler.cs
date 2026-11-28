@@ -176,8 +176,7 @@ public class ServicePrincipalHandler(IHttpContextAccessor httpContextAccessor)
 public class ActionLevelAdminRequirement : IAuthorizationRequirement;
 
 /// <inheritdoc cref="ActionLevelAdminRequirement"/>
-public class ActionLevelAdminHandler(
-    Services.PromptStore.ITammaModeProvider modeProvider)
+public class ActionLevelAdminHandler()
     : AuthorizationHandler<ActionLevelAdminRequirement>
 {
     protected override Task HandleRequirementAsync(
@@ -204,10 +203,6 @@ public class ActionLevelAdminHandler(
         }
 
         // Single-user mode: the sole user IS the admin (Story 43-18 §4 / AC2).
-        if (modeProvider.Mode == Services.PromptStore.TammaMode.SingleUser)
-        {
-            context.Succeed(requirement);
-        }
 
         return Task.CompletedTask;
     }

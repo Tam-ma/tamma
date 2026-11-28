@@ -31,7 +31,7 @@ public class AddBillingWebhookIngestionTests
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddSingleton<IConfiguration>(configuration);
-        services.AddSingleton<ITammaModeProvider, TammaModeProvider>();
+
         services.TryAddSingletonDoubles();
         services.AddPlatformTaskWorker(configuration);
         // Story 35-4 supersedes 35-5's SubscriptionWebhookHandler with
@@ -69,19 +69,6 @@ public class AddBillingWebhookIngestionTests
             .Should().Contain(h => h is BillingWebhookFollowupTaskHandler);
     }
 
-    [Test]
-    public void SingleUser_Registers_Nothing()
-    {
-        using var sp = BuildProvider("single-user");
-        using var scope = sp.CreateScope();
-        var s = scope.ServiceProvider;
-
-        s.GetService<IStripeWebhookProcessor>().Should().BeNull("single-user has zero Stripe surface");
-        s.GetService<IStripeSigningSecretSource>().Should().BeNull();
-        s.GetServices<IBillingEventHandler>().Should().BeEmpty();
-        s.GetServices<IPlatformTaskHandler>()
-            .Should().NotContain(h => h is BillingWebhookFollowupTaskHandler);
-    }
 }
 
 internal static class BillingWebhookTestServiceExtensions

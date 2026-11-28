@@ -124,10 +124,8 @@ public sealed class AuditProjectorBackgroundService : BackgroundService
         var cp = sp.GetRequiredService<ControlPlaneDbContext>();
         var projector = sp.GetRequiredService<IAuditProjector>();
         var repo = sp.GetRequiredService<IAuditRecordRepository>();
-        var modeProvider = sp.GetRequiredService<ITammaModeProvider>();
-        var mode = modeProvider.Mode == TammaMode.SaaS
-            ? AuditOwnershipMode.SaaS
-            : AuditOwnershipMode.SingleUser;
+
+        var mode = AuditOwnershipMode.SaaS;
 
         var factory = sp.GetService<ITenantDbContextFactory>();
 

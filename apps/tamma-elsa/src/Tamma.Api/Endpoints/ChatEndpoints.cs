@@ -27,12 +27,10 @@ public static class ChatEndpoints
         int? limit,
         ChatHistoryProjection projection,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         ClaimsPrincipal principal,
         CancellationToken ct)
     {
-        if (modeProvider.Mode == TammaMode.SaaS &&
-            (tenantContext.TenantId is not Guid saasTenantId || saasTenantId == Guid.Empty))
+        if ((tenantContext.TenantId is not Guid saasTenantId || saasTenantId == Guid.Empty))
         {
             return Results.NotFound(new { error = "no_active_tenant" });
         }
@@ -41,7 +39,7 @@ public static class ChatEndpoints
         if (userId == Guid.Empty)
             return Results.Unauthorized();
 
-        var tenantId = modeProvider.Mode == TammaMode.SaaS ? tenantContext.TenantId : null;
+        var tenantId = tenantContext.TenantId;
         var items = await projection.ListConversationsAsync(tenantId, userId, limit ?? 50, ct).ConfigureAwait(false);
         return Results.Ok(new { items, count = items.Count });
     }
@@ -52,12 +50,10 @@ public static class ChatEndpoints
         int? limit,
         ChatHistoryProjection projection,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         ClaimsPrincipal principal,
         CancellationToken ct)
     {
-        if (modeProvider.Mode == TammaMode.SaaS &&
-            (tenantContext.TenantId is not Guid saasTenantId || saasTenantId == Guid.Empty))
+        if ((tenantContext.TenantId is not Guid saasTenantId || saasTenantId == Guid.Empty))
         {
             return Results.NotFound(new { error = "no_active_tenant" });
         }
@@ -69,7 +65,7 @@ public static class ChatEndpoints
         if (userId == Guid.Empty)
             return Results.Unauthorized();
 
-        var tenantId = modeProvider.Mode == TammaMode.SaaS ? tenantContext.TenantId : null;
+        var tenantId = tenantContext.TenantId;
         var page = await projection.GetConversationAsync(
             tenantId, userId, conversationId, cursor, limit ?? 100, ct).ConfigureAwait(false);
 

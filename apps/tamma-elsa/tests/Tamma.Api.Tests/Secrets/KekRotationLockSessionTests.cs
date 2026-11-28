@@ -122,7 +122,7 @@ public class KekRotationLockSessionTests
         services.AddDbContextFactory<ControlPlaneDbContext>(o => o.UseNpgsql(_cs));
         var probe = new LockProbingEventRepository(_cs);
         services.AddSingleton<IPlatformEventRepository>(probe);
-        services.AddSingleton(NpgsqlDataSource.Create(_cs));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(_cs));
         await using var sp = services.BuildServiceProvider();
 
         await using (var boot = await sp
@@ -176,7 +176,7 @@ public class KekRotationLockSessionTests
         services.AddSingleton<IConfiguration>(ControlPlaneConfig());
         services.AddDbContextFactory<ControlPlaneDbContext>(o => o.UseNpgsql(_cs));
         services.AddSingleton<IPlatformEventRepository, NoopPlatformEventRepository>();
-        services.AddSingleton(NpgsqlDataSource.Create(_cs));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(_cs));
         await using var sp = services.BuildServiceProvider();
 
         await using (var boot = await sp
@@ -232,7 +232,7 @@ public class KekRotationLockSessionTests
         services.AddSingleton<IConfiguration>(ControlPlaneConfig());
         services.AddDbContextFactory<ControlPlaneDbContext>(o => o.UseNpgsql(_cs));
         services.AddSingleton<IPlatformEventRepository, NoopPlatformEventRepository>();
-        services.AddSingleton(NpgsqlDataSource.Create(_cs));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(_cs));
         await using var sp = services.BuildServiceProvider();
 
         await using (var boot = await sp
@@ -308,7 +308,7 @@ public class KekRotationLockSessionTests
         services.AddSingleton<IConfiguration>(ControlPlaneConfig());
         services.AddDbContextFactory<ControlPlaneDbContext>(o => o.UseNpgsql(_cs));
         services.AddSingleton<IPlatformEventRepository, NoopPlatformEventRepository>();
-        services.AddSingleton(NpgsqlDataSource.Create(_cs));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(_cs));
         await using var sp = services.BuildServiceProvider();
 
         var factory = sp.GetRequiredService<IDbContextFactory<ControlPlaneDbContext>>();
@@ -394,7 +394,7 @@ public class KekRotationLockSessionTests
         services.AddSingleton<IConfiguration>(ControlPlaneConfig());
         services.AddDbContextFactory<ControlPlaneDbContext>(o => o.UseNpgsql(_cs));
         services.AddSingleton<IPlatformEventRepository, NoopPlatformEventRepository>();
-        services.AddSingleton(NpgsqlDataSource.Create(_cs));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(_cs));
         await using var sp = services.BuildServiceProvider();
 
         var factory = sp.GetRequiredService<IDbContextFactory<ControlPlaneDbContext>>();
@@ -464,7 +464,7 @@ public class KekRotationLockSessionTests
         services.AddSingleton<IConfiguration>(ControlPlaneConfig());
         services.AddDbContextFactory<ControlPlaneDbContext>(o => o.UseNpgsql(_cs));
         services.AddSingleton<IPlatformEventRepository, NoopPlatformEventRepository>();
-        services.AddSingleton(NpgsqlDataSource.Create(_cs));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(_cs));
         await using var sp = services.BuildServiceProvider();
 
         var factory = sp.GetRequiredService<IDbContextFactory<ControlPlaneDbContext>>();
@@ -556,7 +556,7 @@ public class KekRotationLockSessionTests
         services.AddDbContextFactory<ControlPlaneDbContext>(o => o.UseNpgsql(
             new NpgsqlConnectionStringBuilder(_cs) { Password = null }.ConnectionString));
         services.AddSingleton<IPlatformEventRepository, NoopPlatformEventRepository>();
-        services.AddSingleton(NpgsqlDataSource.Create(_cs));
+        services.AddKeyedSingleton(Tamma.Data.Pooling.TenantConnectionPoolServiceCollectionExtensions.ControlPlaneDataSourceKey, NpgsqlDataSource.Create(_cs));
         await using var sp = services.BuildServiceProvider();
 
         var coordinator = new KekRotationCoordinator(

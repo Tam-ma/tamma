@@ -141,6 +141,10 @@ services:
       # hard fail — that gating lives in ASPNETCORE_ENVIRONMENT=Development.
       # Provisioner is slotted for parity; the API never reads it (it
       # belongs to the provisioning workflow on the elsa-server host).
+      - ConnectionStrings__ControlPlane=${TAMMA_CONTROL_PLANE_CONNECTION_STRING:?TAMMA_CONTROL_PLANE_CONNECTION_STRING is required}
+      - Jwt__Secret=${JWT_SECRET:?JWT_SECRET is required}
+      - Cranl__EncryptionKey=${CRANL_ENCRYPTION_KEY:?CRANL_ENCRYPTION_KEY is required}
+      - TAMMA_SECRET_STORE_KEK_PRIMARY=${TAMMA_SECRET_STORE_KEK_PRIMARY:?TAMMA_SECRET_STORE_KEK_PRIMARY is required}
       - ConnectionStrings__TammaDb=Server=postgres;Port=5432;Database=${DB_NAME:-tamma};User Id=${DB_USER:-tamma};Password=${DB_PASSWORD:-tamma_dev_123};
       - ConnectionStrings__TammaAppDb=Server=postgres;Port=5432;Database=${DB_NAME:-tamma};User Id=${TAMMA_APP_DB_USER:-tamma_app};Password=${TAMMA_APP_DB_PASSWORD:-changeme};
       - ConnectionStrings__Provisioner=Server=postgres;Port=5432;Database=${DB_NAME:-tamma};User Id=${TAMMA_PROVISIONER_DB_USER:-tamma_provisioner};Password=${TAMMA_PROVISIONER_DB_PASSWORD:-changeme};

@@ -96,7 +96,7 @@ public class GovernanceHostFixture
         // this factory is a second host over the same containers, the
         // ActionPolicyEndpointsTests shape.
         var captured = new List<ServiceDescriptor>();
-        s_factory = new WebApplicationFactory<Program>()
+        s_factory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Development");

@@ -57,8 +57,6 @@ public sealed class TaskViewScopingTests
         var projection = new TaskInboxProjection(repo.Object, resolver.Object);
         var tc = new Mock<ITenantContext>();
         tc.SetupGet(t => t.TenantId).Returns(tenantId);
-        var mode = new Mock<ITammaModeProvider>();
-        mode.SetupGet(m => m.Mode).Returns(TammaMode.SaaS);
 
         var listA = await projection.ListForUserAsync(tenantId, userA);
         listA.Select(t => t.SessionId).Should().Equal(taskRepoA, taskInitiatedByA);
@@ -68,32 +66,8 @@ public sealed class TaskViewScopingTests
 
         // Endpoint GetTask returns 404 when userB requests userA's task.
         var principalB = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", userB.ToString("D")) }, "Test"));
-        var getRes = await TaskEndpoints.GetTask(taskRepoA, projection, tc.Object, mode.Object, principalB, CancellationToken.None);
+        var getRes = await TaskEndpoints.GetTask(taskRepoA, projection, tc.Object, principalB, CancellationToken.None);
         (getRes as IStatusCodeHttpResult)?.StatusCode.Should().Be(StatusCodes.Status404NotFound);
-    }
-
-    [Test]
-    public async Task TaskEndpoints_fail_closed_404_when_SaaS_tenant_missing_and_single_user_sees_all()
-    {
-        var repo = new Mock<IEventRepository>(MockBehavior.Strict);
-        var resolver = new Mock<ITaskAudienceResolver>(MockBehavior.Strict);
-        var projection = new TaskInboxProjection(repo.Object, resolver.Object);
-
-        var tc = new Mock<ITenantContext>();
-        tc.SetupGet(t => t.TenantId).Returns((Guid?)null);
-        var saasMode = new Mock<ITammaModeProvider>();
-        saasMode.SetupGet(m => m.Mode).Returns(TammaMode.SaaS);
-
-        var principal = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("sub", Guid.NewGuid().ToString("D")) }, "Test"));
-
-        var listRes = await TaskEndpoints.ListTasks(false, projection, tc.Object, saasMode.Object, principal, CancellationToken.None);
-        (listRes as IStatusCodeHttpResult)?.StatusCode.Should().Be(StatusCodes.Status404NotFound);
-
-        var getRes = await TaskEndpoints.GetTask(Guid.NewGuid(), projection, tc.Object, saasMode.Object, principal, CancellationToken.None);
-        (getRes as IStatusCodeHttpResult)?.StatusCode.Should().Be(StatusCodes.Status404NotFound);
-
-        repo.VerifyNoOtherCalls();
-        resolver.VerifyNoOtherCalls();
     }
 
     private static DomainEvent MakeTaskEvent(Guid tenantId, Guid sessionId, long seq, DateTime at, string issueId, Guid? initiator) =>

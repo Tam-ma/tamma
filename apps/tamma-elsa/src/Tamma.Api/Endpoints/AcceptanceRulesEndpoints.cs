@@ -14,7 +14,7 @@ namespace Tamma.Api.Endpoints;
 /// Minimal-API handlers for <c>/api/acceptance-rules</c> (Story 39-5 step 9). The
 /// heavy lifting lives in <see cref="AcceptanceRulesService"/>; DCB audit events
 /// are emitted from within its mutation methods (D12). Handlers branch on
-/// <see cref="ITammaModeProvider.Mode"/> + <see cref="ITenantContext"/> exactly
+
 /// like <c>PromptEndpoints</c>. The literal <c>base</c> segment addresses the
 /// principal base row (the dial).
 ///
@@ -40,13 +40,12 @@ public static class AcceptanceRulesEndpoints
         AcceptanceRulesService store,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
         ILoggerFactory loggerFactory)
     {
         try
         {
             IReadOnlyList<ResolvedAcceptanceRules> resolved;
-            if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+            if (tenantContext.TenantId is Guid tenantId)
                 resolved = await store.ListEffectiveForTenantAsync(tenantId);
             else if (tenantContext.TenantId is null)
                 // No tenant yet (bootstrap) — every type resolves to the shipped
@@ -83,10 +82,9 @@ public static class AcceptanceRulesEndpoints
         string documentTypeKey,
         AcceptanceRulesService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
-        var saas = modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid;
+        var saas = tenantContext.TenantId is Guid;
 
         try
         {
@@ -131,10 +129,6 @@ public static class AcceptanceRulesEndpoints
         AcceptanceRulesService store,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
-        ITammaModeProvider modeProvider,
-        // Story 43-15 (D7) — optional so existing direct-call unit tests compile;
-        // DI injects both for the HTTP path. The dial-lower survival record is
-        // skipped when either is absent (best-effort).
         Tamma.Data.Repositories.IActionAssignmentRepository? actionRepo = null,
         Tamma.Api.Services.Actions.ActionGateEventsService? actionEvents = null)
     {
@@ -151,8 +145,7 @@ public static class AcceptanceRulesEndpoints
         {
             try
             {
-                var current = modeProvider.Mode == TammaMode.SaaS
-                        && tenantContext.TenantId is Guid tid0
+                var current = tenantContext.TenantId is Guid tid0
                     ? await store.ResolveBaseForTenantAsync(tid0)
                     : await store.ResolveBaseAsync(userId);
                 oldDial = current.Rules.AutonomyLevel;
@@ -173,7 +166,7 @@ public static class AcceptanceRulesEndpoints
         try
         {
             currentAcceptorRequirement = await ResolveCurrentAcceptorRequirementAsync(
-                documentTypeKey, store, principal, tenantContext, modeProvider);
+                documentTypeKey, store, principal, tenantContext);
         }
         catch (TammaError te)
         {
@@ -211,7 +204,7 @@ public static class AcceptanceRulesEndpoints
 
         try
         {
-            if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+            if (tenantContext.TenantId is Guid tenantId)
                 await store.UpsertForTenantAsync(tenantId, userId, documentTypeKey, rules);
             else
                 await store.UpsertAsync(userId, documentTypeKey, rules);
@@ -228,12 +221,12 @@ public static class AcceptanceRulesEndpoints
             && actionRepo is not null && actionEvents is not null)
         {
             await EmitTogglesSurvivedDialLowerAsync(
-                from, rules.AutonomyLevel, userId, tenantContext, modeProvider,
+                from, rules.AutonomyLevel, userId, tenantContext,
                 rules, actionRepo!, actionEvents!);
         }
 
         // Return the freshly resolved rules (with provenance) for the type.
-        return await GetResolved(documentTypeKey, store, principal, tenantContext, modeProvider);
+        return await GetResolved(documentTypeKey, store, principal, tenantContext);
     }
 
     /// <summary>
@@ -246,15 +239,14 @@ public static class AcceptanceRulesEndpoints
     /// </summary>
     private static async Task EmitTogglesSurvivedDialLowerAsync(
         int fromDial, int toDial, Guid? callerUserId,
-        ITenantContext tenantContext, ITammaModeProvider modeProvider,
+        ITenantContext tenantContext,
         AcceptanceRules newRules,
         Tamma.Data.Repositories.IActionAssignmentRepository actionRepo,
         Tamma.Api.Services.Actions.ActionGateEventsService actionEvents)
     {
         try
         {
-            var (tid, uid) = modeProvider.Mode == TammaMode.SaaS
-                    && tenantContext.TenantId is Guid t
+            var (tid, uid) = tenantContext.TenantId is Guid t
                 ? ((Guid?)t, (Guid?)null)
                 : (null, callerUserId);
 
@@ -319,14 +311,13 @@ public static class AcceptanceRulesEndpoints
         string documentTypeKey,
         AcceptanceRulesService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
         var userId = principal.GetUserId();
         bool deleted;
         try
         {
-            if (modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid tenantId)
+            if (tenantContext.TenantId is Guid tenantId)
                 deleted = await store.DeleteForTenantAsync(tenantId, documentTypeKey);
             else
                 deleted = await store.DeleteAsync(userId, documentTypeKey);
@@ -361,10 +352,9 @@ public static class AcceptanceRulesEndpoints
         string documentTypeKey,
         AcceptanceRulesService store,
         ClaimsPrincipal principal,
-        ITenantContext tenantContext,
-        ITammaModeProvider modeProvider)
+        ITenantContext tenantContext)
     {
-        var saas = modeProvider.Mode == TammaMode.SaaS && tenantContext.TenantId is Guid;
+        var saas = tenantContext.TenantId is Guid;
 
         if (string.Equals(documentTypeKey, AcceptanceRulesService.BaseRowKeyLiteral, StringComparison.Ordinal))
         {

@@ -78,50 +78,22 @@ public sealed class ChatHistoryProjectionTests
     }
 
     [Test]
-    public async Task Single_user_null_tenant_path_returns_sole_users_history()
-    {
-        var soleUser = Guid.NewGuid();
-        var convId = Guid.NewGuid();
-        var t0 = DateTime.UtcNow.AddMinutes(-5);
-
-        var repo = new Mock<IEventRepository>(MockBehavior.Strict);
-        repo.Setup(r => r.QueryAsync(null, ChatEvents.MessageReceived, null, It.IsAny<int>()))
-            .ReturnsAsync(new List<DomainEvent>
-            {
-                MakeChatEvent(null, soleUser, convId, ChatEvents.MessageReceived, "user->agent", "ping", 10, t0),
-            });
-        repo.Setup(r => r.QueryAsync(null, ChatEvents.MessageSent, null, It.IsAny<int>()))
-            .ReturnsAsync(new List<DomainEvent>
-            {
-                MakeChatEvent(null, soleUser, convId, ChatEvents.MessageSent, "agent->user", "pong", 11, t0.AddSeconds(2)),
-            });
-
-        var projection = new ChatHistoryProjection(repo.Object);
-        var page = await projection.GetConversationAsync(tenantId: null, soleUser, convId);
-
-        page.Messages.Should().HaveCount(2);
-        page.Messages.Select(m => m.Content).Should().Equal("ping", "pong");
-    }
-
-    [Test]
     public async Task ChatEndpoints_fail_closed_404_when_SaaS_tenant_missing_before_touching_repo()
     {
         var repo = new Mock<IEventRepository>(MockBehavior.Strict);
         var projection = new ChatHistoryProjection(repo.Object);
         var tc = new Mock<ITenantContext>();
         tc.SetupGet(t => t.TenantId).Returns((Guid?)null);
-        var mode = new Mock<ITammaModeProvider>();
-        mode.SetupGet(m => m.Mode).Returns(TammaMode.SaaS);
 
         var principal = new ClaimsPrincipal(new ClaimsIdentity(new[]
         {
             new Claim("sub", Guid.NewGuid().ToString("D")),
         }, "Test"));
 
-        var listRes = await ChatEndpoints.ListConversations(null, projection, tc.Object, mode.Object, principal, CancellationToken.None);
+        var listRes = await ChatEndpoints.ListConversations(null, projection, tc.Object, principal, CancellationToken.None);
         (listRes as IStatusCodeHttpResult)?.StatusCode.Should().Be(StatusCodes.Status404NotFound);
 
-        var getRes = await ChatEndpoints.GetConversation(Guid.NewGuid(), null, null, projection, tc.Object, mode.Object, principal, CancellationToken.None);
+        var getRes = await ChatEndpoints.GetConversation(Guid.NewGuid(), null, null, projection, tc.Object, principal, CancellationToken.None);
         (getRes as IStatusCodeHttpResult)?.StatusCode.Should().Be(StatusCodes.Status404NotFound);
 
         repo.VerifyNoOtherCalls();

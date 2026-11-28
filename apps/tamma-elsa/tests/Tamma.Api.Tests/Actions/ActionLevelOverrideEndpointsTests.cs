@@ -63,11 +63,12 @@ public class ActionLevelOverrideEndpointsTests
     private static readonly SymmetricSecurityKey SigningKey =
         new(Encoding.UTF8.GetBytes(JwtSecret));
 
-    private WebApplicationFactory<Program> _singleUserFactory = null!;
     private WebApplicationFactory<Program> _saasFactory = null!;
 
+    private static readonly Guid TenantId = Guid.NewGuid();
+
     [OneTimeSetUp]
-    public void OneTimeSetUp()
+    public async Task OneTimeSetUp()
     {
         Environment.SetEnvironmentVariable("Jwt__Secret", JwtSecret);
         Environment.SetEnvironmentVariable("Jwt__Issuer", "tamma");
@@ -78,35 +79,31 @@ public class ActionLevelOverrideEndpointsTests
         Environment.SetEnvironmentVariable(
             "ConnectionStrings__TammaDb", ApiTestFixture.Postgres.GetConnectionString());
         Environment.SetEnvironmentVariable(
-            "Cranl__EncryptionKey", Convert.ToBase64String(new byte[32]));
+            "Cranl__EncryptionKey", SaasTestFactory.TestEncryptionKey);
         Environment.SetEnvironmentVariable("TAMMA_PRESERVE_DB", "1");
 
-        _singleUserFactory = new WebApplicationFactory<Program>()
+        _saasFactory = new SaasTestFactory()
             .WithWebHostBuilder(b =>
             {
                 b.UseEnvironment("Production");
-                b.UseSetting("Tamma:Mode", "single-user");
+
                 b.DisableAlertHostedServices();
             });
 
-        _saasFactory = new WebApplicationFactory<Program>()
-            .WithWebHostBuilder(b =>
-            {
-                b.UseEnvironment("Production");
-                b.UseSetting("Tamma:Mode", "saas");
-                b.DisableAlertHostedServices();
-            });
+        await using var db = Db();
+        db.Tenants.Add(new Tamma.Data.Entities.Tenant { Id = TenantId, Name = "Governance", Slug = $"gov-{TenantId:N}" });
+        await db.SaveChangesAsync();
+        await TestTenantProvisioning.ProvisionAsync(_saasFactory.Services, TenantId);
     }
 
     [OneTimeTearDown]
     public void OneTimeTearDown()
     {
-        _singleUserFactory?.Dispose();
         _saasFactory?.Dispose();
         Environment.SetEnvironmentVariable("Jwt__Secret", null);
         Environment.SetEnvironmentVariable("Jwt__Issuer", null);
         Environment.SetEnvironmentVariable("Jwt__Audience", null);
-        Environment.SetEnvironmentVariable("Tamma__Mode", null);
+
         Environment.SetEnvironmentVariable("Cranl__EncryptionKey", null);
         Environment.SetEnvironmentVariable("TAMMA_PRESERVE_DB", null);
     }
@@ -118,9 +115,6 @@ public class ActionLevelOverrideEndpointsTests
         await db.Database.ExecuteSqlRawAsync(
             "TRUNCATE TABLE action_level_overrides; TRUNCATE TABLE action_assignments; TRUNCATE TABLE action_authorizations;");
 
-        // Refresh both factories' snapshot stores so tests start completely clean.
-        await _singleUserFactory.Services.GetRequiredService<IGovernancePolicySnapshotProvider>()
-            .RefreshAsync();
         await _saasFactory.Services.GetRequiredService<IGovernancePolicySnapshotProvider>()
             .RefreshAsync();
     }
@@ -171,6 +165,7 @@ public class ActionLevelOverrideEndpointsTests
         string platformRole = "user",
         Guid? tenantId = null)
     {
+        tenantId ??= TenantId;
         var client = factory.CreateClient();
         client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue(
             "Bearer", MintToken(userId, role, platformRole, tenantId));
@@ -184,7 +179,7 @@ public class ActionLevelOverrideEndpointsTests
     // ── AC2 — Mode-scoped RBAC pinned in BOTH directions in one class ──────
 
     [Test]
-    public async Task Ac2_SaasMode_TenantAdminWithActionsManageGets403_PlatformOwnerGets200_AndSingleUserSoleUserGets200()
+    public async Task Ac2_SaasMode_TenantAdminWithActionsManageGets403_PlatformOwnerGets200()
     {
         var userId = Guid.NewGuid();
 
@@ -228,24 +223,6 @@ public class ActionLevelOverrideEndpointsTests
                 "/api/admin/actions/levels/agent-action/code-review");
             delRes.StatusCode.Should().Be(HttpStatusCode.OK);
         }
-
-        // 3. Single-user mode: the sole user succeeds (200) even without a
-        //    SaaS platform_admin claim.
-        using (var soleUser = Client(_singleUserFactory, userId, role: "owner", platformRole: "user"))
-        {
-            var putRes = await soleUser.PutAsJsonAsync(
-                "/api/admin/actions/levels/agent-action/code-review",
-                new { level = 75 });
-            putRes.StatusCode.Should().Be(HttpStatusCode.OK,
-                "single-user sole user IS the admin (Story 43-18 §4 / AC2)");
-
-            var getRes = await soleUser.GetAsync("/api/admin/actions/levels");
-            getRes.StatusCode.Should().Be(HttpStatusCode.OK);
-
-            var delRes = await soleUser.DeleteAsync(
-                "/api/admin/actions/levels/agent-action/code-review");
-            delRes.StatusCode.Should().Be(HttpStatusCode.OK);
-        }
     }
 
     // ── AC4 — HTTP validation guard rails ──────────────────────────────────
@@ -253,7 +230,7 @@ public class ActionLevelOverrideEndpointsTests
     [Test]
     public async Task Ac4_HttpValidation_EnforcesFloorDetentMachineryUnknownAndAlwaysHuman()
     {
-        using var admin = Client(_singleUserFactory, Guid.NewGuid(), "owner", "platform_admin");
+        using var admin = Client(_saasFactory, Guid.NewGuid(), "owner", "platform_admin");
 
         // Delete-family at 95 → 45: 400 naming floor rule and both numbers.
         var floorRes = await admin.PutAsJsonAsync(
@@ -302,7 +279,7 @@ public class ActionLevelOverrideEndpointsTests
     public async Task Ac5_PutAndDelete_EmitAssignmentChangedAuditEvents_VerifiedInEventRepository()
     {
         var actorId = Guid.NewGuid();
-        using var admin = Client(_singleUserFactory, actorId, "owner", "platform_admin");
+        using var admin = Client(_saasFactory, actorId, "owner", "platform_admin");
 
         var putRes = await admin.PutAsJsonAsync(
             "/api/admin/actions/levels/agent-action/code-review",
@@ -313,7 +290,7 @@ public class ActionLevelOverrideEndpointsTests
             "/api/admin/actions/levels/agent-action/code-review");
         delRes.StatusCode.Should().Be(HttpStatusCode.OK);
 
-        using var scope = _singleUserFactory.Services.CreateScope();
+        using var scope = _saasFactory.Services.CreateScope();
         var eventRepo = scope.ServiceProvider.GetRequiredService<IEventRepository>();
         var events = await eventRepo.QueryAsync(
             tenantId: null,
@@ -366,7 +343,7 @@ public class ActionLevelOverrideEndpointsTests
     public async Task Ac6ab_And_Ac7_OverrideFlowsThroughDiffDetentsLevelOwned409AndProvenanceViews()
     {
         var userId = Guid.NewGuid();
-        using var admin = Client(_singleUserFactory, userId, "owner", "platform_admin");
+        using var admin = Client(_saasFactory, userId, "owner", "platform_admin");
 
         // Baseline: agent-action:code-review ships at 40.
         // At default dial 70: levelOwned = true, editable = false, PUT threshold → 409.
@@ -460,12 +437,12 @@ public class ActionLevelOverrideEndpointsTests
     public async Task Ac6c_AcceptanceRulesService_DerivedAcceptorFollowsOverrideInBothDirections()
     {
         var userId = Guid.NewGuid();
-        using var admin = Client(_singleUserFactory, userId, "owner", "platform_admin");
+        using var admin = Client(_saasFactory, userId, "owner", "platform_admin");
 
         // Verify the DI container wires IShippedLevelResolver and
         // IGovernancePolicySnapshotProvider to the exact same singleton store.
-        var liveResolver = _singleUserFactory.Services.GetRequiredService<IShippedLevelResolver>();
-        var liveProvider = _singleUserFactory.Services.GetRequiredService<IGovernancePolicySnapshotProvider>();
+        var liveResolver = _saasFactory.Services.GetRequiredService<IShippedLevelResolver>();
+        var liveProvider = _saasFactory.Services.GetRequiredService<IGovernancePolicySnapshotProvider>();
         liveResolver.Should().BeSameAs(liveProvider,
             "there must be ONE authoritative snapshot store behind both seams");
 
@@ -533,7 +510,7 @@ public class ActionLevelOverrideEndpointsTests
     [Test]
     public async Task Ac8_StrandedOverride_FailsStartupValidatorAndPostStartupDriftSweep()
     {
-        var store = _singleUserFactory.Services.GetRequiredService<GovernancePolicySnapshotStore>();
+        var store = _saasFactory.Services.GetRequiredService<GovernancePolicySnapshotStore>();
         try
         {
             // Seed a stranded override row (retired key effect:git.pull-request.merge) directly in DB.
@@ -552,9 +529,9 @@ public class ActionLevelOverrideEndpointsTests
             }
 
             // 1. Startup validator fails loudly with remediation message.
-            var registry = _singleUserFactory.Services.GetRequiredService<IToolExecutorRegistry>();
-            var config = _singleUserFactory.Services.GetRequiredService<IConfiguration>();
-            var levelRepo = _singleUserFactory.Services.GetRequiredService<IActionLevelOverrideRepository>();
+            var registry = _saasFactory.Services.GetRequiredService<IToolExecutorRegistry>();
+            var config = _saasFactory.Services.GetRequiredService<IConfiguration>();
+            var levelRepo = _saasFactory.Services.GetRequiredService<IActionLevelOverrideRepository>();
 
             var validator = new ActionCatalogStartupValidator(
                 registry, config, NullLogger<ActionCatalogStartupValidator>.Instance, levelRepo);

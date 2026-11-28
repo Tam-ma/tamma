@@ -37,7 +37,7 @@ public sealed class RunnerScaffoldService : IRunnerScaffoldService
     private readonly IInstallationRepository _installations;
     private readonly IEventRepository _events;
     private readonly IRunnerTemplate _template;
-    private readonly ITammaModeProvider _mode;
+
     private readonly ILogger<RunnerScaffoldService> _logger;
 
     public RunnerScaffoldService(
@@ -46,7 +46,6 @@ public sealed class RunnerScaffoldService : IRunnerScaffoldService
         IInstallationRepository installations,
         IEventRepository events,
         IRunnerTemplate template,
-        ITammaModeProvider mode,
         ILogger<RunnerScaffoldService> logger)
     {
         _authorizer = authorizer ?? throw new ArgumentNullException(nameof(authorizer));
@@ -54,15 +53,9 @@ public sealed class RunnerScaffoldService : IRunnerScaffoldService
         _installations = installations ?? throw new ArgumentNullException(nameof(installations));
         _events = events ?? throw new ArgumentNullException(nameof(events));
         _template = template ?? throw new ArgumentNullException(nameof(template));
-        _mode = mode ?? throw new ArgumentNullException(nameof(mode));
+
         _logger = logger ?? throw new ArgumentNullException(nameof(logger));
     }
-
-    private bool IsSingleUser => _mode.Mode == TammaMode.SingleUser;
-
-    private const string SingleUserMessage =
-        "Single-user mode: no GitHub App, so nothing is installed into the repo. The engine runs the "
-        + "coding agent locally (Agent:Local) with your own agent keys.";
 
     // ===================================================================
     // Status (read-only)
@@ -71,13 +64,6 @@ public sealed class RunnerScaffoldService : IRunnerScaffoldService
     /// <inheritdoc />
     public async Task<RunnerStatusResult> GetStatusAsync(Guid? tenantId, string repo, CancellationToken ct = default)
     {
-        if (IsSingleUser)
-            return new RunnerStatusResult
-            {
-                Success = true, Mode = RunnerScaffoldModes.SingleUser, Repo = repo,
-                ShippedVersion = _template.Version, Message = SingleUserMessage,
-            };
-
         try
         {
             var probe = await ProbeAsync(tenantId, repo, ct).ConfigureAwait(false);
@@ -124,17 +110,6 @@ public sealed class RunnerScaffoldService : IRunnerScaffoldService
         Guid? tenantId, string repo, RunnerInstallRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-
-        if (IsSingleUser)
-        {
-            await EmitAsync(RunnerScaffoldEventTypes.Skipped, tenantId, repo, priorState: null,
-                reason: "single_user_mode", failureCode: null, data: new { }, ct).ConfigureAwait(false);
-            return new RunnerInstallResult
-            {
-                Success = true, Outcome = RunnerInstallOutcomes.NotApplicable, Mode = RunnerScaffoldModes.SingleUser,
-                Repo = repo, ShippedVersion = _template.Version, Message = SingleUserMessage,
-            };
-        }
 
         try
         {
@@ -469,7 +444,7 @@ public sealed class RunnerScaffoldService : IRunnerScaffoldService
                 {
                     tenantId = tenantId?.ToString(), repo, runnerVersion = _template.Version.Trim(),
                     priorState, reason, failureCode,
-                    mode = IsSingleUser ? RunnerScaffoldModes.SingleUser : RunnerScaffoldModes.SaaS,
+                    mode = RunnerScaffoldModes.SaaS,
                 }),
                 Metadata = JsonSerializer.Serialize(new { workflowVersion = "1.0.0", eventSource = "system" }),
                 Data = JsonSerializer.Serialize(data),

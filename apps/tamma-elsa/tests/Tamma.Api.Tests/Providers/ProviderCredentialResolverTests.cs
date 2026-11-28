@@ -40,10 +40,9 @@ public class ProviderCredentialResolverTests
         _events = new RecordingEventRepository();
     }
 
-    private DefaultProviderCredentialResolver Resolver(
-        TammaMode mode = TammaMode.SaaS, TimeProvider? clock = null, TimeSpan? ttl = null) =>
+    private DefaultProviderCredentialResolver Resolver(TimeProvider? clock = null, TimeSpan? ttl = null) =>
         new(
-            _byok, _platform, _policy, _events, new StubMode(mode),
+            _byok, _platform, _policy, _events,
             new ProviderAllowlist(), NullLogger<DefaultProviderCredentialResolver>.Instance,
             clock, ttl);
 
@@ -85,7 +84,7 @@ public class ProviderCredentialResolverTests
     {
         _policy = new FakeFallbackPolicy(false);
 
-        var act = async () => await Resolver(TammaMode.SaaS).ResolveAsync(TenantA, "anthropic");
+        var act = async () => await Resolver().ResolveAsync(TenantA, "anthropic");
 
         var ex = (await act.Should().ThrowAsync<TammaError>()).Which;
         ex.Code.Should().Be("PROVIDER_CREDENTIAL_UNAVAILABLE");
@@ -99,7 +98,7 @@ public class ProviderCredentialResolverTests
     public async Task Saas_NoByok_FallbackAllowedButPlatformUnset_ThrowsAndEmitsDenied()
     {
         // policy allows fallback, but no platform key is set → still loud.
-        var act = async () => await Resolver(TammaMode.SaaS).ResolveAsync(TenantA, "anthropic");
+        var act = async () => await Resolver().ResolveAsync(TenantA, "anthropic");
 
         await act.Should().ThrowAsync<TammaError>()
             .Where(e => e.Code == "PROVIDER_CREDENTIAL_UNAVAILABLE");
@@ -107,28 +106,6 @@ public class ProviderCredentialResolverTests
     }
 
     // ── AC6/AC10: single-user falls back to platform; loud only if unset ──
-
-    [Test]
-    public async Task SingleUser_PlatformPresent_ReturnsPlatform()
-    {
-        _platform.Set("anthropic/api-key", "PLATFORM-KEY");
-
-        var cred = await Resolver(TammaMode.SingleUser).ResolveAsync(tenantId: null, "anthropic");
-
-        cred.Source.Should().Be(CredentialSource.Platform);
-        cred.ApiKey.Should().Be("PLATFORM-KEY");
-    }
-
-    [Test]
-    public async Task SingleUser_PlatformUnset_StillThrowsLoud()
-    {
-        var act = async () =>
-            await Resolver(TammaMode.SingleUser).ResolveAsync(tenantId: null, "anthropic");
-
-        await act.Should().ThrowAsync<TammaError>()
-            .Where(e => e.Code == "PROVIDER_CREDENTIAL_UNAVAILABLE");
-        _events.Types.Should().Contain("AGENT.CREDENTIAL.DENIED");
-    }
 
     // ── AC11: tenant isolation ────────────────────────────────────────────
 
@@ -300,11 +277,6 @@ public class ProviderCredentialResolverTests
         public Task<(IReadOnlyList<DomainEvent> Events, int Total)> ListByTenantAsync(
             Guid tenantId, string? typePrefix, int limit, int offset) =>
             Task.FromResult(((IReadOnlyList<DomainEvent>)new List<DomainEvent>(), 0));
-    }
-
-    private sealed class StubMode(TammaMode mode) : ITammaModeProvider
-    {
-        public TammaMode Mode { get; } = mode;
     }
 
     private sealed class FakeClock(DateTimeOffset start) : TimeProvider

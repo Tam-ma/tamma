@@ -29,12 +29,10 @@ public class JiraCredentialResolverTests
     [SetUp]
     public void SetUp() => _cabinet = new FakeCabinetReader();
 
-    private JiraCredentialResolver Build(TammaMode mode, IConfiguration? config = null)
+    private JiraCredentialResolver Build(IConfiguration? config = null)
     {
-        var modeProvider = new Mock<ITammaModeProvider>();
-        modeProvider.SetupGet(m => m.Mode).Returns(mode);
         return new JiraCredentialResolver(
-            _cabinet, config ?? Empty(), modeProvider.Object,
+            _cabinet, config ?? Empty(),
             NullLogger<JiraCredentialResolver>.Instance);
     }
 
@@ -56,7 +54,7 @@ public class JiraCredentialResolverTests
     public async Task Saas_TenantBundlePresent_ResolvesTenantTier()
     {
         _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle());
-        var sut = Build(TammaMode.SaaS);
+        var sut = Build();
 
         var res = await sut.ResolveAsync(Tenant);
 
@@ -71,7 +69,7 @@ public class JiraCredentialResolverTests
     public async Task Saas_NoBundle_FailsLoud_NoConfigFallback()
     {
         // Config is present but SaaS must NOT fall back to it (confused-deputy).
-        var sut = Build(TammaMode.SaaS, JiraConfig());
+        var sut = Build(JiraConfig());
 
         var res = await sut.ResolveAsync(Tenant);
 
@@ -79,32 +77,10 @@ public class JiraCredentialResolverTests
     }
 
     [Test]
-    public async Task SingleUser_ConfigPresent_ResolvesSystemTier()
-    {
-        var sut = Build(TammaMode.SingleUser, JiraConfig());
-
-        var res = await sut.ResolveAsync(tenantId: null);
-
-        res.Should().NotBeNull();
-        res!.Source.Should().Be(IntegrationCredentialSource.System);
-        res.Credential.BaseUrl.Should().Be("https://sys.example.com");
-    }
-
-    [Test]
-    public async Task SingleUser_NoConfig_FailsLoud()
-    {
-        var sut = Build(TammaMode.SingleUser, Empty());
-
-        var res = await sut.ResolveAsync(tenantId: null);
-
-        res.Should().BeNull();
-    }
-
-    [Test]
     public async Task Saas_MalformedBundle_TreatedAsAbsent_FailsLoud()
     {
         _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, "{ not valid json ");
-        var sut = Build(TammaMode.SaaS);
+        var sut = Build();
 
         var res = await sut.ResolveAsync(Tenant);
 
@@ -115,7 +91,7 @@ public class JiraCredentialResolverTests
     public async Task Invalidate_ReReadsCabinet()
     {
         _cabinet.Set(Tenant, IntegrationCabinetNames.JiraConfig, Bundle(token: "fake-old-token"));
-        var sut = Build(TammaMode.SaaS);
+        var sut = Build();
 
         (await sut.ResolveAsync(Tenant))!.Credential.ApiToken.Should().Be("fake-old-token");
 

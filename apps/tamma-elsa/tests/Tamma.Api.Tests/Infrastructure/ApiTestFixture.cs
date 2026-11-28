@@ -50,6 +50,8 @@ public class ApiTestFixture
     {
         Postgres = new PostgreSqlBuilder()
             .WithImage("postgres:17-alpine")
+            // Independent SaaS hosts each hold a LISTEN connection to the shared control plane.
+            .WithCommand("-c", "max_connections=300")
             .WithDatabase("tamma_test")
             .WithUsername("tamma")
             .WithPassword("tamma")
@@ -93,17 +95,11 @@ public class ApiTestFixture
         // production resolver. Process-wide: later fixtures inherit it.
         Environment.SetEnvironmentVariable("TenantConnectionPool__MaxEntries", "8");
 
-        // Intentionally DO NOT set Jwt__Secret here. Program.cs picks one of
-        // three auth branches: real JWT (secret present), permissive dev
-        // (secret empty + Development env), or hard-fail (empty + non-dev).
-        // Tests use the permissive dev branch so they can exercise endpoints
-        // behind RequireAuthorization without minting tokens. Clear any stale
-        // value from earlier runs.
         Environment.SetEnvironmentVariable("Jwt__Secret", null);
         Environment.SetEnvironmentVariable("Jwt__Issuer", null);
         Environment.SetEnvironmentVariable("Jwt__Audience", null);
 
-        Factory = new WebApplicationFactory<Program>()
+        Factory = new SaasTestFactory(authenticatedClient: true)
             .WithWebHostBuilder(builder =>
             {
                 builder.UseEnvironment("Development");

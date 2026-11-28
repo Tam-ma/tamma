@@ -18,7 +18,6 @@ public class SaaSProviderGateMatrixTests
 {
     /// <summary>One matrix cell: inputs → expected decision shape.</summary>
     public sealed record Cell(
-        TammaMode Mode,
         string Provider,
         bool Entitled,
         bool ExpectAllowed,
@@ -29,45 +28,27 @@ public class SaaSProviderGateMatrixTests
 
     private static IEnumerable<TestCaseData> MatrixCells()
     {
-        // Single-user: every provider allowed, zero side effects (entitlement
-        // and provider type are irrelevant — mode short-circuits first).
-        foreach (var provider in new[] { "anthropic", "claude-code", "unknown-x" })
-        foreach (var entitled in new[] { true, false })
-        {
-            yield return new TestCaseData(new Cell(
-                TammaMode.SingleUser, provider, entitled,
-                ExpectAllowed: true, ProviderGateOutcome.Allowed, 200,
-                ExpectEvents: 0, ExpectMetric: 0))
-                .SetName($"SingleUser_{provider}_entitled={entitled}_allows");
-        }
-
         // SaaS api-key (anthropic): allowed iff entitled, else 403.
-        yield return new TestCaseData(new Cell(
-            TammaMode.SaaS, "anthropic", true,
+        yield return new TestCaseData(new Cell("anthropic", true,
             ExpectAllowed: true, ProviderGateOutcome.Allowed, 200, 0, 0))
             .SetName("SaaS_anthropic_entitled_allows");
-        yield return new TestCaseData(new Cell(
-            TammaMode.SaaS, "anthropic", false,
+        yield return new TestCaseData(new Cell("anthropic", false,
             ExpectAllowed: false, ProviderGateOutcome.TenantNotEntitled, 403, 1, 1))
             .SetName("SaaS_anthropic_notEntitled_denies403");
 
         // SaaS cli-token (claude-code): denied 400 regardless of entitlement.
-        yield return new TestCaseData(new Cell(
-            TammaMode.SaaS, "claude-code", true,
+        yield return new TestCaseData(new Cell("claude-code", true,
             ExpectAllowed: false, ProviderGateOutcome.SaasProviderNotAllowed, 400, 1, 1))
             .SetName("SaaS_claudeCode_entitled_denies400");
-        yield return new TestCaseData(new Cell(
-            TammaMode.SaaS, "claude-code", false,
+        yield return new TestCaseData(new Cell("claude-code", false,
             ExpectAllowed: false, ProviderGateOutcome.SaasProviderNotAllowed, 400, 1, 1))
             .SetName("SaaS_claudeCode_notEntitled_denies400");
 
         // SaaS unknown: denied 400 fail-closed regardless of entitlement.
-        yield return new TestCaseData(new Cell(
-            TammaMode.SaaS, "unknown-x", true,
+        yield return new TestCaseData(new Cell("unknown-x", true,
             ExpectAllowed: false, ProviderGateOutcome.SaasProviderNotAllowed, 400, 1, 1))
             .SetName("SaaS_unknown_entitled_denies400_failclosed");
-        yield return new TestCaseData(new Cell(
-            TammaMode.SaaS, "unknown-x", false,
+        yield return new TestCaseData(new Cell("unknown-x", false,
             ExpectAllowed: false, ProviderGateOutcome.SaasProviderNotAllowed, 400, 1, 1))
             .SetName("SaaS_unknown_notEntitled_denies400_failclosed");
     }
@@ -97,8 +78,7 @@ public class SaaSProviderGateMatrixTests
     {
         var events = new RecordingGateEventRepository();
         using var metrics = new ProviderGatingMetrics();
-        var gate = GateTestHelpers.Build(
-            new StubMode(cell.Mode), lookup, new FakeEntitlement(cell.Entitled), events, metrics);
+        var gate = GateTestHelpers.Build(lookup, new FakeEntitlement(cell.Entitled), events, metrics);
 
         var decision = await gate.InspectAsync(
             new ProviderGateContext(cell.Provider, "developer", "implement", Guid.NewGuid()));
@@ -163,7 +143,6 @@ public class SaaSProviderGateMatrixTests
         // entitlement + events + metrics + logger — nothing secret-bearing.
         ctor.GetParameters().Select(p => p.ParameterType).Should().BeEquivalentTo(new[]
         {
-            typeof(ITammaModeProvider),
             typeof(IProviderAuthLookup),
             typeof(ITenantProviderEntitlement),
             typeof(Tamma.Data.Repositories.IEventRepository),
@@ -177,8 +156,7 @@ public class SaaSProviderGateMatrixTests
     {
         var events = new RecordingGateEventRepository();
         using var metrics = new ProviderGatingMetrics();
-        var gate = GateTestHelpers.Build(
-            new StubMode(TammaMode.SaaS), FakeAuthLookup.Default(),
+        var gate = GateTestHelpers.Build(FakeAuthLookup.Default(),
             new FakeEntitlement(true), events, metrics);
 
         var decision = await gate.InspectAsync(

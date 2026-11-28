@@ -151,7 +151,6 @@ public static class TenantAnalyticsEndpoints
         [FromQuery] DateTime? to,
         [FromQuery] string? groupBy,
         ICostAnalyticsService cost,
-        ITammaModeProvider modeProvider,
         TimeProvider timeProvider,
         ILoggerFactory loggerFactory,
         CancellationToken ct)
@@ -197,7 +196,7 @@ public static class TenantAnalyticsEndpoints
 
         LogWindowDebug(log, tenantId, from, to, window);
 
-        var mode = modeProvider.Mode == TammaMode.SaaS ? "saas" : "single-user";
+        var mode = "saas";
         var result = await cost.GetCostAsync(tenantId, window, groupByDim, mode, ct);
         return Results.Ok(result);
     }
