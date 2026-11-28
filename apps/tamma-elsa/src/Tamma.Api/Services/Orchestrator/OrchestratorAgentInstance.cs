@@ -665,8 +665,6 @@ public sealed class OrchestratorAgentInstance
 
     private async Task<ResolvedOrchestratorConfig> ResolveConfigAsync(CancellationToken ct)
     {
-        if (_ownerUserId is { } uid && uid != Guid.Empty)
-            return await _configService.ResolveForUserAsync(uid, _tenantId, ct).ConfigureAwait(false);
         return await _configService.ResolveForTenantAsync(_tenantId, ct).ConfigureAwait(false);
     }
 

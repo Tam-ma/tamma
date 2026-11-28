@@ -29,7 +29,7 @@ public sealed class EfActionAssignmentRepository : IActionAssignmentRepository
     public async Task<IReadOnlyList<ActionAssignment>> LoadAllAsync(CancellationToken ct = default)
     {
         await using var db = await _factory.CreateDbContextAsync(ct).ConfigureAwait(false);
-        return await db.ActionAssignments.AsNoTracking().ToListAsync(ct).ConfigureAwait(false);
+        return await db.ActionAssignments.AsNoTracking().Where(a => a.UserId == null).ToListAsync(ct).ConfigureAwait(false);
     }
 
     /// <inheritdoc />
@@ -46,14 +46,13 @@ public sealed class EfActionAssignmentRepository : IActionAssignmentRepository
     public async Task<IReadOnlyList<ActionAssignment>> ListForPrincipalAsync(
         Guid? tenantId, Guid? userId, CancellationToken ct = default)
     {
-        RequireExactlyOnePrincipal(tenantId, userId);
+        RequireTenantOrPlatform(tenantId, userId);
+        ArgumentNullException.ThrowIfNull(tenantId);
         await using var db = await _factory.CreateDbContextAsync(ct).ConfigureAwait(false);
         // Explicit other-key-null predicates: a platform row (both null) can
         // never satisfy either branch — plane isolation is structural.
         return await db.ActionAssignments.AsNoTracking()
-            .Where(a => tenantId != null
-                ? a.TenantId == tenantId && a.UserId == default(Guid?)
-                : a.UserId == userId && a.TenantId == default(Guid?))
+            .Where(a => a.TenantId == tenantId && a.UserId == null)
             .ToListAsync(ct)
             .ConfigureAwait(false);
     }
@@ -72,12 +71,7 @@ public sealed class EfActionAssignmentRepository : IActionAssignmentRepository
         Guid? actingUserId,
         CancellationToken ct = default)
     {
-        if (tenantId is not null && userId is not null)
-        {
-            throw new ArgumentException(
-                "An action assignment is keyed by AT MOST one principal " +
-                "(tenantId XOR userId; both null = the platform ceiling row).");
-        }
+        RequireTenantOrPlatform(tenantId, userId);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetKind);
         ArgumentException.ThrowIfNullOrWhiteSpace(targetKey);
 
@@ -146,10 +140,7 @@ public sealed class EfActionAssignmentRepository : IActionAssignmentRepository
         Guid? tenantId, Guid? userId, string targetKind, string targetKey,
         CancellationToken ct = default)
     {
-        if (tenantId is not null && userId is not null)
-        {
-            throw new ArgumentException("At most one principal key may be set.");
-        }
+        RequireTenantOrPlatform(tenantId, userId);
 
         await using var db = await _factory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var row = await db.ActionAssignments
@@ -169,25 +160,19 @@ public sealed class EfActionAssignmentRepository : IActionAssignmentRepository
     public async Task<int> DeleteAllForPrincipalAsync(
         Guid? tenantId, Guid? userId, CancellationToken ct = default)
     {
-        RequireExactlyOnePrincipal(tenantId, userId);
+        RequireTenantOrPlatform(tenantId, userId);
+        ArgumentNullException.ThrowIfNull(tenantId);
         await using var db = await _factory.CreateDbContextAsync(ct).ConfigureAwait(false);
         return await db.ActionAssignments
-            .Where(a => tenantId != null
-                ? a.TenantId == tenantId && a.UserId == default(Guid?)
-                : a.UserId == userId && a.TenantId == default(Guid?))
+            .Where(a => a.TenantId == tenantId && a.UserId == null)
             .ExecuteDeleteAsync(ct)
             .ConfigureAwait(false);
     }
 
-    private static void RequireExactlyOnePrincipal(Guid? tenantId, Guid? userId)
+    private static void RequireTenantOrPlatform(Guid? tenantId, Guid? userId)
     {
-        if ((tenantId is null) == (userId is null))
-        {
-            throw new ArgumentException(
-                "A principal query is keyed by exactly ONE of tenantId / userId. " +
-                "The platform plane is read via ListPlatformAsync, never through " +
-                "a principal query (Story 43-5 AC6).");
-        }
+        if (userId.HasValue || tenantId == Guid.Empty)
+            throw new ArgumentException("Action policies require tenant or platform scope.");
     }
 
     private static void Apply(

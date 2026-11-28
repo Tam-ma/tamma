@@ -33,11 +33,13 @@ public class OrchestratorConfigTests
     private OrchestratorConfigService _service = null!;
     private List<DomainEvent> _emitted = null!;
 
+    private TenantContext _tenantContext = null!;
+
     [SetUp]
     public void SetUp()
     {
         _fx = new InMemoryDbFixture();
-        var tc = new TenantContext();
+        var tc = _tenantContext = new TenantContext();
         tc.SetTenantId(Guid.NewGuid());
         var repo = new OrchestratorAgentConfigRepository(_fx.Factory, tc);
         _emitted = new List<DomainEvent>();
@@ -126,7 +128,7 @@ public class OrchestratorConfigTests
     {
         var tenantId = Guid.NewGuid();
         var adminId = Guid.NewGuid();
-        var tc = new TenantContext();
+        var tc = _tenantContext;
         tc.SetTenantId(tenantId);
 
         var admin = Principal(adminId, "admin");

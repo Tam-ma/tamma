@@ -16,28 +16,30 @@ namespace Tamma.Api.Tests.Streaming;
 [TestFixture]
 public class LlmRunStreamBusTests
 {
+    private static readonly Guid TenantId = Guid.Parse("22222222-2222-2222-2222-222222222222");
+
     [Test]
     public async Task PublishAsync_ZeroSubscribers_IsNoOp_NeverThrows()
     {
         var bus = new LlmRunStreamBus();
 
-        var act = async () => await bus.PublishAsync("run-nobody", Frame(RunStreamFrameType.ToolCall));
+        var act = async () => await bus.PublishAsync(new RunStreamTopic(TenantId, "run-nobody"), Frame(RunStreamFrameType.ToolCall));
 
         await act.Should().NotThrowAsync();
-        bus.SubscriberCount("run-nobody").Should().Be(0);
+        bus.SubscriberCount(new RunStreamTopic(TenantId, "run-nobody")).Should().Be(0);
     }
 
     [Test]
     public async Task PublishAsync_NSubscribers_EachReceivesEveryFrame_InOrder()
     {
         var bus = new LlmRunStreamBus();
-        using var s1 = bus.Subscribe("run-1");
-        using var s2 = bus.Subscribe("run-1");
+        using var s1 = bus.Subscribe(new RunStreamTopic(TenantId, "run-1"));
+        using var s2 = bus.Subscribe(new RunStreamTopic(TenantId, "run-1"));
 
-        bus.SubscriberCount("run-1").Should().Be(2);
+        bus.SubscriberCount(new RunStreamTopic(TenantId, "run-1")).Should().Be(2);
 
-        await bus.PublishAsync("run-1", Frame(RunStreamFrameType.ToolCall));
-        await bus.PublishAsync("run-1", Frame(RunStreamFrameType.ToolResult));
+        await bus.PublishAsync(new RunStreamTopic(TenantId, "run-1"), Frame(RunStreamFrameType.ToolCall));
+        await bus.PublishAsync(new RunStreamTopic(TenantId, "run-1"), Frame(RunStreamFrameType.ToolResult));
 
         var got1 = DrainAvailable(s1.Reader);
         var got2 = DrainAvailable(s2.Reader);
@@ -58,14 +60,14 @@ public class LlmRunStreamBusTests
     public async Task PublishAsync_SlowSubscriber_DropsOldest_NoStall()
     {
         var bus = new LlmRunStreamBus();
-        using var sub = bus.Subscribe("run-slow");
+        using var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-slow"));
 
         const int published = LlmRunStreamBus.Capacity + 50; // overflow the bounded channel
         for (var i = 0; i < published; i++)
         {
             // Never blocks — DropOldest bounded channel. If it stalled, this
             // loop (2s guard on the whole test via the fixture) would hang.
-            await bus.PublishAsync("run-slow", Frame(RunStreamFrameType.Token));
+            await bus.PublishAsync(new RunStreamTopic(TenantId, "run-slow"), Frame(RunStreamFrameType.Token));
         }
 
         var got = DrainAvailable(sub.Reader);
@@ -81,12 +83,12 @@ public class LlmRunStreamBusTests
     public async Task Seq_IsPerRunMonotonic_AndIndependentPerCorrelationId()
     {
         var bus = new LlmRunStreamBus();
-        using var a = bus.Subscribe("run-a");
-        using var b = bus.Subscribe("run-b");
+        using var a = bus.Subscribe(new RunStreamTopic(TenantId, "run-a"));
+        using var b = bus.Subscribe(new RunStreamTopic(TenantId, "run-b"));
 
-        await bus.PublishAsync("run-a", Frame(RunStreamFrameType.ToolCall));
-        await bus.PublishAsync("run-b", Frame(RunStreamFrameType.ToolCall));
-        await bus.PublishAsync("run-a", Frame(RunStreamFrameType.ToolResult));
+        await bus.PublishAsync(new RunStreamTopic(TenantId, "run-a"), Frame(RunStreamFrameType.ToolCall));
+        await bus.PublishAsync(new RunStreamTopic(TenantId, "run-b"), Frame(RunStreamFrameType.ToolCall));
+        await bus.PublishAsync(new RunStreamTopic(TenantId, "run-a"), Frame(RunStreamFrameType.ToolResult));
 
         var ga = DrainAvailable(a.Reader);
         var gb = DrainAvailable(b.Reader);
@@ -99,10 +101,10 @@ public class LlmRunStreamBusTests
     public async Task PublishAsync_FinalFrame_CompletesAndTearsDownTopic()
     {
         var bus = new LlmRunStreamBus();
-        var sub = bus.Subscribe("run-final");
+        var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-final"));
 
-        await bus.PublishAsync("run-final", Frame(RunStreamFrameType.ToolCall));
-        await bus.PublishAsync("run-final", Frame(RunStreamFrameType.Final));
+        await bus.PublishAsync(new RunStreamTopic(TenantId, "run-final"), Frame(RunStreamFrameType.ToolCall));
+        await bus.PublishAsync(new RunStreamTopic(TenantId, "run-final"), Frame(RunStreamFrameType.Final));
 
         // The channel is completed on `final`, so ReadAllAsync drains both frames
         // then ends — no hang.
@@ -115,7 +117,7 @@ public class LlmRunStreamBusTests
 
         all.Should().HaveCount(2);
         all[^1].Type.Should().Be(RunStreamFrameType.Final);
-        bus.SubscriberCount("run-final").Should().Be(0, "the topic is torn down on `final`");
+        bus.SubscriberCount(new RunStreamTopic(TenantId, "run-final")).Should().Be(0, "the topic is torn down on `final`");
 
         sub.Dispose(); // idempotent after teardown
     }
@@ -124,12 +126,12 @@ public class LlmRunStreamBusTests
     public void Dispose_DetachesSubscriber()
     {
         var bus = new LlmRunStreamBus();
-        var sub = bus.Subscribe("run-detach");
-        bus.SubscriberCount("run-detach").Should().Be(1);
+        var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-detach"));
+        bus.SubscriberCount(new RunStreamTopic(TenantId, "run-detach")).Should().Be(1);
 
         sub.Dispose();
 
-        bus.SubscriberCount("run-detach").Should().Be(0, "dispose detaches the channel so nothing leaks");
+        bus.SubscriberCount(new RunStreamTopic(TenantId, "run-detach")).Should().Be(0, "dispose detaches the channel so nothing leaks");
     }
 
     [Test]
@@ -139,14 +141,14 @@ public class LlmRunStreamBusTests
         // never publishes `final`) must NOT leak a topic into the process-global
         // singleton. Removing the LAST subscriber reclaims the topic.
         var bus = new LlmRunStreamBus();
-        var sub = bus.Subscribe("run-reclaim");
+        var sub = bus.Subscribe(new RunStreamTopic(TenantId, "run-reclaim"));
         bus.TopicCount.Should().Be(1);
-        bus.HasTopic("run-reclaim").Should().BeTrue();
+        bus.HasTopic(new RunStreamTopic(TenantId, "run-reclaim")).Should().BeTrue();
 
         sub.Dispose();
 
-        bus.SubscriberCount("run-reclaim").Should().Be(0);
-        bus.HasTopic("run-reclaim").Should().BeFalse("the empty topic is reclaimed on the last detach");
+        bus.SubscriberCount(new RunStreamTopic(TenantId, "run-reclaim")).Should().Be(0);
+        bus.HasTopic(new RunStreamTopic(TenantId, "run-reclaim")).Should().BeFalse("the empty topic is reclaimed on the last detach");
         bus.TopicCount.Should().Be(0, "no zombie topic lingers after the last subscriber leaves");
     }
 
@@ -154,16 +156,16 @@ public class LlmRunStreamBusTests
     public void Detach_KeepsTopic_WhileOtherSubscribersRemain_RemovesOnLast()
     {
         var bus = new LlmRunStreamBus();
-        var s1 = bus.Subscribe("run-multi");
-        var s2 = bus.Subscribe("run-multi");
+        var s1 = bus.Subscribe(new RunStreamTopic(TenantId, "run-multi"));
+        var s2 = bus.Subscribe(new RunStreamTopic(TenantId, "run-multi"));
         bus.TopicCount.Should().Be(1);
 
         s1.Dispose();
-        bus.HasTopic("run-multi").Should().BeTrue("one subscriber still remains");
-        bus.SubscriberCount("run-multi").Should().Be(1);
+        bus.HasTopic(new RunStreamTopic(TenantId, "run-multi")).Should().BeTrue("one subscriber still remains");
+        bus.SubscriberCount(new RunStreamTopic(TenantId, "run-multi")).Should().Be(1);
 
         s2.Dispose();
-        bus.HasTopic("run-multi").Should().BeFalse("last subscriber left ⇒ topic reclaimed");
+        bus.HasTopic(new RunStreamTopic(TenantId, "run-multi")).Should().BeFalse("last subscriber left ⇒ topic reclaimed");
         bus.TopicCount.Should().Be(0);
     }
 

@@ -4,7 +4,7 @@ namespace Tamma.Api.Services.Streaming;
 
 /// <summary>
 /// Story 32-23 (AC5) — the in-process pub/sub that decouples a live human tap
-/// from the engine's buffered <c>/llm/call</c>. Keyed by <c>correlationId</c>
+/// from the engine's buffered <c>/llm/call</c>. Keyed by <c>topicKey</c>
 /// (== the workflow instance id threaded through the tool-loop emitter and the
 /// <c>LlmCallRequest</c>). Single-instance only — mirrors
 /// <c>WebhookSignalRegistry</c>'s in-process registry discipline; cross-process
@@ -19,26 +19,26 @@ namespace Tamma.Api.Services.Streaming;
 public interface ILlmRunStreamBus
 {
     /// <summary>
-    /// Publish one frame for <paramref name="correlationId"/>. Fire-and-forget:
+    /// Publish one frame for <paramref name="topicKey"/>. Fire-and-forget:
     /// a no-op when there are no subscribers, non-blocking, and it never throws
     /// into the caller. The bus stamps the frame's per-run monotonic
     /// <see cref="RunStreamFrame.Seq"/>. When the frame is
     /// <see cref="RunStreamFrameType.Final"/> the run's topic is torn down and
     /// every subscriber channel is completed (clean live-tail termination).
     /// </summary>
-    ValueTask PublishAsync(string correlationId, RunStreamFrame frame, CancellationToken ct = default);
+    ValueTask PublishAsync(RunStreamTopic topicKey, RunStreamFrame frame, CancellationToken ct = default);
 
     /// <summary>
-    /// Subscribe to the live tail for <paramref name="correlationId"/>. Returns
+    /// Subscribe to the live tail for <paramref name="topicKey"/>. Returns
     /// a disposable subscription over a bounded per-subscriber channel
     /// (capacity ~256, DropOldest back-pressure — a slow/abandoned subscriber
     /// drops oldest frames rather than stalling the producer). Dispose to
     /// detach (removes the channel so nothing leaks on disconnect).
     /// </summary>
-    IRunStreamSubscription Subscribe(string correlationId);
+    IRunStreamSubscription Subscribe(RunStreamTopic topicKey);
 
     /// <summary>Current subscriber count for a run — diagnostics / tests.</summary>
-    int SubscriberCount(string correlationId);
+    int SubscriberCount(RunStreamTopic topicKey);
 }
 
 /// <summary>
@@ -53,3 +53,5 @@ public interface IRunStreamSubscription : IDisposable
     /// or the subscription is disposed.</summary>
     ChannelReader<RunStreamFrame> Reader { get; }
 }
+
+public readonly record struct RunStreamTopic(Guid TenantId, string CorrelationId);

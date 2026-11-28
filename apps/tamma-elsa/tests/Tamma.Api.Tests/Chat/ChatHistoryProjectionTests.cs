@@ -23,6 +23,7 @@ public sealed class ChatHistoryProjectionTests
         var tenantId = Guid.NewGuid();
         var userA = Guid.NewGuid();
         var userB = Guid.NewGuid();
+        var otherTenant = Guid.NewGuid();
         var convA1 = Guid.NewGuid();
         var convA2 = Guid.NewGuid();
 
@@ -32,12 +33,13 @@ public sealed class ChatHistoryProjectionTests
             MakeChatEvent(tenantId, userA, convA1, ChatEvents.MessageReceived, "user->agent", "first A1", 1, t0),
             MakeChatEvent(tenantId, userA, convA1, ChatEvents.MessageSent, "agent->user", "reply A1", 2, t0.AddSeconds(5)),
             MakeChatEvent(tenantId, userA, convA2, ChatEvents.MessageReceived, "user->agent", "hello A2", 3, t0.AddMinutes(2)),
+            MakeChatEvent(otherTenant, userA, convA1, ChatEvents.MessageSent, "agent->user", "foreign", 5, t0),
             MakeChatEvent(tenantId, userB, convA1, ChatEvents.MessageReceived, "user->agent", "B same conv id", 4, t0.AddMinutes(3)),
         };
 
         var repo = new Mock<IEventRepository>(MockBehavior.Strict);
         repo.Setup(r => r.QueryEventsAsync(
-                tenantId,
+                It.IsAny<Guid>(),
                 ChatHistoryProjection.MessagePrefix,
                 true,
                 It.IsAny<string?>(),
@@ -71,6 +73,9 @@ public sealed class ChatHistoryProjectionTests
 
         var pageA1 = await projection.GetConversationAsync(tenantId, userA, convA1);
         pageA1.Messages.Select(m => m.Content).Should().Equal("first A1", "reply A1");
+
+        var switched = await projection.GetConversationAsync(otherTenant, userA, convA1);
+        switched.Messages.Select(m => m.Content).Should().Equal("foreign");
 
         // User B querying A's second conversation gets empty (actor filter).
         var pageBForA2 = await projection.GetConversationAsync(tenantId, userB, convA2);
@@ -117,6 +122,7 @@ public sealed class ChatHistoryProjectionTests
             }),
             Data = JsonSerializer.Serialize(new Dictionary<string, object?>
             {
+                ["mode"] = "single-user", // Historical payloads remain readable within their tenant.
                 ["direction"] = dir,
                 ["content"] = content,
                 ["snippet"] = content,

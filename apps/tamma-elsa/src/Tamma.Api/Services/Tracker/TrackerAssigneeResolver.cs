@@ -52,7 +52,7 @@ public sealed class TrackerAssigneeResolver(
     /// <summary>Resolve the assignable set for the current principal/tenant.</summary>
     public async Task<AssignableResponse> ResolveAsync(Guid? tenantId, Guid? callerUserId)
     {
-        if (tenantId is not Guid tenant)
+        if (tenantId is not Guid tenant || tenant == Guid.Empty)
         {
             throw new TammaError(
                 "TRACKER.PRINCIPAL_UNRESOLVED",

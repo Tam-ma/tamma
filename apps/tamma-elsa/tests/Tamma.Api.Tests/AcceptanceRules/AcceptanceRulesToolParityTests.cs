@@ -19,7 +19,7 @@ namespace Tamma.Api.Tests.AcceptanceRules;
 [TestFixture]
 public class AcceptanceRulesToolParityTests
 {
-    private static readonly Guid UserId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
+    private static readonly Guid TenantId = Guid.Parse("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa");
 
     private static ResolvedAcceptanceRules Resolved() => new(
         Rules: AcceptanceDefaults.For(DocumentTypeKey.Plan) with { AutonomyLevel = 91 },
@@ -28,21 +28,21 @@ public class AcceptanceRulesToolParityTests
         DocumentTypeKey: DocumentTypeKey.Plan.ToWire(),
         ResolvedAt: DateTimeOffset.UnixEpoch);
 
-    private static GetAcceptanceRulesTool ToolBoundTo(Guid userId, ResolvedAcceptanceRules resolved,
+    private static GetAcceptanceRulesTool ToolBoundTo(Guid tenantId, ResolvedAcceptanceRules resolved,
         out Mock<IAcceptanceRulesResolver> resolver)
     {
         resolver = new Mock<IAcceptanceRulesResolver>();
-        resolver.Setup(r => r.ResolveAsync(userId, DocumentTypeKey.Plan, It.IsAny<CancellationToken>()))
+        resolver.Setup(r => r.ResolveForTenantAsync(tenantId, DocumentTypeKey.Plan, It.IsAny<CancellationToken>()))
             .ReturnsAsync(resolved);
         var factory = new GetAcceptanceRulesToolFactory(resolver.Object);
-        return factory.Create(userId: userId);
+        return factory.Create(tenantId: tenantId);
     }
 
     [Test]
     public async Task Tool_output_equals_request_embedded_payload_byte_for_byte()
     {
         var resolved = Resolved();
-        var tool = ToolBoundTo(UserId, resolved, out _);
+        var tool = ToolBoundTo(TenantId, resolved, out _);
 
         var result = await tool.ExecuteAsync("call-1", "{\"documentTypeKey\":\"plan\"}");
         result.Success.Should().BeTrue();
@@ -60,7 +60,7 @@ public class AcceptanceRulesToolParityTests
     public async Task Tool_ignores_a_principal_smuggled_into_arguments()
     {
         var resolved = Resolved();
-        var tool = ToolBoundTo(UserId, resolved, out var resolver);
+        var tool = ToolBoundTo(TenantId, resolved, out var resolver);
 
         var smuggled = "{\"userId\":\"99999999-9999-9999-9999-999999999999\"," +
                        "\"tenantId\":\"88888888-8888-8888-8888-888888888888\"," +
@@ -69,15 +69,15 @@ public class AcceptanceRulesToolParityTests
 
         result.Success.Should().BeTrue();
         // Resolver was called ONLY with the construction-bound principal.
-        resolver.Verify(r => r.ResolveAsync(UserId, DocumentTypeKey.Plan, It.IsAny<CancellationToken>()), Times.Once);
-        resolver.Verify(r => r.ResolveForTenantAsync(It.IsAny<Guid>(), It.IsAny<DocumentTypeKey>(),
+        resolver.Verify(r => r.ResolveForTenantAsync(TenantId, DocumentTypeKey.Plan, It.IsAny<CancellationToken>()), Times.Once);
+        resolver.Verify(r => r.ResolveAsync(It.IsAny<Guid?>(), It.IsAny<DocumentTypeKey>(),
             It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]
     public async Task Tool_returns_failure_not_throws_on_unknown_type()
     {
-        var tool = ToolBoundTo(UserId, Resolved(), out _);
+        var tool = ToolBoundTo(TenantId, Resolved(), out _);
         var result = await tool.ExecuteAsync("call-3", "{\"documentTypeKey\":\"not-a-type\"}");
         result.Success.Should().BeFalse();
     }
@@ -85,18 +85,18 @@ public class AcceptanceRulesToolParityTests
     [Test]
     public async Task Tool_returns_failure_not_throws_on_malformed_arguments()
     {
-        var tool = ToolBoundTo(UserId, Resolved(), out _);
+        var tool = ToolBoundTo(TenantId, Resolved(), out _);
         var result = await tool.ExecuteAsync("call-4", "{ this is not json ");
         result.Success.Should().BeFalse();
     }
 
     [Test]
-    public void Factory_requires_exactly_one_principal()
+    public void Factory_requires_nonempty_tenant()
     {
         var resolver = new Mock<IAcceptanceRulesResolver>().Object;
         var factory = new GetAcceptanceRulesToolFactory(resolver);
-        factory.Invoking(f => f.Create()).Should().Throw<ArgumentException>();
-        factory.Invoking(f => f.Create(userId: UserId, tenantId: Guid.NewGuid()))
+        factory.Invoking(f => f.Create(null)).Should().Throw<ArgumentException>();
+        factory.Invoking(f => f.Create(Guid.Empty))
             .Should().Throw<ArgumentException>();
     }
 

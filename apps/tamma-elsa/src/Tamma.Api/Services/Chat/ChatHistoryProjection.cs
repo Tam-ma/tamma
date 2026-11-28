@@ -43,7 +43,6 @@ public sealed class ChatHistoryProjection
     private const int MaxConversationLimit = 200;
     private const int DefaultMessageLimit = 100;
     private const int MaxMessageLimit = 500;
-    private const int SingleUserFetchLimit = 500;
 
     private readonly IEventRepository _events;
 
@@ -123,12 +122,6 @@ public sealed class ChatHistoryProjection
             .Select(item => item!)
             .ToList();
 
-        // When single-user mode falls back to QueryAsync (no cursor predicate at DB level),
-        // enforce cursor filtering here so pagination behaves consistently.
-        if (cursor is long c && (tenantId is null || tenantId == Guid.Empty))
-        {
-            matched = matched.Where(m => m.SequenceNumber < c).ToList();
-        }
 
         // Events arrive newest-first from QueryEventsAsync; take the newest `boundedLimit`
         // (tracking whether older messages exist) and return oldest-first for chat display.
@@ -171,12 +164,7 @@ public sealed class ChatHistoryProjection
             return events;
         }
 
-        // Single-user mode (D2): tenantId is null; merge RECEIVED + SENT from platform scope.
-        var received = await _events.QueryAsync(null, ChatEvents.MessageReceived, null, SingleUserFetchLimit)
-            .ConfigureAwait(false);
-        var sent = await _events.QueryAsync(null, ChatEvents.MessageSent, null, SingleUserFetchLimit)
-            .ConfigureAwait(false);
-        return received.Concat(sent).ToList();
+        return Array.Empty<DomainEvent>();
     }
 
     private static ChatMessageItem? TryProjectMessage(

@@ -13,9 +13,7 @@ namespace Tamma.Api.Endpoints;
 /// <summary>
 /// Minimal-API handlers for <c>/api/acceptance-rules</c> (Story 39-5 step 9). The
 /// heavy lifting lives in <see cref="AcceptanceRulesService"/>; DCB audit events
-/// are emitted from within its mutation methods (D12). Handlers branch on
-
-/// like <c>PromptEndpoints</c>. The literal <c>base</c> segment addresses the
+/// are emitted from within its mutation methods (D12). The literal <c>base</c> segment addresses the
 /// principal base row (the dial).
 ///
 /// <para><b>The repair path for a corrupt stored row</b> (review MODERATE-2,
@@ -44,17 +42,9 @@ public static class AcceptanceRulesEndpoints
     {
         try
         {
-            IReadOnlyList<ResolvedAcceptanceRules> resolved;
-            if (tenantContext.TenantId is Guid tenantId)
-                resolved = await store.ListEffectiveForTenantAsync(tenantId);
-            else if (tenantContext.TenantId is null)
-                // No tenant yet (bootstrap) — every type resolves to the shipped
-                // static default; no DB read needed. Mirror PromptEndpoints'
-                // "no overrides yet is a valid state" degradation.
-                resolved = DefaultsForAllTypes();
-            else
-                resolved = await store.ListEffectiveAsync(principal.GetUserId());
-            return Results.Ok(resolved);
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
+            return Results.Ok(await store.ListEffectiveForTenantAsync(tenantId));
         }
         catch (Exception ex) when (
             ex is InvalidOperationException
@@ -84,24 +74,21 @@ public static class AcceptanceRulesEndpoints
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
-        var saas = tenantContext.TenantId is Guid;
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
 
         try
         {
             if (string.Equals(documentTypeKey, AcceptanceRulesService.BaseRowKeyLiteral, StringComparison.Ordinal))
             {
-                var baseResolved = saas
-                    ? await store.ResolveBaseForTenantAsync((Guid)tenantContext.TenantId!)
-                    : await store.ResolveBaseAsync(principal.GetUserId());
+                var baseResolved = await store.ResolveBaseForTenantAsync(tenantId);
                 return Results.Ok(baseResolved);
             }
 
             if (!Tamma.Core.Documents.DocumentTypeKeyExtensions.TryParse(documentTypeKey, out var type))
                 return Results.BadRequest(new { error = "Unknown document type", code = "DOCUMENT.TYPE.UNKNOWN", input = documentTypeKey });
 
-            var resolved = saas
-                ? await store.ResolveForTenantAsync((Guid)tenantContext.TenantId!, type)
-                : await store.ResolveAsync(principal.GetUserId(), type);
+            var resolved = await store.ResolveForTenantAsync(tenantId, type);
             return Results.Ok(resolved);
         }
         catch (TammaError te)
@@ -132,6 +119,8 @@ public static class AcceptanceRulesEndpoints
         Tamma.Data.Repositories.IActionAssignmentRepository? actionRepo = null,
         Tamma.Api.Services.Actions.ActionGateEventsService? actionEvents = null)
     {
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
         var userId = principal.GetUserId();
 
         // Story 43-15 (D7) — when the BASE row's dial DECREASES, per-action
@@ -145,9 +134,7 @@ public static class AcceptanceRulesEndpoints
         {
             try
             {
-                var current = tenantContext.TenantId is Guid tid0
-                    ? await store.ResolveBaseForTenantAsync(tid0)
-                    : await store.ResolveBaseAsync(userId);
+                var current = await store.ResolveBaseForTenantAsync(tenantId);
                 oldDial = current.Rules.AutonomyLevel;
             }
             catch
@@ -166,7 +153,7 @@ public static class AcceptanceRulesEndpoints
         try
         {
             currentAcceptorRequirement = await ResolveCurrentAcceptorRequirementAsync(
-                documentTypeKey, store, principal, tenantContext);
+                documentTypeKey, store, tenantId);
         }
         catch (TammaError te)
         {
@@ -204,10 +191,7 @@ public static class AcceptanceRulesEndpoints
 
         try
         {
-            if (tenantContext.TenantId is Guid tenantId)
-                await store.UpsertForTenantAsync(tenantId, userId, documentTypeKey, rules);
-            else
-                await store.UpsertAsync(userId, documentTypeKey, rules);
+            await store.UpsertForTenantAsync(tenantId, userId, documentTypeKey, rules);
         }
         catch (TammaError te)
         {
@@ -221,7 +205,7 @@ public static class AcceptanceRulesEndpoints
             && actionRepo is not null && actionEvents is not null)
         {
             await EmitTogglesSurvivedDialLowerAsync(
-                from, rules.AutonomyLevel, userId, tenantContext,
+                from, rules.AutonomyLevel, userId, tenantId,
                 rules, actionRepo!, actionEvents!);
         }
 
@@ -239,18 +223,14 @@ public static class AcceptanceRulesEndpoints
     /// </summary>
     private static async Task EmitTogglesSurvivedDialLowerAsync(
         int fromDial, int toDial, Guid? callerUserId,
-        ITenantContext tenantContext,
+        Guid tid,
         AcceptanceRules newRules,
         Tamma.Data.Repositories.IActionAssignmentRepository actionRepo,
         Tamma.Api.Services.Actions.ActionGateEventsService actionEvents)
     {
         try
         {
-            var (tid, uid) = tenantContext.TenantId is Guid t
-                ? ((Guid?)t, (Guid?)null)
-                : (null, callerUserId);
-
-            var principalRows = await actionRepo.ListForPrincipalAsync(tid, uid);
+            var principalRows = await actionRepo.ListForPrincipalAsync(tid, null);
             var platformRows = await actionRepo.ListPlatformAsync();
             var snapshot = Tamma.Core.Actions.GovernancePolicySnapshot.FromSuccessfulRead(
                 RowsByKind(platformRows, "action"), RowsByKind(platformRows, "group"),
@@ -283,7 +263,7 @@ public static class AcceptanceRulesEndpoints
             if (surviving.Count > 0)
             {
                 await actionEvents.EmitTogglesSurvivedDialLowerAsync(
-                    tid, uid, callerUserId, fromDial, toDial, surviving);
+                    tid, null, callerUserId, fromDial, toDial, surviving);
             }
         }
         catch
@@ -313,14 +293,13 @@ public static class AcceptanceRulesEndpoints
         ClaimsPrincipal principal,
         ITenantContext tenantContext)
     {
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
         var userId = principal.GetUserId();
         bool deleted;
         try
         {
-            if (tenantContext.TenantId is Guid tenantId)
-                deleted = await store.DeleteForTenantAsync(tenantId, documentTypeKey);
-            else
-                deleted = await store.DeleteAsync(userId, documentTypeKey);
+            deleted = await store.DeleteForTenantAsync(tenantId, documentTypeKey, userId);
         }
         catch (TammaError te)
         {
@@ -351,25 +330,18 @@ public static class AcceptanceRulesEndpoints
     private static async Task<AcceptorRequirement> ResolveCurrentAcceptorRequirementAsync(
         string documentTypeKey,
         AcceptanceRulesService store,
-        ClaimsPrincipal principal,
-        ITenantContext tenantContext)
+        Guid tenantId)
     {
-        var saas = tenantContext.TenantId is Guid;
-
         if (string.Equals(documentTypeKey, AcceptanceRulesService.BaseRowKeyLiteral, StringComparison.Ordinal))
         {
-            var baseResolved = saas
-                ? await store.ResolveBaseForTenantAsync((Guid)tenantContext.TenantId!)
-                : await store.ResolveBaseAsync(principal.GetUserId());
+            var baseResolved = await store.ResolveBaseForTenantAsync(tenantId);
             return baseResolved.Rules.AcceptorRequirement;
         }
 
         // Throws TammaError DOCUMENT.TYPE.UNKNOWN on a typo'd key (the fail-loud
         // parse the service would apply on write anyway).
         var type = Tamma.Core.Documents.DocumentTypeKeyExtensions.Parse(documentTypeKey);
-        var resolved = saas
-            ? await store.ResolveForTenantAsync((Guid)tenantContext.TenantId!, type)
-            : await store.ResolveAsync(principal.GetUserId(), type);
+        var resolved = await store.ResolveForTenantAsync(tenantId, type);
         return resolved.Rules.AcceptorRequirement;
     }
 

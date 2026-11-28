@@ -12,11 +12,8 @@ namespace Tamma.Api.Services.Orchestrator;
 public interface IOrchestratorConfigService
 {
     Task<ResolvedOrchestratorConfig> ResolveForTenantAsync(Guid tenantId, CancellationToken ct = default);
-    Task<ResolvedOrchestratorConfig> ResolveForUserAsync(Guid? userId, Guid? dbTenantId = null, CancellationToken ct = default);
     Task<ResolvedOrchestratorConfig> UpsertForTenantAsync(Guid tenantId, Guid? actingUserId, OrchestratorAgentConfig config, CancellationToken ct = default);
-    Task<ResolvedOrchestratorConfig> UpsertForUserAsync(Guid userId, Guid? dbTenantId, OrchestratorAgentConfig config, CancellationToken ct = default);
     Task<bool> DeleteForTenantAsync(Guid tenantId, Guid? actingUserId, CancellationToken ct = default);
-    Task<bool> DeleteForUserAsync(Guid userId, Guid? dbTenantId, CancellationToken ct = default);
 }
 
 public sealed class OrchestratorConfigService : IOrchestratorConfigService
@@ -38,20 +35,10 @@ public sealed class OrchestratorConfigService : IOrchestratorConfigService
     public async Task<ResolvedOrchestratorConfig> ResolveForTenantAsync(Guid tenantId, CancellationToken ct = default)
     {
         if (tenantId == Guid.Empty)
-            return DefaultResolved();
+            throw new ArgumentException("Tenant id required.", nameof(tenantId));
 
         var row = await _repo.GetByTenantAsync(tenantId, ct);
         return row is null ? DefaultResolved() : Materialize(row, "tenant");
-    }
-
-    public async Task<ResolvedOrchestratorConfig> ResolveForUserAsync(
-        Guid? userId, Guid? dbTenantId = null, CancellationToken ct = default)
-    {
-        if (userId is null || userId == Guid.Empty)
-            return DefaultResolved();
-
-        var row = await _repo.GetByUserAsync(userId.Value, dbTenantId, ct);
-        return row is null ? DefaultResolved() : Materialize(row, "user");
     }
 
     public async Task<ResolvedOrchestratorConfig> UpsertForTenantAsync(
@@ -78,30 +65,6 @@ public sealed class OrchestratorConfigService : IOrchestratorConfigService
         return Materialize(saved, "tenant");
     }
 
-    public async Task<ResolvedOrchestratorConfig> UpsertForUserAsync(
-        Guid userId, Guid? dbTenantId, OrchestratorAgentConfig config, CancellationToken ct = default)
-    {
-        ArgumentNullException.ThrowIfNull(config);
-        config.Validate();
-
-        var json = JsonSerializer.Serialize(config, OrchestratorAgentDefaults.JsonOptions);
-        var (saved, wasCreated) = await _repo.UpsertAsync(
-            new OrchestratorAgentConfigRow
-            {
-                UserId = userId,
-                TenantId = null,
-                ConfigJson = json,
-            },
-            actingUserId: userId,
-            dbTenantId: dbTenantId,
-            ct);
-
-        await EmitConfigEventBestEffortAsync(
-            OrchestratorEvents.ConfigUpdated, dbTenantId, userId, saved.Version, wasCreated, config);
-
-        return Materialize(saved, "user");
-    }
-
     public async Task<bool> DeleteForTenantAsync(Guid tenantId, Guid? actingUserId, CancellationToken ct = default)
     {
         var deleted = await _repo.DeleteByTenantAsync(tenantId, ct);
@@ -109,17 +72,6 @@ public sealed class OrchestratorConfigService : IOrchestratorConfigService
         {
             await EmitConfigEventBestEffortAsync(
                 OrchestratorEvents.ConfigDeleted, tenantId, actingUserId, version: 0, wasCreated: false, config: null);
-        }
-        return deleted;
-    }
-
-    public async Task<bool> DeleteForUserAsync(Guid userId, Guid? dbTenantId, CancellationToken ct = default)
-    {
-        var deleted = await _repo.DeleteByUserAsync(userId, dbTenantId, ct);
-        if (deleted)
-        {
-            await EmitConfigEventBestEffortAsync(
-                OrchestratorEvents.ConfigDeleted, dbTenantId, userId, version: 0, wasCreated: false, config: null);
         }
         return deleted;
     }

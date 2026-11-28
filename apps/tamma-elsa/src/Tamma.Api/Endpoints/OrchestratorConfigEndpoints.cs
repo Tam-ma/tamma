@@ -11,8 +11,7 @@ namespace Tamma.Api.Endpoints;
 /// <summary>
 /// Story 39-17 (AC6 / D8) — minimal-API handlers for <c>/api/orchestrator/config</c>.
 /// Reads require <c>AuthenticatedAny</c>; writes require <c>OrchestratorManage</c>
-/// (<c>orchestrator:manage</c> = admin/owner in SaaS; full access for sole user
-/// in single-user mode).
+/// (<c>orchestrator:manage</c> for a tenant administrator or owner).
 /// </summary>
 public static class OrchestratorConfigEndpoints
 {
@@ -26,15 +25,9 @@ public static class OrchestratorConfigEndpoints
     {
         try
         {
-            if (tenantContext.TenantId is Guid tenantId)
-                return Results.Ok(await service.ResolveForTenantAsync(tenantId, ct));
-
-            if (tenantContext.TenantId is null)
-                return Results.Ok(new ResolvedOrchestratorConfig(
-                    OrchestratorAgentDefaults.Config, "system-default", 1, DateTimeOffset.UtcNow));
-
-            return Results.Ok(await service.ResolveForUserAsync(
-                principal.GetUserId(), tenantContext.TenantId, ct));
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
+            return Results.Ok(await service.ResolveForTenantAsync(tenantId, ct));
         }
         catch (TammaError te)
         {
@@ -64,17 +57,9 @@ public static class OrchestratorConfigEndpoints
         var userId = principal.GetUserId();
         try
         {
-            if (tenantContext.TenantId is Guid tenantId)
-            {
-                var saved = await service.UpsertForTenantAsync(tenantId, userId, request, ct);
-                return Results.Ok(saved);
-            }
-
-            if (userId is null || userId == Guid.Empty)
-                return Results.Unauthorized();
-
-            var userSaved = await service.UpsertForUserAsync(userId.Value, tenantContext.TenantId, request, ct);
-            return Results.Ok(userSaved);
+            if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+                return Results.NotFound(new { error = "no_active_tenant" });
+            return Results.Ok(await service.UpsertForTenantAsync(tenantId, userId, request, ct));
         }
         catch (TammaError te)
         {
@@ -89,18 +74,9 @@ public static class OrchestratorConfigEndpoints
         CancellationToken ct)
     {
         var userId = principal.GetUserId();
-        bool deleted;
-        if (tenantContext.TenantId is Guid tenantId)
-        {
-            deleted = await service.DeleteForTenantAsync(tenantId, userId, ct);
-        }
-        else
-        {
-            if (userId is null || userId == Guid.Empty)
-                return Results.Unauthorized();
-            deleted = await service.DeleteForUserAsync(userId.Value, tenantContext.TenantId, ct);
-        }
-
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.NotFound(new { error = "no_active_tenant" });
+        var deleted = await service.DeleteForTenantAsync(tenantId, userId, ct);
         return deleted
             ? Results.Ok(new { message = "Orchestrator configuration reset to defaults." })
             : Results.NotFound(new { error = "Orchestrator configuration override not found." });

@@ -105,11 +105,13 @@ public sealed class BackgroundActionGate : IBackgroundActionGate
         try
         {
             await using var scope = _scopes.CreateAsyncScope();
-            var ambientTenant = scope.ServiceProvider.GetService<ITenantContext>()?.TenantId;
+            var context = scope.ServiceProvider.GetService<ITenantContext>();
+            var ambientTenant = context?.TenantId;
             if (tenantId == Guid.Empty || ambientTenant == Guid.Empty
                 || tenantId.HasValue && ambientTenant.HasValue && tenantId != ambientTenant)
                 return false;
             tenantId ??= ambientTenant;
+            if (tenantId is Guid bound && ambientTenant is null) context?.SetTenantId(bound);
 
             var gate = scope.ServiceProvider.GetService<IAutonomyGate>();
             if (gate is null)

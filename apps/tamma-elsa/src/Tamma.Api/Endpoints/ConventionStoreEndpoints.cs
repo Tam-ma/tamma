@@ -50,6 +50,7 @@ public static class ConventionStoreEndpoints
         CancellationToken ct)
     {
         var tenantId = TenantScope(tenantContext);
+        if (tenantId is null) return Results.NotFound(new { error = "no_active_tenant" });
         var summaries = await store.ListAsync(tenantId, ct);
         var response = summaries.Select(ToResponse).ToList();
         return Results.Ok(response);
@@ -76,6 +77,7 @@ public static class ConventionStoreEndpoints
         }
 
         var tenantId = TenantScope(tenantContext);
+        if (tenantId is null) return Results.NotFound(new { error = "no_active_tenant" });
         ConventionResolution resolved;
         try
         {
@@ -218,6 +220,7 @@ public static class ConventionStoreEndpoints
         }
 
         var tenantId = TenantScope(tenantContext);
+        if (tenantId is null) return Results.NotFound(new { error = "no_active_tenant" });
         ConventionResolution resolved;
         try
         {
@@ -508,20 +511,11 @@ public static class ConventionStoreEndpoints
     }
 
     /// <summary>
-    /// The ambient tenant id to scope convention reads and writes against.
-    /// SaaS mode uses the request-ambient tenant; single-user mode uses the
-    /// sole user's personal tenant (also the ambient tenant —
-    /// <c>EnsurePersonalTenantMiddleware</c> binds it on startup). Returns
-    /// <c>null</c> only when no ambient tenant is set (resolution then
-    /// targets system defaults only).
-    ///
-    /// <para>The <paramref name="modeProvider"/> parameter is retained for
-    /// future mode-aware scoping; today both modes derive the tenant from
-    /// the ambient context and the parameter is unused.</para>
+    /// The verified tenant for convention reads and writes.
     /// </summary>
     private static Guid? TenantScope(
         ITenantContext tenantContext)
-        => tenantContext.TenantId;
+        => tenantContext.TenantId == Guid.Empty ? null : tenantContext.TenantId;
 
     private static string SourceLabel(ConventionSource source) => source switch
     {

@@ -339,10 +339,6 @@ public sealed class AutonomyGateService : IAutonomyGate
                 return await _acceptanceRules.ResolveBaseForTenantAsync(tenantId, ct)
                     .ConfigureAwait(false);
             }
-            if (principal.UserId is Guid userId)
-            {
-                return await _acceptanceRules.ResolveBaseAsync(userId, ct).ConfigureAwait(false);
-            }
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)

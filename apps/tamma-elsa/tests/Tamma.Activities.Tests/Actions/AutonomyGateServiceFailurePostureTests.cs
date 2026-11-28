@@ -117,7 +117,7 @@ public class AutonomyGateServiceFailurePostureTests
     }
 
     private static readonly GovernancePrincipal Principal =
-        GovernancePrincipal.ForUser(Guid.NewGuid());
+        GovernancePrincipal.ForTenant(Guid.NewGuid());
 
     private static (AutonomyGateService Gate, FakeEventRepository Events) Build(
         bool baseReadThrows,

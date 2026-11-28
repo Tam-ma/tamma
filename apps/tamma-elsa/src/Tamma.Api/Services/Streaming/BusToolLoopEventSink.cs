@@ -27,11 +27,13 @@ namespace Tamma.Api.Services.Streaming;
 /// </summary>
 public sealed class BusToolLoopEventSink : IToolLoopEventSink
 {
+    private readonly Tamma.Data.ITenantContext _tenantContext;
     private readonly ILlmRunStreamBus _bus;
     private readonly ILogger<BusToolLoopEventSink>? _logger;
 
-    public BusToolLoopEventSink(ILlmRunStreamBus bus, ILogger<BusToolLoopEventSink>? logger = null)
+    public BusToolLoopEventSink(ILlmRunStreamBus bus, Tamma.Data.ITenantContext tenantContext, ILogger<BusToolLoopEventSink>? logger = null)
     {
+        _tenantContext = tenantContext;
         _bus = bus ?? throw new ArgumentNullException(nameof(bus));
         _logger = logger;
     }
@@ -57,7 +59,7 @@ public sealed class BusToolLoopEventSink : IToolLoopEventSink
             }
 
             var correlationId = ReadString(el, "workflowInstanceId");
-            if (string.IsNullOrEmpty(correlationId))
+            if (_tenantContext.TenantId is not Guid tenant || tenant == Guid.Empty || string.IsNullOrEmpty(correlationId))
             {
                 // No correlationId => can't route to a per-run stream. The
                 // buffered run is unaffected (this is pure observability).
@@ -71,7 +73,7 @@ public sealed class BusToolLoopEventSink : IToolLoopEventSink
             }
 
             var frame = new RunStreamFrame(mapped.Value.FrameType, correlationId, 0, mapped.Value.Payload);
-            await _bus.PublishAsync(correlationId, frame, cancellationToken).ConfigureAwait(false);
+            await _bus.PublishAsync(new RunStreamTopic(tenant, correlationId), frame, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {

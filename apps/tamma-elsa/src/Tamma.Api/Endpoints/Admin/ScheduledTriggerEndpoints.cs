@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using System.Security.Claims;
 using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
@@ -46,9 +47,6 @@ public static class SchedulableDefinitions
 /// <para><b>Per-mode RBAC, answered separately</b> (CLAUDE.md's universal
 /// rule):</para>
 /// <list type="bullet">
-///   <item><b>single-user:</b> the sole user owns their triggers — any
-///     authenticated caller reads and writes everything, including
-///     <c>tenant_id IS NULL</c> template rows. No further RBAC.</item>
 ///   <item><b>SaaS:</b> a TEMPLATE row (<c>tenant_id IS NULL</c>) is
 ///     platform-owner only (<c>platformRole=platform_admin</c>) — a tenant
 ///     must not write a row that materialises into every other tenant. A
@@ -97,13 +95,16 @@ public static class ScheduledTriggerEndpoints
         ControlPlaneDbContext db,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
+        IAuthorizationService authorization,
         CancellationToken ct = default)
     {
+        var platformOwner = (await authorization.AuthorizeAsync(principal, "PlatformOwnerAccess")).Succeeded;
         var query = db.ScheduledTriggers.AsNoTracking();
 
-        if (!IsPlatformAdmin(principal))
+        if (!platformOwner)
         {
-            var tenantId = CallerTenantId(principal, tenantContext);
+            var tenantId = tenantContext.TenantId;
+            if (tenantId is null || tenantId == Guid.Empty) return NotFound();
             query = query.Where(t => t.TenantId == null || t.TenantId == tenantId);
         }
 
@@ -120,11 +121,13 @@ public static class ScheduledTriggerEndpoints
         ControlPlaneDbContext db,
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
+        IAuthorizationService authorization,
         CancellationToken ct = default)
     {
+        var platformOwner = (await authorization.AuthorizeAsync(principal, "PlatformOwnerAccess")).Succeeded;
         var row = await db.ScheduledTriggers.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (row is null || !CanRead(row, principal, tenantContext))
+        if (row is null || !CanRead(row, platformOwner, tenantContext))
             return NotFound();
         return Results.Ok(ToResponse(row));
     }
@@ -138,10 +141,12 @@ public static class ScheduledTriggerEndpoints
         ITenantContext tenantContext,
         IPlatformEventPublisher events,
         TimeProvider timeProvider,
+        IAuthorizationService authorization,
         CancellationToken ct = default)
     {
+        var platformOwner = (await authorization.AuthorizeAsync(principal, "PlatformOwnerAccess")).Succeeded;
         if (Validate(req, requireAll: true) is { } invalid) return invalid;
-        if (WriteGate(req.TenantId, principal, tenantContext) is { } forbidden)
+        if (WriteGate(req.TenantId, platformOwner, tenantContext) is { } forbidden)
             return forbidden;
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
@@ -189,12 +194,14 @@ public static class ScheduledTriggerEndpoints
         ITenantContext tenantContext,
         IPlatformEventPublisher events,
         TimeProvider timeProvider,
+        IAuthorizationService authorization,
         CancellationToken ct = default)
     {
+        var platformOwner = (await authorization.AuthorizeAsync(principal, "PlatformOwnerAccess")).Succeeded;
         var row = await db.ScheduledTriggers.FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (row is null || !CanRead(row, principal, tenantContext))
+        if (row is null || !CanRead(row, platformOwner, tenantContext))
             return NotFound();
-        if (WriteGate(row.TenantId, principal, tenantContext) is { } forbidden)
+        if (WriteGate(row.TenantId, platformOwner, tenantContext) is { } forbidden)
             return forbidden;
         if (Validate(req, requireAll: false) is { } invalid) return invalid;
 
@@ -220,12 +227,14 @@ public static class ScheduledTriggerEndpoints
         ClaimsPrincipal principal,
         ITenantContext tenantContext,
         IPlatformEventPublisher events,
+        IAuthorizationService authorization,
         CancellationToken ct = default)
     {
+        var platformOwner = (await authorization.AuthorizeAsync(principal, "PlatformOwnerAccess")).Succeeded;
         var row = await db.ScheduledTriggers.FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (row is null || !CanRead(row, principal, tenantContext))
+        if (row is null || !CanRead(row, platformOwner, tenantContext))
             return NotFound();
-        if (WriteGate(row.TenantId, principal, tenantContext) is { } forbidden)
+        if (WriteGate(row.TenantId, platformOwner, tenantContext) is { } forbidden)
             return forbidden;
 
         db.ScheduledTriggers.Remove(row);
@@ -250,13 +259,15 @@ public static class ScheduledTriggerEndpoints
         ITenantContext tenantContext,
         IPlatformEventPublisher events,
         TimeProvider timeProvider,
+        IAuthorizationService authorization,
         CancellationToken ct = default)
     {
+        var platformOwner = (await authorization.AuthorizeAsync(principal, "PlatformOwnerAccess")).Succeeded;
         var row = await db.ScheduledTriggers.AsNoTracking()
             .FirstOrDefaultAsync(t => t.Id == id, ct);
-        if (row is null || !CanRead(row, principal, tenantContext))
+        if (row is null || !CanRead(row, platformOwner, tenantContext))
             return NotFound();
-        if (WriteGate(row.TenantId, principal, tenantContext) is { } forbidden)
+        if (WriteGate(row.TenantId, platformOwner, tenantContext) is { } forbidden)
             return forbidden;
         if (row.TenantId is null)
         {
@@ -328,57 +339,35 @@ public static class ScheduledTriggerEndpoints
     private static IResult NotFound() =>
         Results.NotFound(new { error = "scheduled_trigger_not_found" });
 
-    private static bool IsPlatformAdmin(ClaimsPrincipal principal) =>
-        string.Equals(
-            principal.FindFirst("platformRole")?.Value, "platform_admin",
-            StringComparison.Ordinal);
-
     private static Guid? TryGetUserId(ClaimsPrincipal principal) =>
         Guid.TryParse(
             principal.FindFirst(ClaimTypes.NameIdentifier)?.Value
                 ?? principal.FindFirst("sub")?.Value,
             out var id) ? id : null;
 
-    /// <summary>
-    /// The caller's tenant. <c>/api/admin/*</c> is a tenant-free path prefix
-    /// (TenantContextMiddleware deliberately skips binding there), so
-    /// <see cref="ITenantContext"/> is usually empty on these routes — fall
-    /// back to the same JWT claims the middleware itself reads
-    /// (<c>active_tenant_id</c> / <c>tenantId</c> / <c>tid</c>).
-    /// </summary>
-    private static Guid? CallerTenantId(ClaimsPrincipal principal, ITenantContext tenantContext)
-    {
-        if (tenantContext.TenantId is Guid bound) return bound;
-        foreach (var claim in new[] { "active_tenant_id", "tenantId", "tid" })
-        {
-            if (Guid.TryParse(principal.FindFirst(claim)?.Value, out var id))
-                return id;
-        }
-        return null;
-    }
 
     /// <summary>Read visibility: see the class doc's per-mode matrix.</summary>
     private static bool CanRead(
         ScheduledTrigger row,
-        ClaimsPrincipal principal,
+        bool platformOwner,
         ITenantContext tenantContext)
     {
-        if (IsPlatformAdmin(principal)) return true;
-        return row.TenantId is null || row.TenantId == CallerTenantId(principal, tenantContext);
+        if (platformOwner) return true;
+        return tenantContext.TenantId is Guid tid && tid != Guid.Empty
+            && (row.TenantId is null || row.TenantId == tid);
     }
 
     /// <summary>
     /// Write gate on top of the route-level <c>ScheduleManage</c> policy
     /// (which already 403s SaaS member-role callers). Returns a 403 result,
-    /// or null when the write may proceed. Single-user mode: no gate — the
-    /// sole user owns everything (D8).
+    /// or null when the write may proceed.
     /// </summary>
     private static IResult? WriteGate(
         Guid? rowTenantId,
-        ClaimsPrincipal principal,
+        bool platformOwner,
         ITenantContext tenantContext)
     {
-        if (IsPlatformAdmin(principal)) return null;
+        if (platformOwner) return null;
 
         if (rowTenantId is null)
         {
@@ -392,7 +381,7 @@ public static class ScheduledTriggerEndpoints
                 statusCode: StatusCodes.Status403Forbidden);
         }
 
-        if (rowTenantId != CallerTenantId(principal, tenantContext))
+        if (rowTenantId != tenantContext.TenantId)
         {
             // Another tenant's schedule — no existence leak.
             return NotFound();

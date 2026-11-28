@@ -71,3 +71,17 @@ Add the regression assertions against the current implementation, then run them 
 - **User-keyed CP rows appear global.** Use explicit scope and ownership filters and fixture all row kinds in the same store.
 - **Tenant cache survives a context switch.** Key snapshots by tenant and test immediate reads after update and switch.
 - **Actor visibility is lost during the change.** Pin user/team/repository visibility separately from ownership.
+
+## Implemented ownership matrix
+
+| Surface | Owner and effective value | Access and write behavior |
+| --- | --- | --- |
+| ActionPolicy | The snapshot indexes assignments by tenant ID and applies platform ceilings. Historical user assignments are excluded on load. | Tenant policy permissions govern writes. Platform ceilings require PlatformOwnerAccess. Successful writes refresh the snapshot. |
+| AcceptanceRules | The tenant schema supplies the document-type override and base dial. Shipped values supply the remaining defaults. | AcceptanceRulesManage governs writes. The orchestrator binds its rules tool to its tenant when it builds the tool catalog. |
+| Prompts | Role/action and role-system lookups use tenant overrides and shipped defaults. Persona and render calls use the same tenant. | PromptManage governs writes. The actor is recorded on edits and resets. A concurrent insert conflict returns 409. |
+| Conventions | Tenant overrides come from the bound schema. System defaults come from the central convention store. | ConventionManage governs tenant writes. PlatformOwnerAccess governs default writes. |
+| Analytics | The handler passes the bound tenant ID to the usage, breakdown and cost services. Middleware and the route membership filter check the organization in the URL. | Tenant members can read. Platform analytics has separate routes and authorization. |
+| Tracker | Project, work-item and preference queries use the tenant schema. Assignment candidates come from the tenant audience or membership. | Preferences preserve their version preconditions. Work-item attribution and visibility retain the user ID. |
+| Chat and task inbox | Each projection reads the bound tenant's event stream and applies the user's visibility rules. | Tenant and actor remain independent. Historic event payloads are interpreted within the tenant stream. |
+| Orchestrator and background governance | The agent registry binds the tenant in its service scope. Config follows that tenant even when the instance has an owner user. A tenant sweeper binds its dispatch tenant before evaluating policy. | OrchestratorManage governs config writes. Schedules use verified tenant membership and evaluate PlatformOwnerAccess for platform operations. |
+| LLM run stream | Replay checks ownership in tenant storage. Live subscriptions and publishers key the topic by tenant ID and correlation ID. | The tenant check precedes subscription. A terminal frame closes only its own tenant's topic. |

@@ -23,21 +23,6 @@ public class ConventionRepository(
     ITenantContext tenantContext,
     ISystemStoreDbContextFactory systemStoreFactory) : IConventionRepository
 {
-    /// <remarks>
-    /// Ambient <see cref="ITenantContext.TenantId"/> is required for physical DB
-    /// routing of TENANT-OVERRIDE rows: the per-tenant DB factory routes the
-    /// request to the calling tenant's physical database. System-default rows
-    /// do NOT use this — they route through the system store. In single-user
-    /// mode <see cref="EnsurePersonalTenantMiddleware"/> always binds a personal
-    /// tenant up-front, so this should never be unset.
-    /// </remarks>
-    private Guid RequireTenantId() => tenantContext.TenantId
-        ?? throw new InvalidOperationException(
-            "ConventionRepository requires an ambient tenant id. The per-tenant "
-            + "DB factory routes tenant-override rows through the calling "
-            + "tenant's physical database — single-user mode binds a personal "
-            + "tenant up-front (EnsurePersonalTenantMiddleware), so this should "
-            + "always be set.");
 
     public async Task<Convention?> GetTenantOverrideAsync(
         Guid tenantId, string role, string action, CancellationToken ct)
@@ -45,7 +30,7 @@ public class ConventionRepository(
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
 
-        var dbTenant = RequireTenantId();
+        var dbTenant = tenantContext.RequireMatchingTenant(tenantId);
         await using var db = await tenantDbFactory.CreateAsync(dbTenant, ct);
         return await db.Conventions.IgnoreQueryFilters()
             .FirstOrDefaultAsync(
@@ -73,7 +58,7 @@ public class ConventionRepository(
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
 
-        var dbTenant = RequireTenantId();
+        var dbTenant = tenantContext.RequireMatchingTenant(tenantId);
         await using var db = await tenantDbFactory.CreateAsync(dbTenant, ct);
 
         // NOTE: check-then-insert — concurrent same-key (tenant_id, role, action)
@@ -145,7 +130,7 @@ public class ConventionRepository(
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
 
-        var dbTenant = RequireTenantId();
+        var dbTenant = tenantContext.RequireMatchingTenant(tenantId);
         await using var db = await tenantDbFactory.CreateAsync(dbTenant, ct);
 
         // tenant_id = @tenantId discriminator keeps DELETE off system defaults (AC2).
@@ -167,7 +152,7 @@ public class ConventionRepository(
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
 
-        var dbTenant = RequireTenantId();
+        var dbTenant = tenantContext.RequireMatchingTenant(tenantId);
         await using var db = await tenantDbFactory.CreateAsync(dbTenant, ct);
         return await db.Conventions.IgnoreQueryFilters()
             .Where(c => c.TenantId == tenantId)

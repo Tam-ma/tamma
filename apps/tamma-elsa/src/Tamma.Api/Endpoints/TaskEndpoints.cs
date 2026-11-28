@@ -26,7 +26,7 @@ public static class TaskEndpoints
         ClaimsPrincipal principal,
         CancellationToken ct)
     {
-        if ((tenantContext.TenantId is not Guid saasTenantId || saasTenantId == Guid.Empty))
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
         {
             return Results.NotFound(new { error = "no_active_tenant" });
         }
@@ -35,7 +35,6 @@ public static class TaskEndpoints
         if (userId == Guid.Empty)
             return Results.Unauthorized();
 
-        var tenantId = tenantContext.TenantId;
         var items = await projection.ListForUserAsync(
             tenantId, userId, includeCompleted ?? false, ct).ConfigureAwait(false);
 
@@ -49,7 +48,7 @@ public static class TaskEndpoints
         ClaimsPrincipal principal,
         CancellationToken ct)
     {
-        if ((tenantContext.TenantId is not Guid saasTenantId || saasTenantId == Guid.Empty))
+        if (tenantContext.TenantId is not Guid tenantId || tenantId == Guid.Empty)
         {
             return Results.NotFound(new { error = "no_active_tenant" });
         }
@@ -61,7 +60,6 @@ public static class TaskEndpoints
         if (userId == Guid.Empty)
             return Results.Unauthorized();
 
-        var tenantId = tenantContext.TenantId;
         var item = await projection.GetForUserAsync(tenantId, userId, sessionId, ct).ConfigureAwait(false);
         return item is null
             ? Results.NotFound(new { error = "task_not_found" })

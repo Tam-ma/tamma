@@ -41,7 +41,7 @@ public sealed class GovernancePrincipalResolver : IGovernancePrincipalResolver
     public async Task<GovernancePrincipal> ResolveAsync(
         ClaimsPrincipal? caller = null, CancellationToken ct = default)
     {
-        if (_tenantContext.TenantId is Guid tenantId)
+        if (_tenantContext.TenantId is Guid tenantId && tenantId != Guid.Empty)
         {
             return GovernancePrincipal.ForTenant(tenantId);
         }

@@ -235,14 +235,14 @@ public sealed class AcceptanceRulesService : IAcceptanceRulesResolver
     }
 
     /// <summary>Delete a tenant-scoped override → fall back to the next tier. Emits RESET on success.</summary>
-    public async Task<bool> DeleteForTenantAsync(Guid tenantId, string? documentTypeKey)
+    public async Task<bool> DeleteForTenantAsync(Guid tenantId, string? documentTypeKey, Guid? actingUserId = null)
     {
         if (tenantId == Guid.Empty)
             throw new ArgumentException("Tenant id required.", nameof(tenantId));
         var key = NormalizeAndValidateKey(documentTypeKey);
         var deleted = await _repository.DeleteByTenantAsync(tenantId, key);
         if (deleted && _events is not null)
-            await _events.EmitResetAsync(tenantId, null, key ?? "base");
+            await _events.EmitResetAsync(tenantId, actingUserId, key ?? "base");
         return deleted;
     }
 
