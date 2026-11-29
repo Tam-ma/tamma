@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
@@ -123,6 +125,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
     private readonly IWorkflowRuntime _runtime;
     private readonly IBookmarkStore _bookmarks;
+    private readonly IWorkflowInstanceStore _instances;
     private readonly BrainCellOptions _options;
     private readonly BrainCellInstanceLocks _locks;
     private readonly ILogger<ElsaBrainCellBridgeService> _logger;
@@ -130,12 +133,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
         IBookmarkStore bookmarks,
+        IWorkflowInstanceStore instances,
         BrainCellOptions options,
         BrainCellInstanceLocks locks,
         ILogger<ElsaBrainCellBridgeService> logger)
     {
         _runtime = runtime;
         _bookmarks = bookmarks;
+        _instances = instances;
         _options = options;
         _locks = locks;
         _logger = logger;
@@ -150,6 +155,22 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_workflow");
         if (!IsValidIssue(request.Issue))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
+
+        // Start is idempotent per (pool, tenant, run_id): a replayed or retried start answers
+        // the run's current step instead of creating a second instance.
+        using var _ = await _locks.AcquireAsync($"start:{request.Caller.TenantId}:{request.RunId}", ct)
+            .ConfigureAwait(false);
+        var existing = await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false);
+        if (existing is not null)
+        {
+            if (!string.Equals(existing.DefinitionId, definitionId, StringComparison.Ordinal))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
+            var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
+            var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
+            _logger.LogInformation("Brain cell start replay for run {RunId} -> instance {InstanceId}",
+                request.RunId, existingState.Id);
+            return await RespondAsync(existingClient, existingState, ct).ConfigureAwait(false);
+        }
 
         var issueJson = BrainCellWire.Serialize(request.Issue);
         var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
@@ -474,14 +495,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (!await ResumeGuard.WaitUntilResumableAsync(client, bookmarkId, ct).ConfigureAwait(false))
             return (409, "instance_state_not_ready");
 
+        // Fail closed: resume only when this call's delete removed the stored bookmark row.
+        // A missing row means another delivery already claimed it.
         var stored = (await _bookmarks.FindManyAsync(new BookmarkFilter { BookmarkId = bookmarkId }, ct)
             .ConfigureAwait(false)).FirstOrDefault();
-        if (stored is not null)
-        {
-            var claimed = await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkId = bookmarkId }, ct)
-                .ConfigureAwait(false) > 0;
-            if (!claimed) return (409, "bookmark_claimed");
-        }
+        if (stored is null) return (409, "bookmark_claimed");
+        var claimed = await _bookmarks.DeleteAsync(new BookmarkFilter { BookmarkId = bookmarkId }, ct)
+            .ConfigureAwait(false) > 0;
+        if (!claimed) return (409, "bookmark_claimed");
 
         try
         {
@@ -492,7 +513,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
         catch
         {
-            if (stored is not null) await _bookmarks.SaveAsync(stored, CancellationToken.None).ConfigureAwait(false);
+            await _bookmarks.SaveAsync(stored, CancellationToken.None).ConfigureAwait(false);
             throw;
         }
         return null;
@@ -574,6 +595,19 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         var step = BrainCellWire.Deserialize<InternalStep>(stepJson);
         return (step.Role, step.RecommendedTier);
+    }
+
+    /// <summary>The root instance this tenant already started in this pool for <paramref name="runId"/>, if any.</summary>
+    private async Task<Elsa.Workflows.Management.Entities.WorkflowInstance?> FindRunRootAsync(
+        string tenantId, string runId, CancellationToken ct)
+    {
+        var candidates = await _instances.FindManyAsync(new WorkflowInstanceFilter { CorrelationId = runId }, ct)
+            .ConfigureAwait(false);
+        return candidates.FirstOrDefault(i =>
+            string.IsNullOrEmpty(i.ParentWorkflowInstanceId)
+            && string.Equals(PropString(i.WorkflowState, PropTenant), tenantId, StringComparison.Ordinal)
+            && string.Equals(PropString(i.WorkflowState, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
+            && string.Equals(PropString(i.WorkflowState, PropRunId), runId, StringComparison.Ordinal));
     }
 
     private static object? Prop(WorkflowState state, string key)

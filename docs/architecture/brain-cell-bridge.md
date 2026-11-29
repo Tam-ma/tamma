@@ -41,6 +41,10 @@ Every POST goes through `BrainCellAuthFilter`, in this order:
 
 Keys, signatures and bodies are never logged.
 
+Replays inside the 30 s window are harmless: `start` is idempotent per (pool, tenant,
+`run_id`) and answers the run's current step instead of creating a second instance, and
+`next-step` resumes only when its call deletes the stored bookmark row (a missing row is `409`).
+
 ## Endpoints
 
 | Route | Does |

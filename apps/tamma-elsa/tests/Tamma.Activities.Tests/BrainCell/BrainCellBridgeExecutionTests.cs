@@ -286,6 +286,29 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
+    public async Task ReplayedStart_ReturnsTheSameInstance_AndNeverCreatesASecond()
+    {
+        var request = StartRequest("Paginate the audit log");
+        var results = await Task.WhenAll(Enumerable.Range(0, 3).Select(_ =>
+            Bridge(b => b.StartAsync(request, default))));
+
+        results.Should().OnlyContain(r => r.Ok);
+        results.Select(r => r.Value!.ElsaInstanceId).Distinct().Should().ContainSingle();
+        results.Select(r => r.Value!.BookmarkToken).Distinct().Should().ContainSingle();
+
+        // After the run advances, a replay answers the current step, not the first.
+        var advanced = await Bridge(b => b.NextStepAsync(NextRequest(results[0].Value!, "plan", Receipt(ReceiptStatus.Succeeded)), default));
+        var replay = await Bridge(b => b.StartAsync(request, default));
+        replay.Value!.ElsaInstanceId.Should().Be(advanced.Value!.ElsaInstanceId);
+        replay.Value.BookmarkToken.Should().Be(advanced.Value.BookmarkToken);
+
+        (await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = request.RunId, Caller = Caller("tenant-b"), WorkflowId = request.WorkflowId, Issue = request.Issue,
+        }, default))).Value!.ElsaInstanceId.Should().NotBe(advanced.Value.ElsaInstanceId, "run ids are tenant-scoped");
+    }
+
+    [Test]
     public async Task EvaluateAndOrc_RequireTheLiveToken_AndAnswerFromTheCurrentStep()
     {
         var start = await StartAsync("Add a CSV export to the reports page",
