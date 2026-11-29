@@ -1,0 +1,1 @@
+{"protocol_version":"v1","kind":"gate","verdict":"revise","score":0.35,"proceed_autonomously":false,"findings":[{"code":"tests_failed","message":"Tests failed"}]}

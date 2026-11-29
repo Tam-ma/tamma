@@ -1,0 +1,174 @@
+using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Tamma.ElsaServer.BrainCell;
+
+namespace Tamma.ElsaServer.Endpoints;
+
+/// <summary>
+/// Wave 15A — enforces the tamma-brain service signature on every
+/// <c>/internal/brain/v1/*</c> POST before the handler sees a byte of it.
+///
+/// <para>Order (CELL-ARCHITECTURE.md, same as the reference cell): body cap (413) →
+/// <c>X-Tamma-Pool</c> / <c>X-Tamma-Cell-Id</c> (403) → timestamp freshness + constant-time
+/// HMAC over the exact body bytes (401). The verified body and tenant are handed to the handler
+/// through <see cref="HttpContext.Items"/>; the handler then applies rule 3 (body
+/// <c>caller</c> vs headers, 400). Nothing here logs the key, the signature or the body.</para>
+/// </summary>
+public sealed class BrainCellAuthFilter : IEndpointFilter
+{
+    public const string BodyItem = "Tamma:BrainCell:Body";
+    public const string TenantItem = "Tamma:BrainCell:Tenant";
+
+    private readonly BrainCellRequestVerifier _verifier;
+    private readonly ILogger<BrainCellAuthFilter> _logger;
+
+    public BrainCellAuthFilter(BrainCellRequestVerifier verifier, ILogger<BrainCellAuthFilter> logger)
+    {
+        _verifier = verifier;
+        _logger = logger;
+    }
+
+    public async ValueTask<object?> InvokeAsync(EndpointFilterInvocationContext context, EndpointFilterDelegate next)
+    {
+        var http = context.HttpContext;
+        var request = http.Request;
+
+        var body = await ReadCappedAsync(request, BrainCellWire.MaxBodyBytes, http.RequestAborted).ConfigureAwait(false);
+        if (body is null)
+        {
+            _logger.LogWarning("Brain cell request refused: payload_too_large");
+            return Results.Json(new { error = "payload_too_large" }, statusCode: StatusCodes.Status413PayloadTooLarge);
+        }
+
+        var tenant = Header(request, BrainCellWire.HeaderTenantId);
+        var result = _verifier.Verify(
+            request.Method,
+            request.PathBase.Add(request.Path).Value ?? string.Empty,
+            Header(request, BrainCellWire.HeaderPool),
+            Header(request, BrainCellWire.HeaderCellId),
+            Header(request, BrainCellWire.HeaderTs),
+            tenant,
+            Header(request, BrainCellWire.HeaderSig),
+            body);
+
+        if (!result.Ok)
+        {
+            _logger.LogWarning("Brain cell request refused: {Reason} ({Status})", result.Reason, result.StatusCode);
+            return Results.Json(new { error = result.Reason }, statusCode: result.StatusCode);
+        }
+
+        http.Items[BodyItem] = body;
+        http.Items[TenantItem] = tenant ?? string.Empty;
+        return await next(context).ConfigureAwait(false);
+    }
+
+    private static string? Header(HttpRequest request, string name)
+        => request.Headers.TryGetValue(name, out var v) && v.Count == 1 ? v[0] : null;
+
+    /// <summary>Reads at most <paramref name="max"/> bytes; null when the body is larger.</summary>
+    public static async Task<byte[]?> ReadCappedAsync(HttpRequest request, int max, CancellationToken ct)
+    {
+        if (request.ContentLength is long declared && declared > max) return null;
+
+        using var buffer = new MemoryStream();
+        var chunk = new byte[16 * 1024];
+        int read;
+        while ((read = await request.Body.ReadAsync(chunk, ct).ConfigureAwait(false)) > 0)
+        {
+            if (buffer.Length + read > max) return null;
+            buffer.Write(chunk, 0, read);
+        }
+        return buffer.ToArray();
+    }
+}
+
+/// <summary>
+/// Wave 15A — the tamma-brain cell surface of <c>Tamma.ElsaServer</c>
+/// (<c>/internal/brain/v1/*</c>). Mapped only when <see cref="BrainCellOptions.Enabled"/>, so a
+/// server without a cell key answers 404 on these paths and boots exactly as before. Internal
+/// network only: the routes are reachable by the gateway's signed hop, never by a browser.
+/// </summary>
+public static class BrainCellEndpoints
+{
+    /// <summary>Registers the cell services. Throws when enabled but misconfigured (fail closed).</summary>
+    public static BrainCellOptions AddBrainCell(this IServiceCollection services, IConfiguration configuration)
+    {
+        var options = BrainCellOptions.FromConfiguration(configuration);
+        services.AddSingleton(options);
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<BrainCellRequestVerifier>();
+        services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddScoped<BrainCellAuthFilter>();
+        services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+        return options;
+    }
+
+    public static IEndpointRouteBuilder MapBrainCellEndpoints(this IEndpointRouteBuilder app, BrainCellOptions options)
+    {
+        if (!options.Enabled) return app;
+
+        var group = app.MapGroup(BrainCellWire.PathPrefix).AllowAnonymous();
+
+        // Readiness probe for the cell orchestrator; carries no secrets.
+        group.MapGet("/health", () => Results.Ok(new
+        {
+            ready = true,
+            pool = options.Pool.ToWire(),
+            cell_id = options.CellId,
+            pack_version = options.PackVersion,
+            protocol_version = BrainCellWire.ProtocolVersion,
+        }));
+
+        var signed = group.MapGroup(string.Empty).AddEndpointFilter<BrainCellAuthFilter>();
+        signed.MapPost("/workflows/start", Start);
+        signed.MapPost("/workflows/next-step", NextStep);
+        signed.MapPost("/workflows/evaluate", Evaluate);
+        signed.MapPost("/orc/decide", OrcDecide);
+        return app;
+    }
+
+    public static Task<IResult> Start(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellStartRequest, InternalCellDirectiveResponse>(
+            http, options, r => r.Caller, r => bridge.StartAsync(r, ct));
+
+    public static Task<IResult> NextStep(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellNextStepRequest, InternalCellDirectiveResponse>(
+            http, options, r => r.Caller, r => bridge.NextStepAsync(r, ct));
+
+    public static Task<IResult> Evaluate(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellEvaluateRequest, EvaluateResponse>(
+            http, options, r => r.Caller, r => bridge.EvaluateAsync(r, ct));
+
+    public static Task<IResult> OrcDecide(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellOrcRequest, OrcDecideResponse>(
+            http, options, r => r.Caller, r => bridge.OrcDecideAsync(r, ct));
+
+    private static async Task<IResult> Handle<TRequest, TResponse>(
+        HttpContext http, BrainCellOptions options, Func<TRequest, InternalCaller> caller,
+        Func<TRequest, Task<BrainCellResult<TResponse>>> run)
+        where TRequest : class
+    {
+        if (http.Items[BrainCellAuthFilter.BodyItem] is not byte[] body
+            || http.Items[BrainCellAuthFilter.TenantItem] is not string tenant)
+            return Results.Json(new { error = "unauthenticated" }, statusCode: StatusCodes.Status401Unauthorized);
+
+        TRequest request;
+        try
+        {
+            request = BrainCellWire.Deserialize<TRequest>(body);
+        }
+        catch (JsonException)
+        {
+            return Results.Json(new { error = "invalid_body" }, statusCode: StatusCodes.Status400BadRequest);
+        }
+
+        var check = BrainCellCallerCheck.Check(caller(request), tenant, options.Pool);
+        if (!check.Ok)
+            return Results.Json(new { error = check.Reason }, statusCode: check.StatusCode);
+
+        var result = await run(request).ConfigureAwait(false);
+        return result.Ok
+            ? Results.Text(BrainCellWire.Serialize(result.Value), "application/json", System.Text.Encoding.UTF8, 200)
+            : Results.Json(new { error = result.Error }, statusCode: result.StatusCode);
+    }
+}

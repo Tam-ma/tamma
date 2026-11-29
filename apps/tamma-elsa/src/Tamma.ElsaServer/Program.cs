@@ -540,6 +540,11 @@ builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();
 // Seed default agent definitions (prompts, settings) into ELSA Agents store
 builder.Services.AddHostedService<Tamma.ElsaServer.AgentSeeder>();
 
+// Wave 15A — tamma-brain Elsa cell bridge (/internal/brain/v1/*). Off unless a cell key is
+// configured (TAMMA_BRAIN_CELL_KEY / TAMMA_BRAIN_CELL_ENABLED); enabled-but-misconfigured
+// (pool / id / key) throws here, so a cell never boots half-secured. See BrainCellOptions.
+var brainCell = Tamma.ElsaServer.Endpoints.BrainCellEndpoints.AddBrainCell(builder.Services, builder.Configuration);
+
 var app = builder.Build();
 
 // NB: the DCB-event drain is wired at AddElsa build time via
@@ -695,6 +700,14 @@ app.MapPost("/elsa/api/agent-runs/resume",
 app.MapGet("/elsa/api/agent-runs/reconciliation-inventory",
     Tamma.ElsaServer.Endpoints.AgentRunReconciliationEndpoint.GetInventory)
     .RequireAuthorization();
+
+// Wave 15A — the tamma-brain cell surface. Mapped only when enabled; every POST is gated by
+// BrainCellAuthFilter (pool/cell 403, HMAC-SHA256 + 30 s freshness 401, caller 400). These
+// routes carry no Elsa auth on purpose: the gateway's per-pool HMAC IS the authentication,
+// and the cell must listen on the internal network only (no public ingress).
+Tamma.ElsaServer.Endpoints.BrainCellEndpoints.MapBrainCellEndpoints(app, brainCell);
+if (brainCell.Enabled)
+    Log.Information("Brain cell enabled: pool={Pool} cell={CellId}", brainCell.Pool.ToString().ToLowerInvariant(), brainCell.CellId);
 
 app.UseSerilogRequestLogging();
 

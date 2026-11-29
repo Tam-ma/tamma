@@ -353,6 +353,14 @@ server {
         return 404;
     }
 
+    # ----- Wave 15A — tamma-brain cell bridge: internal network only -----
+    # /internal/brain/v1/* is reached only by the tamma-brain gateway's signed hop
+    # straight to the cell. It is never proxied publicly; this hard-block keeps it
+    # that way even if a broader location is added later.
+    location /internal/ {
+        return 404;
+    }
+
     # ----- ELSA Server API: RBAC-gated, API key injected -----
     location /elsa/api/ {
         auth_request /auth/role-check;

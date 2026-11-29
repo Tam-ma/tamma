@@ -1,0 +1,302 @@
+using System.Text.Json;
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.ElsaServer.BrainCell;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+/// <summary>
+/// Wave 15A — byte-for-byte wire compatibility with tamma-brain.
+///
+/// <para><c>Fixtures/rust/*.json</c> are the exact <c>serde_json::to_string</c> output of the
+/// <c>tamma-brain-protocol</c> types (generator: <c>Fixtures/rust/GENERATOR.rs.txt</c>);
+/// <c>Fixtures/schemas/*.json</c> are the gateway's published JSON Schemas
+/// (<c>schemas/v1/internal_cell_*.json</c>). Every fixture must deserialize into the C# DTOs and
+/// re-serialize to the IDENTICAL bytes, and every request/response must validate against its
+/// schema.</para>
+/// </summary>
+[TestFixture]
+public class BrainCellWireFormatTests
+{
+    private static readonly string FixtureDir = Path.Combine(
+        TestContext.CurrentContext.TestDirectory, "BrainCell", "Fixtures");
+
+    private static string Rust(string name) => File.ReadAllText(Path.Combine(FixtureDir, "rust", name + ".json"));
+
+    private static JsonElement Schema(string name)
+        => JsonDocument.Parse(File.ReadAllText(Path.Combine(FixtureDir, "schemas", name + ".json"))).RootElement;
+
+    private static void RoundTrips<T>(string fixture)
+    {
+        var json = Rust(fixture);
+        var dto = BrainCellWire.Deserialize<T>(json);
+        BrainCellWire.Serialize(dto).Should().Be(json, $"'{fixture}' must re-serialize to the exact Rust bytes");
+    }
+
+    [TestCase("start_request")]
+    [TestCase("start_request_minimal_issue")]
+    public void StartRequest_RoundTripsByteForByte(string f) => RoundTrips<InternalCellStartRequest>(f);
+
+    [TestCase("next_step_request")]
+    [TestCase("next_step_request_fan_in")]
+    public void NextStepRequest_RoundTripsByteForByte(string f) => RoundTrips<InternalCellNextStepRequest>(f);
+
+    [Test]
+    public void EvaluateRequest_RoundTripsByteForByte() => RoundTrips<InternalCellEvaluateRequest>("evaluate_request");
+
+    [Test]
+    public void OrcRequest_RoundTripsByteForByte() => RoundTrips<InternalCellOrcRequest>("orc_request");
+
+    [TestCase("directive_execute")]
+    [TestCase("directive_complete")]
+    [TestCase("directive_escalate")]
+    [TestCase("directive_halt")]
+    [TestCase("directive_spawn")]
+    public void DirectiveResponse_RoundTripsByteForByte(string f) => RoundTrips<InternalCellDirectiveResponse>(f);
+
+    [TestCase("evaluate_response")]
+    public void EvaluateResponse_RoundTripsByteForByte(string f) => RoundTrips<EvaluateResponse>(f);
+
+    [TestCase("orc_response")]
+    [TestCase("orc_response_none")]
+    public void OrcResponse_RoundTripsByteForByte(string f) => RoundTrips<OrcDecideResponse>(f);
+
+    // ── schema conformance ──────────────────────────────────────────────
+
+    [TestCase("start_request", "internal_cell_start_request")]
+    [TestCase("start_request_minimal_issue", "internal_cell_start_request")]
+    [TestCase("next_step_request", "internal_cell_next_step_request")]
+    [TestCase("next_step_request_fan_in", "internal_cell_next_step_request")]
+    [TestCase("evaluate_request", "internal_cell_evaluate_request")]
+    [TestCase("orc_request", "internal_cell_orc_request")]
+    [TestCase("directive_execute", "internal_cell_directive_response")]
+    [TestCase("directive_complete", "internal_cell_directive_response")]
+    [TestCase("directive_escalate", "internal_cell_directive_response")]
+    [TestCase("directive_halt", "internal_cell_directive_response")]
+    [TestCase("directive_spawn", "internal_cell_directive_response")]
+    public void Fixtures_ValidateAgainstTheGatewaySchemas(string fixture, string schema)
+        => MiniJsonSchema.Errors(Schema(schema), JsonDocument.Parse(Rust(fixture)).RootElement)
+            .Should().BeEmpty();
+
+    [Test]
+    public void EveryDecisionTheCellCanEmit_ValidatesAgainstTheSchema()
+    {
+        var schema = Schema("internal_cell_directive_response");
+        foreach (var decision in SampleDecisions())
+        {
+            var json = BrainCellWire.Serialize(Envelope(decision));
+            MiniJsonSchema.Errors(schema, JsonDocument.Parse(json).RootElement)
+                .Should().BeEmpty($"the '{decision.Kind}' decision must match the gateway schema: {json}");
+        }
+    }
+
+    [Test]
+    public void TheValidator_RejectsWhatTheGatewayWouldReject()
+    {
+        var schema = Schema("internal_cell_directive_response");
+        Invalid(schema, "{\"elsa_instance_id\":\"i\",\"bookmark_token\":\"b\",\"workflow_version\":\"w\",\"pack_version\":\"p\",\"decision\":{\"kind\":\"execute\"}}")
+            .Should().NotBeEmpty("execute needs a body");
+        Invalid(schema, "{\"bookmark_token\":\"b\",\"workflow_version\":\"w\",\"pack_version\":\"p\",\"decision\":{\"kind\":\"complete\"}}")
+            .Should().NotBeEmpty("elsa_instance_id is required");
+        Invalid(schema, "{\"elsa_instance_id\":\"i\",\"bookmark_token\":\"b\",\"workflow_version\":\"w\",\"pack_version\":\"p\",\"decision\":{\"kind\":\"Execute\",\"body\":{}}}")
+            .Should().NotBeEmpty("kind is snake_case");
+    }
+
+    // ── snapshot: the exact shapes ──────────────────────────────────────
+
+    [Test]
+    public void Decisions_UseTheAdjacentKindBodyTagging()
+    {
+        BrainCellWire.Serialize<InternalCellDecision>(new InternalCellDecision.Complete())
+            .Should().Be("{\"kind\":\"complete\"}");
+
+        BrainCellWire.Serialize<InternalCellDecision>(new InternalCellDecision.Execute(new InternalStep
+        {
+            StageId = "plan", Role = BrainRole.Planner, RecommendedTier = ModelTier.Frontier, Brief = "b",
+        })).Should().Be(
+            "{\"kind\":\"execute\",\"body\":{\"stage_id\":\"plan\",\"role\":\"planner\",\"recommended_tier\":\"frontier\"," +
+            "\"brief\":\"b\",\"acceptance_checks\":[],\"exact_calls\":[],\"max_retries\":0}}");
+
+        BrainCellWire.Serialize<InternalCellDecision>(new InternalCellDecision.SpawnSubWorkflows(new SpawnSubWorkflowsBody
+        {
+            StageId = "implement", AwaitAll = true, Children = new(),
+        })).Should().Be("{\"kind\":\"spawn_sub_workflows\",\"body\":{\"stage_id\":\"implement\",\"await_all\":true,\"children\":[]}}");
+
+        BrainCellWire.Serialize<InternalCellDecision>(new InternalCellDecision.Halt(new HaltReason
+        {
+            Code = HaltCode.StepBudgetExhausted, Message = "m",
+        })).Should().Be("{\"kind\":\"halt\",\"body\":{\"code\":\"step_budget_exhausted\",\"message\":\"m\"}}");
+    }
+
+    [Test]
+    public void ExactCalls_AreInternallyTaggedByType_AndRejectUnknownFields()
+    {
+        BrainCellWire.Serialize<ExactCall>(new ExactCall.GitAction("commit"))
+            .Should().Be("{\"type\":\"git_action\",\"action_key\":\"commit\"}");
+
+        var act = () => BrainCellWire.Deserialize<ExactCall>("{\"type\":\"git_action\",\"action_key\":\"c\",\"extra\":1}");
+        act.Should().Throw<JsonException>("tamma-brain declares deny_unknown_fields on ExactCall");
+    }
+
+    [Test]
+    public void Requests_MissingARequiredField_DoNotDeserialize()
+    {
+        var act = () => BrainCellWire.Deserialize<InternalCellStartRequest>(
+            "{\"run_id\":\"r\",\"workflow_id\":\"w\",\"issue\":{\"title\":\"t\"}}");
+        act.Should().Throw<JsonException>("caller is required");
+    }
+
+    [Test]
+    public void Requests_IgnoreUnknownFields_LikeSerde()
+        => BrainCellWire.Deserialize<InternalChildResult>("{\"elsa_instance_id\":\"c\",\"outcome\":\"halted\",\"future\":true}")
+            .Outcome.Should().Be(ChildOutcome.Halted);
+
+    [Test]
+    public void ProviderOffer_HealthyDefaultsToTrue()
+        => BrainCellWire.Deserialize<ProviderOffer>("{\"provider\":\"p\",\"models\":[]}").Healthy.Should().BeTrue();
+
+    // ── helpers ─────────────────────────────────────────────────────────
+
+    private static List<string> Invalid(JsonElement schema, string json)
+        => MiniJsonSchema.Errors(schema, JsonDocument.Parse(json).RootElement);
+
+    private static InternalCellDirectiveResponse Envelope(InternalCellDecision d) => new()
+    {
+        ElsaInstanceId = "inst", BookmarkToken = "bm", WorkflowVersion = "desktop-issue-cycle@3", PackVersion = "tamma-elsa@1.0.0",
+        Decision = d,
+    };
+
+    private static IEnumerable<InternalCellDecision> SampleDecisions()
+    {
+        var state = DesktopCyclePolicy.Initial("{\"title\":\"Add a widget\",\"labels\":[\"fanout\"]}", isChild: false);
+        foreach (var stage in new[] { DesktopCyclePolicy.Plan, DesktopCyclePolicy.Verify, DesktopCyclePolicy.Repair, DesktopCyclePolicy.Review })
+            yield return new InternalCellDecision.Execute(DesktopCyclePolicy.StepFor(state with { Stage = stage }));
+        yield return new InternalCellDecision.Execute(DesktopCyclePolicy.StepFor(state with { Stage = DesktopCyclePolicy.Implement, FannedOut = true }));
+        yield return new InternalCellDecision.Complete();
+        yield return new InternalCellDecision.Escalate(new EscalationDirective { StageId = "review", ReasonCode = "retries_exhausted", Message = "m" });
+        yield return new InternalCellDecision.Halt(new HaltReason { Code = HaltCode.RunExpired, Message = "m" });
+        yield return new InternalCellDecision.SpawnSubWorkflows(new SpawnSubWorkflowsBody
+        {
+            StageId = "implement",
+            AwaitAll = true,
+            Children = new()
+            {
+                new InternalChildSpawn
+                {
+                    ElsaInstanceId = "c1", BookmarkToken = "cb1", WorkflowId = "desktop-subtask", Role = BrainRole.Implementer,
+                    Step = DesktopCyclePolicy.StepFor(DesktopCyclePolicy.Initial("{\"title\":\"part\"}", isChild: true)),
+                },
+            },
+        });
+    }
+}
+
+/// <summary>
+/// A small draft-07 validator covering exactly the keywords schemars emits for the tamma-brain
+/// schemas: <c>$ref</c> (to <c>#/definitions</c>), <c>oneOf</c>, <c>anyOf</c>, <c>allOf</c>,
+/// <c>type</c> (single or list), <c>enum</c>, <c>required</c>, <c>properties</c>,
+/// <c>additionalProperties: false</c>, <c>items</c>, <c>minimum</c>. Kept here so the check needs
+/// no new package.
+/// </summary>
+internal static class MiniJsonSchema
+{
+    public static List<string> Errors(JsonElement root, JsonElement instance)
+    {
+        var errors = new List<string>();
+        Validate(root, root, instance, "$", errors);
+        return errors;
+    }
+
+    private static void Validate(JsonElement root, JsonElement schema, JsonElement value, string path, List<string> errors)
+    {
+        if (schema.ValueKind == JsonValueKind.True) return;
+
+        if (schema.TryGetProperty("$ref", out var r))
+        {
+            Validate(root, Resolve(root, r.GetString()!), value, path, errors);
+            return;
+        }
+
+        if (schema.TryGetProperty("allOf", out var allOf))
+            foreach (var s in allOf.EnumerateArray()) Validate(root, s, value, path, errors);
+
+        if (schema.TryGetProperty("anyOf", out var anyOf)
+            && !anyOf.EnumerateArray().Any(s => Passes(root, s, value, path)))
+            errors.Add($"{path}: matches no anyOf branch");
+
+        if (schema.TryGetProperty("oneOf", out var oneOf))
+        {
+            var matches = oneOf.EnumerateArray().Count(s => Passes(root, s, value, path));
+            if (matches != 1) errors.Add($"{path}: matches {matches} oneOf branches (want exactly 1)");
+        }
+
+        if (schema.TryGetProperty("type", out var type) && !TypeMatches(type, value))
+        {
+            errors.Add($"{path}: expected type {type.GetRawText()}, got {value.ValueKind}");
+            return;
+        }
+
+        if (schema.TryGetProperty("enum", out var en)
+            && !en.EnumerateArray().Any(e => e.GetRawText() == value.GetRawText()))
+            errors.Add($"{path}: {value.GetRawText()} not in enum");
+
+        if (schema.TryGetProperty("minimum", out var min) && value.ValueKind == JsonValueKind.Number
+            && value.GetDouble() < min.GetDouble())
+            errors.Add($"{path}: below minimum");
+
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            if (schema.TryGetProperty("required", out var req))
+                foreach (var name in req.EnumerateArray().Select(n => n.GetString()!))
+                    if (!value.TryGetProperty(name, out _)) errors.Add($"{path}: missing required '{name}'");
+
+            var hasProps = schema.TryGetProperty("properties", out var props);
+            var closed = schema.TryGetProperty("additionalProperties", out var ap) && ap.ValueKind == JsonValueKind.False;
+            foreach (var p in value.EnumerateObject())
+            {
+                if (hasProps && props.TryGetProperty(p.Name, out var ps))
+                    Validate(root, ps, p.Value, $"{path}.{p.Name}", errors);
+                else if (closed)
+                    errors.Add($"{path}: unexpected property '{p.Name}'");
+            }
+        }
+
+        if (value.ValueKind == JsonValueKind.Array && schema.TryGetProperty("items", out var items))
+        {
+            var i = 0;
+            foreach (var item in value.EnumerateArray()) Validate(root, items, item, $"{path}[{i++}]", errors);
+        }
+    }
+
+    private static bool Passes(JsonElement root, JsonElement schema, JsonElement value, string path)
+    {
+        var e = new List<string>();
+        Validate(root, schema, value, path, e);
+        return e.Count == 0;
+    }
+
+    private static JsonElement Resolve(JsonElement root, string reference)
+    {
+        const string prefix = "#/definitions/";
+        if (!reference.StartsWith(prefix, StringComparison.Ordinal))
+            throw new NotSupportedException(reference);
+        return root.GetProperty("definitions").GetProperty(reference[prefix.Length..]);
+    }
+
+    private static bool TypeMatches(JsonElement type, JsonElement value)
+        => type.ValueKind == JsonValueKind.Array
+            ? type.EnumerateArray().Any(t => One(t.GetString()!, value))
+            : One(type.GetString()!, value);
+
+    private static bool One(string type, JsonElement v) => type switch
+    {
+        "object" => v.ValueKind == JsonValueKind.Object,
+        "array" => v.ValueKind == JsonValueKind.Array,
+        "string" => v.ValueKind == JsonValueKind.String,
+        "boolean" => v.ValueKind is JsonValueKind.True or JsonValueKind.False,
+        "null" => v.ValueKind == JsonValueKind.Null,
+        "number" => v.ValueKind == JsonValueKind.Number,
+        "integer" => v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out _),
+        _ => false,
+    };
+}

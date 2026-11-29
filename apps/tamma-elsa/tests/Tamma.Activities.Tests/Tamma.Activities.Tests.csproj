@@ -25,6 +25,11 @@
     </PackageReference>
   </ItemGroup>
 
+  <!-- Wave 15A — tamma-brain wire fixtures (Rust serde output + the gateway's JSON Schemas). -->
+  <ItemGroup>
+    <None Include="BrainCell\Fixtures\**\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
   <ItemGroup>
     <ProjectReference Include="..\..\src\Tamma.Activities\Tamma.Activities.csproj" />
     <ProjectReference Include="..\..\src\Tamma.ElsaServer\Tamma.ElsaServer.csproj" />

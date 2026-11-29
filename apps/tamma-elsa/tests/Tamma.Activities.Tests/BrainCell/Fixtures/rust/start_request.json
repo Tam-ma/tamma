@@ -1,0 +1,1 @@
+{"run_id":"run-1","caller":{"tenant_id":"tenant-a","seat_id":"seat-1","seat_tier":"pro","pool":"desktop"},"workflow_id":"desktop-issue-cycle","issue":{"title":"Add widget","summary":"Make it","labels":["fanout"],"language":"rust"}}
