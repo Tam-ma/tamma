@@ -1,0 +1,1 @@
+{"run_id":"run-1","caller":{"tenant_id":"tenant-a","seat_id":"seat-1","seat_tier":"pro","pool":"desktop"},"elsa_instance_id":"inst-1","bookmark_token":"bm-1","step_seq":4,"stage_id":"implement","receipt":{"status":"succeeded","documents":[]},"children":[{"elsa_instance_id":"c1","outcome":"completed"},{"elsa_instance_id":"c2","outcome":"escalated"}]}

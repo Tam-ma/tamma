@@ -57,14 +57,16 @@ public class LifecycleBookmarksAgentRunTests
     }
 
     [Test]
-    public void CanonicalSuspendActivities_HasExactlyThreeEntries()
+    public void CanonicalSuspendActivities_HasExactlyFourEntries()
     {
-        // A conscious count: a fourth suspend point must be a visible edit here.
+        // A conscious count: a fifth suspend point must be a visible edit here.
+        // Wave 15A added the tamma-brain cell's per-step client wait.
         LifecycleBookmarks.CanonicalSuspendActivities.Keys.Should().BeEquivalentTo(new[]
         {
             typeof(WaitForDocumentDecisionActivity),
             typeof(WaitForDocumentInputActivity),
             typeof(WaitForAgentRunActivity),
+            typeof(Tamma.Activities.BrainCell.WaitForDesktopStepActivity),
         });
     }
 

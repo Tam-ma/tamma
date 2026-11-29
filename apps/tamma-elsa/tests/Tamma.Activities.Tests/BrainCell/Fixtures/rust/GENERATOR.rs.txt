@@ -1,0 +1,63 @@
+use tamma_brain_protocol::internal::*;
+use tamma_brain_protocol::*;
+use hmac::{Hmac, Mac};
+use sha2::{Digest, Sha256};
+
+fn caller(pool: CellPool) -> InternalCaller {
+    InternalCaller { tenant_id: "tenant-a".into(), seat_id: "seat-1".into(), seat_tier: SeatTier::Pro, pool }
+}
+fn step() -> InternalStep {
+    InternalStep {
+        stage_id: "plan".into(), role: Role::Planner, recommended_tier: ModelTier::Frontier,
+        brief: "# Plan\n\nWrite a plan.\n".into(),
+        acceptance_checks: vec!["plan documented".into()],
+        exact_calls: vec![
+            ExactCall::ProviderTurn { role: Role::Planner, tier: ModelTier::Frontier, allowed_tools: vec!["read".into(), "grep".into()], max_turns: 12 },
+            ExactCall::VerifyGate { gate_id: "build".into(), required_checks: vec!["compile".into()] },
+            ExactCall::GitAction { action_key: "commit".into() },
+            ExactCall::McpTool { server: "fs".into(), tool: "read".into(), args_schema_ref: "schemas/fs-read.json".into() },
+        ],
+        max_retries: 2,
+    }
+}
+fn receipt() -> StepReceipt {
+    StepReceipt { status: ReceiptStatus::NeedsRevision,
+        documents: vec![DocumentSummary { kind: DocumentKind::TestReport, sha256: "ab".repeat(32), byte_len: 1234, summary: "tests".into() }],
+        tests_passed: Some(false), lint_passed: None, review_approved: Some(true), notes: Some("retry".into()), child_summaries: vec![] }
+}
+fn out(name: &str, v: impl serde::Serialize) { println!("{}\t{}", name, serde_json::to_string(&v).unwrap()); }
+fn main() {
+    out("start_request", InternalCellStartRequest { run_id: "run-1".into(), caller: caller(CellPool::Desktop), workflow_id: "desktop-issue-cycle".into(),
+        issue: IssueContext { title: "Add widget".into(), summary: "Make it".into(), labels: vec!["fanout".into()], language: Some("rust".into()) } });
+    out("start_request_minimal_issue", InternalCellStartRequest { run_id: "run-1".into(), caller: caller(CellPool::Saas), workflow_id: "desktop-issue-cycle".into(),
+        issue: IssueContext { title: "x".into(), summary: "".into(), labels: vec![], language: None } });
+    out("next_step_request", InternalCellNextStepRequest { run_id: "run-1".into(), caller: caller(CellPool::Desktop), elsa_instance_id: "inst-1".into(), bookmark_token: "bm-1".into(),
+        step_seq: 3, stage_id: "verify".into(), receipt: receipt(), children: vec![] });
+    out("next_step_request_fan_in", InternalCellNextStepRequest { run_id: "run-1".into(), caller: caller(CellPool::Desktop), elsa_instance_id: "inst-1".into(), bookmark_token: "bm-1".into(),
+        step_seq: 4, stage_id: "implement".into(), receipt: StepReceipt { status: ReceiptStatus::Succeeded, documents: vec![], tests_passed: None, lint_passed: None, review_approved: None, notes: None, child_summaries: vec![] },
+        children: vec![InternalChildResult { elsa_instance_id: "c1".into(), outcome: ChildOutcome::Completed }, InternalChildResult { elsa_instance_id: "c2".into(), outcome: ChildOutcome::Escalated }] });
+    out("evaluate_request", InternalCellEvaluateRequest { run_id: "run-1".into(), caller: caller(CellPool::Desktop), elsa_instance_id: "inst-1".into(), bookmark_token: "bm-1".into(),
+        kind: EvaluateKind::PlanCritique, autonomy: AutonomyLevel::Guided, issue: None, receipt: Some(receipt()) });
+    out("orc_request", InternalCellOrcRequest { run_id: "run-1".into(), caller: caller(CellPool::Desktop), elsa_instance_id: "inst-1".into(), bookmark_token: "bm-1".into(),
+        providers: vec![ProviderOffer { provider: "anthropic".into(), healthy: true, models: vec![ModelOffer { model_id: "m-frontier".into(), tier: ModelTier::Frontier, cost_weight: Some(3.5) }] },
+                        ProviderOffer { provider: "openai".into(), healthy: false, models: vec![ModelOffer { model_id: "m-fast".into(), tier: ModelTier::Fast, cost_weight: None }] }],
+        budget: Some(BudgetHint::Economy), previous_provider: Some("anthropic".into()) });
+    let env = |d: InternalCellDecision| InternalCellDirectiveResponse { elsa_instance_id: "inst-1".into(), bookmark_token: "bm-1".into(), workflow_version: "desktop-issue-cycle@7".into(), pack_version: "tamma-elsa@1.0.0".into(), decision: d };
+    out("directive_execute", env(InternalCellDecision::Execute(step())));
+    out("directive_complete", env(InternalCellDecision::Complete));
+    out("directive_escalate", env(InternalCellDecision::Escalate(EscalationDirective { stage_id: "review".into(), reason_code: "retries_exhausted".into(), message: "gave up".into() })));
+    out("directive_halt", env(InternalCellDecision::Halt(HaltReason { code: HaltCode::StepBudgetExhausted, message: "too many".into() })));
+    out("directive_spawn", env(InternalCellDecision::SpawnSubWorkflows { stage_id: "implement".into(), await_all: true, children: vec![
+        InternalChildSpawn { elsa_instance_id: "c1".into(), bookmark_token: "cb1".into(), workflow_id: "desktop-subtask".into(), role: Role::Implementer, step: InternalStep { exact_calls: vec![], acceptance_checks: vec![], max_retries: 0, ..step() } }] }));
+    out("evaluate_response", EvaluateResponse { protocol_version: "v1".into(), kind: EvaluateKind::Gate, verdict: GateVerdict::Revise, score: 0.35, proceed_autonomously: false, findings: vec![Finding { code: "tests_failed".into(), message: "Tests failed".into() }] });
+    out("orc_response", OrcDecideResponse { protocol_version: "v1".into(), stage_id: "review".into(), role: Role::Reviewer, tier: ModelTier::Balanced,
+        selection: Some(ProviderSelection { provider: "openai".into(), model_id: "m-b".into(), tier: ModelTier::Balanced }), fallbacks: vec![], rationale_code: "cross_provider_review".into() });
+    out("orc_response_none", OrcDecideResponse { protocol_version: "v1".into(), stage_id: "plan".into(), role: Role::Planner, tier: ModelTier::Fast, selection: None, fallbacks: vec![], rationale_code: "no_eligible_provider".into() });
+    // HMAC vector
+    let key: Vec<u8> = (0u8..32).collect();
+    let body = br#"{"a":1}"#;
+    let mut m = Hmac::<Sha256>::new_from_slice(&key).unwrap();
+    let bh = hex::encode(Sha256::digest(body));
+    for p in ["tamma-brain-cell:v1","POST","/internal/brain/v1/workflows/start","1700000000000","desktop","desktop-cell-1","tenant-a",&bh] { m.update(p.as_bytes()); m.update(b"\n"); }
+    println!("hmac\t{}", hex::encode(m.finalize().into_bytes()));
+}

@@ -1,0 +1,1 @@
+{"elsa_instance_id":"inst-1","bookmark_token":"bm-1","workflow_version":"desktop-issue-cycle@7","pack_version":"tamma-elsa@1.0.0","decision":{"kind":"halt","body":{"code":"step_budget_exhausted","message":"too many"}}}

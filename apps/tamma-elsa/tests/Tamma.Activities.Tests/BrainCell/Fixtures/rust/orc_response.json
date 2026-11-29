@@ -1,0 +1,1 @@
+{"protocol_version":"v1","stage_id":"review","role":"reviewer","tier":"balanced","selection":{"provider":"openai","model_id":"m-b","tier":"balanced"},"fallbacks":[],"rationale_code":"cross_provider_review"}

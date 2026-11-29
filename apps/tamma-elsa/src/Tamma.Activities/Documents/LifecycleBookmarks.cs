@@ -1,5 +1,6 @@
 using Tamma.Activities.ADL;
 using Tamma.Activities.AgentDispatch;
+using Tamma.Activities.BrainCell;
 
 namespace Tamma.Activities.Documents;
 
@@ -119,5 +120,11 @@ public static class LifecycleBookmarks
             [typeof(WaitForDocumentInputActivity)] = "document-input",
             // Story 40-2 (AC6, D7) — the coding step's durable agent-run wait.
             [typeof(WaitForAgentRunActivity)] = AgentRunGate,
+            // Wave 15A — the tamma-brain cell's per-step client wait. Its bookmark is
+            // resumed by id (the sealed bookmark_token), never by a recomputed name.
+            [typeof(WaitForDesktopStepActivity)] = BrainStepGate,
         };
+
+    /// <summary>Wave 15A — the gate prefix of <see cref="WaitForDesktopStepActivity"/>.</summary>
+    public const string BrainStepGate = "brain-step";
 }

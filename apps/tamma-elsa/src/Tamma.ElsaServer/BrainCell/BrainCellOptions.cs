@@ -1,0 +1,126 @@
+using Microsoft.Extensions.Configuration;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>
+/// Configuration of this server as a tamma-brain <b>Elsa cell</b>.
+///
+/// <para>Read from the <c>BrainCell</c> config section, then overridden by the env vars the
+/// cell topology uses (<c>deploy/docker-compose.cells.yml</c> in tamma-brain):</para>
+/// <list type="table">
+///   <item><term><c>CELL_POOL</c></term><description><c>desktop</c> | <c>saas</c> — the one pool this cell serves.</description></item>
+///   <item><term><c>CELL_ID</c></term><description>This cell's id (unique across both pools).</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_KEY</c></term><description>base64url HMAC-SHA256 key of this pool (≥ 32 bytes).</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_ENABLED</c></term><description>Defaults to "key is set", so a server without a key boots exactly as before.</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS</c></term><description>Signature freshness window (default 30).</description></item>
+///   <item><term><c>TAMMA_BRAIN_PACK_VERSION</c></term><description>Pack version stamped on new runs (default <c>tamma-elsa@1.0.0</c>).</description></item>
+/// </list>
+///
+/// <para>Enabled-but-misconfigured fails closed at startup (<see cref="Validate"/>).</para>
+/// </summary>
+public sealed class BrainCellOptions
+{
+    public const string SectionName = "BrainCell";
+    public const string DefaultPackVersion = "tamma-elsa@1.0.0";
+    public const int DefaultMaxSkewSeconds = 30;
+    public const int MinKeyBytes = 32;
+
+    public bool Enabled { get; set; }
+    public CellPool Pool { get; set; }
+    public string CellId { get; set; } = string.Empty;
+
+    /// <summary>Raw HMAC key material. Never logged; never serialized.</summary>
+    public byte[] Key { get; set; } = Array.Empty<byte>();
+
+    public int MaxSkewSeconds { get; set; } = DefaultMaxSkewSeconds;
+    public string PackVersion { get; set; } = DefaultPackVersion;
+
+    /// <summary>Hides the key from accidental <c>ToString()</c> logging.</summary>
+    public override string ToString() => $"BrainCellOptions(Enabled={Enabled}, Pool={Pool.ToWire()}, CellId={CellId})";
+
+    /// <summary>
+    /// Builds the options from configuration. Throws <see cref="InvalidOperationException"/>
+    /// when the cell is enabled but any of pool / id / key / skew / pack version is invalid.
+    /// The exception text never contains the key.
+    /// </summary>
+    public static BrainCellOptions FromConfiguration(IConfiguration configuration)
+    {
+        var section = configuration.GetSection(SectionName);
+        string? Pick(string env, string key)
+        {
+            var v = configuration[env];
+            return string.IsNullOrWhiteSpace(v) ? section[key] : v;
+        }
+
+        var rawKey = Pick("TAMMA_BRAIN_CELL_KEY", "Key");
+        var rawEnabled = Pick("TAMMA_BRAIN_CELL_ENABLED", "Enabled");
+        var enabled = string.IsNullOrWhiteSpace(rawEnabled)
+            ? !string.IsNullOrWhiteSpace(rawKey)
+            : ParseBool(rawEnabled);
+
+        var options = new BrainCellOptions { Enabled = enabled };
+        if (!enabled) return options;
+
+        var rawPool = Pick("CELL_POOL", "Pool")?.Trim();
+        if (!CellPoolNames.TryParse(rawPool, out var pool))
+            throw new InvalidOperationException("BrainCell is enabled but CELL_POOL is not 'desktop' or 'saas'.");
+        options.Pool = pool;
+
+        var cellId = Pick("CELL_ID", "CellId")?.Trim() ?? string.Empty;
+        if (!IsValidCellId(cellId))
+            throw new InvalidOperationException(
+                "BrainCell is enabled but CELL_ID is missing or invalid (1-128 chars of [A-Za-z0-9-_.:]).");
+        options.CellId = cellId;
+
+        var key = DecodeBase64Url(rawKey);
+        if (key is null || key.Length < MinKeyBytes)
+            throw new InvalidOperationException(
+                $"BrainCell is enabled but TAMMA_BRAIN_CELL_KEY is missing, not base64url, or shorter than {MinKeyBytes} bytes.");
+        options.Key = key;
+
+        var rawSkew = Pick("TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS", "MaxSkewSeconds");
+        if (!string.IsNullOrWhiteSpace(rawSkew))
+        {
+            if (!int.TryParse(rawSkew, out var skew) || skew < 1 || skew > 300)
+                throw new InvalidOperationException("TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS must be an integer in [1, 300].");
+            options.MaxSkewSeconds = skew;
+        }
+
+        var pack = Pick("TAMMA_BRAIN_PACK_VERSION", "PackVersion")?.Trim();
+        if (!string.IsNullOrEmpty(pack))
+        {
+            if (pack.Length > 64 || !pack.All(c => c is > ' ' and < (char)0x7f))
+                throw new InvalidOperationException("TAMMA_BRAIN_PACK_VERSION must be 1-64 printable ASCII characters.");
+            options.PackVersion = pack;
+        }
+
+        return options;
+    }
+
+    /// <summary><c>tamma_brain_core::util::is_valid_id</c>.</summary>
+    public static bool IsValidCellId(string? s)
+        => !string.IsNullOrEmpty(s) && s.Length <= 128
+           && s.All(c => c < 0x80 && (char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':'));
+
+    private static bool ParseBool(string raw) => raw.Trim().ToLowerInvariant() switch
+    {
+        "1" or "true" or "yes" or "on" => true,
+        "0" or "false" or "no" or "off" => false,
+        _ => throw new InvalidOperationException("TAMMA_BRAIN_CELL_ENABLED must be true/false."),
+    };
+
+    /// <summary>Decodes base64url (padding optional). Also accepts standard base64.</summary>
+    public static byte[]? DecodeBase64Url(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var s = raw.Trim().Replace('-', '+').Replace('_', '/').TrimEnd('=');
+        switch (s.Length % 4)
+        {
+            case 2: s += "=="; break;
+            case 3: s += "="; break;
+            case 1: return null;
+        }
+        try { return Convert.FromBase64String(s); }
+        catch (FormatException) { return null; }
+    }
+}
