@@ -4,11 +4,17 @@ on:
   push:
     paths:
       - 'wiki/**'
-      - 'docs/stories/**'
       - 'apps/wiki-site/**'
       - 'packages/workflow-viewer/**'
     branches:
       - main
+  pull_request:
+    branches: [main]
+    paths:
+      - 'wiki/**'
+      - 'apps/wiki-site/**'
+      - 'packages/workflow-viewer/**'
+      - '.github/workflows/wiki-deploy.yml'
   workflow_dispatch: {}
 
 permissions:
@@ -38,10 +44,14 @@ jobs:
       - name: Typecheck
         run: pnpm --filter @tamma/wiki-site run typecheck
 
-      - name: Build (syncs content + builds Astro)
+      - name: Test wiki links
+        run: pnpm --filter @tamma/wiki-site test
+
+      - name: Build and check published links
         run: pnpm --filter @tamma/wiki-site build
 
       - name: Deploy to Cloudflare Workers (wiki.tamma.dev)
+        if: github.event_name != 'pull_request'
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

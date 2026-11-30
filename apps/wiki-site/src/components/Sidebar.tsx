@@ -43,38 +43,9 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarPr
   }, []);
 
   // Group by section
-  const epicPages: ManifestEntry[] = [];
-  const workflowPages: ManifestEntry[] = [];
-  const storyEpics = new Map<string, ManifestEntry[]>();
-
-  for (const entry of manifest) {
-    if (search && !entry.title.toLowerCase().includes(search.toLowerCase())) continue;
-
-    if (entry.section === 'Epics') {
-      epicPages.push(entry);
-    } else if (entry.section === 'Workflows') {
-      workflowPages.push(entry);
-    } else if (entry.section.startsWith('Epic ')) {
-      if (!storyEpics.has(entry.section)) storyEpics.set(entry.section, []);
-      storyEpics.get(entry.section)!.push(entry);
-    }
-  }
-
-  // Sort story epics numerically
-  const sortedStoryEpics = [...storyEpics.entries()].sort((a, b) => {
-    const numA = parseFloat(a[0].replace('Epic ', '').replace('-', '.'));
-    const numB = parseFloat(b[0].replace('Epic ', '').replace('-', '.'));
-    return numA - numB;
-  });
-
-  // Sort epic detail pages numerically by epic number in path
-  // (path like "/epics/27-prompt-store" or "/epics/1-5-infrastructure")
-  const epicPageNumber = (path: string): number => {
-    const match = path.match(/\/epics\/(\d+(?:-\d+)?)/);
-    if (!match) return 999;
-    return parseFloat(match[1].replace('-', '.'));
-  };
-  epicPages.sort((a, b) => epicPageNumber(a.path) - epicPageNumber(b.path));
+  const visiblePages = manifest.filter((page) =>
+    page.title.toLowerCase().includes(search.toLowerCase())
+  );
 
   const toggle = (s: string) => setExpanded((prev) => ({ ...prev, [s]: !prev[s] }));
 
@@ -159,85 +130,22 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarPr
 
       {/* Nav */}
       <nav className="flex-1 overflow-y-auto px-2 pb-4 flex flex-col gap-0.5">
-        {/* Top pages */}
-        <div className="mb-1">
-          <NavLink to="/" className={navClass}>Home</NavLink>
-          <NavLink to="/roadmap" className={navClass}>Roadmap</NavLink>
-          <NavLink to="/architecture" className={navClass}>Architecture</NavLink>
-          <NavLink to="/deployment" className={navClass}>Deployment</NavLink>
-          <NavLink to="/agent-dispatch" className={navClass}>Agent Dispatch</NavLink>
-          <NavLink to="/security" className={navClass}>Security</NavLink>
-          <NavLink to="/github-integration" className={navClass}>GitHub Integration</NavLink>
-          <NavLink to="/testing" className={navClass}>Testing</NavLink>
-          <NavLink to="/port-audit" className={navClass}>Port Audit</NavLink>
-          <NavLink to="/secret-management" className={navClass}>Secret Management</NavLink>
-          <NavLink to="/multi-tenant-provisioning" className={navClass}>Multi-Tenant Provisioning</NavLink>
-          <NavLink to="/multi-git-platform" className={navClass}>Multi Git Platform</NavLink>
-          <NavLink to="/identity-providers" className={navClass}>Identity Providers</NavLink>
-        </div>
-
-        <div className="h-px bg-zinc-800/60 mx-2 my-1" />
-
-        {/* Epics section */}
-        <div>
-          {sectionHeader('Epics', 'epics-section', epicPages.length)}
-          {expanded['epics-section'] && (
-            <div className="flex flex-col gap-0.5 mb-1">
-              <NavLink to="/epics" className={navClass}>Overview</NavLink>
-              {epicPages.map((item) => (
-                <NavLink key={item.path} to={item.path} className={navClass}>
-                  {item.title.length > 45 ? item.title.slice(0, 45) + '...' : item.title}
-                </NavLink>
-              ))}
+        <NavLink to="/" end className={navClass}>Home</NavLink>
+        {renderItems(visiblePages.filter((page) => page.section === 'Pages'))}
+        {['Epics', 'Workflows'].map((section) => {
+          const entries = visiblePages.filter((page) => page.section === section);
+          return (
+            <div key={section}>
+              {sectionHeader(section === 'Epics' ? 'Development topics' : section, section, entries.length)}
+              {(expanded[section] || search) && renderItems(entries)}
             </div>
-          )}
-        </div>
-
-        {/* Workflows section */}
-        <div>
-          {sectionHeader('Workflows', 'workflows-section', workflowPages.length)}
-          {expanded['workflows-section'] && (
-            <div className="flex flex-col gap-0.5 mb-1">
-              <NavLink to="/workflows" className={navClass}>Overview</NavLink>
-              {workflowPages.map((item) => (
-                <NavLink key={item.path} to={item.path} className={navClass}>
-                  {item.title.replace(/^Tamma\s+/, '').length > 45
-                    ? item.title.replace(/^Tamma\s+/, '').slice(0, 45) + '...'
-                    : item.title.replace(/^Tamma\s+/, '')}
-                </NavLink>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="h-px bg-zinc-800/60 mx-2 my-1" />
-
-        {/* Stories by Epic */}
-        <div>
-          {sectionHeader('Stories', 'stories-section', manifest.filter(e => e.section.startsWith('Epic ')).length)}
-          {expanded['stories-section'] && (
-            <div className="ml-1">
-              <NavLink to="/stories" className={navClass}>Overview</NavLink>
-              {sortedStoryEpics.map(([section, items]) => (
-                <div key={section}>
-                  <button
-                    onClick={() => toggle(section)}
-                    className="flex items-center justify-between w-full px-3 py-1.5 text-[12px] text-zinc-500 hover:text-zinc-400 transition-colors"
-                  >
-                    <span className="truncate">{section}</span>
-                    <span className="text-[10px] text-zinc-600">{items.length}</span>
-                  </button>
-                  {expanded[section] && renderItems(items, 20)}
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+          );
+        })}
       </nav>
 
       {/* Footer */}
       <div className="px-4 py-3 border-t border-sky-400/10 text-[11px] text-zinc-600">
-        <a href="https://github.com/meywd/tamma" target="_blank" rel="noopener" className="hover:text-zinc-400 transition-colors">
+        <a href="https://github.com/Tam-ma/tamma" target="_blank" rel="noopener" className="hover:text-zinc-400 transition-colors">
           GitHub
         </a>
         <span className="mx-2">·</span>

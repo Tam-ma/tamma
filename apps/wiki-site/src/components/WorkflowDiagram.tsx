@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useNavigate, useSearchParams } from 'react-router';
+import { Link, useNavigate, useSearchParams } from 'react-router';
 import { WorkflowViewer, type WorkflowDataset, type WorkflowMetadata } from '@tamma/workflow-viewer';
 
 /**
@@ -118,15 +118,18 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
   }
 
   return (
-    <div className="my-6" style={{ height }}>
-      <WorkflowViewer
-        metadata={dataset}
-        workflowId={workflow.id}
-        stepId={stepId}
-        onStepChange={handleStepChange}
-        onNavigate={handleNavigate}
-        fill
-      />
-    </div>
+    <section aria-label="Interactive workflow diagram">
+      <Link to={`/workflows/${slug}/map`}>Open the workflow map</Link>
+      <div className="my-6" style={{ height }}>
+        <WorkflowViewer
+          metadata={dataset}
+          workflowId={workflow.id}
+          stepId={stepId}
+          onStepChange={handleStepChange}
+          onNavigate={handleNavigate}
+          fill
+        />
+      </div>
+    </section>
   );
 }

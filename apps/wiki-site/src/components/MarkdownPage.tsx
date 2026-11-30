@@ -1,12 +1,13 @@
 import { useEffect, useState, useMemo } from 'react';
-import { useParams, useLocation, Link } from 'react-router';
+import { useLocation, Link } from 'react-router';
 import Markdown from 'react-markdown';
+import { headingId as generateId } from '../public-pages';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 
 interface Props {
   path?: string;
-  prefix?: string;
+  children?: React.ReactNode;
 }
 
 interface ManifestEntry {
@@ -19,15 +20,6 @@ interface TocHeading {
   level: number;
   text: string;
   id: string;
-}
-
-function generateId(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[^\w\s-]/g, '')
-    .replace(/\s+/g, '-')
-    .replace(/-+/g, '-')
-    .trim();
 }
 
 function extractHeadings(markdown: string): TocHeading[] {
@@ -47,7 +39,6 @@ function extractHeadings(markdown: string): TocHeading[] {
 
 function buildBreadcrumbs(
   pathname: string,
-  manifest: ManifestEntry[],
   currentTitle: string
 ): Array<{ label: string; to: string }> {
   const crumbs: Array<{ label: string; to: string }> = [{ label: 'Home', to: '/' }];
@@ -65,27 +56,7 @@ function buildBreadcrumbs(
         to: pathname,
       });
     }
-  } else if (pathname.startsWith('/stories/')) {
-    crumbs.push({ label: 'Stories', to: '/stories' });
-
-    // Find the section from manifest to get epic name
-    const entry = manifest.find((e) => e.path === pathname);
-    if (entry && entry.section.startsWith('Epic ')) {
-      // Find the epic overview entry
-      const epicOverview = manifest.find(
-        (e) => e.section === entry.section && /^\/stories\/epic-[\d.-]+$/.test(e.path)
-      );
-      if (epicOverview) {
-        crumbs.push({
-          label: entry.section,
-          to: epicOverview.path,
-        });
-      }
-    }
-    if (currentTitle) {
-      crumbs.push({ label: currentTitle, to: pathname });
-    }
-  } else if (currentTitle) {
+  } else if (pathname !== '/' && currentTitle) {
     crumbs.push({ label: currentTitle, to: pathname });
   }
 
@@ -110,8 +81,7 @@ function findSiblings(
   };
 }
 
-export default function MarkdownPage({ path, prefix }: Props) {
-  const params = useParams();
+export default function MarkdownPage({ path, children }: Props) {
   const location = useLocation();
   const [content, setContent] = useState('');
   const [title, setTitle] = useState('');
@@ -120,11 +90,7 @@ export default function MarkdownPage({ path, prefix }: Props) {
   const [manifest, setManifest] = useState<ManifestEntry[]>([]);
   const [activeHeading, setActiveHeading] = useState('');
 
-  const resolvedPath = path
-    ?? (prefix === 'epics' ? `epics/${params.slug}.md`
-    : prefix === 'stories' ? `stories/${params.epic}/${params.story}.md`
-    : prefix === 'workflows' ? `workflows/${params.slug}.md`
-    : `${location.pathname.replace(/^\//, '')}.md`);
+  const resolvedPath = path ?? `${location.pathname.replace(/^\/|\/$/g, '')}.md`;
 
   // Load manifest
   useEffect(() => {
@@ -135,36 +101,16 @@ export default function MarkdownPage({ path, prefix }: Props) {
   }, []);
 
   useEffect(() => {
+    let active = true;
     setLoading(true);
     setError(false);
-    // Try `${path}.md` first; if the server returns the SPA HTML fallback
-    // (status 200 but body is index.html), or a 404, fall back to
-    // `${path}/index.md`. This handles directory-style URLs like
-    // /stories/epic-28 where the overview lives at stories/epic-28/index.md
-    // (sync-content.ts emits /stories/epic-N as a manifest path per epic dir).
-    const looksLikeMarkdown = (text: string): boolean => {
-      const trimmed = text.trimStart().toLowerCase();
-      return !trimmed.startsWith('<!doctype') && !trimmed.startsWith('<html');
-    };
-    const tryFetch = async (): Promise<string> => {
-      const res = await fetch(`/content/${resolvedPath}`);
-      if (res.ok) {
-        const text = await res.text();
-        if (looksLikeMarkdown(text)) return text;
-      }
-      // Fall back to index.md under a directory of the same name
-      const dirPath = resolvedPath.replace(/\.md$/, '/index.md');
-      if (dirPath !== resolvedPath) {
-        const fallback = await fetch(`/content/${dirPath}`);
-        if (fallback.ok) {
-          const text = await fallback.text();
-          if (looksLikeMarkdown(text)) return text;
-        }
-      }
-      throw new Error('Not found');
-    };
-    tryFetch()
+    fetch(`/content/${resolvedPath}`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error('Page not found');
+        return res.text();
+      })
       .then((text) => {
+        if (!active) return;
         // Extract title from frontmatter
         const fmMatch = text.match(/^---\s*\n[\s\S]*?title:\s*"?([^"\n]+)"?[\s\S]*?---\s*\n/);
         if (fmMatch) setTitle(fmMatch[1].trim());
@@ -182,9 +128,11 @@ export default function MarkdownPage({ path, prefix }: Props) {
         setLoading(false);
       })
       .catch(() => {
+        if (!active) return;
         setError(true);
         setLoading(false);
       });
+    return () => { active = false; };
   }, [resolvedPath]);
 
   useEffect(() => {
@@ -193,13 +141,17 @@ export default function MarkdownPage({ path, prefix }: Props) {
 
   const headings = useMemo(() => extractHeadings(content), [content]);
   const breadcrumbs = useMemo(
-    () => buildBreadcrumbs(location.pathname, manifest, title),
-    [location.pathname, manifest, title]
+    () => buildBreadcrumbs(location.pathname, title),
+    [location.pathname, title]
   );
   const { prev, next } = useMemo(
     () => findSiblings(location.pathname, manifest),
     [location.pathname, manifest]
   );
+
+  useEffect(() => {
+    if (!loading && location.hash) document.getElementById(decodeURIComponent(location.hash.slice(1)))?.scrollIntoView();
+  }, [loading, location.hash, content]);
 
   const showToc = headings.length > 3;
 
@@ -314,6 +266,8 @@ export default function MarkdownPage({ path, prefix }: Props) {
           [&_thead]:bg-zinc-800/50 [&_thead_th]:sticky [&_thead_th]:top-0
           [&_tbody_tr:nth-child(even)]:bg-zinc-900/30
           [&_tbody_tr]:hover:bg-zinc-800/30 [&_tbody_tr]:transition-colors">
+          <h1>{title}</h1>
+          {children}
           <Markdown
             remarkPlugins={[remarkGfm]}
             rehypePlugins={[rehypeRaw]}

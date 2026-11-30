@@ -63,6 +63,9 @@ export default function WorkflowMapPage() {
     [dataset, slug],
   );
 
+  const detailPath = workflow?.wikiPage
+    ? '/workflows/' + workflow.wikiPage.replace(/^Workflow-/, '').toLowerCase()
+    : '/workflows';
   const workflowName = workflow ? workflow.name.replace(/^Workflow:\s*/, '') : slug;
 
   useEffect(() => {
@@ -125,7 +128,7 @@ export default function WorkflowMapPage() {
       {/* Minimal fixed top bar */}
       <header className="flex-none flex items-center gap-3 h-12 px-3 sm:px-4 border-b border-zinc-800 bg-[#09090b]">
         <Link
-          to={slug ? `/workflows/${slug}` : '/workflows'}
+          to={detailPath}
           aria-label="Back to workflow detail"
           className="inline-flex items-center justify-center w-9 h-9 -ml-1 rounded-md text-zinc-400 hover:text-white hover:bg-white/5 transition-colors"
         >
@@ -143,7 +146,7 @@ export default function WorkflowMapPage() {
         </div>
         {slug && (
           <Link
-            to={`/workflows/${slug}`}
+            to={detailPath}
             className="flex-none inline-flex items-center gap-1.5 text-[12px] text-blue-400 hover:text-blue-300 border border-blue-500/30 hover:border-blue-500/50 rounded-md px-2.5 py-1.5 transition-colors"
           >
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.8} aria-hidden="true">
