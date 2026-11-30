@@ -1,15 +1,17 @@
+import { pageRoute, publicPages } from './public-pages';
+
+const routes = new Set(['/workflows', ...publicPages.map(pageRoute)]);
+
 export default {
   async fetch(request: Request, env: { ASSETS: { fetch: typeof fetch } }): Promise<Response> {
+    const asset = await env.ASSETS.fetch(request);
+    if (asset.status !== 404) return asset;
+
     const url = new URL(request.url);
-
-    // Try serving the asset directly first
-    const assetResponse = await env.ASSETS.fetch(request);
-    if (assetResponse.status !== 404) {
-      return assetResponse;
+    const path = url.pathname.replace(/\/$/, '') || '/';
+    if (routes.has(path) || /^\/workflows\/[\w-]+\/map$/.test(path)) {
+      return env.ASSETS.fetch(new Request(new URL('/', url.origin), request));
     }
-
-    // SPA fallback — serve index.html for all non-asset routes
-    const indexRequest = new Request(new URL('/', url.origin), request);
-    return env.ASSETS.fetch(indexRequest);
+    return asset;
   },
 };

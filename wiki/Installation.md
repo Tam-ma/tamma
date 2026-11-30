@@ -88,8 +88,7 @@ Copy `docker/.env.example` to `docker/.env` and fill it in. Config uses ASP.NET 
 | `GITHUB_OAUTH_CLIENT_ID` / `GITHUB_OAUTH_CLIENT_SECRET` | GitHub OAuth App for user sign-in (create at `github.com/settings/developers`). |
 | `JWT_SECRET` | JWT signing secret — generate with `openssl rand -base64 32`. |
 | `OAUTH2_PROXY_COOKIE_SECRET` | Required only when `oauth2-proxy` is enabled; leave empty to skip it. Generate a 32-byte urlsafe base64 value. |
-| `ELSA_ADMIN_API_KEY` | Presented as `Authorization: ApiKey <key>` to the ELSA engine. The engine's `AdminApiKeyProvider` accepts **only** the all-zero GUID `00000000-0000-0000-0000-000000000000`. |
-| `TAMMA_SERVICE_API_KEY` | Service-to-service key; generate via `POST /api/admin/service-keys`. |
+| `TAMMA_SERVICE_API_KEY` | Service-to-service key; use a service key provisioned for this stack. |
 
 **URLs:**
 
@@ -160,11 +159,9 @@ docker compose \
 | `GET /health/ready` | tamma-api | Readiness — checks tagged `ready` (Postgres, KEK, least-privilege role). |
 | `GET /health` | elsa-server (5000) | ELSA engine health. |
 | `GET /health` | intelligence-server (4100) | KB sidecar health. A fresh stack boots **configured** (the RAG collection is auto-created on an empty ChromaDB); only a stack with no vector-store env degrades to `not_configured` stubs. |
-| `GET /api/admin/monitoring/infrastructure` | tamma-api (3100) | Platform-owner infra-metrics snapshot: .NET runtime, CPU/memory/uptime, disks, and dependency connectivity (Postgres, ELSA, RabbitMQ, ChromaDB, OpenSearch). Backs the dashboard's Infrastructure Monitor page. |
 
 The `ollama` container healthcheck (`ollama list | grep nomic-embed-text`) passes only once the model is present — it exists for ops visibility and is deliberately **not** used as a `service_healthy` dependency gate (that would block deploys on the one-time model pull).
 
-Public surface (through nginx): `https://api.tamma.dev/api/health`, `https://app.tamma.dev/`, `https://elsa.tamma.dev/health` (the ELSA `/health` route is proxied unauthenticated).
 
 ## Deploy pipeline (VPS)
 
@@ -178,7 +175,6 @@ Deployment is a job inside `.github/workflows/docker-publish.yml`. Key facts:
   ```
 
 - **Build:** matrix jobs build and push images to `ghcr.io/<owner>/<service>` — `tamma-api`, `tamma-engine`, `tamma-dashboard`, `elsa-server` (as `tamma-elsa`), `elsa-studio` (as `tamma-studio`), `intelligence-server`. Docker steps retry up to 3× to ride out Docker Hub rate limits.
-- **Deploy:** over SSH to the Hetzner **CPX42** (16 GB, amd64) VPS at `204.168.131.39` — writes secrets + `.env` (chmod 600), `rsync`s `docker/`, generates `docker-compose.images.yml` pinning `sha-<commit>` tags, `docker login ghcr.io` + `pull`, then the layered `up -d`, then runs `docker/post-deploy-tests.sh`.
 - **Migrations:** none in the pipeline — EF Core migrations apply at C# API startup.
 
 Verify a deploy actually shipped: the `Deploy to VPS` job must be **success** (not skipped). A failed image build skips deploy and the site keeps serving the prior version — **health 200 ≠ freshly deployed**.
@@ -187,7 +183,6 @@ Verify a deploy actually shipped: the `Deploy to VPS` job must be **success** (n
 
 ## VPS operations
 
-- **DNS / TLS:** Cloudflare (Full SSL, origin cert on nginx) for `app.tamma.dev`, `api.tamma.dev`, `elsa.tamma.dev`, `logs.tamma.dev`, `wiki.tamma.dev`.
 - **`docker/tamma-update.sh`:** `pg_dump` backup → `docker compose pull` → `up -d` → `ps`.
 - **`docker/cleanup-cron.sh`:** weekly cron (`0 3 * * 0`) — prunes old images/build cache/volumes, vacuums journald, warns above 80% disk.
 - **`docker/post-deploy-tests.sh`:** read-only endpoint smoke tests using `curl --resolve host:443:IP` (SNI-correct) — asserts e.g. `api.tamma.dev/api/health` → 200, unauthenticated admin/webhook routes → 401.

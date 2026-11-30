@@ -1408,7 +1408,7 @@ curl -sf -o /dev/null -w "%{http_code}" http://localhost:5601/api/status
 **Risk**: `logs.tamma.dev` needs to be added to Cloudflare DNS before the nginx proxy works.
 
 **Mitigation**:
-- Add an A record for `logs.tamma.dev` pointing to the VPS IP (204.168.131.39)
+- Add an A record for `logs.tamma.dev` pointing to the VPS IP
 - Enable Cloudflare proxy (orange cloud) for TLS termination
 - Until DNS is configured, access Dashboards directly via `http://<vps-ip>:5601` in development
 

@@ -8,10 +8,12 @@
     "sync-content": "tsx scripts/sync-content.ts",
     "typecheck": "tsc --noEmit",
     "dev": "pnpm sync-content && vite",
-    "build": "pnpm sync-content && vite build",
+    "build": "pnpm sync-content && pnpm check:links && vite build",
     "preview": "vite preview",
     "deploy": "wrangler deploy --config wrangler.jsonc",
-    "deploy:prod": "pnpm build && wrangler deploy --config wrangler.jsonc"
+    "deploy:prod": "pnpm build && wrangler deploy --config wrangler.jsonc",
+    "check:links": "tsx scripts/check-links.ts",
+    "test": "tsx --test scripts/*.test.ts"
   },
   "keywords": [
     "tamma",
@@ -30,9 +32,14 @@
     "@types/react": "^19.2.14",
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^6.0.1",
+    "mdast-util-to-string": "4.0.0",
+    "parse5": "7.3.0",
+    "remark-parse": "11.0.0",
     "tailwindcss": "^4.2.4",
     "tsx": "^4.21.0",
     "typescript": "^6.0.3",
+    "unified": "11.0.5",
+    "unist-util-visit": "5.1.0",
     "vite": "^8.0.10",
     "wrangler": "^4.85.0"
   },
