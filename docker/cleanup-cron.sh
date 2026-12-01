@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Daily Docker and backup cleanup cron job for Tamma VPS
-# Install: crontab -e → 0 3 * * * /opt/tamma/docker/cleanup-cron.sh >> /var/log/tamma-cleanup.log 2>&1
+# Install as root (journald and docker need it): sudo crontab -e → 0 3 * * * /opt/tamma/docker/cleanup-cron.sh >> /var/log/tamma-cleanup.log 2>&1
 set -e
 
 echo "=== Tamma cleanup $(date -Is) ==="
@@ -31,7 +31,26 @@ for dir in /opt/tamma/backups /opt/tamma/docker; do
 done
 
 # Service logs (journald, incl. every container's stdout/stderr in production)
-# are kept at most 30 days (privacy policy), and at most 500MB.
+# are kept at most 30 days (privacy policy). journald enforces this itself via
+# a drop-in (installed here, idempotently, so it also holds if this cron stops):
+# MaxRetentionSec drops entries older than 30 days and MaxFileSec=1day rotates
+# daily, so no active journal file keeps lines past the limit.
+JOURNALD_DROPIN=/etc/systemd/journald.conf.d/30-tamma-retention.conf
+JOURNALD_WANT='[Journal]
+Storage=persistent
+MaxRetentionSec=30day
+MaxFileSec=1day
+SystemMaxUse=500M'
+if [ "$(cat "$JOURNALD_DROPIN" 2>/dev/null)" != "$JOURNALD_WANT" ]; then
+  if mkdir -p "$(dirname "$JOURNALD_DROPIN")" && printf '%s\n' "$JOURNALD_WANT" > "$JOURNALD_DROPIN"; then
+    systemctl restart systemd-journald || echo "WARNING: could not restart journald"
+    echo "Installed $JOURNALD_DROPIN"
+  else
+    echo "WARNING: could not write $JOURNALD_DROPIN (run this script as root)"
+  fi
+fi
+# Belt and braces: rotate the active file, then drop archives past 30 days.
+journalctl --rotate || echo "WARNING: journald rotate failed"
 journalctl --vacuum-time=30d --vacuum-size=500M || echo "WARNING: journald vacuum failed"
 
 # Report
