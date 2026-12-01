@@ -183,7 +183,7 @@ Verify a deploy actually shipped: the `Deploy to VPS` job must be **success** (n
 
 ## VPS operations
 
-- **`docker/tamma-update.sh`:** owner-only `pg_dump` backup into `docker/backups/` (deleted after `BACKUP_KEEP_DAYS`, default 7) → `docker compose pull` → `up -d` → `ps`.
+- **`docker/tamma-update.sh`:** owner-only `pg_dump` backup into `backups/` next to `docker/` (outside the deploy rsync; deleted once older than `BACKUP_KEEP_DAYS`, default 7; `cleanup-cron.sh` prunes daily too) → `docker compose pull` → `up -d` → `ps`.
 - **`docker/cleanup-cron.sh`:** weekly cron (`0 3 * * 0`) — prunes old images/build cache/volumes, vacuums journald, warns above 80% disk.
 - **`docker/post-deploy-tests.sh`:** read-only endpoint smoke tests using `curl --resolve host:443:IP` (SNI-correct) — asserts e.g. `api.tamma.dev/api/health` → 200, unauthenticated admin/webhook routes → 401.
 

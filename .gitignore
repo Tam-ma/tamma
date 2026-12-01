@@ -191,3 +191,4 @@ playwright-report/
 
 # Local Postgres dumps from docker/tamma-update.sh (personal data; never commit)
 docker/backups/
+/backups/

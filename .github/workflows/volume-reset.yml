@@ -98,6 +98,13 @@ jobs:
               # pg_dumpall is the safer logical backup — restorable on any pg version.
               docker exec docker-postgres-1 pg_dumpall -U \"\$POSTGRES_USER\" --clean --if-exists \
                 | gzip > /opt/tamma/backups/volume-reset/pg-dumpall-${{ github.run_id }}.sql.gz
+              # The pipe hides a failed docker exec (gzip still writes a valid,
+              # empty archive), and this is the only copy before the wipe: check
+              # the dump really is a pg_dumpall cluster dump.
+              if ! gzip -dc /opt/tamma/backups/volume-reset/pg-dumpall-${{ github.run_id }}.sql.gz | head -c 4096 | grep -q 'PostgreSQL database cluster dump'; then
+                echo '::error::pg_dumpall produced no usable dump; refusing to continue'
+                exit 1
+              fi
               ls -lh /opt/tamma/backups/volume-reset/pg-dumpall-${{ github.run_id }}.sql.gz
 
               echo 'Tarring raw data dir (belt-and-suspenders, restorable only to same pg version)...'
@@ -105,6 +112,8 @@ jobs:
                 -v docker_tamma-pg-data:/source:ro \
                 -v /opt/tamma/backups/volume-reset:/dest \
                 busybox sh -c 'umask 077 && tar -czf /dest/pg-data-${{ github.run_id }}.tar.gz -C /source .'
+              test -s /opt/tamma/backups/volume-reset/pg-data-${{ github.run_id }}.tar.gz
+              gzip -t /opt/tamma/backups/volume-reset/pg-data-${{ github.run_id }}.tar.gz
               ls -lh /opt/tamma/backups/volume-reset/pg-data-${{ github.run_id }}.tar.gz
             "
 
@@ -122,20 +131,24 @@ jobs:
                 -v docker_tamma-chroma-data:/source:ro \
                 -v /opt/tamma/backups/volume-reset:/dest \
                 busybox sh -c 'umask 077 && tar -czf /dest/chroma-data-${{ github.run_id }}.tar.gz -C /source .'
+              test -s /opt/tamma/backups/volume-reset/chroma-data-${{ github.run_id }}.tar.gz
+              gzip -t /opt/tamma/backups/volume-reset/chroma-data-${{ github.run_id }}.tar.gz
               ls -lh /opt/tamma/backups/volume-reset/chroma-data-${{ github.run_id }}.tar.gz
             "
 
       # Backups stay on the VPS (EU). They are never copied to the runner or
       # uploaded as GitHub artifacts: a full dump holds every user's personal
-      # data. Older backups are pruned so they don't outlive their purpose.
+      # data. Older backups are pruned here and by docker/cleanup-cron.sh, so
+      # they don't outlive their purpose even if this workflow never runs again.
       - name: Prune old on-server backups
         if: always()
         run: |
-          ssh -i ~/.ssh/deploy_key \
+          if ! ssh -i ~/.ssh/deploy_key \
             -p ${{ secrets.VPS_SSH_PORT || 22 }} \
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
-            "find /opt/tamma/backups/volume-reset -type f -mtime +$BACKUP_KEEP_DAYS -delete 2>/dev/null || true; ls -lh /opt/tamma/backups/volume-reset 2>/dev/null || true" \
-            || true
+            "set -e; if [ -d /opt/tamma/backups/volume-reset ]; then find /opt/tamma/backups/volume-reset -type f -mmin +$((BACKUP_KEEP_DAYS * 1440)) -print -delete; ls -lh /opt/tamma/backups/volume-reset; fi"; then
+            echo "::warning::Could not prune old backups in /opt/tamma/backups/volume-reset; delete them by hand"
+          fi
           rm -f ~/.ssh/deploy_key
 
   wipe:
