@@ -191,6 +191,7 @@ services:
       retries: 3
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # ELSA Studio (Custom Tamma Blazor WASM UI via nginx)
@@ -299,6 +300,7 @@ services:
       retries: 3
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # SaaS worker runner (GitHub App installation)
@@ -330,6 +332,7 @@ services:
         condition: service_started
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # Tamma Dashboard (React SPA via nginx)
@@ -394,7 +397,10 @@ services:
       start_period: 60s
       retries: 5
     networks:
-      - tamma-net
+      # Internal-only network: OpenSearch holds logs that can contain personal
+      # data and runs without its security plugin, so nothing outside the log
+      # shippers and Dashboards can reach it, and it has no route to the internet.
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # Infrastructure: OpenSearch Dashboards (log visualization)
@@ -419,6 +425,7 @@ services:
       retries: 5
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # Init: OpenSearch bootstrap (index template, ISM policy, saved objects)
@@ -438,6 +445,7 @@ services:
     restart: "no"
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # OAuth2 Proxy (GitHub OAuth — unified auth for all subdomains)
@@ -518,3 +526,8 @@ volumes:
 networks:
   tamma-net:
     driver: bridge
+  # Log network for OpenSearch (see the opensearch service). `internal: true`
+  # means no published ports and no outbound internet from this network.
+  tamma-logs:
+    driver: bridge
+    internal: true

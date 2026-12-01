@@ -65,6 +65,7 @@ Tamma.Core.Actions.ActionCatalog.Validate();
 // ────────────────────────────────────────────────────────────────────────────
 var opensearchUrl = builder.Configuration["OpenSearch:Url"] ?? "http://opensearch:9200";
 var opensearchEnabled = builder.Configuration.GetValue<bool>("OpenSearch:Enabled", true);
+var opensearchAllowInvalidCerts = builder.Configuration.GetValue<bool>("OpenSearch:AllowInvalidCertificates", false);
 var logIndexPrefix = builder.Configuration["OpenSearch:IndexPrefix"] ?? "tamma-api-dotnet";
 
 var logConfig = new LoggerConfiguration()
@@ -83,8 +84,12 @@ if (opensearchEnabled)
         AutoRegisterTemplate = false,
         IndexFormat = $"{logIndexPrefix}-{{0:yyyy.MM.dd}}",
         BatchAction = OpenOpType.Create,
-        ModifyConnectionSettings = conn =>
-            conn.ServerCertificateValidationCallback((_, _, _, _) => true),
+        // TLS certificates are verified. Skipping verification is an explicit,
+        // logged opt-in (OpenSearch:AllowInvalidCertificates) for a self-signed
+        // dev cluster only — these logs can contain personal data.
+        ModifyConnectionSettings = conn => opensearchAllowInvalidCerts
+            ? conn.ServerCertificateValidationCallback((_, _, _, _) => true)
+            : conn,
         EmitEventFailure = EmitEventFailureHandling.WriteToSelfLog,
         FailureCallback = e => Console.Error.WriteLine(
             $"[Serilog-OpenSearch] Failed to submit: {e.MessageTemplate}"),
@@ -94,6 +99,9 @@ if (opensearchEnabled)
         BatchPostingLimit = 500,
     });
     Serilog.Debugging.SelfLog.Enable(Console.Error);
+    if (opensearchAllowInvalidCerts)
+        Console.Error.WriteLine(
+            "[Serilog-OpenSearch] WARNING: OpenSearch:AllowInvalidCertificates=true — TLS certificate checks are OFF for the log sink.");
 }
 
 Log.Logger = logConfig.CreateLogger();
