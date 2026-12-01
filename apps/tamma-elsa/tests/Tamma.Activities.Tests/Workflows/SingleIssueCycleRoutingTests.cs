@@ -535,10 +535,10 @@ public class SingleIssueCycleRoutingTests
         ReachableFromPort("CiOk", "True").Should().Contain("MergeApprovalGate",
             "only a CI pass may proceed to the merge-approval gate");
         _flowchart.Connections.Any(c =>
-            c.Source.Activity.Id == "CiOk" &&
+            c.Source.Activity.Id == "ReviewResultOk" &&
             c.Source.Port == "True" &&
             c.Target.Activity.Id == "CheckUndraftSupported")
-            .Should().BeTrue("the CI-passed edge runs the §4 is-supported check first");
+            .Should().BeTrue("after CI passes and the review approves, the §4 is-supported check runs first");
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "CheckUndraftSupported" &&
             c.Source.Port == "Supported" &&

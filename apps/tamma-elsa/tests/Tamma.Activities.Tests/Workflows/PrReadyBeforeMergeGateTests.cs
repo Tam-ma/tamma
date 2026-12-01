@@ -55,10 +55,11 @@ public class PrReadyBeforeMergeGateTests
         var gate = flowchart.Activities.Single(a => a.Id == "MergeApprovalGate");
         var ciOk = flowchart.Activities.Single(a => a.Id == "CiOk");
 
-        // CI passed → the §4 check step (support decided BEFORE the action)
+        // CI passed → PR review → approved → the §4 check step (support decided BEFORE the action)
+        var reviewOk = flowchart.Activities.Single(a => a.Id == "ReviewResultOk");
         flowchart.Connections.Should().Contain(
-            c => c.Source.Activity == ciOk && c.Source.Port == "True" && c.Target.Activity == check,
-            "the is-supported check step must hang off the CI-passed edge");
+            c => c.Source.Activity == reviewOk && c.Source.Port == "True" && c.Target.Activity == check,
+            "the is-supported check step must hang off the review-approved edge that follows CI");
 
         // check says supported → the action step runs as today
         flowchart.Connections.Should().Contain(

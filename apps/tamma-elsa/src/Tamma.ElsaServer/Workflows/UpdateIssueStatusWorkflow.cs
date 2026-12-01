@@ -32,7 +32,8 @@ namespace Tamma.ElsaServer.Workflows;
 ///     └─ Failed  → Failure Outputs (success=false) → EmitFailed → Finish
 ///
 /// Inputs: repository, issueNumber, message, addLabels?, removeLabels?,
-///         tenantId?, prNumber?, prUrl?.
+///         tenantId?, prNumber?, prUrl?, closeIssue?. With <c>closeIssue=true</c> the
+///         update succeeds only once the platform reports the issue closed.
 /// </summary>
 public class UpdateIssueStatusWorkflow : WorkflowBase
 {
@@ -58,6 +59,7 @@ public class UpdateIssueStatusWorkflow : WorkflowBase
         var workItemSourceVar = builder.WithVariable<string>("WorkItemSource", "").Persisted();
         var workItemKeyVar = builder.WithVariable<string>("WorkItemKey", "").Persisted();
         var targetStatusVar = builder.WithVariable<string>("TargetStatus", "").Persisted();
+        var closeIssueVar = builder.WithVariable<bool>("CloseIssue", false).Persisted();
 
         var updatedVar = builder.WithVariable<bool>("Updated", false).Persisted();
         var noOpVar = builder.WithVariable<bool>("NoOp", false).Persisted();
@@ -85,6 +87,7 @@ public class UpdateIssueStatusWorkflow : WorkflowBase
                 workItemSourceVar.Set(ctx, ctx.GetInput<string>("workItemSource") ?? "");
                 workItemKeyVar.Set(ctx, ctx.GetInput<string>("workItemKey") ?? "");
                 targetStatusVar.Set(ctx, ctx.GetInput<string>("targetStatus") ?? "");
+                closeIssueVar.Set(ctx, ReadCloseIssue(ctx.GetInput<object>("closeIssue")));
                 startedAtTicksVar.Set(ctx, DateTime.UtcNow.Ticks);
                 return (object)repo;
             })
@@ -130,6 +133,7 @@ public class UpdateIssueStatusWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantIdVar.Get(ctx)),
             PrNumber = new Input<int>(ctx => prNumberVar.Get(ctx)),
             PrUrl = new Input<string?>(ctx => prUrlVar.Get(ctx)),
+            CloseIssue = new Input<bool>(ctx => closeIssueVar.Get(ctx)),
             Updated = new Output<bool>(updatedVar),
             ErrorCode = new Output<string?>(errorCodeVar),
             Error = new Output<string?>(errorVar),
@@ -232,6 +236,21 @@ public class UpdateIssueStatusWorkflow : WorkflowBase
             }
         };
     }
+
+    /// <summary>
+    /// Reads the <c>closeIssue</c> input. Callers pass a bool, but a JSON round-trip can
+    /// hand back a string or a <see cref="System.Text.Json.JsonElement"/>. Anything that
+    /// is not clearly <c>true</c> means "do not close".
+    /// </summary>
+    internal static bool ReadCloseIssue(object? raw) => raw switch
+    {
+        bool b => b,
+        string s => bool.TryParse(s, out var parsed) && parsed,
+        System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.True } => true,
+        System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } e
+            => bool.TryParse(e.GetString(), out var parsed) && parsed,
+        _ => false,
+    };
 
     private static string[]? NullIfEmpty(string[]? labels)
         => labels is { Length: > 0 } ? labels : null;

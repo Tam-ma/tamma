@@ -98,6 +98,7 @@ public class SingleIssueCycleCrashReEntryTests
         await using var b = await HostAsync("github_actions");
         await StartCycleAsync(b);
         await DeliverAsync(b, taskIndex: 2);
+        await DeliverReviewAsync(b);
         await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "the cycle got past the task loop");
 
         _world.Dispatched.Should().Equal(new[] { TaskSessionId.For(Issue, 2) },
@@ -111,6 +112,7 @@ public class SingleIssueCycleCrashReEntryTests
         // AC4: exactly one successful run per task across the crash.
         _world.Events(AgentRunWaitEventTypes.Received)
             .Where(e => Data(e).GetProperty("success").GetBoolean())
+            .Where(e => Data(e).TryGetProperty("taskIndex", out var ti) && ti.ValueKind == JsonValueKind.Number) // task runs, not the PR review
             .Select(e => Data(e).GetProperty("taskIndex").GetInt32())
             .Should().BeEquivalentTo(new[] { 0, 1, 2 }, o => o.WithStrictOrdering());
     }
@@ -189,6 +191,7 @@ public class SingleIssueCycleCrashReEntryTests
         await DeliverAsync(b, taskIndex: 1);
         await WaitUntilAsync(() => Dispatched(TaskSessionId.For(Issue, 2)), "task 2 dispatched after restart");
         await DeliverAsync(b, taskIndex: 2);
+        await DeliverReviewAsync(b);
         await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "the cycle got past the task loop");
 
         _world.LocalRuns.TakeLast(2).Should().Equal(new[] { TaskSessionId.For(Issue, 1), TaskSessionId.For(Issue, 2) },
@@ -235,6 +238,7 @@ public class SingleIssueCycleCrashReEntryTests
         {
             await StartCycleAsync(a);
             for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(a, taskIndex: i);
+            await DeliverReviewAsync(a);
             await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "attempt A ended at the reject terminal");
         }
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
@@ -257,6 +261,7 @@ public class SingleIssueCycleCrashReEntryTests
         await using var host = await HostAsync("github_actions");
         await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended at the reject terminal");
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" }, "a rejected merge hands the issue to a human");
@@ -269,6 +274,7 @@ public class SingleIssueCycleCrashReEntryTests
         await using var host = await HostAsync("github_actions");
         await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended at the escalated terminal");
 
         _world.CycleResults.Should().Equal(new[] { "error" }, "an escalated merge gate is a cycle error");
@@ -475,15 +481,21 @@ public class SingleIssueCycleCrashReEntryTests
     }
 
     /// <summary>Wait for task <paramref name="taskIndex"/>'s bookmark, then deliver its completion like the webhook path.</summary>
-    private async Task DeliverAsync(IServiceProvider provider, int taskIndex)
+    private Task DeliverAsync(IServiceProvider provider, int taskIndex)
+        => DeliverSessionAsync(provider, TaskSessionId.For(Issue, taskIndex), 1000 + taskIndex);
+
+    /// <summary>Deliver the PR review run (after the task loop and CI) like the webhook path.</summary>
+    private Task DeliverReviewAsync(IServiceProvider provider)
+        => DeliverSessionAsync(provider, SingleIssueCycleWorkflow.ReviewSessionId(Issue), 1999);
+
+    private async Task DeliverSessionAsync(IServiceProvider provider, string session, int runId)
     {
-        var session = TaskSessionId.For(Issue, taskIndex);
         var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, Branch, session);
         await WaitForBookmarkAsync(provider, b => b.Name == name, $"the wait for {session}");
 
         var result = await AgentRunResumeEndpoint.Resume(
             new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, Branch, session, name, null,
-                WorkflowRunId: 1000 + taskIndex, Status: "completed", Conclusion: "success",
+                WorkflowRunId: runId, Status: "completed", Conclusion: "success",
                 WorkflowRunUrl: "u", ArtifactsUrl: "a", DurationSeconds: 60),
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
@@ -534,7 +546,9 @@ public class SingleIssueCycleCrashReEntryTests
     {
         public Task<AgentDispatchResult> DispatchAsync(AgentExecutionRequest request, CancellationToken cancellationToken = default)
         {
-            lock (world.Dispatched) world.Dispatched.Add(request.SessionId);
+            // Dispatched records task runs only; the PR review run is delivered separately.
+            if (request.SessionId != SingleIssueCycleWorkflow.ReviewSessionId(Issue))
+                lock (world.Dispatched) world.Dispatched.Add(request.SessionId);
             return Task.FromResult(new AgentDispatchResult(true, "https://gh.test/run", null, DateTime.UtcNow));
         }
     }
@@ -544,6 +558,9 @@ public class SingleIssueCycleCrashReEntryTests
     {
         public Task<AgentExecutionResult> CollectAsync(AgentExecutionRequest request, AgentMonitorResult monitor, CancellationToken cancellationToken = default)
         {
+            if (request.SessionId == SingleIssueCycleWorkflow.ReviewSessionId(Issue))
+                return Task.FromResult(new AgentExecutionResult(true, 7, "https://gh.test/pr/7", "sha-review",
+                    Array.Empty<string>(), 0, true, 10, 60, null, "review: approve", request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions));
             lock (world.LocalRuns) world.LocalRuns.Add(request.SessionId);
             var file = StoredTasks[IndexOf(request.SessionId)].File;
             world.Push(file);

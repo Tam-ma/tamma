@@ -74,6 +74,9 @@ public class UpdateIssueStatusActivity : Activity
     [Input(Description = "Merged-PR URL to link in the close comment (empty → no link)")]
     public Input<string?> PrUrl { get; set; } = new((string?)null);
 
+    [Input(Description = "Close the issue after the comment and labels. The API verifies the issue reports closed; otherwise the Failed outcome fires.")]
+    public Input<bool> CloseIssue { get; set; } = new(false);
+
     [Output(Description = "True when the update was applied")]
     public Output<bool> Updated { get; set; } = default!;
 
@@ -116,17 +119,12 @@ public class UpdateIssueStatusActivity : Activity
         var removeLabels = RemoveLabels.GetOrDefault(context);
         var prNumber = PrNumber.GetOrDefault(context);
         var prUrl = PrUrl.GetOrDefault(context);
+        var closeIssue = CloseIssue.GetOrDefault(context);
         var tenantId = CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context));
 
-        var body = ComposeBody(message, prNumber, prUrl);
-
-        var request = new GitUpdateIssueRequest
-        {
-            Body = body,
-            AddLabels = addLabels,
-            RemoveLabels = removeLabels,
-            CorrelationId = context.WorkflowExecutionContext.Id,
-        };
+        var request = BuildRequest(
+            message, addLabels, removeLabels, prNumber, prUrl, closeIssue,
+            context.WorkflowExecutionContext.Id);
 
         var apiClient = _apiClient ?? context.GetRequiredService<TammaApiClient>();
         var response = await apiClient.UpdateIssueStatusAsync(repo, issueNum, request, tenantId, context.CancellationToken)
@@ -148,6 +146,23 @@ public class UpdateIssueStatusActivity : Activity
             await context.CompleteActivityWithOutcomesAsync("Failed");
         }
     }
+
+    /// <summary>
+    /// The mediation request for one update. <paramref name="closeIssue"/> asks the API to
+    /// close the issue (<c>status: "closed"</c>); the API confirms the platform reports the
+    /// issue closed before it answers success. Pure; exposed for unit testing.
+    /// </summary>
+    public static GitUpdateIssueRequest BuildRequest(
+        string? message, string[]? addLabels, string[]? removeLabels,
+        int prNumber, string? prUrl, bool closeIssue, string correlationId)
+        => new()
+        {
+            Body = ComposeBody(message, prNumber, prUrl),
+            AddLabels = addLabels,
+            RemoveLabels = removeLabels,
+            Status = closeIssue ? "closed" : null,
+            CorrelationId = correlationId,
+        };
 
     /// <summary>
     /// Story 38-1 (AC5) — project the git-mediation wire response into the SAME

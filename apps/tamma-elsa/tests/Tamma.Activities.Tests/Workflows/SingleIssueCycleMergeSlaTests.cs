@@ -63,15 +63,15 @@ public class SingleIssueCycleMergeSlaTests
         WaitForPRMergedActivity.DefaultTimeoutMinutes.Should().Be(720, "12h is the documented default");
     }
 
-    // ── (a) Happy path UNCHANGED: Merged → CloseIssue + DeploymentPipeline → success ──
+    // ── (a) Happy path: Merged → DeploymentPipeline → (deployed) CloseIssue → success ──
 
     [Test]
     public void MergedOutcome_StillReachesCloseIssueDeploymentAndSuccess()
     {
-        HasEdge("WaitForPRMerged", "CloseIssue", "Merged").Should().BeTrue(
-            "a merged PR must still close the issue (happy path unchanged)");
         HasEdge("WaitForPRMerged", "DeploymentPipeline", "Merged").Should().BeTrue(
             "a merged PR must still trigger the deployment pipeline (happy path unchanged)");
+        ReachableFromPort("WaitForPRMerged", "Merged").Should().Contain("CloseIssue",
+            "a merged and deployed PR must still close the issue");
 
         var reach = ReachableFromPort("WaitForPRMerged", "Merged");
         reach.Should().Contain("ReportSuccess",
