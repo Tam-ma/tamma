@@ -194,6 +194,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "task=review only: JSON array of reviewer comments {file,line,comment,severity}")]
     public Output<string?> ReviewCommentsJson { get; set; } = default!;
 
+    [Output(Description = "task=security-scan only: the scan report as JSON (null = the run produced none)")]
+    public Output<string?> SecurityScanJson { get; set; } = default!;
+
     [Output(Description = "The agent-run bookmark name (LifecycleBookmarks.ForAgentRun)")]
     public Output<string?> BookmarkName { get; set; } = default!;
 
@@ -547,6 +550,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         ReviewDecision.Set(context, r.ReviewDecision);
         ReviewSummary.Set(context, r.ReviewSummary);
         ReviewCommentsJson.Set(context, r.ReviewCommentsJson);
+        SecurityScanJson.Set(context, r.SecurityScanJson);
         context.SetVariable("LastAgentExecutionResult", r);
     }
 }

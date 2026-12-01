@@ -113,6 +113,40 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_CarriesTheSecurityScanReport()
+    {
+        SeedResultArtifact(@"{
+            ""success"": true, ""task"": ""security-scan"", ""issue_number"": 42,
+            ""branch_name"": ""tamma/issue-42"", ""tamma_session_id"": ""adl-42-scan-0"",
+            ""files_changed"": [], ""pr_number"": 7, ""commit_sha"": ""abc"",
+            ""tokens_used"": 0, ""duration_seconds"": 60, ""agent_provider"": ""tamma-scan"",
+            ""review"": null,
+            ""security_scan"": {
+                ""status"": ""passed"", ""truncated"": false,
+                ""scanners"": [{""name"": ""gitleaks"", ""kind"": ""secrets"", ""status"": ""ran"", ""reason"": null}],
+                ""findings"": [{""scanner"": ""gitleaks"", ""kind"": ""secrets"", ""severity"": ""critical"",
+                               ""rule"": ""aws-access-token"", ""title"": ""AWS access token"", ""file"": ""src/a.cs"", ""line"": 12}]
+            }
+        }");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        var report = Tamma.Core.Security.SecurityScanReport.Parse(result.SecurityScanJson);
+        report.Should().NotBeNull();
+        report!.Findings.Should().ContainSingle().Which.File.Should().Be("src/a.cs");
+        Tamma.Core.Security.SecurityScanGate.Evaluate(report).Status.Should().Be("blocked",
+            "the runner's own status is not trusted; the finding decides");
+    }
+
+    [Test]
+    public async Task Aggregate_WithoutAScanReport_CarriesNone()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""security_scan"": null }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.SecurityScanJson.Should().BeNull();
+    }
+
+    [Test]
     public async Task Aggregate_FallsBackToGitState_WhenArtifactMissing()
     {
         // Post-swap fallback: FilesChanged from the branch file-change read,

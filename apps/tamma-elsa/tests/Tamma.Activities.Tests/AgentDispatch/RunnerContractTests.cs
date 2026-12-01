@@ -318,6 +318,7 @@ public class RunnerContractTests
         {
             RunnerPath("tamma-agent.yml"),
             RunnerPath("scripts", "run-claude-code.sh"),
+            RunnerPath("scripts", "run-security-scan.sh"),
             RunnerPath("scripts", "collect-results.sh"),
             RunnerPath("install-runner.sh"),
         };
@@ -345,6 +346,7 @@ public class RunnerContractTests
         {
             (RunnerPath("tamma-agent.yml"), Path.Combine(repo, ".github", "workflows", "tamma-agent.yml")),
             (RunnerPath("scripts", "run-claude-code.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "run-claude-code.sh")),
+            (RunnerPath("scripts", "run-security-scan.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "run-security-scan.sh")),
             (RunnerPath("scripts", "collect-results.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "collect-results.sh")),
         };
 
@@ -366,8 +368,8 @@ public class RunnerContractTests
     public void ReviewRun_IsReadOnly_NeverCommits_AndMustReturnAVerdict()
     {
         var yaml = ReadRunnerFile("tamma-agent.yml");
-        yaml.Should().Contain("if: always() && steps.agent.outcome == 'success' && inputs.task != 'review'",
-            "the commit-and-push step must never run for a review");
+        yaml.Should().Contain("if: always() && steps.agent.outcome == 'success' && inputs.task != 'review' && inputs.task != 'security-scan'",
+            "the commit-and-push step must never run for a review or a scan");
         yaml.Should().Contain("This is a READ-ONLY review",
             "a review gets review instructions, not \"implement the plan slice\"");
         yaml.Should().Contain("jq -r '.reviewPrompt // \"\"'", "the rendered code-review prompt drives the review");
@@ -395,13 +397,15 @@ public class RunnerContractTests
     {
         var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
         var review = yaml[yaml.IndexOf("\n  tamma-review:\n", StringComparison.Ordinal)..];
-        review.Should().Contain("if: inputs.task == 'review'");
+        review.Should().Contain("if: inputs.task == 'review' || inputs.task == 'security-scan'");
         review.Should().Contain("      contents: read\n");
         review.Should().NotContain("contents: write");
+        review.Should().NotContain(": write", "a review or a scan holds no write permission at all; Tamma posts their results");
         review.Should().Contain("steps: *tamma-steps", "the review job runs the same steps, not a drifting copy");
-        yaml.Should().Contain("if: inputs.task != 'review'", "the write job never runs a review");
-        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' }}",
-            "a review checkout keeps no git token");
+        yaml.Should().Contain("if: inputs.task != 'review' && inputs.task != 'security-scan'",
+            "the write job never runs a review or a scan");
+        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' }}",
+            "a review or scan checkout keeps no git token");
     }
 
     [Test]

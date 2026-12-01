@@ -77,7 +77,10 @@ public sealed record AgentExecutionResult(
     string? ReviewSummary = null,
     string? ReviewCommentsJson = null,
     bool UnsupportedInPool = false,
-    string? ErrorCode = null)
+    string? ErrorCode = null,
+    // task=security-scan only: the scan report as JSON (SecurityScanReport), null when the
+    // run produced none.
+    string? SecurityScanJson = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -182,7 +185,8 @@ public sealed record AgentResultArtifact(
     int DurationSeconds,
     string AgentProvider,
     string? AgentVersion,
-    ReviewVerdict? Review = null);
+    ReviewVerdict? Review = null,
+    Tamma.Core.Security.SecurityScanReport? SecurityScan = null);
 
 /// <summary>
 /// The structured verdict of a <c>task=review</c> run (result.json <c>review</c>). Present

@@ -232,6 +232,85 @@ public class AgentDispatchMediationServiceTests
     }
 
     // ===================================================================
+    // task=security-scan needs a runner with the scan (1.2.0+)
+    // ===================================================================
+
+    private static DispatchAgentRunRequest ScanBody() => DispatchBody() with
+    {
+        Inputs = new Dictionary<string, string> { ["task"] = "security-scan" },
+    };
+
+    [TestCase("# tamma-runner-version: 1.1.0\nname: Tamma Agent\n")]
+    [TestCase("# tamma-runner-version: 1.0.0\nname: Tamma Agent\n")]
+    [TestCase("name: Tamma Agent\n")]
+    public async Task Trigger_SecurityScan_OnARunnerWithoutTheScan_IsRefused_NeverDispatched(string installed)
+    {
+        Allow();
+        InstalledWorkflow(installed);
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ScanBody());
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        result.FailureReason.Should().Contain("1.2.0").And.Contain("security scan");
+        _actions.DispatchCalls.Should().BeEmpty("an older runner would run the scan task as an implement run with write access");
+    }
+
+    [TestCase("1.2.0")]
+    [TestCase("2.0.0")]
+    public async Task Trigger_SecurityScan_OnAScanCapableRunner_Dispatches(string version)
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {version}\nname: Tamma Agent\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ScanBody());
+
+        result.Success.Should().BeTrue();
+        _actions.DispatchCalls.Should().ContainSingle();
+    }
+
+    [Test]
+    public void TheShippedRunner_SupportsBothReadOnlyTasks()
+    {
+        var shipped = new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version;
+        AgentDispatchMediationService.RunnerSupports(shipped, AgentDispatchMediationService.ReviewRunnerVersion).Should().BeTrue();
+        AgentDispatchMediationService.RunnerSupports(shipped, AgentDispatchMediationService.SecurityScanRunnerVersion).Should().BeTrue();
+        AgentDispatchMediationService.RequiredRunnerVersion(new Dictionary<string, string> { ["task"] = "implement" }).Should().BeNull();
+    }
+
+    // The engine's is-supported check and this refusal must name the same platforms: the
+    // engine skips the review panel (with an audit event) exactly where a review would be refused.
+    [TestCase("review")]
+    [TestCase("security-scan")]
+    public async Task ReadOnlyTasks_AreRefusedOnExactlyThePlatformsTheEngineSkips(string task)
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
+        foreach (var kind in Enum.GetValues<PlatformKind>())
+        {
+            _actions.DispatchCalls.Clear();
+            _resolver
+                .Setup(r => r.ResolveForMediationAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new MediationDriverResolution(
+                    new FakePlatformDriver(_client.Object, _actions) { Kind = kind },
+                    MediationCredentialSource.TenantInstallation));
+
+            var result = await _sut.TriggerRunAsync(_tenant, Repo,
+                DispatchBody() with { Inputs = new Dictionary<string, string> { ["task"] = task } });
+
+            var engineSkips = Tamma.Activities.ADL.CheckReadOnlyRunSupportedActivity.PlatformsWithoutReadOnlyRuns
+                .Contains(Tamma.Platforms.PlatformResolver.ToWireKind(kind));
+            result.Success.Should().Be(!engineSkips, $"{kind} / {task}");
+            if (engineSkips)
+            {
+                result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+                result.FailureReason.Should().Contain("no read-only");
+                _actions.DispatchCalls.Should().BeEmpty();
+            }
+        }
+    }
+
+    // ===================================================================
     // Cross-tenant guard (AC2) — FIRST, fail-closed
     // ===================================================================
 

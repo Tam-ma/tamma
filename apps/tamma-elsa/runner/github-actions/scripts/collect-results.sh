@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.1.0
+# tamma-runner-version: 1.2.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -24,7 +24,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -144,6 +144,21 @@ if [ "$TASK" = "review" ]; then
   [ "$SUCCESS" = true ] || REVIEW_JSON="null"
 fi
 
+# ── Security scan report (task=security-scan only) ───────────────────────
+# run-security-scan.sh writes .tamma/security-scan.json. A scan run without a
+# readable report is a failed run: Tamma records the scan as unavailable, never
+# as passed.
+SECURITY_SCAN_JSON="null"
+if [ "$TASK" = "security-scan" ]; then
+  if [ -s "${TAMMA_DIR}/security-scan.json" ] && command -v jq >/dev/null 2>&1 \
+      && jq -e '(.scanners | type) == "array"' "${TAMMA_DIR}/security-scan.json" >/dev/null 2>&1; then
+    SECURITY_SCAN_JSON="$(jq -c . "${TAMMA_DIR}/security-scan.json")"
+  elif [ "$SUCCESS" = true ]; then
+    SUCCESS=false
+    ERROR_MESSAGE="The security scan produced no report."
+  fi
+fi
+
 # ── Log summary ────────────────────────────────────────────────────────────
 LOG_SUMMARY=""
 if [ -f "${TAMMA_DIR}/agent.log" ]; then
@@ -170,6 +185,7 @@ if command -v jq >/dev/null 2>&1; then
     --arg agent_provider "$PROVIDER" \
     --arg agent_version "$AGENT_VERSION" \
     --argjson review "$REVIEW_JSON" \
+    --argjson security_scan "$SECURITY_SCAN_JSON" \
     '{
       success: $success,
       task: $task,
@@ -185,7 +201,8 @@ if command -v jq >/dev/null 2>&1; then
       duration_seconds: $duration_seconds,
       agent_provider: $agent_provider,
       agent_version: (if $agent_version == "" then null else $agent_version end),
-      review: $review
+      review: $review,
+      security_scan: $security_scan
     }' > "$RESULT_PATH"
 
   # Self-check: the emitted key set must be exactly the contract. A drift here
@@ -222,7 +239,8 @@ else
   "duration_seconds": ${DURATION},
   "agent_provider": "${safe_provider}",
   "agent_version": null,
-  "review": null
+  "review": null,
+  "security_scan": null
 }
 EOF
 fi

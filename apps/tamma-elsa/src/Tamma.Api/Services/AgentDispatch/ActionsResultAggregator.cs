@@ -150,6 +150,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             ReviewDecision = artifact?.Review?.Decision,
             ReviewSummary = artifact?.Review?.Summary,
             ReviewComments = artifact?.Review?.Comments,
+            SecurityScanJson = artifact?.SecurityScan?.ToJson(),
             CorrelationId = request.CorrelationId,
         };
     }

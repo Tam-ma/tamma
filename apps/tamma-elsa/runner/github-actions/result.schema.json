@@ -20,7 +20,8 @@
     "duration_seconds",
     "agent_provider",
     "agent_version",
-    "review"
+    "review",
+    "security_scan"
   ],
   "properties": {
     "success": {
@@ -30,7 +31,7 @@
     "task": {
       "type": "string",
       "maxLength": 2048,
-      "description": "Echo of the `task` input (implement, fix, debug, review, test)."
+      "description": "Echo of the `task` input (implement, fix, debug, review, test, security-scan)."
     },
     "issue_number": {
       "type": "integer",
@@ -111,6 +112,51 @@
               "line": { "type": ["integer", "null"] },
               "comment": { "type": "string", "maxLength": 4096 },
               "severity": { "type": "string", "maxLength": 32 }
+            }
+          }
+        }
+      }
+    },
+    "security_scan": {
+      "type": ["object", "null"],
+      "description": "task=security-scan only: what the deterministic scan ran and found, null for every other task. Tamma decides passed / blocked / unavailable from `scanners` and `findings`; `status` is the runner's own summary and is not trusted. A scan run without a report reports success:false. A finding never carries the secret itself.",
+      "additionalProperties": false,
+      "required": ["status", "scanners", "findings", "truncated"],
+      "properties": {
+        "status": { "type": "string", "enum": ["passed", "blocked", "unavailable"] },
+        "truncated": { "type": "boolean", "description": "True when more findings existed than are listed. A clean truncated report is not a pass." },
+        "scanners": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "required": ["name", "kind", "status"],
+            "properties": {
+              "name": { "type": "string", "maxLength": 1024 },
+              "kind": { "type": "string", "enum": ["secrets", "dependencies", "sast"] },
+              "status": { "type": "string", "enum": ["ran", "unavailable", "not_applicable"] },
+              "reason": { "type": ["string", "null"], "maxLength": 1024 }
+            }
+          }
+        },
+        "findings": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "type": "object",
+            "required": ["scanner", "kind", "severity", "title"],
+            "properties": {
+              "scanner": { "type": "string", "maxLength": 1024 },
+              "kind": { "type": "string", "maxLength": 1024 },
+              "severity": { "type": "string", "maxLength": 1024 },
+              "rule": { "type": ["string", "null"], "maxLength": 1024 },
+              "title": { "type": "string", "maxLength": 1024 },
+              "file": { "type": ["string", "null"], "maxLength": 1024 },
+              "line": { "type": ["integer", "null"] },
+              "package": { "type": ["string", "null"], "maxLength": 1024 },
+              "version": { "type": ["string", "null"], "maxLength": 1024 },
+              "url": { "type": ["string", "null"], "maxLength": 1024 },
+              "preexisting": { "type": "boolean", "description": "The base branch already had it; it does not block." }
             }
           }
         }

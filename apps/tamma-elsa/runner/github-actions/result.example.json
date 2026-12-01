@@ -16,5 +16,6 @@
   "duration_seconds": 412,
   "agent_provider": "claude-code",
   "agent_version": "1.0.0",
-  "review": null
+  "review": null,
+  "security_scan": null
 }

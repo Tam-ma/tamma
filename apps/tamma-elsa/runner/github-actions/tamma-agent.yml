@@ -1,10 +1,10 @@
-# tamma-runner-version: 1.1.0
+# tamma-runner-version: 1.2.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
 #
 # INSTALL: copy this file to .github/workflows/tamma-agent.yml in YOUR repository,
-# together with .github/tamma/scripts/{run-claude-code.sh,collect-results.sh}.
+# together with .github/tamma/scripts/{run-claude-code.sh,run-security-scan.sh,collect-results.sh}.
 # `apps/tamma-elsa/runner/github-actions/install-runner.sh` does that for you.
 # See apps/tamma-elsa/runner/github-actions/README.md for the required secrets.
 #
@@ -34,7 +34,7 @@ on:
         required: true
         type: string
       task:
-        description: 'Task type: implement, fix, debug, review, test'
+        description: 'Task type: implement, fix, debug, review, test, security-scan'
         required: true
         type: string
       plan_json:
@@ -70,7 +70,7 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.1.0'
+  TAMMA_RUNNER_VERSION: '1.2.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
@@ -78,9 +78,10 @@ env:
 
 jobs:
   # Two jobs, one set of steps (the YAML anchor below): GitHub sets token
-  # permissions per job, and a review must never hold write access.
+  # permissions per job, and a review or a security scan must never hold write
+  # access.
   tamma-agent:
-    if: inputs.task != 'review'
+    if: inputs.task != 'review' && inputs.task != 'security-scan'
     # Self-hosted runners: set the repo/org variable TAMMA_RUNNER_LABEL to your
     # label (e.g. `self-hosted`). Unset → GitHub-hosted ubuntu-latest.
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
@@ -97,13 +98,13 @@ jobs:
       # ── 1. Check out the branch Tamma already created for this issue. ──
       # fetch-depth: 0 fetches every branch, so a review can diff against the
       # base branch without credentials. Credentials are kept only for the push
-      # in step 6; a review keeps none (it has nothing to push).
+      # in step 6; a review or a scan keeps none (it has nothing to push).
       - name: Checkout branch
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.branch_name }}
           fetch-depth: 0
-          persist-credentials: ${{ inputs.task != 'review' }}
+          persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' }}
 
       # ── 2. Fail loud on a stale or partial install. ──
       # The scripts carry the same tamma-runner-version marker as this file; a
@@ -113,7 +114,7 @@ jobs:
           set -euo pipefail
           echo "tamma-runner-version=${TAMMA_RUNNER_VERSION}"
           echo "tamma-runner-version \`${TAMMA_RUNNER_VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
-          for script in run-claude-code.sh collect-results.sh; do
+          for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do
             path="${TAMMA_SCRIPTS_DIR}/${script}"
             if [ ! -f "$path" ]; then
               echo "::error::Missing ${path}. Reinstall the Tamma runner (runner/github-actions/README.md)."
@@ -168,6 +169,13 @@ jobs:
           # files THIS run changed rather than everything on the branch.
           git rev-parse HEAD > "$TAMMA_DIR/base-sha"
           date +%s > "$TAMMA_DIR/start-epoch"
+
+          # ── task=security-scan: no agent runs. run-security-scan.sh reads the
+          # base branch from plan.json and scans what the branch adds. ──
+          if [ "$TASK" = "security-scan" ]; then
+            echo "Security scan of branch ${BRANCH_NAME}: no agent instructions." > "$TAMMA_DIR/INSTRUCTIONS.md"
+            exit 0
+          fi
 
           # ── task=review: a READ-ONLY review with a structured verdict. ──
           # plan_json carries the rendered review prompt (senior_developer/code-review),
@@ -273,6 +281,7 @@ jobs:
       # with no artifact and have to guess (AC5, fail-safe).
       - name: Run coding agent
         id: agent
+        if: inputs.task != 'security-scan'
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.TAMMA_AGENT_TIMEOUT_MINUTES || '25') }}
         env:
@@ -310,6 +319,24 @@ jobs:
               ;;
           esac
 
+      # ── 5b. task=security-scan: the deterministic scan, in place of the agent. ──
+      # No agent key is in this step's environment: the scan runs no model, and
+      # `dotnet restore` evaluates project files from the branch under scan.
+      - name: Run security scan
+        id: scan
+        if: inputs.task == 'security-scan'
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(vars.TAMMA_AGENT_TIMEOUT_MINUTES || '25') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAMMA_GITLEAKS_VERSION: ${{ vars.TAMMA_GITLEAKS_VERSION }}
+          TAMMA_SEMGREP_CONFIG: ${{ vars.TAMMA_SEMGREP_CONFIG }}
+          TAMMA_SCAN_DOTNET: ${{ vars.TAMMA_SCAN_DOTNET }}
+        run: |
+          set -euo pipefail
+          "${TAMMA_SCRIPTS_DIR}/run-security-scan.sh"
+
       # ── 6. Commit and push whatever the agent changed. ──
       # The per-task call pushes to the branch Tamma already created; it never
       # opens a pull request (the Tamma cycle does that before the task loop).
@@ -318,7 +345,7 @@ jobs:
         id: push
         # A review never commits or pushes (run-claude-code.sh also fails a review
         # run that left the working tree dirty).
-        if: always() && steps.agent.outcome == 'success' && inputs.task != 'review'
+        if: always() && steps.agent.outcome == 'success' && inputs.task != 'review' && inputs.task != 'security-scan'
         env:
           BRANCH_NAME: ${{ inputs.branch_name }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
@@ -353,7 +380,8 @@ jobs:
           TAMMA_BRANCH_NAME: ${{ inputs.branch_name }}
           TAMMA_SESSION_ID: ${{ inputs.tamma_session_id }}
           TAMMA_AGENT_PROVIDER: ${{ inputs.agent_provider }}
-          TAMMA_AGENT_OUTCOME: ${{ steps.agent.outcome }}
+          # A scan run reports the scan step's outcome in the agent's place.
+          TAMMA_AGENT_OUTCOME: ${{ inputs.task == 'security-scan' && steps.scan.outcome || steps.agent.outcome }}
           TAMMA_PUSH_OUTCOME: ${{ steps.push.outcome }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -377,8 +405,10 @@ jobs:
           if-no-files-found: error
 
       # ── 9. Human-readable trace on the issue. Never fails the run. ──
+      # Not for a review or a scan: Tamma posts their results on the pull request
+      # itself, and a panel review would add one issue comment per reviewer.
       - name: Post issue comment
-        if: always()
+        if: always() && inputs.task != 'review' && inputs.task != 'security-scan'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -420,15 +450,15 @@ jobs:
             exit 1
           fi
 
-  # task=review: the same steps with read-only contents and no stored git
-  # credentials. A review cannot push; run-claude-code.sh and collect-results.sh
-  # also fail the run if HEAD, the working tree or the remote branch moved.
+  # task=review and task=security-scan: the same steps with a read-only token
+  # and no stored git credentials. Neither can push or comment. For a review,
+  # run-claude-code.sh and collect-results.sh also fail the run if HEAD, the
+  # working tree or the remote branch moved.
   tamma-review:
-    if: inputs.task == 'review'
+    if: inputs.task == 'review' || inputs.task == 'security-scan'
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
     timeout-minutes: ${{ fromJSON(vars.TAMMA_RUNNER_TIMEOUT_MINUTES || '30') }}
     permissions:
       contents: read
       pull-requests: read
-      issues: write
     steps: *tamma-steps

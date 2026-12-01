@@ -200,33 +200,35 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                     404, ct)
                     .ConfigureAwait(false);
 
-            // A runner older than ReviewRunnerVersion has no review mode: it treats every
-            // task as "implement the plan slice" with write access and pushes. A review
-            // dispatch to it must never run, so an old, unmarked or unreadable runner
-            // refuses here (fail closed — an unverifiable runner is not a review runner).
-            if (IsReviewTask(body.Inputs))
+            // A runner older than the version that added a read-only task treats that task
+            // as "implement the plan slice" with write access and pushes. A review or a
+            // security scan dispatched to it must never run, so an old, unmarked or
+            // unreadable runner refuses here (fail closed — an unverifiable runner is not
+            // a review runner).
+            if (RequiredRunnerVersion(body.Inputs) is { } required)
             {
+                var what = ReadOnlyTaskName(body.Inputs);
                 var installed = probe is PlatformResult<byte[]>.Ok read
                     ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
                     : null;
-                if (!SupportsReview(installed))
+                if (!RunnerSupports(installed, required))
                     return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                         AgentDispatchFailureCodes.RunnerOutdated,
                         probe is PlatformResult<byte[]>.Ok
-                            ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a review needs " +
-                              $"{ReviewRunnerVersion} or later. Older runners implement instead of reviewing, so the review was not dispatched. " +
+                            ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a {what} needs " +
+                              $"{required} or later. Older runners implement instead, so the {what} was not dispatched. " +
                               $"Upgrade it: POST /api/v1/repos/{owner}/{name}/runner/install, or install-runner.sh --upgrade."
-                            : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports review " +
-                              $"({ReviewRunnerVersion} or later), so the review was not dispatched.",
+                            : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports a {what} " +
+                              $"({required} or later), so the {what} was not dispatched.",
                         null, ct)
                         .ConfigureAwait(false);
             }
         }
-        else if (IsReviewTask(body.Inputs))
+        else if (RequiredRunnerVersion(body.Inputs) is not null)
         {
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                 AgentDispatchFailureCodes.RunnerOutdated,
-                "This platform's runner has no read-only review mode, so the review was not dispatched.",
+                $"This platform's runner has no read-only {ReadOnlyTaskName(body.Inputs)} mode, so the {ReadOnlyTaskName(body.Inputs)} was not dispatched.",
                 null, ct).ConfigureAwait(false);
         }
 
@@ -334,16 +336,40 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with a read-only review mode (task=review).</summary>
     internal const string ReviewRunnerVersion = "1.1.0";
 
+    /// <summary>The first runner version with the security scan (task=security-scan).</summary>
+    internal const string SecurityScanRunnerVersion = "1.2.0";
+
+    internal const string ReviewTask = "review";
+    internal const string SecurityScanTask = "security-scan";
+
+    private static string? TaskOf(IReadOnlyDictionary<string, string>? inputs) =>
+        inputs is not null && inputs.TryGetValue("task", out var task) ? task?.Trim() : null;
+
     internal static bool IsReviewTask(IReadOnlyDictionary<string, string>? inputs) =>
-        inputs is not null
-        && inputs.TryGetValue("task", out var task)
-        && string.Equals(task?.Trim(), "review", StringComparison.OrdinalIgnoreCase);
+        string.Equals(TaskOf(inputs), ReviewTask, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsSecurityScanTask(IReadOnlyDictionary<string, string>? inputs) =>
+        string.Equals(TaskOf(inputs), SecurityScanTask, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The runner version a read-only task needs, or null for a task every runner runs.</summary>
+    internal static string? RequiredRunnerVersion(IReadOnlyDictionary<string, string>? inputs) =>
+        IsReviewTask(inputs) ? ReviewRunnerVersion
+        : IsSecurityScanTask(inputs) ? SecurityScanRunnerVersion
+        : null;
+
+    private static string ReadOnlyTaskName(IReadOnlyDictionary<string, string>? inputs) =>
+        IsSecurityScanTask(inputs) ? "security scan" : "review";
+
+    /// <summary>True only for a parseable marker at or above <paramref name="requiredVersion"/>.
+    /// A missing or malformed marker supports nothing.</summary>
+    internal static bool RunnerSupports(string? installedVersion, string requiredVersion) =>
+        Version.TryParse(installedVersion?.Trim(), out var installed)
+        && installed >= Version.Parse(requiredVersion);
 
     /// <summary>True only for a parseable marker at or above <see cref="ReviewRunnerVersion"/>.
     /// A missing or malformed marker is not a review runner.</summary>
     internal static bool SupportsReview(string? installedVersion) =>
-        Version.TryParse(installedVersion?.Trim(), out var installed)
-        && installed >= Version.Parse(ReviewRunnerVersion);
+        RunnerSupports(installedVersion, ReviewRunnerVersion);
 
     private async Task<AgentDispatchRunResult> DispatchFailAsync(
         Guid? tenantId, string repo, string correlationId, DateTime dispatchedAt,
