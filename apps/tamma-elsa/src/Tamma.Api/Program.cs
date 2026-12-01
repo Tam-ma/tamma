@@ -4022,23 +4022,43 @@ using (var scope = app.Services.CreateScope())
         // __SecretRevealMigrationsHistory). Nothing else applies them, so
         // without this the tables never exist: every cabinet read fails and
         // RevealTokenSweeper logs an error every 30s. Cabinet first — the
-        // reveal flow writes into its tables. Neither is in the wipe list
-        // above, so their data survives deploys.
+        // reveal flow writes into its tables. Neither table is in the wipe
+        // list above, so their data survives deploys.
+        //
+        // Tables created outside migrations (EnsureCreated in a test fixture,
+        // or by hand) have no history row, and Migrate() would fail with 42P07
+        // on them. Skip with a warning in that case instead of failing boot.
+        static bool RelationExists(DbContext db, string name) =>
+            db.Database.SqlQueryRaw<bool>(
+                "SELECT to_regclass({0}) IS NOT NULL AS \"Value\"", name).AsEnumerable().First();
+
+        static void MigrateIfManaged(DbContext db, string table, string historyTable)
+        {
+            if (RelationExists(db, table) && !RelationExists(db, $"\"{historyTable}\""))
+            {
+                Log.Warning(
+                    "Skipping {Context} migrations: table {Table} exists without {History} "
+                    + "(created outside migrations)", db.GetType().Name, table, historyTable);
+                return;
+            }
+            db.Database.Migrate();
+        }
+
         var secretsDbFactory = scope.ServiceProvider.GetService<
             IDbContextFactory<Tamma.Api.Services.Secrets.Postgres.SecretsDbContext>>();
         if (secretsDbFactory is not null)
         {
             using var secretsDb = secretsDbFactory.CreateDbContext();
-            secretsDb.Database.Migrate();
+            MigrateIfManaged(secretsDb, "secrets", "__SecretStoreMigrationsHistory");
         }
         var revealDbFactory = scope.ServiceProvider.GetService<
             IDbContextFactory<Tamma.Api.Services.Secrets.Reveal.SecretRevealDbContext>>();
         if (revealDbFactory is not null)
         {
             using var revealDb = revealDbFactory.CreateDbContext();
-            revealDb.Database.Migrate();
+            MigrateIfManaged(revealDb, "secret_reveal_tokens", "__SecretRevealMigrationsHistory");
         }
-        Log.Information("Secret store migrations applied");
+        Log.Information("Secret store migrations checked");
 
         // ── Startup seeds (insert-missing-only, no-op on re-run) ────────────
         //
