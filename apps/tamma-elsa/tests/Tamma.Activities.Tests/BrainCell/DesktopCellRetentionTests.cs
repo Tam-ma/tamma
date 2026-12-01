@@ -136,7 +136,7 @@ public class DesktopRunRetentionTests
     }
 
     [Test]
-    public void Options_DefaultTo47HoursHourlySweepsAndASevenDayCap()
+    public void Options_DefaultTo46Hours30MinuteSweepsAnd166HourCap()
     {
         var o = BrainCellOptions.FromConfiguration(Config());
         o.RunRetentionHours.Should().Be(46);
@@ -399,6 +399,103 @@ public class DesktopCellRetentionExecutionTests
         (await service.SweepOnceAsync(CancellationToken.None)).Should().Be(1);
         (await InstanceExistsAsync("later")).Should().BeFalse("a failing run is skipped, not a stop");
         (await InstanceExistsAsync("poison")).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task Sweep_ARunThatCannotBeRead_DoesNotBlockTheRunsInItsBatch()
+    {
+        var now = _clock.GetUtcNow();
+        await SaveInstanceAsync("poison", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-60), now.AddHours(-60));
+        await SaveInstanceAsync("later", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-50), now.AddHours(-50));
+
+        var reads = 0;
+        var service = WithFailingReads(f =>
+        {
+            Interlocked.Increment(ref reads);
+            return Mentions(f, "poison");
+        });
+
+        (await service.SweepOnceAsync(CancellationToken.None)).Should().Be(1);
+        (await InstanceExistsAsync("later")).Should().BeFalse("the batch is retried one id at a time");
+        (await InstanceExistsAsync("poison")).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task Sweep_StopsWhenNoCandidateInABatchCanBeRead()
+    {
+        var now = _clock.GetUtcNow();
+        var count = DesktopCellRetentionService.BatchSize + 20;
+        for (var i = 0; i < count; i++)
+            await SaveInstanceAsync($"run-{i:D4}", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-60), now.AddHours(-60));
+
+        var reads = 0;
+        var service = WithFailingReads(_ =>
+        {
+            Interlocked.Increment(ref reads);
+            return true;
+        });
+
+        (await service.SweepOnceAsync(CancellationToken.None)).Should().Be(0);
+        // One batch read plus one read per id of that batch; the second batch is never tried.
+        reads.Should().Be(1 + DesktopCellRetentionService.BatchSize);
+    }
+
+    private static bool Mentions(WorkflowInstanceFilter f, string id)
+        => (f.Ids?.Contains(id) ?? false) || (f.ParentWorkflowInstanceIds?.Contains(id) ?? false) || f.Id == id;
+
+    /// <summary>A service whose instance store throws on <c>FindManyAsync</c> when <paramref name="fails"/> says so.</summary>
+    private DesktopCellRetentionService WithFailingReads(Func<WorkflowInstanceFilter, bool> fails) => new(
+        new FailingReadScopeFactory(_provider.GetRequiredService<IServiceScopeFactory>(), fails),
+        _provider.GetRequiredService<BrainCellOptions>(),
+        _clock,
+        _provider.GetRequiredService<DesktopCellRetentionMetrics>(),
+        NullLogger<DesktopCellRetentionService>.Instance);
+
+    /// <summary>Scopes whose <see cref="IWorkflowInstanceStore"/> fails <c>FindManyAsync</c> for chosen filters.</summary>
+    private sealed class FailingReadScopeFactory(IServiceScopeFactory inner, Func<WorkflowInstanceFilter, bool> fails) : IServiceScopeFactory
+    {
+        public IServiceScope CreateScope() => new Scope(inner.CreateScope(), fails);
+
+        private sealed class Scope(IServiceScope inner, Func<WorkflowInstanceFilter, bool> fails) : IServiceScope, IServiceProvider
+        {
+            public IServiceProvider ServiceProvider => this;
+            public object? GetService(Type serviceType)
+            {
+                var service = inner.ServiceProvider.GetService(serviceType);
+                if (serviceType != typeof(IWorkflowInstanceStore) || service is not IWorkflowInstanceStore real)
+                    return service;
+                var proxy = System.Reflection.DispatchProxy.Create<IWorkflowInstanceStore, FailingStoreProxy>();
+                ((FailingStoreProxy)(object)proxy).Init(real, fails);
+                return proxy;
+            }
+            public void Dispose() => inner.Dispose();
+        }
+    }
+
+    /// <summary>Forwards every call to the real store, except a matching <c>FindManyAsync</c>, which throws.</summary>
+    public class FailingStoreProxy : System.Reflection.DispatchProxy
+    {
+        private IWorkflowInstanceStore _real = null!;
+        private Func<WorkflowInstanceFilter, bool> _fails = null!;
+
+        internal void Init(IWorkflowInstanceStore real, Func<WorkflowInstanceFilter, bool> fails)
+        {
+            _real = real;
+            _fails = fails;
+        }
+
+        protected override object? Invoke(System.Reflection.MethodInfo? method, object?[]? args)
+        {
+            if (method!.Name == nameof(IWorkflowInstanceStore.FindManyAsync)
+                && args is { Length: > 0 } && args[0] is WorkflowInstanceFilter f && _fails(f))
+                throw new InvalidOperationException("simulated read failure");
+            try { return method.Invoke(_real, args); }
+            catch (System.Reflection.TargetInvocationException e) when (e.InnerException is not null)
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(e.InnerException).Throw();
+                throw;
+            }
+        }
     }
 
     /// <summary>Scopes whose <see cref="IWorkflowInstanceManager"/> fails to delete one instance id.</summary>

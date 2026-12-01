@@ -110,7 +110,8 @@ public sealed class DesktopCellRetentionMetrics : IDisposable
         _sweeps = _meter.CreateCounter<long>("tamma.brain_cell.retention.sweeps",
             description: "Completed Desktop retention sweeps.");
         _failures = _meter.CreateCounter<long>("tamma.brain_cell.retention.failures",
-            description: "Desktop retention sweeps that failed.");
+            description: "Desktop retention failures: a sweep that failed or was stopped, or a run that could not be read or deleted. "
+                + "Non-zero means some run data may be kept past the retention promise; alert on it.");
         _busy = _meter.CreateCounter<long>("tamma.brain_cell.retention.runs_busy",
             description: "Expired Desktop runs left for the next sweep because a run instance was locked.");
     }
@@ -133,8 +134,9 @@ public sealed class DesktopCellRetentionMetrics : IDisposable
 
 /// <summary>
 /// Deletes Tamma AI run data from a <b>Desktop-pool</b> cell (see <see cref="DesktopRunRetention"/>
-/// for when a run expires). With the defaults (47 h idle window, hourly sweep) a run's data is
-/// gone within 48 hours of its last update, and within 7 days of its start in any case.
+/// for when a run expires). With the defaults (46 h idle window, 166 h cap, 30-minute sweep) a
+/// run's data is gone within 47 hours of its last update and 167 hours of its start, even if it
+/// is busy at one sweep: inside the policy's 48 hours and 7 days.
 ///
 /// <para>Deletion goes through <see cref="IWorkflowInstanceManager.BulkDeleteAsync"/>, which
 /// publishes Elsa's <c>WorkflowInstancesDeleting</c> notification; Elsa 3.5's runtime handlers
@@ -264,11 +266,20 @@ public sealed class DesktopCellRetentionService(
             if (expired is null)
             {
                 expired = new List<ExpiredRun>();
+                var readable = 0;
                 foreach (var id in batch)
                 {
                     var one = await SelectExpiredAsync(new[] { id }, judgedRoots, cutoffs, ct).ConfigureAwait(false);
                     if (one is null) failed++;
-                    else expired.AddRange(one);
+                    else { readable++; expired.AddRange(one); }
+                }
+                // Not one id of the batch could be read: the store itself is failing. Stop this
+                // sweep instead of sending one failing query per remaining candidate.
+                if (readable == 0)
+                {
+                    failed++;
+                    logger.LogWarning("Desktop run retention stopped this sweep: no candidate in a batch could be read; retrying next sweep.");
+                    break;
                 }
             }
 

@@ -14,9 +14,9 @@ namespace Tamma.ElsaServer.BrainCell;
 ///   <item><term><c>TAMMA_BRAIN_CELL_ENABLED</c></term><description>Defaults to enabled when a key or pool is configured. A configured pool requires the bridge.</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS</c></term><description>Signature freshness window (default 30).</description></item>
 ///   <item><term><c>TAMMA_BRAIN_PACK_VERSION</c></term><description>Pack version stamped on new runs (default <c>tamma-elsa@1.0.0</c>).</description></item>
-///   <item><term><c>TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS</c></term><description>Desktop pool: delete run data this many hours after its last update (default 47, ≥ 1). With the hourly sweep, data is gone within 48 hours.</description></item>
-///   <item><term><c>TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS</c></term><description>Desktop pool: delete a run this many hours after it started, even if it is still being updated (default 168, ≥ 1).</description></item>
-///   <item><term><c>TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES</c></term><description>Desktop pool: minutes between retention sweeps (default 60, ≥ 1).</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS</c></term><description>Desktop pool: delete run data this many hours after its last update (default 46, ≥ 1). With the 30-minute sweep, data is gone within 47 hours.</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS</c></term><description>Desktop pool: delete a run this many hours after it started, even if it is still being updated (default 166, ≥ 1; gone within 167 hours with the sweep).</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES</c></term><description>Desktop pool: minutes between retention sweeps (default 30, ≥ 1).</description></item>
 /// </list>
 ///
 /// <para>Enabled-but-misconfigured fails closed at startup (<see cref="Validate"/>).</para>
