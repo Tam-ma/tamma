@@ -91,6 +91,12 @@ public class MentorshipWorkflow : WorkflowBase
             Value = new Input<object?>(ctx =>
             {
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                // The session identity every node reads (it was never bound before, so no
+                // node could run with a real session).
+                var sid = ctx.GetInput<object>("sessionId")?.ToString();
+                sessionId.Set(ctx, Guid.TryParse(sid, out var parsedSession) ? parsedSession : Guid.Empty);
+                storyId.Set(ctx, ctx.GetInput<string>("storyId") ?? "");
+                juniorId.Set(ctx, ctx.GetInput<string>("juniorId") ?? "");
                 var inputBasic = ctx.GetInput<int?>("maxBasicRetries");
                 if (inputBasic.HasValue) maxBasicRetries.Set(ctx, inputBasic.Value);
                 var inputDebug = ctx.GetInput<int?>("maxDebugRetries");
@@ -103,14 +109,19 @@ public class MentorshipWorkflow : WorkflowBase
         var initStoryProcessing = new InitStoryProcessingActivity
         {
             Id = "InitStoryProcessing",
-            Name = "Initialize Story Processing"
+            Name = "Initialize Story Processing",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            StoryId = new(ctx => storyId.Get(ctx) ?? ""),
+            JuniorId = new(ctx => juniorId.Get(ctx) ?? ""),
         };
         initStoryProcessing.SetDisplayText("Initialize Story Processing");
 
         var validateStory = new ValidateStoryActivity
         {
             Id = "ValidateStory",
-            Name = "Validate Story"
+            Name = "Validate Story",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            StoryId = new(ctx => storyId.Get(ctx) ?? ""),
         };
         validateStory.SetDisplayText("Validate Story");
 
@@ -132,14 +143,16 @@ public class MentorshipWorkflow : WorkflowBase
         var clarifyRequirements = new ClarifyRequirementsActivity
         {
             Id = "ClarifyRequirements",
-            Name = "Clarify Requirements"
+            Name = "Clarify Requirements",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         clarifyRequirements.SetDisplayText("Clarify Requirements");
 
         var reExplainStory = new ReExplainStoryActivity
         {
             Id = "ReExplainStory",
-            Name = "Re-Explain Story"
+            Name = "Re-Explain Story",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         reExplainStory.SetDisplayText("Re-Explain Story");
 
@@ -150,7 +163,9 @@ public class MentorshipWorkflow : WorkflowBase
         var planDecomposition = new PlanDecompositionActivity
         {
             Id = "PlanDecomposition",
-            Name = "Plan Decomposition"
+            Name = "Plan Decomposition",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            StoryId = new(ctx => storyId.Get(ctx) ?? ""),
         };
         planDecomposition.SetDisplayText("Plan Decomposition");
 
@@ -167,7 +182,8 @@ public class MentorshipWorkflow : WorkflowBase
         var adjustPlan = new AdjustPlanActivity
         {
             Id = "AdjustPlan",
-            Name = "Adjust Plan"
+            Name = "Adjust Plan",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         adjustPlan.SetDisplayText("Adjust Plan");
 
@@ -178,7 +194,9 @@ public class MentorshipWorkflow : WorkflowBase
         var startImplementation = new StartImplementationActivity
         {
             Id = "StartImplementation",
-            Name = "Start Implementation"
+            Name = "Start Implementation",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            StoryId = new(ctx => storyId.Get(ctx) ?? ""),
         };
         startImplementation.SetDisplayText("Start Implementation");
 
@@ -196,7 +214,9 @@ public class MentorshipWorkflow : WorkflowBase
         var detectPattern = new DetectPatternActivity
         {
             Id = "DetectPattern",
-            Name = "Detect Circular Pattern"
+            Name = "Detect Circular Pattern",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            JuniorId = new(ctx => juniorId.Get(ctx) ?? ""),
         };
         detectPattern.SetDisplayText("Detect Circular Pattern");
 
@@ -219,28 +239,32 @@ public class MentorshipWorkflow : WorkflowBase
         var provideHint = new ProvideHintFlowActivity
         {
             Id = "ProvideHint",
-            Name = "Provide Hint (Socratic)"
+            Name = "Provide Hint (Socratic)",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         provideHint.SetDisplayText("Provide Hint (Socratic)");
 
         var provideGuidance = new ProvideGuidanceFlowActivity
         {
             Id = "ProvideGuidance",
-            Name = "Provide Direct Guidance"
+            Name = "Provide Direct Guidance",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         provideGuidance.SetDisplayText("Provide Direct Guidance");
 
         var provideAssistance = new ProvideAssistanceFlowActivity
         {
             Id = "ProvideAssistance",
-            Name = "Provide Code Assistance"
+            Name = "Provide Code Assistance",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         provideAssistance.SetDisplayText("Provide Code Assistance");
 
         var escalateToSenior = new EscalateToSeniorActivity
         {
             Id = "EscalateToSenior",
-            Name = "Escalate to Senior Developer"
+            Name = "Escalate to Senior Developer",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         escalateToSenior.SetDisplayText("Escalate to Senior Developer");
 
@@ -261,14 +285,16 @@ public class MentorshipWorkflow : WorkflowBase
         var autoFixIssues = new AutoFixIssuesActivity
         {
             Id = "AutoFixIssues",
-            Name = "Auto-Fix Quality Issues"
+            Name = "Auto-Fix Quality Issues",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         autoFixIssues.SetDisplayText("Auto-Fix Quality Issues");
 
         var manualFixRequired = new ManualFixRequiredActivity
         {
             Id = "ManualFixRequired",
-            Name = "Manual Fix Required"
+            Name = "Manual Fix Required",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         manualFixRequired.SetDisplayText("Manual Fix Required");
 
@@ -279,7 +305,8 @@ public class MentorshipWorkflow : WorkflowBase
         var prepareCodeReview = new PrepareCodeReviewFlowActivity
         {
             Id = "PrepareCodeReview",
-            Name = "Prepare Code Review"
+            Name = "Prepare Code Review",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         prepareCodeReview.SetDisplayText("Prepare Code Review");
 
@@ -296,14 +323,16 @@ public class MentorshipWorkflow : WorkflowBase
         var guideFixes = new GuideFixesFlowActivity
         {
             Id = "GuideFixes",
-            Name = "Guide Review Fixes"
+            Name = "Guide Review Fixes",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         guideFixes.SetDisplayText("Guide Review Fixes");
 
         var reRequestReview = new ReRequestReviewActivity
         {
             Id = "ReRequestReview",
-            Name = "Re-Request Review"
+            Name = "Re-Request Review",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         reRequestReview.SetDisplayText("Re-Request Review");
 
@@ -323,21 +352,24 @@ public class MentorshipWorkflow : WorkflowBase
         var generateReport = new GenerateReportFlowActivity
         {
             Id = "GenerateReport",
-            Name = "Generate Session Report"
+            Name = "Generate Session Report",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         generateReport.SetDisplayText("Generate Session Report");
 
         var updateSkillProfile = new UpdateSkillProfileFlowActivity
         {
             Id = "UpdateSkillProfile",
-            Name = "Update Skill Profile"
+            Name = "Update Skill Profile",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         updateSkillProfile.SetDisplayText("Update Skill Profile");
 
         var completed = new CompletedActivity
         {
             Id = "Completed",
-            Name = "Session Completed"
+            Name = "Session Completed",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         completed.SetDisplayText("Session Completed");
 
@@ -348,28 +380,32 @@ public class MentorshipWorkflow : WorkflowBase
         var paused = new PauseSessionActivity
         {
             Id = "Paused",
-            Name = "Session Paused"
+            Name = "Session Paused",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         paused.SetDisplayText("Session Paused");
 
         var cancelled = new CancelSessionActivity
         {
             Id = "Cancelled",
-            Name = "Session Cancelled"
+            Name = "Session Cancelled",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         cancelled.SetDisplayText("Session Cancelled");
 
         var failed = new FailSessionActivity
         {
             Id = "Failed",
-            Name = "Session Failed"
+            Name = "Session Failed",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         failed.SetDisplayText("Session Failed");
 
         var timeout = new TimeoutSessionActivity
         {
             Id = "Timeout",
-            Name = "Session Timed Out"
+            Name = "Session Timed Out",
+            SessionId = new(ctx => sessionId.Get(ctx)),
         };
         timeout.SetDisplayText("Session Timed Out");
 
@@ -449,6 +485,34 @@ public class MentorshipWorkflow : WorkflowBase
             Result = new(testingResult),
         };
         testingWorkflow.SetDisplayText("Dispatch Testing (7-1C)");
+
+        // The bug fast path tests and gates on its own. Sharing DispatchTesting gave the
+        // quality / blocker loop a second entry, which Elsa rejects at run time ("Invalid
+        // backward connection") the first time the loop is taken.
+        var testingAfterDebug = new DispatchWorkflow
+        {
+            Id = "DispatchTestingAfterDebug",
+            Name = "Test The Bug Fix",
+            WorkflowDefinitionId = new("testing-pipeline"),
+            Input = new(context => new Dictionary<string, object>
+            {
+                ["SessionId"] = sessionId.Get(context),
+                ["SkillLevel"] = skillLevel.Get(context)
+            }),
+            WaitForCompletion = new(true),
+            Result = new(testingResult),
+        };
+        testingAfterDebug.SetDisplayText("Test The Bug Fix");
+
+        var qualityAfterDebug = new QualityGateFlowActivity
+        {
+            Id = "QualityGateAfterDebug",
+            Name = "Quality Gate (bug fix)",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            StoryId = new(ctx => storyId.Get(ctx) ?? ""),
+            TestingResult = new(ctx => testingResult.Get(ctx)),
+        };
+        qualityAfterDebug.SetDisplayText("Quality Gate (bug fix)");
 
         // 7-1D: Code Review Workflow — used during review phase
         var codeReviewWorkflow = new DispatchWorkflow
@@ -826,6 +890,8 @@ public class MentorshipWorkflow : WorkflowBase
                 llmCallWorkflow,
                 contextGatheringWorkflow,
                 testingWorkflow,
+                testingAfterDebug,
+                qualityAfterDebug,
                 codeReviewWorkflow,
                 assessmentWorkflow,
                 extractSkillLevel,
@@ -907,7 +973,11 @@ public class MentorshipWorkflow : WorkflowBase
                     new FlowEndpoint(debuggingWorkflow)),
 
                 // 7. Debugging sub-workflow -> QUALITY_GATE_CHECK (bug fast path exit)
-                new(debuggingWorkflow, testingWorkflow),
+                new(debuggingWorkflow, testingAfterDebug),
+                new(testingAfterDebug, qualityAfterDebug),
+                new(new FlowEndpoint(qualityAfterDebug, "Passed"), new FlowEndpoint(resetReviewIteration)),
+                new(new FlowEndpoint(qualityAfterDebug, "Failed"), new FlowEndpoint(escalateToSenior)),
+                new(new FlowEndpoint(qualityAfterDebug, "Error"), new FlowEndpoint(escalateToSenior)),
 
                 // 8. VALIDATE Invalid -> FAILED
                 new(new FlowEndpoint(validateStory, "Invalid"),
@@ -964,10 +1034,12 @@ public class MentorshipWorkflow : WorkflowBase
                     new FlowEndpoint(failed)),
 
                 // 17b. ASSESS Timeout -> DIAGNOSE_BLOCKER
-                // An explicit "no response" signal gets help (the blocker ladder), not the end
-                // of the session; the assessment wait itself escalates and keeps waiting.
+                // An explicit "no response" signal goes to a senior (escalation), not to the end
+                // of the session; the assessment wait itself escalates and keeps waiting. Not
+                // to the blocker ladder: entering the implementation loop from here gave the
+                // loop a second entry, which Elsa cannot run.
                 new(new FlowEndpoint(assessJunior, "Timeout"),
-                    new FlowEndpoint(diagnoseBlocker)),
+                    new FlowEndpoint(escalateToSenior)),
 
                 // 18. CLARIFY Clarified -> ASSESS (re-assess after clarification)
                 new(new FlowEndpoint(clarifyRequirements, "Clarified"),
@@ -1264,8 +1336,9 @@ public class MentorshipWorkflow : WorkflowBase
                 new(new FlowEndpoint(monitorReview, "TimedOut"), new FlowEndpoint(timeout)),
 
                 // 82. PREPARE Error -> DIAGNOSE_BLOCKER
+                // Escalate, not back into the implementation loop (a second loop entry).
                 new(new FlowEndpoint(prepareCodeReview, "Error"),
-                    new FlowEndpoint(diagnoseBlocker)),
+                    new FlowEndpoint(escalateToSenior)),
 
                 // 83. MONITOR_REVIEW Approved -> MERGE_AND_COMPLETE
                 new(new FlowEndpoint(monitorReview, "Approved"),
@@ -1347,7 +1420,15 @@ public class MentorshipWorkflow : WorkflowBase
         // These nodes merge mutually exclusive branches, several of them behind awaited
         // children or loops. Explicit WaitAny joins keep them from becoming implicit
         // WaitAllActive joins that never fire (see FlowJoins).
-        FlowJoins.WaitAny(flowchart, escalateToSenior, cancelled, timeout);
+        // Every branch in this flowchart is mutually exclusive (each node takes one outcome),
+        // so every convergence point gets an explicit WaitAny join — found by Elsa's own
+        // graph. Implicit WaitAllActive joins behind the loops (blocker ladder, quality
+        // retries, plan revisions) otherwise never fire and the run ends silently half way.
+        var graph = new Elsa.Workflows.Activities.Flowchart.Models.FlowGraph(flowchart.Connections, flowchart.Start);
+        var convergencePoints = flowchart.Activities
+            .Where(a => a is not FlowJoin && graph.GetForwardInboundConnections(a).Count > 1)
+            .ToArray();
+        FlowJoins.WaitAny(flowchart, convergencePoints);
         builder.Root = flowchart;
     }
 }

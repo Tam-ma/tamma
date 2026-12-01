@@ -41,7 +41,7 @@ public class MentorshipSkillLevelAdaptationTests
         var connection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Correct" &&
-            c.Target.Activity.Id == "AdjustSkillOnCorrect");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "AdjustSkillOnCorrect");
 
         connection.Should().BeTrue(
             "AssessJunior 'Correct' should route to AdjustSkillOnCorrect to increment skill level");
@@ -52,7 +52,7 @@ public class MentorshipSkillLevelAdaptationTests
     {
         var connection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AdjustSkillOnCorrect" &&
-            c.Target.Activity.Id == "DispatchPlanGeneration");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "DispatchPlanGeneration");
 
         connection.Should().BeTrue(
             "AdjustSkillOnCorrect should connect to LLM Call workflow for plan generation");
@@ -64,7 +64,7 @@ public class MentorshipSkillLevelAdaptationTests
         var directConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Correct" &&
-            c.Target.Activity.Id == "DispatchPlanGeneration");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "DispatchPlanGeneration");
 
         directConnection.Should().BeFalse(
             "AssessJunior 'Correct' should NOT connect directly to LLM Call — " +
@@ -81,7 +81,7 @@ public class MentorshipSkillLevelAdaptationTests
         var connection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Partial" &&
-            c.Target.Activity.Id == "AdjustSkillOnPartial");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "AdjustSkillOnPartial");
 
         connection.Should().BeTrue(
             "AssessJunior 'Partial' should route to AdjustSkillOnPartial (no skill change)");
@@ -92,7 +92,7 @@ public class MentorshipSkillLevelAdaptationTests
     {
         var connection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AdjustSkillOnPartial" &&
-            c.Target.Activity.Id == "IncrAssessmentAttempt");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "IncrAssessmentAttempt");
 
         connection.Should().BeTrue(
             "AdjustSkillOnPartial should connect to IncrAssessmentAttempt");
@@ -104,7 +104,7 @@ public class MentorshipSkillLevelAdaptationTests
         var directConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Partial" &&
-            c.Target.Activity.Id == "IncrAssessmentAttempt");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "IncrAssessmentAttempt");
 
         directConnection.Should().BeFalse(
             "AssessJunior 'Partial' should NOT connect directly to IncrAssessmentAttempt — " +
@@ -121,7 +121,7 @@ public class MentorshipSkillLevelAdaptationTests
         var connection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Incorrect" &&
-            c.Target.Activity.Id == "AdjustSkillOnIncorrect");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "AdjustSkillOnIncorrect");
 
         connection.Should().BeTrue(
             "AssessJunior 'Incorrect' should route to AdjustSkillOnIncorrect to decrement skill level");
@@ -132,7 +132,7 @@ public class MentorshipSkillLevelAdaptationTests
     {
         var connection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AdjustSkillOnIncorrect" &&
-            c.Target.Activity.Id == "ReExplainStory");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "ReExplainStory");
 
         connection.Should().BeTrue(
             "AdjustSkillOnIncorrect should connect to ReExplainStory");
@@ -144,7 +144,7 @@ public class MentorshipSkillLevelAdaptationTests
         var directConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Incorrect" &&
-            c.Target.Activity.Id == "ReExplainStory");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "ReExplainStory");
 
         directConnection.Should().BeFalse(
             "AssessJunior 'Incorrect' should NOT connect directly to ReExplainStory — " +
@@ -207,7 +207,7 @@ public class MentorshipSkillLevelAdaptationTests
         var connection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Error" &&
-            c.Target.Activity.Id == "Failed");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "Failed");
 
         connection.Should().BeTrue(
             "AssessJunior 'Error' should still route directly to Failed " +
@@ -225,15 +225,15 @@ public class MentorshipSkillLevelAdaptationTests
         var step1 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Correct" &&
-            c.Target.Activity.Id == "AdjustSkillOnCorrect");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "AdjustSkillOnCorrect");
 
         var step2 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AdjustSkillOnCorrect" &&
-            c.Target.Activity.Id == "DispatchPlanGeneration");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "DispatchPlanGeneration");
 
         var step3 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "DispatchPlanGeneration" &&
-            c.Target.Activity.Id == "PlanDecomposition");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "PlanDecomposition");
 
         step1.Should().BeTrue("step 1: AssessJunior Correct -> AdjustSkillOnCorrect");
         step2.Should().BeTrue("step 2: AdjustSkillOnCorrect -> DispatchPlanGeneration");
@@ -247,15 +247,15 @@ public class MentorshipSkillLevelAdaptationTests
         var step1 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Partial" &&
-            c.Target.Activity.Id == "AdjustSkillOnPartial");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "AdjustSkillOnPartial");
 
         var step2 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AdjustSkillOnPartial" &&
-            c.Target.Activity.Id == "IncrAssessmentAttempt");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "IncrAssessmentAttempt");
 
         var step3 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "IncrAssessmentAttempt" &&
-            c.Target.Activity.Id == "GuardAssessmentRetries");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "GuardAssessmentRetries");
 
         step1.Should().BeTrue("step 1: AssessJunior Partial -> AdjustSkillOnPartial");
         step2.Should().BeTrue("step 2: AdjustSkillOnPartial -> IncrAssessmentAttempt");
@@ -269,11 +269,11 @@ public class MentorshipSkillLevelAdaptationTests
         var step1 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Incorrect" &&
-            c.Target.Activity.Id == "AdjustSkillOnIncorrect");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "AdjustSkillOnIncorrect");
 
         var step2 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AdjustSkillOnIncorrect" &&
-            c.Target.Activity.Id == "ReExplainStory");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "ReExplainStory");
 
         step1.Should().BeTrue("step 1: AssessJunior Incorrect -> AdjustSkillOnIncorrect");
         step2.Should().BeTrue("step 2: AdjustSkillOnIncorrect -> ReExplainStory");

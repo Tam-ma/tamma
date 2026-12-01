@@ -424,7 +424,7 @@ public class ReviewFixWorkflow : WorkflowBase
         // ================================================================
         // Flowchart — every outcome routed to a terminal, no dangling edge / deadlock
         // ================================================================
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "ReviewFixFlowchart",
             Name = "Review Fix Flowchart",
@@ -489,6 +489,12 @@ public class ReviewFixWorkflow : WorkflowBase
                 Connect(outputFailure, finish),
             }
         };
+
+        // Mutually exclusive branches converge here, and the verify loop means Elsa's
+        // implicit WaitAllActive joins would never fire after a retry round (the run then
+        // ends with the fail-closed default output). Explicit WaitAny joins (FlowJoins).
+        FlowJoins.WaitAny(flowchart, emitApplyFailed, outputSuccess, outputFailure, finish);
+        builder.Root = flowchart;
     }
 
     /// <summary>

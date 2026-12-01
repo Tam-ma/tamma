@@ -51,10 +51,10 @@ public class HonestWaitTests
     }
 
     [Test]
-    public void Mentorship_RoutesANoResponseSignalToHelp_NotToTheSessionsEnd()
+    public void Mentorship_RoutesANoResponseSignalToASenior_NotToTheSessionsEnd()
     {
         var g = new FlowGraph(new MentorshipWorkflow());
-        g.HasEdge("AssessJuniorCapability", "DiagnoseBlocker", "Timeout").Should().BeTrue();
+        g.HasEdge("AssessJuniorCapability", "EscalateToSenior", "Timeout").Should().BeTrue();
         g.HasEdge("AssessJuniorCapability", "Timeout", "Timeout").Should().BeFalse();
     }
 

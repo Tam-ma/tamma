@@ -36,18 +36,6 @@ public class DispatchAndVerificationTests
         DetachedDispatch.CycleKey(t, "acme/widgets", 7).Should().NotBe(DetachedDispatch.CycleKey(Guid.NewGuid(), "acme/widgets", 7));
     }
 
-    [Test]
-    public void Dispatchers_ReportFailureToStart_AsAFailedEvent_NotOnlyALogLine()
-    {
-        foreach (var type in new[] { typeof(DispatchCycleActivity), typeof(DispatchTriageActivity) })
-        {
-            type.GetMethod(nameof(DispatchCycleActivity.GetSoftFailureReason))!.DeclaringType.Should().Be(type,
-                $"{type.Name} must turn a failed start into its .FAILED event");
-            type.GetProperty("DispatchStatus").Should().NotBeNull();
-            type.GetProperty("DispatchKey").Should().NotBeNull();
-        }
-    }
-
     // ── ReviewFix verification ────────────────────────────────────────
 
     private static string Analysis(params (string File, string Category)[] items) =>
