@@ -92,48 +92,123 @@ public class FalseDeliveryTests
     }
 
     [Test]
-    public void Review_IsAnAwaitedAgentRun_WhoseVerdictGatesTheMergeGate()
+    public void Review_IsAnAwaitedPanel_WhoseResultGatesTheMergeGate()
     {
         var g = Cycle();
-        var review = g.Activity<WaitForAgentRunActivity>("ReviewPullRequest");
-        review.Task.Expression!.Value.Should().Be("review");
+        var panel = g.Activity<DispatchWorkflow>("ReviewPanel");
+        panel.WorkflowDefinitionId.Expression!.Value.Should().Be(CodeReviewPanelWorkflow.DefinitionId);
+        WaitsForCompletion(panel).Should().BeTrue("the panel's result gates the merge; it must be awaited");
+        g.Flowchart.Activities.OfType<WaitForAgentRunActivity>().Select(a => a.Id).Should().NotContain("ReviewPullRequest",
+            "the single senior_developer review is replaced by the panel");
 
-        g.HasEdge("CiOk", "ResolveReviewPrompt", "True").Should().BeTrue();
-        g.HasEdge("MarkCiSkipped", "ResolveReviewPrompt").Should().BeTrue();
-        g.HasEdge("ResolveReviewPrompt", "ReviewPullRequest", "Resolved").Should().BeTrue();
-        g.Reachable("ResolveReviewPrompt", "Failed").Should().Contain("EmitStepFailed").And.NotContain("ReviewPullRequest");
-
-        // The merge path is reachable only through an approve verdict.
+        // The merge path is reachable only through the panel's result.
         g.HasEdge("CiOk", "CheckUndraftSupported", "True").Should().BeFalse();
         g.HasEdge("MarkCiSkipped", "CheckUndraftSupported").Should().BeFalse();
         g.Sources("CheckUndraftSupported").Should().Equal("ReviewApproved");
-        g.HasEdge("ReviewResultOk", "ReviewApproved", "True").Should().BeTrue();
+        g.HasEdge("ReviewPanel", "ReviewPanelOk").Should().BeTrue();
+        g.HasEdge("ReviewPanelOk", "ReviewApproved", "True").Should().BeTrue();
         g.HasEdge("ReviewApproved", "CheckUndraftSupported", "True").Should().BeTrue();
-        g.HasEdge("ReviewResultOk", "EmitStepFailed", "False").Should().BeTrue();
+        g.HasEdge("ReviewPanelOk", "EmitStepFailed", "False").Should().BeTrue("an unreadable or unposted result fails the cycle loud");
+        g.Reachable("ReviewPanelOk", "False").Should().NotContain("MergeApprovalGate");
 
         // request_changes → a person, never a fix round that changes nothing (review-fix
         // does not commit yet) and never the merge gate.
         g.HasEdge("ReviewApproved", "ReportReviewChangesRequested", "False").Should().BeTrue();
         g.HasEdge("ReviewApproved", "NotifyReviewChangesRequested", "False").Should().BeTrue();
         g.Reachable("ReviewApproved", "False").Should().NotContain("MergeApprovalGate")
-            .And.NotContain("ReviewPullRequest", "there is no re-review of an unchanged branch");
+            .And.NotContain("ReviewPanel", "there is no re-review of an unchanged branch");
         g.Flowchart.Activities.Select(a => a.Id).Should().NotContain("DispatchReviewFix",
             "a fix round that cannot change the branch must not report success");
+    }
 
-        SingleIssueCycleWorkflow.IsReviewVerdict(true, "approve").Should().BeTrue();
-        SingleIssueCycleWorkflow.IsReviewVerdict(true, "request_changes").Should().BeTrue();
-        SingleIssueCycleWorkflow.IsReviewVerdict(true, null).Should().BeFalse("a clean exit is not an approval");
-        SingleIssueCycleWorkflow.IsReviewVerdict(false, "approve").Should().BeFalse();
+    private static Dictionary<string, object> PanelResult(string decision, bool posted = true)
+        => new() { ["decision"] = decision, ["findingsPosted"] = posted, ["detail"] = "d", ["error"] = "comment refused" };
 
-        g.HasEdge("ReviewPullRequest", "ReviewWaitEscalate", WaitForAgentRunActivity.OutcomeTimeout).Should().BeTrue();
-        g.HasEdge("ReviewPullRequest", "ReviewWaitEscalate", WaitForAgentRunActivity.OutcomeFailed).Should().BeTrue();
-        g.Reachable("ReviewWaitEscalate").Should().NotContain("MergeApprovalGate");
+    [Test]
+    public void PanelResult_CountsOnlyWithAKnownDecision_AndTheFindingsPosted()
+    {
+        SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("approve")).Should().BeTrue();
+        SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("request_changes")).Should().BeTrue();
+        SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("skipped")).Should().BeTrue();
+        SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("unreadable")).Should().BeFalse("an unreadable panel fails closed");
+        SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("request_changes", posted: false)).Should().BeFalse(
+            "a hand-over must not point at comments that were never posted");
+        SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("approve", posted: false)).Should().BeFalse();
+        SingleIssueCycleWorkflow.IsReviewPanelResult(new Dictionary<string, object>()).Should().BeFalse();
+        SingleIssueCycleWorkflow.IsReviewPanelResult(null).Should().BeFalse("a missing child result is not an approval");
+
+        SingleIssueCycleWorkflow.ReviewPanelAllowsMergeGate("approve").Should().BeTrue();
+        SingleIssueCycleWorkflow.ReviewPanelAllowsMergeGate("skipped").Should().BeTrue("a platform that cannot run the panel goes to the human gate");
+        SingleIssueCycleWorkflow.ReviewPanelAllowsMergeGate("request_changes").Should().BeFalse();
+        SingleIssueCycleWorkflow.ReviewPanelAllowsMergeGate("unreadable").Should().BeFalse();
+        SingleIssueCycleWorkflow.ReviewPanelAllowsMergeGate(null).Should().BeFalse();
+
+        SingleIssueCycleWorkflow.DescribeReviewPanelFailure(PanelResult("unreadable")).Should().Contain("no usable result");
+        SingleIssueCycleWorkflow.DescribeReviewPanelFailure(PanelResult("request_changes", posted: false))
+            .Should().Contain("could not be posted").And.Contain("comment refused");
+        SingleIssueCycleWorkflow.DescribeReviewPanelFailure(null).Should().Contain("no result");
+    }
+
+    // ── The security scan can block the merge ───────────────────────
+
+    [Test]
+    public void SecurityScan_IsAwaited_RunsBeforeThePanel_AndABlockNeverReachesTheMergeGate()
+    {
+        var g = Cycle();
+        var scan = g.Activity<DispatchWorkflow>("SecurityScan");
+        scan.WorkflowDefinitionId.Expression!.Value.Should().Be(SecurityScanWorkflow.DefinitionId);
+        WaitsForCompletion(scan).Should().BeTrue();
+
+        g.HasEdge("CiOk", "SecurityScan", "True").Should().BeTrue();
+        g.HasEdge("MarkCiSkipped", "SecurityScan").Should().BeTrue();
+        g.HasEdge("CiOk", "ReviewPanel", "True").Should().BeFalse("the panel is reached only through the scan");
+        g.HasEdge("SecurityScan", "SecurityScanOk").Should().BeTrue();
+        g.HasEdge("SecurityScanOk", "EmitStepFailed", "False").Should().BeTrue("an unreported scan result fails the cycle loud");
+        g.HasEdge("SecurityScanOk", "SecurityScanRoute", "True").Should().BeTrue();
+
+        // Blocked → a person. Nothing after a block can reach the review or the merge.
+        g.HasEdge("SecurityScanRoute", "ReportSecurityScanBlocked", "Blocked").Should().BeTrue();
+        g.HasEdge("SecurityScanRoute", "NotifySecurityScanBlocked", "Blocked").Should().BeTrue();
+        g.Reachable("SecurityScanRoute", "Blocked").Should().NotContain("MergeApprovalGate")
+            .And.NotContain("ReviewPanel").And.NotContain("WaitForPRMerged");
+        g.Activity<ReportCycleResultActivity>("ReportSecurityScanBlocked").Reason.Expression!.Value.Should().Be("needsHuman");
+
+        // Passed and unavailable both go on to the panel and the HUMAN gate; unavailable says so first.
+        g.HasEdge("SecurityScanRoute", "ReviewPanel", "Passed").Should().BeTrue();
+        g.HasEdge("SecurityScanRoute", "ReviewPanel", "Unavailable").Should().BeTrue();
+        g.HasEdge("SecurityScanRoute", "NotifySecurityScanUnavailable", "Unavailable").Should().BeTrue();
+        g.HasEdge("MarkCiSkipped", "ReviewPanel").Should().BeFalse("the panel is reached only through the scan");
+        g.Reachable("SecurityScanRoute", "Unavailable").Should().Contain("MergeApprovalGate",
+            "the human merge gate decides when the scan could not run");
+
+        // No switch case can fall through: an unknown status never matches one.
+        g.Ports("SecurityScanRoute").Distinct().Should().BeEquivalentTo("Blocked", "Passed", "Unavailable");
     }
 
     [Test]
-    public void ReviewSession_IsNotMistakenForATaskSession()
+    public void ScanResult_CountsOnlyWithAKnownStatus_AndTheResultPosted()
     {
-        TaskSessionId.TryParse(SingleIssueCycleWorkflow.ReviewSessionId(42), out _, out _).Should().BeFalse();
+        static Dictionary<string, object> R(string status, bool reported = true)
+            => new() { ["status"] = status, ["reported"] = reported, ["error"] = "comment refused" };
+
+        SingleIssueCycleWorkflow.IsSecurityScanResult(R("passed")).Should().BeTrue();
+        SingleIssueCycleWorkflow.IsSecurityScanResult(R("blocked")).Should().BeTrue();
+        SingleIssueCycleWorkflow.IsSecurityScanResult(R("unavailable")).Should().BeTrue();
+        SingleIssueCycleWorkflow.IsSecurityScanResult(R("blocked", reported: false)).Should().BeFalse();
+        SingleIssueCycleWorkflow.IsSecurityScanResult(R("clean")).Should().BeFalse();
+        SingleIssueCycleWorkflow.IsSecurityScanResult(new Dictionary<string, object>()).Should().BeFalse();
+        SingleIssueCycleWorkflow.IsSecurityScanResult(null).Should().BeFalse("a missing child result is not a pass");
+
+        SingleIssueCycleWorkflow.DescribeSecurityScanFailure(R("blocked", reported: false))
+            .Should().Contain("could not be posted").And.Contain("comment refused");
+        SingleIssueCycleWorkflow.DescribeSecurityScanFailure(null).Should().Contain("no result");
+    }
+
+    [Test]
+    public void ScanAndReviewSessions_AreNotMistakenForTaskSessions()
+    {
+        TaskSessionId.TryParse(Tamma.Core.CodeReview.CodeReviewPanel.SessionId(42, "security"), out _, out _).Should().BeFalse();
+        TaskSessionId.TryParse(Tamma.Core.Security.SecurityScanGate.SessionId(42), out _, out _).Should().BeFalse();
     }
 
     // ── Closure after deployment, confirmed ──────────────────────────
