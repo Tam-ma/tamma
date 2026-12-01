@@ -76,6 +76,9 @@ done
 for k in "${REQUIRED[@]}" "${OPTIONAL[@]}"; do
   case "${!k:-}" in
     *$'\n'*|*$'\r'*) errors+=("$k contains a newline") ;;
+    # docker compose expands $NAME in unquoted .env values, silently
+    # corrupting the secret. Refuse rather than deploy a wrong value.
+    *'$'*) errors+=("$k contains '\$', which docker compose would expand") ;;
   esac
 done
 
