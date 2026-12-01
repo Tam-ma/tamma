@@ -211,6 +211,8 @@ public class CodeReviewPanelWorkflow : WorkflowBase
             Name = "Review Pull Request (read-only run)",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
             BranchName = new Input<string>(ctx => branchName.Get(ctx)),
+            // The base branch's copy of the runner reviews the branch; the branch is only data.
+            WorkflowRef = new Input<string?>(ctx => baseBranch.Get(ctx)),
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx) ?? ""),
             Task = new Input<string>("review"),
@@ -446,7 +448,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
     public static PanelMemberResult ReadMember(
         string role, string action, bool runSucceeded, string? decision, string? summary, string? commentsJson, string? runError)
     {
-        if (runSucceeded && decision is CodeReviewPanel.Approve or CodeReviewPanel.RequestChanges)
+        if (runSucceeded && (decision is CodeReviewPanel.Approve or CodeReviewPanel.RequestChanges))
             return new PanelMemberResult(role, action, decision, summary, commentsJson, null);
         return new PanelMemberResult(role, action, null, null, null,
             string.IsNullOrWhiteSpace(runError)

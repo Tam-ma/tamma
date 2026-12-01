@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using Tamma.Core.Text;
 
 namespace Tamma.Core.CodeReview;
 
@@ -132,7 +133,8 @@ public static class CodeReviewPanel
         => Findings(members)
             .Where(f => !string.IsNullOrWhiteSpace(f.File) && f.Line is > 0)
             .Take(MaxInlineComments)
-            .Select(f => new PanelInlineComment(f.File, f.Line!.Value, $"**{f.Role}** ({f.Severity}): {f.Comment}"))
+            .Select(f => new PanelInlineComment(f.File, f.Line!.Value,
+                $"**{PostedText.Escape(f.Role)}** ({PostedText.Escape(f.Severity)}): {PostedText.Escape(f.Comment)}"))
             .ToList();
 
     public static string SerializeInlineComments(IReadOnlyList<PanelInlineComment> comments)
@@ -169,11 +171,11 @@ public static class CodeReviewPanel
                 : m.Decision == Approve ? "approve"
                 : m.Decision == RequestChanges ? "request changes"
                 : "no verdict";
-            sb.Append("| ").Append(m.Role).Append(" | ").Append(m.Action).Append(" | ").Append(result).AppendLine(" |");
+            sb.Append("| ").Append(OneLine(m.Role)).Append(" | ").Append(OneLine(m.Action)).Append(" | ").Append(result).AppendLine(" |");
         }
 
         foreach (var m in members.Where(m => !string.IsNullOrWhiteSpace(m.Summary) && string.IsNullOrWhiteSpace(m.Error)))
-            sb.AppendLine().Append("**").Append(m.Role).Append(":** ").AppendLine(OneLine(m.Summary));
+            sb.AppendLine().Append("**").Append(OneLine(m.Role)).Append(":** ").AppendLine(OneLine(m.Summary));
 
         var findings = Findings(members);
         if (findings.Count > 0)
@@ -182,8 +184,8 @@ public static class CodeReviewPanel
             foreach (var f in findings.Take(MaxSummaryFindings))
             {
                 var where = string.IsNullOrWhiteSpace(f.File) ? "general"
-                    : f.Line is > 0 ? $"`{f.File}:{f.Line}`" : $"`{f.File}`";
-                sb.Append("- **").Append(f.Severity).Append("** (").Append(f.Role).Append(") ").Append(where)
+                    : f.Line is > 0 ? $"`{Code(f.File)}:{f.Line}`" : $"`{Code(f.File)}`";
+                sb.Append("- **").Append(OneLine(f.Severity)).Append("** (").Append(OneLine(f.Role)).Append(") ").Append(where)
                     .Append(": ").AppendLine(OneLine(f.Comment));
             }
             if (findings.Count > MaxSummaryFindings)
@@ -196,9 +198,13 @@ public static class CodeReviewPanel
         return sb.ToString();
     }
 
-    private static string OneLine(string? text)
-        => (text ?? "").Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal)
-            .Replace("|", "\\|", StringComparison.Ordinal).Trim();
+    /// <summary>Reviewer text is untrusted: no mentions, no HTML, one line.</summary>
+    private static string OneLine(string? text) => PostedText.OneLine(text);
+
+    /// <summary>A path inside a code span: a backtick would end the span.</summary>
+    private static string Code(string? text)
+        => (text ?? "").Replace("`", "'", StringComparison.Ordinal).Replace("\r", " ", StringComparison.Ordinal)
+            .Replace("\n", " ", StringComparison.Ordinal);
 
     private static JsonElement? Property(JsonElement obj, string name)
     {

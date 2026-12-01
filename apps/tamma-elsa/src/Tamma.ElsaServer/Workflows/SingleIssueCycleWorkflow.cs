@@ -1317,6 +1317,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         };
         securityScanRoute.SetDisplayText("Security Scan Result");
 
+        // The gate above only lets known statuses through, so no case can be missed today.
+        // If one ever is, the switch's Default edge fails the cycle loud instead of ending
+        // the run silently with nothing reported.
+        var securityScanRouteUnknown = StepGate("SecurityScanRouteUnknown", "Security Scan Result Unknown",
+            _ => false, failedStepId, failedDetail, "security-scan",
+            ctx => $"the security scan returned a status the cycle cannot route: '{scanStatus.Get(ctx)}'");
+
         var notifySecurityBlocked = NotifyIssue("NotifySecurityScanBlocked", repository, issueNumber,
             "🛑 The security scan found a high or critical finding. The findings are on the pull request. Tamma will not take it to the merge gate: a person must fix the findings or decide to override the block.",
             new[] { "needs-human" });
@@ -2085,7 +2092,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 tddResultOk, tddWaitEscalate,
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
-                securityScan, securityScanOk, securityScanRoute, notifySecurityBlocked, reportSecurityBlocked,
+                securityScan, securityScanOk, securityScanRoute, securityScanRouteUnknown, notifySecurityBlocked, reportSecurityBlocked,
                 notifySecurityUnavailable, codeReviewPanel, reviewPanelOk,
                 reviewApproved,
                 reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
@@ -2381,6 +2388,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(securityScanRoute, "Blocked", notifySecurityBlocked),
                 ConnectOutcome(securityScanRoute, "Blocked", reportSecurityBlocked),
                 Connect(reportSecurityBlocked, finish),
+                ConnectOutcome(securityScanRoute, "Default", securityScanRouteUnknown),
+                ConnectOutcome(securityScanRouteUnknown, "False", emitStepFailed),
                 ConnectOutcome(securityScanRoute, "Passed", codeReviewPanel),
                 // Unavailable is not passed: say so on the issue, then let the human gate decide.
                 ConnectOutcome(securityScanRoute, "Unavailable", notifySecurityUnavailable),
@@ -2641,9 +2650,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
     /// result posted on the pull request. A missing result is not "passed".
     /// </summary>
     internal static bool IsSecurityScanResult(IDictionary<string, object>? result)
-        => ReadString(result, "status") is Tamma.Core.Security.SecurityScanGate.Passed
+        => (ReadString(result, "status") is Tamma.Core.Security.SecurityScanGate.Passed
                or Tamma.Core.Security.SecurityScanGate.Blocked
-               or Tamma.Core.Security.SecurityScanGate.Unavailable
+               or Tamma.Core.Security.SecurityScanGate.Unavailable)
            && ReadFlag(result, "reported");
 
     internal static string DescribeSecurityScanFailure(IDictionary<string, object>? result)
@@ -2660,9 +2669,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
     /// skipped, with the result posted on the pull request. Unreadable is a failure.
     /// </summary>
     internal static bool IsReviewPanelResult(IDictionary<string, object>? result)
-        => ReadString(result, "decision") is Tamma.Core.CodeReview.CodeReviewPanel.Approve
+        => (ReadString(result, "decision") is Tamma.Core.CodeReview.CodeReviewPanel.Approve
                or Tamma.Core.CodeReview.CodeReviewPanel.RequestChanges
-               or Tamma.Core.CodeReview.CodeReviewPanel.Skipped
+               or Tamma.Core.CodeReview.CodeReviewPanel.Skipped)
            && ReadFlag(result, "findingsPosted");
 
     /// <summary>Only an all-approve panel, or a panel the platform cannot run, goes to the merge gate.</summary>

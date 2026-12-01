@@ -181,8 +181,14 @@ public class FalseDeliveryTests
         g.Reachable("SecurityScanRoute", "Unavailable").Should().Contain("MergeApprovalGate",
             "the human merge gate decides when the scan could not run");
 
-        // No switch case can fall through: an unknown status never matches one.
-        g.Ports("SecurityScanRoute").Distinct().Should().BeEquivalentTo("Blocked", "Passed", "Unavailable");
+        // No status can fall through silently: the switch's own default edge fails the cycle loud.
+        g.Ports("SecurityScanRoute").Distinct().Should().BeEquivalentTo("Blocked", "Passed", "Unavailable", "Default");
+        g.Reachable("SecurityScanRoute", "Default").Should().Contain("EmitStepFailed")
+            .And.NotContain("MergeApprovalGate").And.NotContain("ReviewPanel");
+        typeof(Elsa.Workflows.Activities.Flowchart.Activities.FlowSwitch)
+            .GetCustomAttributes(typeof(Elsa.Workflows.Activities.Flowchart.Attributes.FlowNodeAttribute), true)
+            .Cast<Elsa.Workflows.Activities.Flowchart.Attributes.FlowNodeAttribute>()
+            .SelectMany(a => a.Outcomes).Should().Contain("Default", "that is the outcome the switch takes when no case matches");
     }
 
     [Test]

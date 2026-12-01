@@ -300,6 +300,9 @@ public class SingleIssueCycleCrashReEntryTests
             "tester/code-review-coverage", "architect/code-review-architecture");
         _world.ReviewSessions.Should().Equal(PanelRoles.Select(r => Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, r)));
         _world.Events(ReviewGateEvents.MemberReviewed).Should().HaveCount(4);
+        _world.ReadOnlyRunRefs.Should().HaveCount(5, "one scan and four reviews")
+            .And.OnlyContain(r => r.RunRef == BaseBranch && r.Branch == Branch,
+                "each runs the base branch's runner and gets the PR branch only as data");
         Data(_world.Events(ReviewGateEvents.PanelCompleted).Single()).GetProperty("outcome").GetString().Should().Be("approve");
         _world.PrComments.Should().Contain(c => c.Contains("code review panel: approved"));
         _world.PrComments.Should().Contain(c => c.Contains("security scan: passed"));
@@ -614,6 +617,8 @@ public class SingleIssueCycleCrashReEntryTests
         public ConcurrentQueue<string> ReviewVerdicts { get; } = new();
         /// <summary>Roles whose review run was dispatched, in order (from the session id).</summary>
         public ConcurrentQueue<string> ReviewSessions { get; } = new();
+        /// <summary>For each scan and review run: the ref it was dispatched on, and the branch it judges.</summary>
+        public ConcurrentQueue<(string RunRef, string Branch)> ReadOnlyRunRefs { get; } = new();
         /// <summary>Prompt render calls, as "role/action".</summary>
         public ConcurrentQueue<string> RenderedPrompts { get; } = new();
         /// <summary>The scan report the scan run returns; null = the run failed with <see cref="ScanError"/>.</summary>
@@ -769,13 +774,16 @@ public class SingleIssueCycleCrashReEntryTests
     private Task DeliverAsync(IServiceProvider provider, int taskIndex)
         => DeliverSessionAsync(provider, TaskSessionId.For(Issue, taskIndex), 1000 + taskIndex);
 
+    /// <summary>The PR's base branch: scans and reviews are dispatched on it, so their waits are keyed on it.</summary>
+    private const string BaseBranch = "main";
+
     /// <summary>Deliver the security scan run (after the task loop and CI) like the webhook path.</summary>
     private Task DeliverScanAsync(IServiceProvider provider)
-        => DeliverSessionAsync(provider, Tamma.Core.Security.SecurityScanGate.SessionId(Issue), 1990);
+        => DeliverSessionAsync(provider, Tamma.Core.Security.SecurityScanGate.SessionId(Issue), 1990, BaseBranch);
 
     /// <summary>Deliver one panel member's review run.</summary>
     private Task DeliverMemberAsync(IServiceProvider provider, string role)
-        => DeliverSessionAsync(provider, Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, role), 2000 + Array.IndexOf(PanelRoles, role));
+        => DeliverSessionAsync(provider, Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, role), 2000 + Array.IndexOf(PanelRoles, role), BaseBranch);
 
     /// <summary>Deliver the scan, then every panel member's review run, in roster order.</summary>
     private async Task DeliverReviewAsync(IServiceProvider provider)
@@ -784,13 +792,13 @@ public class SingleIssueCycleCrashReEntryTests
         foreach (var role in PanelRoles) await DeliverMemberAsync(provider, role);
     }
 
-    private async Task DeliverSessionAsync(IServiceProvider provider, string session, int runId)
+    private async Task DeliverSessionAsync(IServiceProvider provider, string session, int runId, string runRef = Branch)
     {
-        var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, Branch, session);
+        var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, runRef, session);
         await WaitForBookmarkAsync(provider, b => b.Name == name, $"the wait for {session}");
 
         var result = await AgentRunResumeEndpoint.Resume(
-            new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, Branch, session, name, null,
+            new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, runRef, session, name, null,
                 WorkflowRunId: runId, Status: "completed", Conclusion: "success",
                 WorkflowRunUrl: "u", ArtifactsUrl: "a", DurationSeconds: 60),
             provider.GetRequiredService<IBookmarkStore>(),
@@ -849,6 +857,7 @@ public class SingleIssueCycleCrashReEntryTests
                 if (world.PlatformKind == "gitlab")
                     return Task.FromResult(new AgentDispatchResult(false, null,
                         "This platform's runner has no read-only mode, so the run was not dispatched.", DateTime.UtcNow));
+                world.ReadOnlyRunRefs.Enqueue((request.RunRef, request.BranchName));
                 if (request.Task == "review") world.ReviewSessions.Enqueue(request.SessionId);
                 else Interlocked.Increment(ref world.ScansDispatched);
             }

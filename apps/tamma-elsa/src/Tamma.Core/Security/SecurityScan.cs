@@ -37,8 +37,11 @@ public sealed record SecurityFinding(
 /// <see cref="Status"/> is what the runner claimed; <see cref="SecurityScanGate"/> decides
 /// from the scanners and findings and never trusts it.
 /// </summary>
+/// <param name="HeadSha">The commit the runner scanned. The API uses the report only when
+/// the branch is still at this commit.</param>
 public sealed record SecurityScanReport(
-    string? Status, IReadOnlyList<SecurityScanner> Scanners, IReadOnlyList<SecurityFinding> Findings, bool Truncated = false)
+    string? Status, IReadOnlyList<SecurityScanner> Scanners, IReadOnlyList<SecurityFinding> Findings, bool Truncated = false,
+    string? HeadSha = null)
 {
     public const int MaxScanners = 32;
     public const int MaxFindings = 500;
@@ -101,7 +104,8 @@ public sealed record SecurityScanReport(
                     f.TryGetProperty("preexisting", out var pre) && pre.ValueKind == JsonValueKind.True));
             }
         }
-        return new SecurityScanReport(Text(root, "status"), scanners, findings, truncated);
+        return new SecurityScanReport(Text(root, "status"), scanners, findings, truncated,
+            Text(root, "head_sha") ?? Text(root, "headSha"));
     }
 
     private static string? Text(JsonElement obj, string name)
@@ -283,7 +287,7 @@ public static class SecurityScanGate
         => Uri.TryCreate(url, UriKind.Absolute, out var u) && (u.Scheme == Uri.UriSchemeHttps || u.Scheme == Uri.UriSchemeHttp)
            && !url!.Contains(')', StringComparison.Ordinal) && !url.Contains(' ', StringComparison.Ordinal);
 
+    /// <summary>Scanner text is untrusted: no mentions, no HTML, no code-span break, one line.</summary>
     private static string OneLine(string? text)
-        => (text ?? "").Replace("\r", " ", StringComparison.Ordinal).Replace("\n", " ", StringComparison.Ordinal)
-            .Replace("|", "\\|", StringComparison.Ordinal).Replace("`", "'", StringComparison.Ordinal).Trim();
+        => Tamma.Core.Text.PostedText.OneLine(text).Replace("`", "'", StringComparison.Ordinal);
 }

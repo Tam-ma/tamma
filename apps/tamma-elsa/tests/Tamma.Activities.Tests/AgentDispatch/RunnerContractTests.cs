@@ -388,7 +388,7 @@ public class RunnerContractTests
         var collect = ReadRunnerFile("scripts", "collect-results.sh");
         collect.Should().Contain("The review run produced no verdict.",
             "a review without a verdict is reported as a failed run, never success");
-        collect.Should().Contain("moved on the remote during the review",
+        collect.Should().Contain("moved on the remote during the $1").And.Contain("remote_head_unchanged \"review\" \"verdict\"",
             "a push during the review fails it");
     }
 

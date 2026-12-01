@@ -112,17 +112,94 @@ public class ActionsResultAggregatorTests
         _events.Appended.Should().BeEmpty("nothing was skipped — no audit event");
     }
 
+    private const string ScannedSha = "9f2c1a7d4b6e8c05f31a2b4d6e8f0a1c3d5e7f90";
+
+    private void BranchHeadIs(string? sha) => _client
+        .Setup(c => c.GetBranchAsync(Owner, Name, "tamma/issue-42", It.IsAny<CancellationToken>()))
+        .ReturnsAsync(sha is null
+            ? PlatformResult<Branch>.FromError(new PlatformError.Unknown("boom"))
+            : PlatformResult<Branch>.FromOk(new Branch("tamma/issue-42", sha, false)));
+
+    private static string ScanArtifact(string? headSha, string session = "sess_abc") => $@"{{
+            ""success"": true, ""task"": ""security-scan"", ""issue_number"": 42,
+            ""branch_name"": ""tamma/issue-42"", ""tamma_session_id"": ""{session}"",
+            ""files_changed"": [], ""pr_number"": 7, ""commit_sha"": ""{headSha}"",
+            ""tokens_used"": 0, ""duration_seconds"": 60, ""agent_provider"": ""tamma-scan"", ""review"": null,
+            ""security_scan"": {{ ""status"": ""passed"", ""truncated"": false{(headSha is null ? "" : $@", ""head_sha"": ""{headSha}""")},
+                ""scanners"": [{{""name"": ""gitleaks"", ""kind"": ""secrets"", ""status"": ""ran""}}], ""findings"": [] }}
+        }}";
+
+    [Test]
+    public async Task Aggregate_AScanForTheCommitTheBranchIsAt_IsUsed()
+    {
+        SeedResultArtifact(ScanArtifact(ScannedSha));
+        BranchHeadIs(ScannedSha);
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.AgentSuccess.Should().BeTrue();
+        Tamma.Core.Security.SecurityScanReport.Parse(result.SecurityScanJson)!.HeadSha.Should().Be(ScannedSha);
+    }
+
+    [Test]
+    public async Task Aggregate_AScanForAnotherCommit_IsNotUsed()
+    {
+        SeedResultArtifact(ScanArtifact(ScannedSha));
+        BranchHeadIs("1111111111111111111111111111111111111111"); // the branch moved after the scan
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.SecurityScanJson.Should().BeNull("a result for another commit says nothing about this one");
+        result.AgentSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("is for commit").And.Contain("now at");
+    }
+
+    [Test]
+    public async Task Aggregate_AScanThatNamesNoCommit_OrABranchThatCannotBeRead_IsNotUsed()
+    {
+        SeedResultArtifact(ScanArtifact(null));
+        BranchHeadIs(ScannedSha);
+        var unnamed = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        unnamed.SecurityScanJson.Should().BeNull();
+        unnamed.ErrorMessage.Should().Contain("does not say which commit");
+
+        SeedResultArtifact(ScanArtifact(ScannedSha));
+        BranchHeadIs(null);
+        var unreadable = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        unreadable.SecurityScanJson.Should().BeNull("unverifiable is not used, never passed");
+        unreadable.AgentSuccess.Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Aggregate_AResultFromAnotherSession_IsNotUsed()
+    {
+        // Reviews of several issues share the base branch. Another session's verdict must
+        // never be read as this one's, whatever woke the wait.
+        SeedResultArtifact(@"{
+            ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""adl-9-review-security-0"",
+            ""files_changed"": [], ""commit_sha"": ""abc"",
+            ""review"": { ""decision"": ""approve"", ""summary"": ""fine"", ""comments"": [] }
+        }");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.ReviewDecision.Should().BeNull("an approve for another pull request is not an approve for this one");
+        result.AgentSuccess.Should().BeFalse();
+        result.ErrorMessage.Should().Contain("adl-9-review-security-0").And.Contain("not used");
+    }
+
     [Test]
     public async Task Aggregate_CarriesTheSecurityScanReport()
     {
+        BranchHeadIs("abc");
         SeedResultArtifact(@"{
             ""success"": true, ""task"": ""security-scan"", ""issue_number"": 42,
-            ""branch_name"": ""tamma/issue-42"", ""tamma_session_id"": ""adl-42-scan-0"",
+            ""branch_name"": ""tamma/issue-42"", ""tamma_session_id"": ""sess_abc"",
             ""files_changed"": [], ""pr_number"": 7, ""commit_sha"": ""abc"",
             ""tokens_used"": 0, ""duration_seconds"": 60, ""agent_provider"": ""tamma-scan"",
             ""review"": null,
             ""security_scan"": {
-                ""status"": ""passed"", ""truncated"": false,
+                ""status"": ""passed"", ""truncated"": false, ""head_sha"": ""abc"",
                 ""scanners"": [{""name"": ""gitleaks"", ""kind"": ""secrets"", ""status"": ""ran"", ""reason"": null}],
                 ""findings"": [{""scanner"": ""gitleaks"", ""kind"": ""secrets"", ""severity"": ""critical"",
                                ""rule"": ""aws-access-token"", ""title"": ""AWS access token"", ""file"": ""src/a.cs"", ""line"": 12}]

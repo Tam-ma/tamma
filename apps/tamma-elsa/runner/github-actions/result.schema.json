@@ -121,9 +121,10 @@
       "type": ["object", "null"],
       "description": "task=security-scan only: what the deterministic scan ran and found, null for every other task. Tamma decides passed / blocked / unavailable from `scanners` and `findings`; `status` is the runner's own summary and is not trusted. A scan run without a report reports success:false. A finding never carries the secret itself.",
       "additionalProperties": false,
-      "required": ["status", "scanners", "findings", "truncated"],
+      "required": ["status", "head_sha", "scanners", "findings", "truncated"],
       "properties": {
         "status": { "type": "string", "enum": ["passed", "blocked", "unavailable"] },
+        "head_sha": { "type": "string", "maxLength": 1024, "description": "The commit that was scanned. Tamma uses the report only while the branch is still at this commit." },
         "truncated": { "type": "boolean", "description": "True when more findings existed than are listed. A clean truncated report is not a pass." },
         "scanners": {
           "type": "array",

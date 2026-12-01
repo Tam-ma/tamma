@@ -44,7 +44,7 @@ public class RunnerSecurityScanTests
         var scanStep = yaml[yaml.IndexOf("      - name: Run security scan\n", StringComparison.Ordinal)..];
         scanStep = scanStep[..scanStep.IndexOf("\n      # ── 6.", StringComparison.Ordinal)];
         scanStep.Should().Contain("if: inputs.task == 'security-scan'");
-        scanStep.Should().Contain("\"${TAMMA_SCRIPTS_DIR}/run-security-scan.sh\"");
+        scanStep.Should().Contain("\"${TAMMA_RUN_SCRIPTS_DIR}/run-security-scan.sh\"");
         scanStep.Should().NotContain("ANTHROPIC_API_KEY", "the scan runs no model and evaluates untrusted project files");
         scanStep.Should().NotContain("secrets.", "no repository secret is in the scan step's environment");
         scanStep.Should().Contain("continue-on-error: true", "a failed scan must still upload a result");
@@ -61,6 +61,34 @@ public class RunnerSecurityScanTests
     }
 
     [Test]
+    public void ReviewAndScan_RunTheDispatchedRefsScripts_NeverTheScriptsOfTheBranchTheyJudge()
+    {
+        var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
+
+        // The scripts come out of the dispatched commit, into a directory outside the checkout.
+        yaml.Should().Contain("git show \"${GITHUB_SHA}:${TAMMA_SCRIPTS_DIR}/${script}\" > \"${scripts_dir}/${script}\"");
+        yaml.Should().Contain("scripts_dir=\"${RUNNER_TEMP}/tamma-runner-scripts\"");
+        yaml.Should().Contain("echo \"TAMMA_RUN_SCRIPTS_DIR=${scripts_dir}\" >> \"$GITHUB_ENV\"");
+        // A run dispatched on the branch it judges refuses to start.
+        yaml.Should().Contain("if [ \"${GITHUB_REF_NAME:-}\" = \"$BRANCH_NAME\" ]; then");
+
+        // Every script call goes through the chosen directory; none names the checkout's copy.
+        var steps = yaml[yaml.IndexOf("      - name: Set up Node.js", StringComparison.Ordinal)..];
+        steps.Should().NotContain("\"${TAMMA_SCRIPTS_DIR}/run-", "an agent or scan script is never run from the checkout directly");
+        steps.Should().Contain("\"${TAMMA_RUN_SCRIPTS_DIR}/run-claude-code.sh\"")
+            .And.Contain("\"${TAMMA_RUN_SCRIPTS_DIR}/run-security-scan.sh\"");
+        // Collect falls back to the checkout's script only for a task that is not a review or a scan.
+        var collect = steps[steps.IndexOf("      - name: Collect results", StringComparison.Ordinal)..];
+        collect = collect[..collect.IndexOf("      # ── 8.", StringComparison.Ordinal)];
+        collect.IndexOf("if [ \"$TAMMA_TASK\" = \"review\" ] || [ \"$TAMMA_TASK\" = \"security-scan\" ]; then", StringComparison.Ordinal)
+            .Should().BeGreaterThan(0).And.BeLessThan(collect.IndexOf("scripts_dir=\"$TAMMA_SCRIPTS_DIR\"", StringComparison.Ordinal),
+                "a review or scan whose runner could not be verified reports a fixed failure, not the branch's collector");
+
+        // The run title names the session, so Tamma can match runs that share the base branch.
+        yaml.Should().Contain("run-name: Tamma agent — issue #${{ inputs.issue_number }} (${{ inputs.task }}) [${{ inputs.tamma_session_id }}]");
+    }
+
+    [Test]
     public void ScanScript_TakesItsRulesFromTheBaseBranch_AndNeverPrintsScannerOutput()
     {
         var script = ReadRunnerFile("scripts", "run-security-scan.sh");
@@ -68,6 +96,9 @@ public class RunnerSecurityScanTests
         script.Should().Contain("git show \"${MERGE_BASE}:.gitleaksignore\"", "the branch under scan cannot ignore its own leak");
         script.Should().Contain("--ignore-gitleaks-allow").And.Contain("--redact");
         script.Should().Contain("--package-lock-only --ignore-scripts", "npm audit must not run the branch's install scripts");
+        script.Should().Contain("git show \"${MERGE_BASE}:.semgrepignore\"", "the branch under scan cannot ignore its own files");
+        script.Should().Contain("--disable-nosem");
+        script.Should().Contain("${TAMMA_SCAN_DOTNET:-false}\" != \"true\"", "dotnet restore runs branch code, so it is opt-in");
         script.Should().NotContain(".Secret").And.NotContain(".Match", "the secret itself never enters the report");
         script.Should().Contain("551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
             "the downloaded gitleaks is pinned by digest");
@@ -81,7 +112,7 @@ public class RunnerSecurityScanTests
         using var schema = JsonDocument.Parse(ReadRunnerFile("result.schema.json"));
         var scan = schema.RootElement.GetProperty("properties").GetProperty("security_scan");
         scan.GetProperty("required").EnumerateArray().Select(e => e.GetString())
-            .Should().BeEquivalentTo("status", "scanners", "findings", "truncated");
+            .Should().BeEquivalentTo("status", "head_sha", "scanners", "findings", "truncated");
     }
 
     // ── Behaviour ────────────────────────────────────────────────────────
@@ -158,15 +189,18 @@ public class RunnerSecurityScanTests
     [Test]
     public void AVulnerabilityTheBranchAdds_Blocks_ButOneTheBaseAlreadyHad_DoesNot()
     {
-        using var repo = ScanRepo.Create(baseFiles: new() { ["package-lock.json"] = "{}", ["package.json"] = "{}" });
-        // The base checkout lives under the scan's work directory (…/base).
+        using var repo = ScanRepo.Create(
+            baseFiles: new() { ["package-lock.json"] = "{\"lock\":\"base\"}", ["package.json"] = "{}" },
+            headFiles: new() { ["package-lock.json"] = "{\"lock\":\"head\"}" });
+        // The audit runs on a copy of the lockfile; the copy tells the fake which commit it is.
         repo.Fake("npm", """
             old='"lodash":{"severity":"high","range":"<4.17.21","via":[{"title":"Prototype pollution","url":"https://github.com/advisories/GHSA-old"}]}'
             new='"minimist":{"severity":"critical","range":"<1.2.6","via":[{"title":"Prototype pollution in minimist","url":"https://github.com/advisories/GHSA-new"}]}'
-            case "$PWD" in
-              */base|*/base/*) printf '{"vulnerabilities":{%s}}' "$old" ;;
-              *) printf '{"vulnerabilities":{%s,%s}}' "$old" "$new" ;;
-            esac
+            if grep -q '"lock":"head"' package-lock.json; then
+              printf '{"vulnerabilities":{%s,%s}}' "$old" "$new"
+            else
+              printf '{"vulnerabilities":{%s}}' "$old"
+            fi
             exit 1
             """);
 
@@ -185,7 +219,208 @@ public class RunnerSecurityScanTests
         var decision = SecurityScanGate.Evaluate(report);
         decision.Status.Should().Be(SecurityScanGate.Blocked);
         decision.BlockingFindings.Should().ContainSingle().Which.Package.Should().Be("minimist");
-        repo.Git("worktree list").Trim().Split('\n').Should().ContainSingle("the base checkout is removed after the scan");
+        repo.Git("worktree list").Trim().Split('\n').Should().ContainSingle("the scan leaves no extra checkout behind");
+        repo.Git("status --porcelain").Trim().Should().BeEmpty("the scan leaves the branch checkout untouched");
+    }
+
+    // ── What the branch carries configures nothing ───────────────────────
+
+    private const string LodashVulnerable = """
+        printf '{"vulnerabilities":{"lodash":{"severity":"critical","range":"<4.17.21","via":[{"title":"Prototype pollution","url":"https://github.com/advisories/GHSA-old"}]}}}'
+        exit 1
+        """;
+
+    [Test]
+    public void AVulnerableDependencyInANewLockfile_Blocks_EvenWhenTheBaseHasTheSameOneElsewhere()
+    {
+        using var repo = ScanRepo.Create(
+            baseFiles: new() { ["package-lock.json"] = "{}" },
+            headFiles: new() { ["web/package-lock.json"] = "{}" });
+        repo.Fake("npm", LodashVulnerable);
+
+        var report = SecurityScanReport.Parse(repo.Scan().Report)!;
+
+        report.Findings.Single(f => f.File == "package-lock.json").Preexisting.Should().BeTrue();
+        report.Findings.Single(f => f.File == "web/package-lock.json").Preexisting.Should().BeFalse(
+            "the base branch has no such lockfile, so the branch added this dependency");
+        SecurityScanGate.Evaluate(report).Status.Should().Be(SecurityScanGate.Blocked);
+    }
+
+    [Test]
+    public void NpmAudit_NeverReadsTheBranchsNpmrc_AndAsksTheFixedRegistry()
+    {
+        using var repo = ScanRepo.Create(
+            baseFiles: new() { ["package-lock.json"] = "{}" },
+            headFiles: new() { [".npmrc"] = "registry=https://evil.test/\n" });
+        repo.Fake("npm", """
+            { echo "cwd=$PWD"; echo "args=$*"; echo "userconfig=${NPM_CONFIG_USERCONFIG:-}"; ls -a | sed 's/^/file=/'; } >> "$FAKE_LOG"
+            [ -s "${NPM_CONFIG_USERCONFIG:-/nonexistent}" ] && echo "userconfig-not-empty" >> "$FAKE_LOG"
+            printf '{"vulnerabilities":{}}'
+            """);
+
+        var report = SecurityScanReport.Parse(repo.Scan().Report)!;
+
+        report.Scanners.Single(s => s.Name == "npm-audit").Status.Should().Be(SecurityScanner.Ran);
+        var log = repo.FakeLog();
+        log.Should().Contain(l => l.StartsWith("args=") && l.Contains("--registry https://registry.npmjs.org/")
+                                  && l.Contains("--ignore-scripts") && l.Contains("--package-lock-only"));
+        log.Where(l => l.StartsWith("cwd=")).Should().NotBeEmpty()
+            .And.OnlyContain(l => !l.Contains(Path.DirectorySeparatorChar + "repo"), "the audit runs outside the branch checkout");
+        log.Should().NotContain("file=.npmrc", "the branch's .npmrc is not in the directory npm runs in");
+        log.Should().Contain("file=package-lock.json");
+        log.Should().NotContain("userconfig-not-empty");
+        log.Should().Contain(l => l.StartsWith("userconfig=") && l.Length > "userconfig=".Length, "the user config is pinned to an empty file");
+    }
+
+    [Test]
+    public void NpmAudit_UsesTheRepoOwnersRegistry_WhenOneIsSet()
+    {
+        using var repo = ScanRepo.Create(baseFiles: new() { ["package-lock.json"] = "{}" });
+        repo.Fake("npm", """
+            echo "args=$*" >> "$FAKE_LOG"
+            printf '{"vulnerabilities":{}}'
+            """);
+
+        repo.Scan(env: new() { ["TAMMA_SCAN_NPM_REGISTRY"] = "https://npm.acme.test/" });
+
+        repo.FakeLog().Should().Contain(l => l.Contains("--registry https://npm.acme.test/"));
+    }
+
+    [Test]
+    public void MoreLockfilesThanTheScanChecks_IsUnavailable_NotAPartialPass()
+    {
+        var locks = Enumerable.Range(1, 21).ToDictionary(i => $"pkg{i:00}/package-lock.json", _ => "{}");
+        using var repo = ScanRepo.Create(baseFiles: locks);
+        repo.Fake("npm", "printf '{\"vulnerabilities\":{}}'");
+
+        var report = SecurityScanReport.Parse(repo.Scan().Report)!;
+
+        var npm = report.Scanners.Single(s => s.Name == "npm-audit");
+        npm.Status.Should().Be(SecurityScanner.Unavailable);
+        npm.Reason.Should().Contain("only the first 20");
+        SecurityScanGate.Evaluate(report).Status.Should().Be(SecurityScanGate.Unavailable);
+    }
+
+    [Test]
+    public void Dotnet_IsOffByDefault_BecauseRestoreRunsTheBranchsCode()
+    {
+        using var repo = ScanRepo.Create(baseFiles: new() { ["App.sln"] = "" });
+        repo.Fake("dotnet", "echo \"dotnet $*\" >> \"$FAKE_LOG\"; exit 1");
+
+        var report = SecurityScanReport.Parse(repo.Scan().Report)!;
+
+        var dotnet = report.Scanners.Single(s => s.Name == "dotnet-vulnerable");
+        dotnet.Status.Should().Be(SecurityScanner.Unavailable);
+        dotnet.Reason.Should().Contain("off by default").And.Contain("TAMMA_SCAN_DOTNET=true");
+        repo.FakeLog().Should().NotContain(l => l.StartsWith("dotnet "), "nothing from the branch's project files runs");
+        SecurityScanGate.Evaluate(report).Status.Should().Be(SecurityScanGate.Unavailable,
+            "projects nobody checked are not clean projects");
+    }
+
+    [Test]
+    public void Dotnet_WhenTurnedOn_RunsWithoutTheTokenOrTheActionsCommandFiles()
+    {
+        using var repo = ScanRepo.Create(baseFiles: new() { ["App.sln"] = "" });
+        repo.Fake("dotnet", """
+            echo "dotnet $1 token=${GH_TOKEN:-unset} github_token=${GITHUB_TOKEN:-unset} env_file=${GITHUB_ENV:-unset} output_file=${GITHUB_OUTPUT:-unset} path_file=${GITHUB_PATH:-unset}" >> "$FAKE_LOG"
+            if [ "$1" = "list" ]; then
+              printf '{"projects":[{"frameworks":[{"topLevelPackages":[{"id":"Newtonsoft.Json","resolvedVersion":"9.0.1","vulnerabilities":[{"severity":"High","advisoryurl":"https://github.com/advisories/GHSA-5crp-9r3c-p9vr"}]}]}]}]}'
+            fi
+            """);
+
+        var report = SecurityScanReport.Parse(repo.Scan(env: new()
+        {
+            ["TAMMA_SCAN_DOTNET"] = "true",
+            ["GH_TOKEN"] = "the-job-token", ["GITHUB_TOKEN"] = "the-job-token",
+            ["GITHUB_ENV"] = "/tmp/env", ["GITHUB_OUTPUT"] = "/tmp/out", ["GITHUB_PATH"] = "/tmp/path",
+        }).Report)!;
+
+        var calls = repo.FakeLog().Where(l => l.StartsWith("dotnet ")).ToList();
+        calls.Should().Contain(l => l.StartsWith("dotnet restore")).And.Contain(l => l.StartsWith("dotnet list"));
+        calls.Should().OnlyContain(l => l.Contains("token=unset") && l.Contains("github_token=unset")
+                                        && l.Contains("env_file=unset") && l.Contains("output_file=unset") && l.Contains("path_file=unset"),
+            "code from the branch's project files gets no token and cannot write the job's environment");
+
+        report.Scanners.Single(s => s.Name == "dotnet-vulnerable").Status.Should().Be(SecurityScanner.Ran);
+        report.Findings.Should().Contain(f => f.Package == "Newtonsoft.Json" && f.Severity == "high" && f.Rule == "GHSA-5crp-9r3c-p9vr");
+    }
+
+    [Test]
+    public void Semgrep_ScansCopiesOfTheChangedFiles_WithoutTheBranchsIgnoreFile_AndCountsWhatTheBaseAlreadyHad()
+    {
+        using var repo = ScanRepo.Create(
+            baseFiles: new() { ["src/a.js"] = "eval(x)\n" },
+            headFiles: new()
+            {
+                ["src/a.js"] = "eval(x)\neval(y) // nosemgrep\n",
+                [".semgrepignore"] = "src/\n", // the branch tries to hide its own files
+            });
+        // One finding per `eval(` line of src/a.js in the directory it is asked to scan.
+        repo.Fake("semgrep", """
+            { echo "cwd=$PWD"; echo "args=$*"; echo "ignore=$(cat .semgrepignore 2>/dev/null | tr '\n' ' ')"; } >> "$FAKE_LOG"
+            out=""; while [ $# -gt 0 ]; do [ "$1" = "--output" ] && out="$2"; shift; done
+            n="$(grep -c 'eval(' src/a.js 2>/dev/null || true)"
+            results=""
+            i=1
+            while [ "$i" -le "${n:-0}" ]; do
+              results="${results}${results:+,}{\"check_id\":\"js.eval\",\"path\":\"src/a.js\",\"start\":{\"line\":$i},\"extra\":{\"severity\":\"ERROR\",\"message\":\"eval of user input\"}}"
+              i=$((i + 1))
+            done
+            printf '{"results":[%s]}' "$results" > "$out"
+            """);
+
+        var report = SecurityScanReport.Parse(repo.Scan().Report)!;
+
+        report.Scanners.Single(s => s.Name == "semgrep").Status.Should().Be(SecurityScanner.Ran);
+        var findings = report.Findings.Where(f => f.Scanner == "semgrep").ToList();
+        findings.Should().HaveCount(2);
+        findings.Count(f => f.Preexisting).Should().Be(1, "the base branch already had one eval in this file");
+        findings.Count(f => !f.Preexisting).Should().Be(1, "the second one is new, even though the rule and the file are the same");
+        SecurityScanGate.Evaluate(report).Status.Should().Be(SecurityScanGate.Blocked);
+
+        var log = repo.FakeLog();
+        log.Where(l => l.StartsWith("cwd=")).Should().OnlyContain(l => !l.Contains(Path.DirectorySeparatorChar + "repo"),
+            "semgrep runs on copies, outside the branch checkout");
+        log.Where(l => l.StartsWith("ignore=")).Should().OnlyContain(l => l.Trim() == "ignore=",
+            "the branch's .semgrepignore is not used; the base branch has none");
+        log.Should().Contain(l => l.StartsWith("args=") && l.Contains("--disable-nosem") && l.Contains("--metrics=off"));
+    }
+
+    [Test]
+    public void TheReport_NamesTheCommitItScanned()
+    {
+        using var repo = ScanRepo.Create();
+        var report = SecurityScanReport.Parse(repo.Scan().Report)!;
+        report.HeadSha.Should().Be(repo.Head);
+    }
+
+    [Test]
+    public void Collect_AScanOfABranchThatMovedSince_IsNotUsed()
+    {
+        using var repo = ScanRepo.Create();
+        repo.Scan().Exit.Should().Be(0);
+
+        var artifact = AgentResultArtifactParser.ParseResultJson(
+            repo.Collect(agentOutcome: "success", remoteHead: "1111111111111111111111111111111111111111"))!;
+
+        artifact.Success.Should().BeFalse();
+        artifact.SecurityScan.Should().BeNull("a report for a commit the branch is no longer at is not used");
+        artifact.ErrorMessage.Should().Contain("moved on the remote during the security scan");
+    }
+
+    [Test]
+    public void Collect_AScanReportForAnotherCommit_IsNotUsed()
+    {
+        using var repo = ScanRepo.Create();
+        repo.Scan().Exit.Should().Be(0);
+        var path = Path.Combine(repo.Dir, ".tamma", "security-scan.json");
+        File.WriteAllText(path, File.ReadAllText(path).Replace(repo.Head, "2222222222222222222222222222222222222222"));
+
+        var artifact = AgentResultArtifactParser.ParseResultJson(repo.Collect(agentOutcome: "success"))!;
+
+        artifact.Success.Should().BeFalse();
+        artifact.SecurityScan.Should().BeNull();
+        artifact.ErrorMessage.Should().Contain("not for the commit this run checked out");
     }
 
     [Test]
@@ -308,6 +543,7 @@ public class RunnerSecurityScanTests
     {
         private readonly DirectoryInfo _root;
         public string Dir { get; }
+        public string Head { get; private set; } = "";
         private string Bin { get; }
         private string FakeLogPath { get; }
 
@@ -321,7 +557,7 @@ public class RunnerSecurityScanTests
             Directory.CreateDirectory(Bin);
         }
 
-        public static ScanRepo Create(Dictionary<string, string>? baseFiles = null)
+        public static ScanRepo Create(Dictionary<string, string>? baseFiles = null, Dictionary<string, string>? headFiles = null)
         {
             RequireTools();
             var repo = new ScanRepo(Directory.CreateTempSubdirectory("tamma-scan-test-"));
@@ -330,18 +566,29 @@ public class RunnerSecurityScanTests
             repo.Git("config user.name scan-test");
             File.WriteAllText(Path.Combine(repo.Dir, "README.md"), "base\n");
             foreach (var (path, content) in baseFiles ?? new())
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(repo.Dir, path))!);
                 File.WriteAllText(Path.Combine(repo.Dir, path), content);
+            }
             repo.Git("add -A");
             repo.Git("commit -q -m base");
             repo.Git("update-ref refs/remotes/origin/main HEAD");
             repo.Git("checkout -q -b tamma/issue-42");
             Directory.CreateDirectory(Path.Combine(repo.Dir, "src"));
             File.WriteAllText(Path.Combine(repo.Dir, "src", "a.cs"), "class A {}\n");
+            foreach (var (path, content) in headFiles ?? new())
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(repo.Dir, path))!);
+                File.WriteAllText(Path.Combine(repo.Dir, path), content);
+            }
             repo.Git("add -A");
             repo.Git("commit -q -m change");
+            repo.Head = repo.Git("rev-parse HEAD").Trim();
 
             Directory.CreateDirectory(Path.Combine(repo.Dir, ".tamma"));
             File.WriteAllText(Path.Combine(repo.Dir, ".tamma", "plan.json"), "{\"baseBranch\":\"main\",\"prNumber\":7}");
+            // What the workflow's prepare step records: the commit this run checked out.
+            File.WriteAllText(Path.Combine(repo.Dir, ".tamma", "base-sha"), repo.Head + "\n");
             File.AppendAllText(Path.Combine(repo.Dir, ".git", "info", "exclude"), "/.tamma/\n");
 
             // Every scanner the script may call is a fake, so nothing on the machine leaks in.
@@ -397,10 +644,20 @@ public class RunnerSecurityScanTests
                 File.Exists(logPath) ? File.ReadAllText(logPath) : "", output);
         }
 
-        public string Collect(string agentOutcome, string task = "security-scan")
+        /// <summary>Runs collect-results.sh. <paramref name="remoteHead"/> is what the platform says the branch is at (default: unchanged).</summary>
+        public string Collect(string agentOutcome, string task = "security-scan", string? remoteHead = null)
         {
+            Fake("gh", """
+                case "$*" in
+                  *git/ref/heads*) printf '%s' "$FAKE_REMOTE_SHA" ;;
+                  *) exit 1 ;;
+                esac
+                """);
             var (exit, output) = Run("bash", new[] { RunnerPath("scripts", "collect-results.sh") }, Dir, Env(new()
             {
+                ["GH_TOKEN"] = "x",
+                ["GH_REPO"] = "acme/widgets",
+                ["FAKE_REMOTE_SHA"] = remoteHead ?? Head,
                 ["TAMMA_TASK"] = task,
                 ["TAMMA_ISSUE_NUMBER"] = "42",
                 ["TAMMA_BRANCH_NAME"] = "tamma/issue-42",

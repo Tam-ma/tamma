@@ -181,6 +181,25 @@ public class SecurityScanGateTests
     }
 
     [Test]
+    public void Report_CarriesTheScannedCommit_FromTheRunnerShapeAndBackFromItsOwnJson()
+    {
+        var report = SecurityScanReport.Parse(
+            "{\"head_sha\":\"9f2c1a7d\",\"scanners\":[{\"name\":\"gitleaks\",\"kind\":\"secrets\",\"status\":\"ran\"}],\"findings\":[]}")!;
+        report.HeadSha.Should().Be("9f2c1a7d");
+        SecurityScanReport.Parse(report.ToJson())!.HeadSha.Should().Be("9f2c1a7d");
+        SecurityScanReport.Parse("{\"scanners\":[]}")!.HeadSha.Should().BeNull();
+    }
+
+    [Test]
+    public void PostedScannerText_CannotMentionAnyone_OrInjectHtml()
+    {
+        var report = Report(AllRan, Finding("critical") with { Title = "see @octocat <script>x</script>", Rule = "<b>r</b>" });
+        var body = SecurityScanGate.BuildComment(SecurityScanGate.Evaluate(report), report);
+        body.Should().NotContain("@octocat").And.NotContain("<script>").And.NotContain("<b>");
+        body.Should().Contain("&lt;script&gt;");
+    }
+
+    [Test]
     public void SessionId_IsStable()
         => SecurityScanGate.SessionId(42).Should().Be("adl-42-scan-0");
 }

@@ -126,6 +126,26 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
 
         var durationSeconds = artifact?.DurationSeconds ?? request.DurationSeconds;
 
+        // A verdict or a scan report is used only when it is provably this run's and, for a
+        // scan, for the commit the branch is at now. Anything else is dropped: the review
+        // then has no verdict and the scan is unavailable. Never a pass by default.
+        var review = artifact?.Review;
+        var scan = artifact?.SecurityScan;
+        var unusable = ResultSessionMismatch(artifact, request.CorrelationId);
+        if (unusable is null && scan is not null)
+        {
+            var branchHead = await TryReadHeadShaAsync(driver.Client, owner, repo, branch, ct).ConfigureAwait(false);
+            unusable = ScanCommitMismatch(scan.HeadSha, branchHead, branch);
+        }
+        if (unusable is not null)
+        {
+            review = null;
+            scan = null;
+            agentSuccess = false;
+            errorMessage = unusable;
+            _logger?.LogWarning("Result of run {RunId} for {Owner}/{Repo} is not used: {Reason}", runId, owner, repo, unusable);
+        }
+
         return new AgentRunResultsResult
         {
             Success = true, // mediation succeeded — the aggregation ran (agent success rides in AgentSuccess).
@@ -147,13 +167,45 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             AgentLogSummary = artifact?.AgentLogSummary,
             AgentProvider = artifact?.AgentProvider ?? request.AgentProvider,
             AgentVersion = artifact?.AgentVersion,
-            ReviewDecision = artifact?.Review?.Decision,
-            ReviewSummary = artifact?.Review?.Summary,
-            ReviewComments = artifact?.Review?.Comments,
-            SecurityScanJson = artifact?.SecurityScan?.ToJson(),
+            ReviewDecision = review?.Decision,
+            ReviewSummary = review?.Summary,
+            ReviewComments = review?.Comments,
+            SecurityScanJson = scan?.ToJson(),
             CorrelationId = request.CorrelationId,
         };
     }
+
+    /// <summary>
+    /// Why a result is not this run's: it names a different Tamma session. Runs dispatched on
+    /// a shared ref (reviews and scans run on the base branch) are told apart by session, so
+    /// another session's result must never be read as this one's. Null when it matches or
+    /// carries no session (an older runner).
+    /// </summary>
+    internal static string? ResultSessionMismatch(AgentResultArtifact? artifact, string? expectedSession)
+    {
+        if (artifact is null || string.IsNullOrWhiteSpace(artifact.TammaSessionId) || string.IsNullOrWhiteSpace(expectedSession))
+            return null;
+        return string.Equals(artifact.TammaSessionId, expectedSession, StringComparison.Ordinal)
+            ? null
+            : $"The result belongs to session '{artifact.TammaSessionId}', not '{expectedSession}', so it is not used.";
+    }
+
+    /// <summary>
+    /// Why a scan report cannot be used for the branch as it is now: the report names no
+    /// commit, the branch head could not be read, or they differ. Null when they match.
+    /// </summary>
+    internal static string? ScanCommitMismatch(string? scannedSha, string? branchHeadSha, string branch)
+    {
+        if (string.IsNullOrWhiteSpace(scannedSha))
+            return "The security scan report does not say which commit it scanned, so it is not used.";
+        if (string.IsNullOrWhiteSpace(branchHeadSha))
+            return $"Could not read the head of '{branch}' to confirm the security scan is for it, so the report is not used.";
+        return string.Equals(scannedSha.Trim(), branchHeadSha.Trim(), StringComparison.OrdinalIgnoreCase)
+            ? null
+            : $"The security scan is for commit {Short(scannedSha)}, but '{branch}' is now at {Short(branchHeadSha)}, so the report is not used.";
+    }
+
+    private static string Short(string sha) => sha.Trim().Length > 12 ? sha.Trim()[..12] : sha.Trim();
 
     private async Task<AgentResultArtifact?> DownloadResultArtifactAsync(
         IGitPlatformActionsClient actions, Guid? tenantId, string owner, string repo, long runId, CancellationToken ct)

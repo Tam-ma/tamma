@@ -91,7 +91,10 @@ public class SecurityScanWorkflow : WorkflowBase
             Name = "Run Security Scan (runner)",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
             BranchName = new Input<string>(ctx => branchName.Get(ctx)),
+            // The base branch's copy of the runner scans the branch; the branch is only data.
+            WorkflowRef = new Input<string?>(ctx => baseBranch.Get(ctx)),
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            IssueTitle = new Input<string>(_ => ""),
             Task = new Input<string>(ScanTask),
             PlanJson = new Input<string>(ctx => BuildScanPlanJson(baseBranch.Get(ctx), prNumber.Get(ctx))),
             SessionId = new Input<string>(ctx => SecurityScanGate.SessionId(issueNumber.Get(ctx))),
@@ -113,8 +116,7 @@ public class SecurityScanWorkflow : WorkflowBase
             Variable = status,
             Value = new Input<object?>(ctx =>
             {
-                var report = scanSuccess.Get(ctx) ? SecurityScanReport.Parse(scanJson.Get(ctx)) : null;
-                var decision = SecurityScanGate.Evaluate(report, MissingReason(scanSuccess.Get(ctx), scanError.Get(ctx)));
+                var (decision, report) = Decide(scanSuccess.Get(ctx), scanJson.Get(ctx), scanError.Get(ctx));
                 detail.Set(ctx, decision.Detail);
                 findingsCount.Set(ctx, report?.Findings.Count ?? 0);
                 commentBody.Set(ctx, SecurityScanGate.BuildComment(decision, report));
@@ -199,6 +201,19 @@ public class SecurityScanWorkflow : WorkflowBase
             ["baseBranch"] = string.IsNullOrWhiteSpace(baseBranch) ? "main" : baseBranch,
             ["prNumber"] = prNumber,
         });
+
+    /// <summary>
+    /// The gate's decision for a finished scan run. A report from a failed run cannot show a
+    /// pass, so it is "unavailable" — unless it lists a blocking finding: a block is never
+    /// downgraded to "unavailable", which would let the pull request reach the merge gate.
+    /// </summary>
+    public static (SecurityScanDecision Decision, SecurityScanReport? Report) Decide(bool runSucceeded, string? scanJson, string? runError)
+    {
+        var report = SecurityScanReport.Parse(scanJson);
+        var decision = SecurityScanGate.Evaluate(report, MissingReason(runSucceeded, runError));
+        if (runSucceeded || decision.Status == SecurityScanGate.Blocked) return (decision, report);
+        return (SecurityScanGate.Evaluate(null, MissingReason(runSucceeded, runError)), null);
+    }
 
     /// <summary>Why there is no report, in words a person can act on.</summary>
     public static string MissingReason(bool runSucceeded, string? runError)

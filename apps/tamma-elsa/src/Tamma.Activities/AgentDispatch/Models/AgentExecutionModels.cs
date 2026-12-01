@@ -48,7 +48,15 @@ public sealed record AgentExecutionRequest(
     // name. The mediated dispatch persists them as the durable agent_run_waits row.
     string? BookmarkName = null,
     string? WorkflowInstanceId = null,
-    string? BookmarkTenantId = null);
+    string? BookmarkTenantId = null,
+    // The ref whose copy of the runner workflow runs (null = BranchName). A review or a
+    // security scan sets it to the PR's base branch: the branch under review is then only
+    // data, and cannot supply the workflow or the scripts that judge it.
+    string? WorkflowRef = null)
+{
+    /// <summary>The ref the run is dispatched on: <see cref="WorkflowRef"/>, or the work branch.</summary>
+    public string RunRef => string.IsNullOrWhiteSpace(WorkflowRef) ? BranchName : WorkflowRef!;
+}
 
 /// <summary>
 /// Unified result returned by every <see cref="IAgentExecutor"/>

@@ -25,14 +25,26 @@
 # report; the `status` written here is only a summary for people reading the run.
 #
 # What blocks: a finding of severity high or critical that the branch adds.
-# npm and dotnet findings already present on the base branch are reported with
-# `preexisting: true` and do not block.
+# npm, dotnet and semgrep findings that the base branch already has, in the
+# same file, are reported with `preexisting: true` and do not block.
 #
-# The branch under scan is untrusted. The scan uses the base branch's gitleaks
-# configuration and ignore file, never the branch's own, and ignores inline
-# `gitleaks:allow` comments. `dotnet restore` evaluates the branch's project
-# files; this job holds a read-only token and no secrets. Set the repo variable
-# TAMMA_SCAN_DOTNET=false to skip it.
+# The branch under scan is untrusted, and this script is not the branch's copy:
+# the workflow takes it from the ref the run was dispatched on (the base
+# branch). Nothing the branch carries configures a scanner:
+#   gitleaks  rules and ignore file from the base branch; inline
+#             `gitleaks:allow` comments ignored
+#   npm       audits copies of the lockfiles in an empty directory, against
+#             the public registry (or the repo variable
+#             TAMMA_SCAN_NPM_REGISTRY), with no .npmrc
+#   semgrep   scans copies of the changed files, with the base branch's
+#             .semgrepignore (or none) and inline `nosemgrep` comments ignored
+#   dotnet    OFF unless the repo variable TAMMA_SCAN_DOTNET is true:
+#             `dotnet restore` runs code from the branch's project files. When
+#             on, it runs without the token and without the Actions command
+#             files, but it still runs as this job's user and could tamper
+#             with the scan. Turn it on only for branches you trust.
+# The report names the commit that was scanned (`head_sha`); Tamma uses it only
+# while the branch is still at that commit.
 #
 # Exit codes: 0 a report was written (even a blocking one) · 64 precondition ·
 # 70 no report could be written.
@@ -66,11 +78,10 @@ SCANNERS="${WORK}/scanners.jsonl"
 FINDINGS="${WORK}/findings.jsonl"
 : > "$SCANNERS"
 : > "$FINDINGS"
-BASE_TREE=""
 
 cleanup() {
-  git worktree remove --force "${WORK}/base" >/dev/null 2>&1
-  rm -rf "$WORK"
+  git worktree remove --force "${WORK:?}/base" >/dev/null 2>&1
+  rm -rf "${WORK:?}"
   git worktree prune >/dev/null 2>&1
 }
 trap cleanup EXIT
@@ -108,25 +119,27 @@ MERGE_BASE="$(git merge-base "origin/${BASE_BRANCH}" HEAD 2>/dev/null || true)"
 HEAD_SHA="$(git rev-parse HEAD)"
 note "security scan of ${MERGE_BASE:0:12}..${HEAD_SHA:0:12} (base ${BASE_BRANCH})"
 
-# ensure_base_tree: a detached checkout of the merge base, made once, for the
-# scanners that compare against it. Sets BASE_TREE; it stays empty when the
-# checkout could not be made. Call it directly, never in a $(...) subshell, or
-# the assignment is lost.
-BASE_TREE_TRIED=false
-ensure_base_tree() {
-  [ "$BASE_TREE_TRIED" = true ] && return
-  BASE_TREE_TRIED=true
-  if git worktree add --detach "${WORK}/base" "$MERGE_BASE" >/dev/null 2>&1; then
-    BASE_TREE="${WORK}/base"
-  fi
+# mark_preexisting <head.jsonl> <base.jsonl>: a head finding is "preexisting"
+# when the base has the same finding (file, package, rule, title). It is counted:
+# if the base has it once and the head twice, the second one is new. A finding
+# in a file the base does not have is always new.
+mark_preexisting() {
+  jq -c -n --slurpfile head "$1" --slurpfile base "$2" '
+    def key: [.file, .package, .rule, .title] | map((. // "") | tostring) | join("\u0001");
+    ($base | map(key) | group_by(.) | map({(.[0]): length}) | add // {}) as $have
+    | foreach $head[] as $f ({seen: {}};
+        ($f | key) as $k
+        | .seen[$k] = ((.seen[$k] // 0) + 1)
+        | .out = ($f + {preexisting: (.seen[$k] <= ($have[$k] // 0))});
+        .out)'
 }
 
-# mark_preexisting <head.jsonl> <base.jsonl>: a head finding whose package, rule
-# and title are also in the base findings is not something this branch added.
-mark_preexisting() {
-  jq -c --slurpfile base "$2" '
-    ($base | map([.package, .rule, .title] | map(. // "") | join("\u0001"))) as $known
-    | . + {preexisting: (([.package, .rule, .title] | map(. // "") | join("\u0001")) as $k | ($known | index($k)) != null)}' "$1"
+# capped_list <all-file> <out-file> <cap>: the first <cap> lines. Returns 1
+# when lines were cut, so the caller reports the scanner as not having covered
+# everything instead of reporting a partial scan as a clean one.
+capped_list() {
+  head -n "$3" "$1" > "$2"
+  [ "$(wc -l < "$1" | tr -dc '0-9')" -le "$3" ]
 }
 
 # ── Secrets: gitleaks ──────────────────────────────────────────────────────
@@ -233,12 +246,28 @@ scan_dependency_review() {
 }
 
 # ── Dependencies: npm audit ────────────────────────────────────────────────
-# npm_audit_dir <dir> <lockfile-label> <out.jsonl>: 0 when the audit answered.
-npm_audit_dir() {
-  local raw="${WORK}/npm-audit.raw.json"
-  (cd "$1" && bounded npm audit --package-lock-only --ignore-scripts --json) > "$raw" 2>/dev/null
+NPM_REGISTRY="${TAMMA_SCAN_NPM_REGISTRY:-https://registry.npmjs.org/}"
+
+# npm_audit_at <commit> <lockfile> <out.jsonl>: 0 when the audit answered.
+# The lockfile (and its package.json) are copied out of <commit> into an empty
+# directory, so the branch's .npmrc is never read, and the registry is fixed: a
+# branch cannot point the audit at a server that answers "no vulnerabilities".
+npm_audit_at() {
+  local commit="$1" lock="$2" out="$3" dir raw="${WORK}/npm-audit.raw.json" box="${WORK}/npm-box"
+  dir="$(dirname "$lock")"
+  rm -rf "${box:?}"
+  mkdir -p "$box"
+  : > "${WORK}/empty-npmrc"
+  : > "$raw"
+  git show "${commit}:${lock}" > "${box}/package-lock.json" 2>/dev/null || return 1
+  if ! git show "${commit}:${dir}/package.json" > "${box}/package.json" 2>/dev/null; then
+    : > "${box}/package.json"
+    printf '{}' > "${box}/package.json"
+  fi
+  (cd "$box" && NPM_CONFIG_USERCONFIG="${WORK}/empty-npmrc" NPM_CONFIG_GLOBALCONFIG="${WORK}/empty-npmrc" \
+      bounded npm audit --package-lock-only --ignore-scripts --json --registry "$NPM_REGISTRY") > "$raw" 2>/dev/null
   jq -e 'type == "object" and (.vulnerabilities | type) == "object"' "$raw" >/dev/null 2>&1 || return 1
-  jq -c --arg file "$2" '.vulnerabilities | to_entries[] | .key as $name | .value as $v
+  jq -c --arg file "$lock" '.vulnerabilities | to_entries[] | .key as $name | .value as $v
     | ([$v.via[]? | objects] | first) as $advisory | {
         scanner: "npm-audit", kind: "dependencies",
         severity: (($v.severity // "") | tostring | ascii_downcase),
@@ -247,45 +276,55 @@ npm_audit_dir() {
         file: $file, line: null, package: $name,
         version: (($v.range // "") | tostring | .[0:100]),
         url: ($advisory.url // null)
-      }' "$raw" > "$3"
+      }' "$raw" > "$out"
 }
 
 scan_npm() {
-  local locks="${WORK}/npm-locks.txt"
-  git ls-files -- 'package-lock.json' '*/package-lock.json' | grep -v '\(^\|/\)node_modules/' | head -n "$MAX_TARGETS" > "$locks" || true
-  if [ ! -s "$locks" ]; then scanner npm-audit dependencies not_applicable; return; fi
+  local all="${WORK}/npm-locks.all.txt" locks="${WORK}/npm-locks.txt" complete=true
+  git ls-files -- 'package-lock.json' '*/package-lock.json' | grep -v '\(^\|/\)node_modules/' > "$all" || true
+  if [ ! -s "$all" ]; then scanner npm-audit dependencies not_applicable; return; fi
+  capped_list "$all" "$locks" "$MAX_TARGETS" || complete=false
   if ! command -v npm >/dev/null 2>&1; then
     scanner npm-audit dependencies unavailable "npm is not installed on this runner"; return
   fi
-  local lock dir head_out base_out failed=0
+  local lock head_out base_out failed=0
   while IFS= read -r lock; do
-    dir="$(dirname "$lock")"
     head_out="${WORK}/npm-head.jsonl"
     base_out="${WORK}/npm-base.jsonl"
     : > "$base_out"
-    if ! npm_audit_dir "$dir" "$lock" "$head_out"; then failed=1; continue; fi
-    # What the base branch already had does not block this branch.
-    if [ -s "$head_out" ]; then
-      ensure_base_tree
-      if [ -n "$BASE_TREE" ] && [ -f "${BASE_TREE}/${lock}" ]; then
-        npm_audit_dir "${BASE_TREE}/${dir}" "$lock" "$base_out" || : > "$base_out"
-      fi
+    if ! npm_audit_at "$HEAD_SHA" "$lock" "$head_out"; then failed=1; continue; fi
+    # What the base branch already had in this lockfile does not block this branch.
+    if [ -s "$head_out" ] && git cat-file -e "${MERGE_BASE}:${lock}" 2>/dev/null; then
+      npm_audit_at "$MERGE_BASE" "$lock" "$base_out" || : > "$base_out"
     fi
     mark_preexisting "$head_out" "$base_out" >> "$FINDINGS"
   done < "$locks"
   if [ "$failed" -eq 1 ]; then
     scanner npm-audit dependencies unavailable "npm audit did not answer for at least one package-lock.json"
+  elif [ "$complete" = false ]; then
+    scanner npm-audit dependencies unavailable "more than ${MAX_TARGETS} package-lock.json files; only the first ${MAX_TARGETS} were audited"
   else
     scanner npm-audit dependencies ran
   fi
 }
 
-# ── Dependencies: dotnet ───────────────────────────────────────────────────
+# ── Dependencies: dotnet (opt-in) ──────────────────────────────────────────
+# `dotnet restore` evaluates the project files, and those can run code. So the
+# scan does not do it unless the repo owner turned it on. When it runs, it gets
+# no token and none of the Actions command files.
+untrusted() {
+  env -u GH_TOKEN -u GITHUB_TOKEN -u GH_REPO \
+      -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY \
+      -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL -u ACTIONS_RESULTS_URL \
+      -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
+      "$@"
+}
+
 # dotnet_vulnerable <root> <target> <out.jsonl>: 0 when the listing answered.
 dotnet_vulnerable() {
   local raw="${WORK}/dotnet.raw.json"
-  (cd "$1" && bounded dotnet restore "$2" >/dev/null 2>&1 \
-    && bounded dotnet list "$2" package --vulnerable --include-transitive --format json) > "$raw" 2>/dev/null
+  (cd "$1" && bounded untrusted dotnet restore "$2" >/dev/null 2>&1 \
+    && bounded untrusted dotnet list "$2" package --vulnerable --include-transitive --format json) > "$raw" 2>/dev/null
   jq -e 'type == "object" and (.projects | type) == "array"' "$raw" >/dev/null 2>&1 || return 1
   jq -c --arg file "$2" '[.projects[]?.frameworks[]? | (.topLevelPackages // [])[], (.transitivePackages // [])[]]
     | unique_by([.id, .resolvedVersion]) | .[] | . as $p | ($p.vulnerabilities // [])[] | {
@@ -300,32 +339,37 @@ dotnet_vulnerable() {
 }
 
 scan_dotnet() {
-  local targets="${WORK}/dotnet-targets.txt"
-  git ls-files -- '*.sln' | head -n "$MAX_TARGETS" > "$targets" || true
-  [ -s "$targets" ] || git ls-files -- '*.csproj' '*.fsproj' '*.vbproj' | head -n "$MAX_TARGETS" > "$targets" || true
-  if [ ! -s "$targets" ]; then scanner dotnet-vulnerable dependencies not_applicable; return; fi
-  if [ "${TAMMA_SCAN_DOTNET:-true}" = "false" ]; then
-    scanner dotnet-vulnerable dependencies unavailable "turned off with TAMMA_SCAN_DOTNET=false"; return
+  local all="${WORK}/dotnet-targets.all.txt" targets="${WORK}/dotnet-targets.txt" complete=true base_tree=""
+  git ls-files -- '*.sln' > "$all" || true
+  [ -s "$all" ] || git ls-files -- '*.csproj' '*.fsproj' '*.vbproj' > "$all" || true
+  if [ ! -s "$all" ]; then scanner dotnet-vulnerable dependencies not_applicable; return; fi
+  if [ "${TAMMA_SCAN_DOTNET:-false}" != "true" ]; then
+    scanner dotnet-vulnerable dependencies unavailable "off by default because dotnet restore runs code from the branch; set TAMMA_SCAN_DOTNET=true to turn it on"; return
   fi
   if ! command -v dotnet >/dev/null 2>&1; then
     scanner dotnet-vulnerable dependencies unavailable "the .NET SDK is not installed on this runner"; return
   fi
+  capped_list "$all" "$targets" "$MAX_TARGETS" || complete=false
   local target head_out base_out failed=0
   while IFS= read -r target; do
     head_out="${WORK}/dotnet-head.jsonl"
     base_out="${WORK}/dotnet-base.jsonl"
     : > "$base_out"
     if ! dotnet_vulnerable "." "$target" "$head_out"; then failed=1; continue; fi
-    if [ -s "$head_out" ]; then
-      ensure_base_tree
-      if [ -n "$BASE_TREE" ] && [ -f "${BASE_TREE}/${target}" ]; then
-        dotnet_vulnerable "$BASE_TREE" "$target" "$base_out" || : > "$base_out"
+    if [ -s "$head_out" ] && git cat-file -e "${MERGE_BASE}:${target}" 2>/dev/null; then
+      if [ -z "$base_tree" ] && git worktree add --detach "${WORK}/base" "$MERGE_BASE" >/dev/null 2>&1; then
+        base_tree="${WORK}/base"
+      fi
+      if [ -n "$base_tree" ]; then
+        dotnet_vulnerable "$base_tree" "$target" "$base_out" || : > "$base_out"
       fi
     fi
     mark_preexisting "$head_out" "$base_out" >> "$FINDINGS"
   done < "$targets"
   if [ "$failed" -eq 1 ]; then
     scanner dotnet-vulnerable dependencies unavailable "dotnet could not restore or list at least one project"
+  elif [ "$complete" = false ]; then
+    scanner dotnet-vulnerable dependencies unavailable "more than ${MAX_TARGETS} solutions or projects; only the first ${MAX_TARGETS} were checked"
   else
     scanner dotnet-vulnerable dependencies ran
   fi
@@ -347,16 +391,28 @@ scan_other_ecosystems() {
 }
 
 # ── SAST: semgrep, when installed ──────────────────────────────────────────
-scan_sast() {
-  if ! command -v semgrep >/dev/null 2>&1; then
-    scanner semgrep sast unavailable "semgrep is not installed on this runner"; return
+MAX_SAST_FILES=2000
+
+# semgrep_at <commit> <files-list> <out.jsonl>: 0 when semgrep answered.
+# The changed files are copied out of <commit> into an empty directory. The
+# branch's .semgrepignore is not there; the base branch's is, when it has one.
+semgrep_at() {
+  local commit="$1" list="$2" out="$3" box="${WORK}/semgrep-box" raw="${WORK}/semgrep.raw.json" f
+  rm -rf "${box:?}"
+  mkdir -p "$box"
+  : > "$raw"
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    git cat-file -e "${commit}:${f}" 2>/dev/null || continue
+    mkdir -p "${box}/$(dirname "$f")"
+    git show "${commit}:${f}" > "${box}/${f}" 2>/dev/null || : > "${box}/${f}"
+  done < "$list"
+  if ! git show "${MERGE_BASE}:.semgrepignore" > "${box}/.semgrepignore" 2>/dev/null; then
+    : > "${box}/.semgrepignore"
   fi
-  local out="${WORK}/semgrep.json"
-  if ! bounded semgrep scan --config "${TAMMA_SEMGREP_CONFIG:-p/security-audit}" --json --quiet --metrics=off \
-      --baseline-commit "$MERGE_BASE" --output "$out" >/dev/null 2>&1 \
-      || ! jq -e '(.results | type) == "array"' "$out" >/dev/null 2>&1; then
-    scanner semgrep sast unavailable "semgrep exited with an error"; return
-  fi
+  (cd "$box" && bounded semgrep scan --config "${TAMMA_SEMGREP_CONFIG:-p/security-audit}" --json --quiet \
+      --metrics=off --disable-nosem --output "$raw" .) >/dev/null 2>&1 || return 1
+  jq -e '(.results | type) == "array"' "$raw" >/dev/null 2>&1 || return 1
   jq -c '.results[] | {
       scanner: "semgrep", kind: "sast",
       severity: (((.extra.severity // "") | tostring | ascii_upcase) as $s
@@ -364,10 +420,34 @@ scan_sast() {
           elif $s == "WARNING" or $s == "MEDIUM" then "medium" else "low" end),
       rule: ((.check_id // "") | tostring),
       title: ((.extra.message // "Static analysis finding") | tostring | .[0:200]),
-      file: ((.path // "") | tostring), line: (.start.line // null),
-      package: null, version: null, url: null, preexisting: false
-    }' "$out" >> "$FINDINGS"
-  scanner semgrep sast ran
+      file: ((.path // "") | tostring | sub("^\\./"; "")), line: (.start.line // null),
+      package: null, version: null, url: null
+    }' "$raw" > "$out"
+}
+
+scan_sast() {
+  if ! command -v semgrep >/dev/null 2>&1; then
+    scanner semgrep sast unavailable "semgrep is not installed on this runner"; return
+  fi
+  local all="${WORK}/sast-files.all.txt" files="${WORK}/sast-files.txt" complete=true
+  local head_out="${WORK}/semgrep-head.jsonl" base_out="${WORK}/semgrep-base.jsonl"
+  git diff --name-only --diff-filter=AM "$MERGE_BASE" "$HEAD_SHA" > "$all" 2>/dev/null || true
+  if [ ! -s "$all" ]; then scanner semgrep sast not_applicable; return; fi
+  capped_list "$all" "$files" "$MAX_SAST_FILES" || complete=false
+  : > "$base_out"
+  if ! semgrep_at "$HEAD_SHA" "$files" "$head_out"; then
+    scanner semgrep sast unavailable "semgrep exited with an error"; return
+  fi
+  # What the base branch already had in the same file does not block this branch.
+  if [ -s "$head_out" ]; then
+    semgrep_at "$MERGE_BASE" "$files" "$base_out" || : > "$base_out"
+  fi
+  mark_preexisting "$head_out" "$base_out" >> "$FINDINGS"
+  if [ "$complete" = false ]; then
+    scanner semgrep sast unavailable "more than ${MAX_SAST_FILES} changed files; only the first ${MAX_SAST_FILES} were scanned"
+  else
+    scanner semgrep sast ran
+  fi
 }
 
 scan_secrets
@@ -379,7 +459,8 @@ scan_sast
 
 # ── Report ─────────────────────────────────────────────────────────────────
 # `status` here is a summary. Tamma recomputes it from the scanners and findings.
-jq -n --slurpfile scanners "$SCANNERS" --slurpfile findings "$FINDINGS" --argjson max "$MAX_FINDINGS" '
+jq -n --slurpfile scanners "$SCANNERS" --slurpfile findings "$FINDINGS" --argjson max "$MAX_FINDINGS" \
+  --arg head_sha "$HEAD_SHA" '
   def ran($name): any($scanners[]; .name == $name and .status == "ran");
   def missing: .status != "ran" and .status != "not_applicable";
   ($findings | map(select((.preexisting // false) | not)
@@ -390,6 +471,7 @@ jq -n --slurpfile scanners "$SCANNERS" --slurpfile findings "$FINDINGS" --argjso
       and any($scanners[]; .kind == "dependencies" and .name != "dependency-review" and missing)) as $no_deps
   | {
       status: (if $blocking > 0 then "blocked" elif $no_secrets or $no_deps then "unavailable" else "passed" end),
+      head_sha: $head_sha,
       scanners: $scanners,
       findings: ($findings | sort_by(.preexisting // false) | .[0:$max]),
       truncated: (($findings | length) > $max)

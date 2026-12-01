@@ -113,6 +113,25 @@ case "$AGENT_OUTCOME" in
     ;;
 esac
 
+# remote_head_unchanged <what> <result-word>: a review's verdict and a scan's
+# report are for one commit. The branch head on the remote must still be the
+# commit this run checked out, or the result is for a branch that no longer
+# exists in that form. Unverifiable or moved → SUCCESS=false with the reason.
+remote_head_unchanged() {
+  local started="" remote=""
+  [ -f "${TAMMA_DIR}/base-sha" ] && started="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
+  if [ -n "$BRANCH" ] && [ -n "${GH_REPO:-}" ] && [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
+    remote="$(gh api "repos/${GH_REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha' 2>/dev/null | tr -dc '0-9a-f' || true)"
+  fi
+  if [ -z "$started" ] || [ -z "$remote" ]; then
+    SUCCESS=false
+    ERROR_MESSAGE="Could not confirm that ${BRANCH} is still at the commit the $1 ran on, so the $2 is not used."
+  elif [ "$remote" != "$started" ]; then
+    SUCCESS=false
+    ERROR_MESSAGE="${BRANCH} moved on the remote during the $1 (${started:0:12} → ${remote:0:12}); the $2 is not used."
+  fi
+}
+
 # ── Review verdict (task=review only) ────────────────────────────────────
 # run-claude-code.sh writes .tamma/review.json only for a valid verdict from a
 # read-only run. A review without one is a failed run, never an approval.
@@ -127,19 +146,7 @@ if [ "$TASK" = "review" ]; then
   # Read-only also means nothing reached the remote: the branch head must still
   # be the commit the review started from. Unverifiable → failed, never passed.
   if [ "$SUCCESS" = true ]; then
-    REVIEW_BASE_SHA=""
-    [ -f "${TAMMA_DIR}/base-sha" ] && REVIEW_BASE_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
-    REMOTE_SHA=""
-    if [ -n "$BRANCH" ] && [ -n "${GH_REPO:-}" ] && [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
-      REMOTE_SHA="$(gh api "repos/${GH_REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha' 2>/dev/null | tr -dc '0-9a-f' || true)"
-    fi
-    if [ -z "$REVIEW_BASE_SHA" ] || [ -z "$REMOTE_SHA" ]; then
-      SUCCESS=false
-      ERROR_MESSAGE="Could not confirm that the review left ${BRANCH} unchanged on the remote, so the verdict is not used."
-    elif [ "$REMOTE_SHA" != "$REVIEW_BASE_SHA" ]; then
-      SUCCESS=false
-      ERROR_MESSAGE="${BRANCH} moved on the remote during the review (${REVIEW_BASE_SHA:0:12} → ${REMOTE_SHA:0:12}); the verdict is not used."
-    fi
+    remote_head_unchanged "review" "verdict"
   fi
   [ "$SUCCESS" = true ] || REVIEW_JSON="null"
 fi
@@ -157,6 +164,20 @@ if [ "$TASK" = "security-scan" ]; then
     SUCCESS=false
     ERROR_MESSAGE="The security scan produced no report."
   fi
+  # The report is for one commit: the one this run checked out. It must name
+  # that commit, and the branch must still be there on the remote.
+  if [ "$SUCCESS" = true ]; then
+    SCAN_STARTED_SHA=""
+    [ -f "${TAMMA_DIR}/base-sha" ] && SCAN_STARTED_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
+    SCANNED_SHA="$(jq -r '.head_sha // ""' "${TAMMA_DIR}/security-scan.json" 2>/dev/null | tr -dc '0-9a-f')"
+    if [ -z "$SCANNED_SHA" ] || [ "$SCANNED_SHA" != "$SCAN_STARTED_SHA" ]; then
+      SUCCESS=false
+      ERROR_MESSAGE="The security scan report is not for the commit this run checked out, so the report is not used."
+    else
+      remote_head_unchanged "security scan" "report"
+    fi
+  fi
+  [ "$SUCCESS" = true ] || SECURITY_SCAN_JSON="null"
 fi
 
 # ── Log summary ────────────────────────────────────────────────────────────

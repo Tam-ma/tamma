@@ -20,7 +20,9 @@
 # Both directions are pinned by RunnerContractTests (Tamma.Activities.Tests).
 
 name: Tamma Agent
-run-name: Tamma agent — issue #${{ inputs.issue_number }} (${{ inputs.task }})
+# The session id closes the title: Tamma reads it back to match a finished run to
+# the wait it belongs to (reviews and scans of several issues share one ref).
+run-name: Tamma agent — issue #${{ inputs.issue_number }} (${{ inputs.task }}) [${{ inputs.tamma_session_id }}]
 
 # Dispatch-only: Tamma triggers this through the GitHub App installation token.
 # It must never run on push/PR — an agent run is always a deliberate dispatch.
@@ -109,13 +111,40 @@ jobs:
       # ── 2. Fail loud on a stale or partial install. ──
       # The scripts carry the same tamma-runner-version marker as this file; a
       # mismatch means only half the template was upgraded.
+      #
+      # A review or a security scan judges the checked-out branch, so that branch
+      # must not supply what judges it. Tamma dispatches those runs on the pull
+      # request's BASE branch: this file is then the base's copy, and the scripts
+      # are taken from the same commit (GITHUB_SHA) into a directory outside the
+      # checkout. The branch under review is data only. Every later step runs
+      # the scripts from TAMMA_RUN_SCRIPTS_DIR.
       - name: Verify runner installation
+        env:
+          TASK: ${{ inputs.task }}
+          BRANCH_NAME: ${{ inputs.branch_name }}
         run: |
           set -euo pipefail
           echo "tamma-runner-version=${TAMMA_RUNNER_VERSION}"
           echo "tamma-runner-version \`${TAMMA_RUNNER_VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
+          scripts_dir="$TAMMA_SCRIPTS_DIR"
+          if [ "$TASK" = "review" ] || [ "$TASK" = "security-scan" ]; then
+            if [ "${GITHUB_REF_NAME:-}" = "$BRANCH_NAME" ]; then
+              echo "::error::A ${TASK} run must be dispatched on the base branch, not on '${BRANCH_NAME}', the branch it judges."
+              exit 1
+            fi
+            scripts_dir="${RUNNER_TEMP}/tamma-runner-scripts"
+            rm -rf "$scripts_dir"
+            mkdir -p "$scripts_dir"
+            for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do
+              if ! git show "${GITHUB_SHA}:${TAMMA_SCRIPTS_DIR}/${script}" > "${scripts_dir}/${script}" 2>/dev/null; then
+                echo "::error::Missing ${TAMMA_SCRIPTS_DIR}/${script} on ${GITHUB_REF_NAME:-the dispatched ref}. Reinstall the Tamma runner there (runner/github-actions/README.md)."
+                exit 1
+              fi
+            done
+          fi
+          echo "TAMMA_RUN_SCRIPTS_DIR=${scripts_dir}" >> "$GITHUB_ENV"
           for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do
-            path="${TAMMA_SCRIPTS_DIR}/${script}"
+            path="${scripts_dir}/${script}"
             if [ ! -f "$path" ]; then
               echo "::error::Missing ${path}. Reinstall the Tamma runner (runner/github-actions/README.md)."
               exit 1
@@ -302,7 +331,7 @@ jobs:
           # Adding an agent = add a script + a case branch; nothing else moves.
           case "$AGENT_PROVIDER" in
             claude-code)
-              "${TAMMA_SCRIPTS_DIR}/run-claude-code.sh"
+              "${TAMMA_RUN_SCRIPTS_DIR}/run-claude-code.sh"
               ;;
             mock)
               # Self-test provider: proves the dispatch → artifact → collect loop
@@ -320,8 +349,10 @@ jobs:
           esac
 
       # ── 5b. task=security-scan: the deterministic scan, in place of the agent. ──
-      # No agent key is in this step's environment: the scan runs no model, and
-      # `dotnet restore` evaluates project files from the branch under scan.
+      # No agent key is in this step's environment: the scan runs no model. The
+      # token here can only read; the scan script withholds even that from
+      # `dotnet restore`, which is off unless TAMMA_SCAN_DOTNET is true because
+      # it runs code from the branch under scan.
       - name: Run security scan
         id: scan
         if: inputs.task == 'security-scan'
@@ -333,9 +364,10 @@ jobs:
           TAMMA_GITLEAKS_VERSION: ${{ vars.TAMMA_GITLEAKS_VERSION }}
           TAMMA_SEMGREP_CONFIG: ${{ vars.TAMMA_SEMGREP_CONFIG }}
           TAMMA_SCAN_DOTNET: ${{ vars.TAMMA_SCAN_DOTNET }}
+          TAMMA_SCAN_NPM_REGISTRY: ${{ vars.TAMMA_SCAN_NPM_REGISTRY }}
         run: |
           set -euo pipefail
-          "${TAMMA_SCRIPTS_DIR}/run-security-scan.sh"
+          "${TAMMA_RUN_SCRIPTS_DIR}/run-security-scan.sh"
 
       # ── 6. Commit and push whatever the agent changed. ──
       # The per-task call pushes to the branch Tamma already created; it never
@@ -388,8 +420,26 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$TAMMA_DIR"
-          chmod +x "${TAMMA_SCRIPTS_DIR}/collect-results.sh" 2>/dev/null || true
-          "${TAMMA_SCRIPTS_DIR}/collect-results.sh"
+          scripts_dir="${TAMMA_RUN_SCRIPTS_DIR:-}"
+          if [ -z "$scripts_dir" ]; then
+            # The install check did not finish, so no script directory was chosen.
+            if [ "$TAMMA_TASK" = "review" ] || [ "$TAMMA_TASK" = "security-scan" ]; then
+              # Never fall back to the scripts of the branch under review. Report
+              # the failure with fixed text only.
+              jq -n --arg task "$TAMMA_TASK" --arg branch "$TAMMA_BRANCH_NAME" --arg session "$TAMMA_SESSION_ID" \
+                --arg provider "$TAMMA_AGENT_PROVIDER" --arg issue "$TAMMA_ISSUE_NUMBER" '{
+                  success: false, task: $task, issue_number: ($issue | tonumber? // 0), branch_name: $branch,
+                  tamma_session_id: $session, files_changed: [], pr_number: null, commit_sha: "",
+                  error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
+                  agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
+                  agent_version: null, review: null, security_scan: null
+                }' > "$TAMMA_DIR/result.json"
+              exit 0
+            fi
+            scripts_dir="$TAMMA_SCRIPTS_DIR"
+          fi
+          chmod +x "${scripts_dir}/collect-results.sh" 2>/dev/null || true
+          "${scripts_dir}/collect-results.sh"
 
       # ── 8. Hand the result to Tamma. ──
       # Name and entry filename are read verbatim by ActionsResultAggregator.

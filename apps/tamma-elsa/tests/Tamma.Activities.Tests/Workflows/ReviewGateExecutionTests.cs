@@ -40,6 +40,7 @@ public class ReviewGateExecutionTests
     private static readonly Guid Tenant = Guid.Parse("58905890-5890-5890-5890-589058905890");
     private const string Repo = "acme/widgets";
     private const string Branch = "tamma/issue-42";
+    private const string BaseBranch = "develop";
     private const int Issue = 42;
 
     private World _world = null!;
@@ -68,6 +69,8 @@ public class ReviewGateExecutionTests
         _world.RenderedPrompts.Should().Equal("security/code-review-security", "architect/code-review-architecture");
         _world.Reviews.Should().HaveCount(2);
         _world.Reviews.Should().OnlyContain(r => r.Task == "review", "every member is a read-only review run");
+        _world.Reviews.Should().OnlyContain(r => r.RunRef == BaseBranch && r.BranchName == Branch,
+            "the base branch's runner reviews the PR branch; the PR branch is only data");
     }
 
     [Test]
@@ -208,6 +211,8 @@ public class ReviewGateExecutionTests
         output["status"].Should().Be("passed");
         output["reported"].Should().Be(true);
         _world.Scans.Should().ContainSingle().Which.Task.Should().Be("security-scan");
+        _world.Scans.Single().RunRef.Should().Be(BaseBranch, "the base branch's runner scans the PR branch");
+        _world.Scans.Single().BranchName.Should().Be(Branch);
         _world.Scans.Single().PlanJson.Should().Contain("\"baseBranch\":\"develop\"");
         _world.PrComments.Single().Should().Contain("security scan: passed").And.Contain("semgrep");
         _world.EventBodies().Should().Contain(ReviewGateEvents.ScanPassed);
@@ -367,7 +372,8 @@ public class ReviewGateExecutionTests
 
     private static async Task DeliverAsync(IServiceProvider provider, string session)
     {
-        var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, Branch, session);
+        // The run is dispatched on the base branch, so the wait is keyed on it.
+        var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, BaseBranch, session);
         var store = provider.GetRequiredService<IBookmarkStore>();
         var until = DateTime.UtcNow.AddSeconds(30);
         while (!(await store.FindManyAsync(new BookmarkFilter { Name = name }, CancellationToken.None)).Any())
@@ -377,7 +383,7 @@ public class ReviewGateExecutionTests
         }
 
         var result = await AgentRunResumeEndpoint.Resume(
-            new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, Branch, session, name, null,
+            new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, BaseBranch, session, name, null,
                 WorkflowRunId: 3000, Status: "completed", Conclusion: "success",
                 WorkflowRunUrl: "u", ArtifactsUrl: "a", DurationSeconds: 60),
             store, provider.GetRequiredService<IWorkflowRuntime>(),

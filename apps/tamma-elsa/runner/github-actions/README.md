@@ -67,7 +67,8 @@ dead end this template removes.
 | `TAMMA_CLAUDE_EXTRA_ARGS` | variable | no | Replaces the default `claude` flags entirely |
 | `TAMMA_GITLEAKS_VERSION` | variable | no | gitleaks release the scan downloads when the runner has none (default `8.30.1`, checksum pinned) |
 | `TAMMA_SEMGREP_CONFIG` | variable | no | semgrep rules for the scan, used only when semgrep is installed (default `p/security-audit`) |
-| `TAMMA_SCAN_DOTNET` | variable | no | `false` skips `dotnet restore` / `dotnet list package --vulnerable` in the scan |
+| `TAMMA_SCAN_DOTNET` | variable | no | `true` turns on `dotnet restore` / `dotnet list package --vulnerable` in the scan. Off by default: `dotnet restore` runs code from the branch under scan |
+| `TAMMA_SCAN_NPM_REGISTRY` | variable | no | Registry `npm audit` asks in the scan (default `https://registry.npmjs.org/`). The branch's `.npmrc` is never used |
 
 A missing `ANTHROPIC_API_KEY` is a **loud** failure: the run still uploads a
 `result.json` with `success:false` and that reason, so Tamma reports it instead of
@@ -95,11 +96,22 @@ Without `gh` the issue comment is skipped (never fatal).
    (1-day retention), comments on the issue (not for a review or a scan), and fails
    the run if the agent failed.
 
-## Review runs (`task=review`, runner 1.1.0+)
+## Review runs (`task=review`, runner 1.2.0+)
 
 A review is a separate job, `tamma-review`, with `contents: read`, no stored git
 credentials, and no commit step. The agent gets only the Read, Grep and Glob
 tools.
+
+- **The branch under review is data only.** Tamma dispatches a review (and a
+  security scan) on the pull request's **base branch**, so the workflow file is
+  the base branch's copy. The job checks out the branch under review, then takes
+  the runner scripts from the dispatched commit into a directory outside the
+  checkout and runs those. A branch cannot change the workflow or the scripts
+  that judge it. Tamma refuses to dispatch a review on the branch it reviews, and
+  the job refuses to run if it is.
+- **Run title.** The run's title ends with `[<tamma_session_id>]`. Tamma reads it
+  to match a finished run to the right wait, because the reviews and scans of
+  several issues run on the same base branch.
 
 - **Diff.** The branch is diffed against `origin/<baseBranch>`. A missing base, a
   failed diff or an empty diff fails the run. A diff over 200 KB is cut, the
@@ -116,9 +128,10 @@ tools.
 - **Read-only proof.** The run fails if `HEAD` moved, the working tree changed, or
   the branch head on GitHub is no longer the commit the review started from.
 
-**Upgrade before reviews run.** Tamma refuses to dispatch a review to a runner
-older than 1.1.0 (`RUNNER_OUTDATED`): a 1.0.0 runner treats every task as
-"implement" and pushes. Upgrade with
+**Upgrade before reviews run.** Tamma refuses to dispatch a review to a base
+branch whose runner is older than 1.2.0 (`RUNNER_OUTDATED`): a 1.0.0 runner
+treats every task as "implement" and pushes, and a 1.1.0 runner runs the scripts
+of the branch under review. Upgrade with
 `POST /api/v1/repos/{owner}/{repo}/runner/install` (`upgrade: true`) or
 `install-runner.sh --upgrade`.
 
@@ -141,8 +154,8 @@ adds on top of `origin/<baseBranch>`:
 | secrets | `gitleaks` over the branch's commits | always; downloaded (checksum checked) on Linux when missing |
 | dependencies | the platform's dependency review | the repository has the dependency graph |
 | dependencies | `npm audit --package-lock-only` | a `package-lock.json` is tracked and `npm` is installed |
-| dependencies | `dotnet list package --vulnerable` | a solution or project is tracked and the .NET SDK is installed |
-| sast | `semgrep` | `semgrep` is installed on the runner |
+| dependencies | `dotnet list package --vulnerable` | a solution or project is tracked, the .NET SDK is installed, and `TAMMA_SCAN_DOTNET` is `true` |
+| sast | `semgrep` over the changed files | `semgrep` is installed on the runner |
 
 Each scanner reports `ran`, `unavailable` (with the reason) or `not_applicable`.
 A scanner that could not run is never reported as clean.
@@ -157,16 +170,37 @@ Tamma, not the runner, decides the result:
   This counts as not passed; the person at the merge gate decides.
 - **passed**: everything else. A missing semgrep is named but does not change it.
 
-npm and dotnet findings that the base branch already has are listed with
-`preexisting: true` and do not block.
+npm, dotnet and semgrep findings that the base branch already has **in the same
+file** are listed with `preexisting: true` and do not block. A vulnerable
+dependency in a new lockfile is new, and blocks.
 
-The branch is untrusted. The scan takes its gitleaks rules and ignore file from
-the base branch and ignores `gitleaks:allow` comments. `dotnet restore` evaluates
-project files from the branch, with a read-only token and no secrets; set
-`TAMMA_SCAN_DOTNET=false` to skip it. The report carries the rule, file and line
-of a secret, never the secret.
+The branch is untrusted, and nothing it carries configures the scan:
 
-Tamma records a scan as unavailable when the runner is older than 1.2.0.
+- **Scripts and workflow** come from the base branch (see Review runs above).
+- **gitleaks** takes its rules and ignore file from the base branch and ignores
+  `gitleaks:allow` comments.
+- **npm audit** runs on copies of the lockfiles in an empty directory, against
+  the public registry (or `TAMMA_SCAN_NPM_REGISTRY`). The branch's `.npmrc` is
+  never read, so it cannot point the audit at another server.
+- **semgrep** scans copies of the changed files with the base branch's
+  `.semgrepignore` (or none) and ignores `nosemgrep` comments.
+- **dotnet is off by default.** `dotnet restore` runs code from the branch's
+  project files. When you turn it on, it runs without the token and without the
+  Actions command files, but still as the job's user: a hostile project file
+  could tamper with the scan itself. Turn it on only where you trust who writes
+  the branch. While it is off, .NET dependencies are covered only by the
+  platform's dependency review; without that, the scan is unavailable.
+
+A scanner that had to cut its input (more lockfiles, projects or changed files
+than it checks) reports `unavailable`, not a partial result.
+
+The report carries the rule, file and line of a secret, never the secret. It
+also names the commit that was scanned. The runner and Tamma both check that the
+branch is still at that commit; a report for another commit is not used, and the
+scan is unavailable.
+
+Tamma records a scan as unavailable when the base branch's runner is older than
+1.2.0.
 
 ## Verify the install without spending tokens
 

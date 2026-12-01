@@ -179,6 +179,17 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
 
         var workflowFile = string.IsNullOrWhiteSpace(body.WorkflowFileName) ? DefaultWorkflowFile : body.WorkflowFileName;
 
+        // A review or a security scan judges a branch, so that branch must not supply the
+        // workflow that does the judging. The run is dispatched on another ref (the PR's
+        // base branch) and gets the branch only as the `branch_name` input. The runner
+        // version below is then read from that trusted ref too. Fail closed otherwise.
+        if (RequiredRunnerVersion(body.Inputs) is not null && IsDispatchedOnTheBranchItJudges(body))
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                $"A {ReadOnlyTaskName(body.Inputs)} must run the base branch's copy of the Tamma runner, not the copy on " +
+                $"'{body.Ref}', the branch it judges. It was not dispatched.",
+                null, ct).ConfigureAwait(false);
+
         // AC-8 — workflow-file pre-check, expressed through the abstraction:
         // for platforms that dispatch BY FILE (everything but GitLab's
         // pipeline-per-ref model) probe the file on the dispatched ref. Only a
@@ -333,8 +344,30 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             AgentDispatchFailureCodes.PlatformError, "Dispatch failed after retries (rate-limited)", 429, ct).ConfigureAwait(false);
     }
 
-    /// <summary>The first runner version with a read-only review mode (task=review).</summary>
-    internal const string ReviewRunnerVersion = "1.1.0";
+    /// <summary>Runs listed per discovery. Reviews and scans share the base branch with other
+    /// issues' runs, so the page is wider than the single run a work branch has.</summary>
+    internal const int DiscoverPageSize = 30;
+
+    /// <summary>
+    /// The run a wait is looking for, from a newest-first listing. A run that names this
+    /// session in its title wins. A run that names another session is never taken. A run
+    /// with no session in its title (an older runner) is taken by dispatch time, as before.
+    /// </summary>
+    internal static PModels.WorkflowRun? PickDiscoveredRun(
+        IReadOnlyList<PModels.WorkflowRun> newestFirst, DateTime floorUtc, string sessionId)
+    {
+        var inWindow = newestFirst.Where(r => r.StartedAt.UtcDateTime >= floorUtc).ToList();
+        var named = inWindow.FirstOrDefault(r =>
+            string.Equals(AgentRunTitle.SessionOf(r.DisplayTitle), sessionId, StringComparison.Ordinal));
+        return named ?? inWindow.FirstOrDefault(r => AgentRunTitle.SessionOf(r.DisplayTitle) is null);
+    }
+
+    /// <summary>
+    /// The runner version a review needs. 1.1.0 added the read-only review mode, but it runs
+    /// the scripts of the branch under review. 1.2.0 is the first that takes them from the
+    /// ref the run was dispatched on, so that is the floor.
+    /// </summary>
+    internal const string ReviewRunnerVersion = "1.2.0";
 
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
@@ -356,6 +389,15 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         IsReviewTask(inputs) ? ReviewRunnerVersion
         : IsSecurityScanTask(inputs) ? SecurityScanRunnerVersion
         : null;
+
+    /// <summary>True when the dispatch ref is the work branch named in the inputs (or there is none to compare).</summary>
+    internal static bool IsDispatchedOnTheBranchItJudges(DispatchAgentRunRequest body)
+    {
+        var workBranch = body.Inputs is not null && body.Inputs.TryGetValue("branch_name", out var b) ? b?.Trim() : null;
+        return string.IsNullOrWhiteSpace(workBranch)
+            || string.IsNullOrWhiteSpace(body.Ref)
+            || string.Equals(workBranch, body.Ref.Trim(), StringComparison.Ordinal);
+    }
 
     private static string ReadOnlyTaskName(IReadOnlyDictionary<string, string>? inputs) =>
         IsSecurityScanTask(inputs) ? "security scan" : "review";
@@ -436,7 +478,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         // branch (e.g. triggered by the agent's push) is never a candidate.
         var runsRes = await driver.Actions.ListRunsAsync(
             owner, name,
-            new PModels.ListWorkflowRunsRequest(branch, PerPage: 5, WorkflowFileName: workflowFile, Event: WorkflowDispatchEvent),
+            new PModels.ListWorkflowRunsRequest(branch, PerPage: DiscoverPageSize, WorkflowFileName: workflowFile, Event: WorkflowDispatchEvent),
             ct).ConfigureAwait(false);
         if (runsRes is PlatformResult<IReadOnlyList<PModels.WorkflowRun>>.Failed { Error: var listError }
             && PlatformErrorText.IsCapabilityUnsupported(listError))
@@ -467,7 +509,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         // window (60s clock-skew allowance, mirroring the driver's own
         // dispatch correlation).
         var floor = createdAfter.ToUniversalTime().AddSeconds(-60);
-        var run = runsOk.Value.FirstOrDefault(r => r.StartedAt.UtcDateTime >= floor);
+        var run = PickDiscoveredRun(runsOk.Value, floor, correlationId);
         return await PollResultAsync(tenantId, repo, op, correlationId, run, branch, ct).ConfigureAwait(false);
     }
 
@@ -543,6 +585,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             ArtifactsUrl = null, // platform-neutral runs carry no artifacts URL; collect lists artifacts directly.
             WorkflowPath = run.WorkflowPath,
             Event = run.Event,
+            Title = run.DisplayTitle,
             CorrelationId = correlationId,
         };
 

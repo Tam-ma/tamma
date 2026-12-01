@@ -133,6 +133,21 @@ public class CodeReviewPanelHelperTests
     }
 
     [Test]
+    public void ScanDecision_AFailedRunIsUnavailable_ButABlockingFindingIsNeverDowngraded()
+    {
+        const string clean = "{\"scanners\":[{\"name\":\"gitleaks\",\"kind\":\"secrets\",\"status\":\"ran\"},{\"name\":\"npm-audit\",\"kind\":\"dependencies\",\"status\":\"ran\"}],\"findings\":[]}";
+        const string blocking = "{\"scanners\":[{\"name\":\"gitleaks\",\"kind\":\"secrets\",\"status\":\"ran\"}],\"findings\":[{\"scanner\":\"gitleaks\",\"kind\":\"secrets\",\"severity\":\"critical\",\"title\":\"AWS access token\"}]}";
+
+        SecurityScanWorkflow.Decide(true, clean, null).Decision.Status.Should().Be("passed");
+        SecurityScanWorkflow.Decide(false, clean, "the branch moved").Decision.Status.Should().Be("unavailable",
+            "a clean report from a failed run proves nothing");
+        SecurityScanWorkflow.Decide(false, clean, "the branch moved").Report.Should().BeNull();
+        SecurityScanWorkflow.Decide(false, blocking, "the branch moved").Decision.Status.Should().Be("blocked",
+            "unavailable reaches the human merge gate; a known blocking finding must not");
+        SecurityScanWorkflow.Decide(true, null, null).Decision.Status.Should().Be("unavailable");
+    }
+
+    [Test]
     public void BothGates_DeclareTheirSuspendActivity()
     {
         foreach (var type in new[] { typeof(CodeReviewPanelWorkflow), typeof(SecurityScanWorkflow) })
