@@ -159,7 +159,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void SourceControlWrite_has_the_18_expected_members()
+    public void SourceControlWrite_has_the_19_expected_members()
     {
         // 6 -> 10 (Story 43-12): the coarse effect:git.pull-request.merge is RETIRED
         // and replaced by the per-target trio git.merge.{dev,qa,main} (+3 net +2);
@@ -182,6 +182,8 @@ public class ActionGroupMembershipTests
             "effect:git.pull-request.set-draft",
             // 17 -> 18 (Story 40-1 AC7): the runner scaffold install.
             "effect:git.runner.install",
+            // 18 -> 19: the reserved security-scan override (level 100, no performer).
+            "effect:security.scan.override",
         });
     }
 
@@ -350,7 +352,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_271()
+    public void The_per_group_counts_sum_to_272()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -389,7 +391,7 @@ public class ActionGroupMembershipTests
             [ActionGroup.CommandExecution] = 2,
             [ActionGroup.CiAndTest] = 4,
             [ActionGroup.SourceControlRead] = 2,
-            [ActionGroup.SourceControlWrite] = 18,
+            [ActionGroup.SourceControlWrite] = 19,
             [ActionGroup.IssueTracking] = 25,
             [ActionGroup.DeployControl] = 10,
             [ActionGroup.ExternalComms] = 2,
@@ -427,7 +429,8 @@ public class ActionGroupMembershipTests
         // 262 → 264 (Story 35-3): platform-automation 68 → 70 (+platform-task:billing.{meter_flush,usage_reconcile}).
         // 264 → 265 (Story 35-8): platform-automation 70 → 71 (+platform-task:billing.dunning.advance).
         // 265 → 266 (Story 34-10): platform-automation 71 → 72 (+effect:pricing.backfill.run).
-        counts.Values.Sum().Should().Be(271);
+        // 271 → 272: source-control-write 18 → 19 (+effect:security.scan.override, reserved).
+        counts.Values.Sum().Should().Be(272);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

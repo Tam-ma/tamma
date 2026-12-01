@@ -407,6 +407,13 @@ public static partial class ActionCatalog
         // that rode the bypass cannot be un-ridden).
         Effect(ExternalEffect.GitChecksBypass, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Bypass required checks", "Bypass the required-status-checks gate on a merge. RESERVED (Story 43-12): zone level 50, no action in the tree performs it — the key is reserved before anything does so the first caller cannot ship ungoverned.",
             "RESERVED (Story 43-12) — no performer in the tree: nothing bypasses required checks yet", reversible: false, min: 50),
+        // security.scan.override → SourceControlWrite, Destructive, reversible:false (a
+        // merge that rode the override cannot be un-ridden). RESERVED: the issue cycle
+        // (SingleIssueCycleWorkflow, SecurityScanRoute "Blocked") never continues past a
+        // blocked scan — it posts the findings and hands the issue to a person. Level
+        // 100 is the top of the dial; no code path performs the override at any dial.
+        Effect(ExternalEffect.SecurityScanOverride, ActionGroup.SourceControlWrite, ActionRisk.Destructive, "Override a security scan block", "Take a pull request past a security scan that found a high or critical finding. RESERVED: zone level 100, no action in the tree performs it — a blocked scan always goes to a person, and the key is reserved so the first automated override cannot ship ungoverned.",
+            "RESERVED — no performer in the tree: SingleIssueCycleWorkflow stops at a blocked security scan (needs-human)", reversible: false, min: 100),
         // git.webhook.register → SourceControlWrite, Mutating, reversible:true (a
         // webhook can be deleted). LIVE as of Epic 31 P4 M3 (2026-08-08): the first
         // production caller landed and it is PROVISIONING PLUMBING — the
