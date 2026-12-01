@@ -11,15 +11,17 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
 - **Controller:** Hamza Labs, {{CONTROLLER_ADDRESS}}. Privacy contact: {{PRIVACY_EMAIL}}.
 - **Your code stays on your computer.** Tamma Desktop calls AI providers directly from your machine, with your own accounts and keys. There is no Tamma AI key.
 - **Tamma AI** (optional) receives only:
-  - the request title, summary and labels;
-  - pass/fail results;
-  - fingerprints and sizes;
-  - short step labels and failure reasons;
-  - the list of configured tools and models;
-  - the autonomy setting;
-  - the device name.
+  - your request: what you type or paste (first 256 characters as the title, up to 4,000 more as the summary, plus labels). Recognisable credentials are replaced with `[REDACTED]` and your home folder's name with `~`;
+  - pass/fail results of tests, lint and review;
+  - the type, SHA-256 fingerprint and size of what each step produced;
+  - short step labels and reason codes from a fixed list;
+  - random identifiers: the device id, its signing public key and fingerprint, request and run ids, and the playbook name;
+  - the exact time of each request (replay protection);
+  - the app version;
+  - the device name (`Tamma Desktop` unless renamed from the command line).
 
-  It never receives code.
+  It never reads your code or files. Anything you type or paste into a request is sent with it.
+- **Network addresses:** Cloudflare and Hetzner see your IP address to deliver traffic and limit abuse. It isn't stored with your account. The phone relay doesn't log it.
 - **No tracking.** No analytics, advertising or tracking cookies, and no mailing list. Fonts are self-hosted.
 - **No sale or sharing** of personal information. Global Privacy Control is honoured.
 - **16+ only.**
