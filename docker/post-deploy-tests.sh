@@ -197,12 +197,12 @@ test_endpoint_strict "app.tamma.dev / anonymous → 200 (NOT 302)" "app.tamma.de
 test_endpoint_strict "dash.tamma.dev deep link (SPA fallback)" "dash.tamma.dev" "/settings/billing" "200"
 test_endpoint_strict "app.tamma.dev deep link (SPA fallback)" "app.tamma.dev" "/settings/billing" "200"
 
-# /api prefix survival through the customer vhost. /api/v1/auth/me is
+# /api prefix survival through the customer vhost. /api/auth/me is
 # /api-ONLY (no unprefixed twin — /api/health has one at /health, so it
-# cannot detect a stripped prefix): correct proxying → 401 anonymous;
+# cannot detect a stripped prefix; /auth/me 404s on the API): correct proxying → 401 anonymous;
 # a prefix-stripping proxy_pass → 404 → strict FAIL.
-test_endpoint_strict "dash.tamma.dev /api prefix survives (auth/me → 401)" "dash.tamma.dev" "/api/v1/auth/me" "401"
-test_endpoint_strict "app.tamma.dev /api prefix survives (auth/me → 401)" "app.tamma.dev" "/api/v1/auth/me" "401"
+test_endpoint_strict "dash.tamma.dev /api prefix survives (auth/me → 401)" "dash.tamma.dev" "/api/auth/me" "401"
+test_endpoint_strict "app.tamma.dev /api prefix survives (auth/me → 401)" "app.tamma.dev" "/api/auth/me" "401"
 
 # Webhooks must not require auth (GitHub sends unsigned POSTs for pings)
 test_endpoint "api.tamma.dev /api/github/webhooks reachable" "api.tamma.dev" "/api/github/webhooks" "401" "POST" '{"action":"ping"}'
