@@ -60,6 +60,27 @@ public class DispatchAndVerificationTests
     }
 
     [Test]
+    public void Verification_IsPerComment_NotPerFile()
+    {
+        var analysis = System.Text.Json.JsonSerializer.Serialize(new ReviewAnalysisResult
+        {
+            HasActionableComments = true,
+            FixItems =
+            {
+                new ReviewFixItem { FilePath = "src/a.cs", Line = 3, Comment = "null check", Category = "bug" },
+                new ReviewFixItem { FilePath = "src/a.cs", Line = 40, Comment = "off by one", Category = "bug" },
+            },
+        });
+        var oneFix = new ReviewFixResult
+        {
+            Success = true, FilesFixed = { "src/a.cs" },
+            FixDescriptions = { new ReviewFixDescription { FilePath = "src/a.cs", Line = 3, FixApplied = "added check" } },
+        };
+        ReviewFixVerification.Unaddressed(analysis, oneFix).Select(i => i.Line).Should().Equal(new int?[] { 40 },
+            "one fix in a file does not clear every comment on it");
+    }
+
+    [Test]
     public void Narrow_KeepsOnlyTheRemainingComments()
     {
         var analysis = Analysis(("src/a.cs", "bug"), ("src/b.cs", "bug"));

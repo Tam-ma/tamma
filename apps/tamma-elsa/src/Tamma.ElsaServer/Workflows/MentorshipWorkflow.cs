@@ -210,16 +210,6 @@ public class MentorshipWorkflow : WorkflowBase
             TddResult = new(ctx => tddResult.Get(ctx)),
         };
         monitorProgress.SetDisplayText("Monitor Progress");
-
-        var detectPattern = new DetectPatternActivity
-        {
-            Id = "DetectPattern",
-            Name = "Detect Circular Pattern",
-            SessionId = new(ctx => sessionId.Get(ctx)),
-            JuniorId = new(ctx => juniorId.Get(ctx) ?? ""),
-        };
-        detectPattern.SetDisplayText("Detect Circular Pattern");
-
         // =====================================================================
         // 5. BLOCKER ACTIVITIES
         // =====================================================================
@@ -854,7 +844,6 @@ public class MentorshipWorkflow : WorkflowBase
                 // Implementation (3)
                 startImplementation,
                 monitorProgress,
-                detectPattern,
 
                 // Blocker (4)
                 diagnoseBlocker,
@@ -1116,11 +1105,8 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // =============================================================
                 // IMPLEMENTATION PATH
-                // START -> MONITOR -> [Steady] -> MONITOR (loop)
-                // START -> MONITOR -> [Complete] -> QUALITY
-                // START -> MONITOR -> [Stalled] -> DIAGNOSE
-                // START -> MONITOR -> [Circular] -> DETECT_PATTERN
-                // START -> MONITOR -> [Slowing] -> PROVIDE_GUIDANCE
+                // START -> TDD -> session check -> MONITOR -> [Complete] -> QUALITY
+                // START -> TDD -> session check -> MONITOR -> [Stalled] -> DIAGNOSE
                 // =============================================================
 
                 // 36. START_IMPLEMENTATION -> TDD sub-workflow -> MONITOR_PROGRESS
@@ -1137,7 +1123,6 @@ public class MentorshipWorkflow : WorkflowBase
                 new(new FlowEndpoint(startImplementation, "Error"),
                     new FlowEndpoint(failed)),
 
-                // 38. MONITOR Steady -> MONITOR (continue monitoring loop)
 
 
                 // 39. MONITOR Complete -> Reset Quality Retry -> QUALITY_GATE_CHECK
@@ -1153,31 +1138,9 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 42. Blocker Diagnosis sub-workflow -> DIAGNOSE_BLOCKER
                 new(blockerDiagnosisWorkflow, diagnoseBlocker),
-
-                // 43. MONITOR Circular -> DETECT_PATTERN
-                new(new FlowEndpoint(monitorProgress, "Circular"),
-                    new FlowEndpoint(detectPattern)),
-
-                // 44. MONITOR Slowing -> PROVIDE_GUIDANCE
-                new(new FlowEndpoint(monitorProgress, "Slowing"),
-                    new FlowEndpoint(provideGuidance)),
-
                 // 45. MONITOR Error -> DIAGNOSE_BLOCKER
                 new(new FlowEndpoint(monitorProgress, "Error"),
                     new FlowEndpoint(diagnoseBlocker)),
-
-                // 46. DETECT_PATTERN PatternFound -> DIAGNOSE_BLOCKER
-                new(new FlowEndpoint(detectPattern, "PatternFound"),
-                    new FlowEndpoint(diagnoseBlocker)),
-
-                // 47. DETECT_PATTERN NoPattern -> MONITOR (continue)
-                new(new FlowEndpoint(detectPattern, "NoPattern"),
-                    new FlowEndpoint(monitorProgress)),
-
-                // 48. DETECT_PATTERN Error -> DIAGNOSE_BLOCKER
-                new(new FlowEndpoint(detectPattern, "Error"),
-                    new FlowEndpoint(diagnoseBlocker)),
-
                 // =============================================================
                 // BLOCKER ESCALATION PATH
                 // DIAGNOSE -> [Hint] -> PROVIDE_HINT -> MONITOR
@@ -1292,9 +1255,6 @@ public class MentorshipWorkflow : WorkflowBase
                 new(new FlowEndpoint(qualityGateCheck, "Error"),
                     new FlowEndpoint(diagnoseBlocker)),
 
-                // 74. AUTO_FIX Fixed -> QUALITY_GATE_CHECK (retry)
-                new(new FlowEndpoint(autoFixIssues, "Fixed"),
-                    new FlowEndpoint(testingWorkflow)),
 
                 // 75. AUTO_FIX ManualFixNeeded -> MANUAL_FIX_REQUIRED
                 new(new FlowEndpoint(autoFixIssues, "ManualFixNeeded"),
@@ -1304,9 +1264,6 @@ public class MentorshipWorkflow : WorkflowBase
                 new(new FlowEndpoint(autoFixIssues, "Error"),
                     new FlowEndpoint(manualFixRequired)),
 
-                // 77. MANUAL_FIX FixApplied -> QUALITY_GATE_CHECK (retry)
-                new(new FlowEndpoint(manualFixRequired, "FixApplied"),
-                    new FlowEndpoint(testingWorkflow)),
 
                 // 78. MANUAL_FIX NeedHelp -> PROVIDE_GUIDANCE
                 new(new FlowEndpoint(manualFixRequired, "NeedHelp"),

@@ -36,7 +36,7 @@ namespace Tamma.ElsaServer.Workflows;
 ///     <c>VerifyFixes</c> checks every actionable review item has an applied fix for its
 ///     file (<see cref="ReviewFixVerification"/>). If not, the analysis is narrowed to the
 ///     unaddressed items and the run loops back to <c>IncrementIteration</c>; the
-///     <c>MaxIterations</c> cap (<c>&gt;=3</c> → <c>REVIEW_FIX.ESCALATED</c> failure
+///     <c>MaxIterations</c> cap (3 rounds, then <c>REVIEW_FIX.ESCALATED</c> failure
 ///     terminal) bounds the loop, mirroring <c>PlanMaxRevisions</c>/<c>TaskMaxRevisions</c>.
 ///     The check is coverage evidence (each comment got a fix), not a test run; the real
 ///     commit / CI re-trigger is still Epic 38.</description></item>
@@ -75,8 +75,8 @@ namespace Tamma.ElsaServer.Workflows;
 ///     ├─ Done  → EmitAnalyzeSuccess → HasActionable?
 ///     │            ├─ False → OutputSuccess (genuine: nothing to fix)
 ///     │            └─ True  → IncrementIteration → MaxIterations?
-///     │                         ├─ &gt;=Max → EmitEscalated → OutputFailure (loud)
-///     │                         └─ &lt;Max  → DispatchFixGeneration (llm-call) →
+///     │                         ├─ &gt;Max  → EmitEscalated → OutputFailure (loud)
+///     │                         └─ &lt;=Max → DispatchFixGeneration (llm-call) →
 ///     │                                      ExtractGenerateSuccess → GenerateSucceeded?
 ///     │                                        ├─ False → EmitGenerateFailed → OutputFailure
 ///     │                                        └─ True  → EmitGenerateSuccess → ApplyFixes
@@ -205,7 +205,9 @@ public class ReviewFixWorkflow : WorkflowBase
         };
         incrementIteration.SetDisplayText("Increment Iteration");
 
-        var maxIterations = new FlowDecision(ctx => iterationVar.Get(ctx) >= MaxIterations)
+        // Increment-then-check: the counter is the round about to run, so ">" allows exactly
+        // MaxIterations rounds (">=" allowed one fewer).
+        var maxIterations = new FlowDecision(ctx => iterationVar.Get(ctx) > MaxIterations)
         { Id = "MaxIterations", Name = "Max Iterations?" };
         maxIterations.SetDisplayText("Max Iterations?");
 

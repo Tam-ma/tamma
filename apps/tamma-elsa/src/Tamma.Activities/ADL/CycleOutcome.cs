@@ -25,6 +25,10 @@ public static class CycleOutcome
         _ => string.IsNullOrWhiteSpace(reportedReason) ? Unreported : reportedReason.Trim(),
     };
 
+    /// <summary>Whether <paramref name="outcome"/> is a failure (recorded with error status).</summary>
+    public static bool IsFailure(string outcome)
+        => outcome is "error" or Faulted or Cancelled or Unreported;
+
     /// <summary>Deterministic event id for (tenant, instance).</summary>
     public static Guid EventId(Guid? tenantId, string workflowInstanceId)
     {
@@ -37,7 +41,11 @@ public static class CycleOutcome
         return new Guid(g);
     }
 
-    /// <summary>The terminal-outcome event. Loud (error) unless the attempt succeeded.</summary>
+    /// <summary>
+    /// The terminal-outcome event. Loud (error) only for failures — <c>error</c>, a fault, a
+    /// cancellation, or an end that reported nothing. A hand-off to a person (needsHuman), a
+    /// deferral, a split or a partial delivery is a legitimate end, not an error.
+    /// </summary>
     public static TammaEvent Build(
         int issueNumber, string? repository, Guid? tenantId, string workflowInstanceId,
         string outcome, string? detail = null)
@@ -46,7 +54,7 @@ public static class CycleOutcome
             CycleEvents.OutcomeRecorded, issueNumber, repository, tenantId, stepId: null, errorDetail: detail);
         evt.Id = EventId(tenantId, workflowInstanceId);
         evt.WorkflowInstanceId = workflowInstanceId;
-        evt.Status = outcome is "success" or "deferred" or "split" ? "success" : "error";
+        evt.Status = IsFailure(outcome) ? "error" : "success";
         evt.Data["outcome"] = outcome;
         evt.Data["attempt"] = workflowInstanceId;
         evt.Tags ??= new Dictionary<string, object?>();

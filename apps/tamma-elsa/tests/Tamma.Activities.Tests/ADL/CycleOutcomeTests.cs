@@ -37,6 +37,15 @@ public class CycleOutcomeTests
     }
 
     [Test]
+    public void A_handoff_to_a_person_is_not_recorded_as_an_error()
+    {
+        CycleOutcome.Build(1, "r", null, "i", "needsHuman").Status.Should().Be("success");
+        CycleOutcome.Build(1, "r", null, "i", "partial").Status.Should().Be("success");
+        CycleOutcome.Build(1, "r", null, "i", "error").Status.Should().Be("error");
+        CycleOutcome.Build(1, "r", null, "i", CycleOutcome.Faulted).Status.Should().Be("error");
+    }
+
+    [Test]
     public void OutcomeId_IsOnePerTenantAndAttempt()
     {
         var t = Guid.Parse(Tenant);

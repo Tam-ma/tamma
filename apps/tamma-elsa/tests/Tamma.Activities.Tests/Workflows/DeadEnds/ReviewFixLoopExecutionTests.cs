@@ -65,8 +65,8 @@ public class ReviewFixLoopExecutionTests
         var output = await RunAsync();
 
         output["success"].Should().Be(false, "unaddressed review comments are not a success");
-        FixScript.Calls.Should().BeGreaterThan(1).And.BeLessThanOrEqualTo(ReviewFixWorkflow.MaxIterations,
-            "the loop is bounded by the existing budget");
+        FixScript.Calls.Should().Be(ReviewFixWorkflow.MaxIterations,
+            "exactly the budgeted number of rounds runs before the escalation");
     }
 
     private static async Task<IDictionary<string, object>> RunAsync()

@@ -174,7 +174,7 @@ public class FalseDeliveryTests
         deferred.Should().NotContain("ReportSuccess");
         deferred.Should().NotContain("CloseIssue");
         g.Activity<ReportCycleResultActivity>("ReportDeliveredWithDeferredWork").Reason.Expression!.Value
-            .Should().Be("deferred");
+            .Should().Be("partial", "\"deferred\" keeps its one meaning: the plan was deferred to new issues");
     }
 
     [Test]

@@ -582,12 +582,12 @@ public class DetectPatternActivity : Activity
 
 /// <summary>
 /// Auto-fixes quality issues found by the quality gate.
-/// Routes to "Fixed" (retry quality gate) or "ManualFixNeeded".
+/// Routes to "ManualFixNeeded" (no automated fixer is wired) or "Error".
 /// </summary>
 [Activity("Tamma.Mentorship", "Auto Fix Issues",
     "Attempt automatic fix for quality gate failures",
     Kind = ActivityKind.Task)]
-[FlowNode("Fixed", "ManualFixNeeded", "Error")]
+[FlowNode("ManualFixNeeded", "Error")]
 public class AutoFixIssuesActivity : Activity
 {
     [Input(Description = "Mentorship session ID")]
@@ -659,12 +659,12 @@ public class AutoFixIssuesActivity : Activity
 
 /// <summary>
 /// Manual fix required for complex issues that auto-fix cannot handle.
-/// Routes to "FixApplied" (back to quality gate) or "NeedHelp" (to guidance).
+/// Routes to "NeedHelp" (a senior takes over) or "Error".
 /// </summary>
 [Activity("Tamma.Mentorship", "Manual Fix Required",
     "Guide junior through manual fix for quality issues",
     Kind = ActivityKind.Task)]
-[FlowNode("FixApplied", "NeedHelp", "Error")]
+[FlowNode("NeedHelp", "Error")]
 public class ManualFixRequiredActivity : Activity
 {
     [Input(Description = "Mentorship session ID")]
@@ -1067,12 +1067,12 @@ public class AssessJuniorFlowActivity : Activity
 
 /// <summary>
 /// FlowNode wrapper for MonitorImplementationActivity.
-/// Routes to "Steady", "Complete", "Stalled", "Circular", "Slowing", or "Error".
+/// Routes to "Complete" (TDD succeeded), "Stalled" (it did not) or "Error".
 /// </summary>
 [Activity("Tamma.Mentorship", "Monitor Progress (Flow)",
     "Monitor implementation progress with flowchart routing",
     Kind = ActivityKind.Task)]
-[FlowNode("Steady", "Complete", "Stalled", "Circular", "Slowing", "Error")]
+[FlowNode("Complete", "Stalled", "Error")]
 public class MonitorProgressFlowActivity : Activity
 {
     [Input(Description = "Mentorship session ID")]

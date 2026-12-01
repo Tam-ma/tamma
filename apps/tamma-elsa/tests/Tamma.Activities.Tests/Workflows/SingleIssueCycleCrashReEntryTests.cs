@@ -370,7 +370,7 @@ public class SingleIssueCycleCrashReEntryTests
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
 
         Stubs.Calls.Should().NotContain(c => IsClose(c), "deferred work keeps the issue open — and the notice says so truthfully");
-        _world.CycleResults.Should().NotContain("success");
+        _world.CycleResults.Should().Equal(new[] { "partial" });
         Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
                              && (m as string ?? "").Contains("T4")).Should().BeTrue("the partial-delivery notice names the deferred task");
     }

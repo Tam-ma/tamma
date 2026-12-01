@@ -1391,7 +1391,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         hasDeferredWork.SetDisplayText("Deferred Work Remains?");
 
         // Merged and deployed, but at least one task was deferred to a human: the issue
-        // stays open, labelled for a human, and the cycle reports "deferred".
+        // stays open, labelled for a human, and the cycle reports "partial" ("deferred"
+        // keeps its one meaning: the plan was deferred to new issues).
         var notifyPartialDelivery = new DispatchWorkflow
         {
             Id = "NotifyPartialDelivery",
@@ -1455,7 +1456,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var reportDeliveredWithDeferredWork = new ReportCycleResultActivity
         {
             Id = "ReportDeliveredWithDeferredWork", Name = "Report Delivered With Deferred Work",
-            Reason = new("deferred"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            Reason = new("partial"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
         };
         reportDeliveredWithDeferredWork.SetDisplayText("Report Delivered With Deferred Work");
 
@@ -2209,7 +2210,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Deployed → was any task deferred to a human?
                 //   no  → close the issue (awaited, confirmed) → CYCLE.COMPLETED → success
                 //   yes → post the partial-delivery notice (awaited), leave the issue
-                //         open, report "deferred". Never a plain success.
+                //         open, report "partial". Never a plain success.
                 ConnectOutcome(deployOk, "True", hasDeferredWork),
                 ConnectOutcome(hasDeferredWork, "False", closeIssue),
                 Connect(closeIssue, closeIssueOk),
