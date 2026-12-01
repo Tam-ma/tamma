@@ -4026,22 +4026,21 @@ using (var scope = app.Services.CreateScope())
         // list above, so their data survives deploys.
         //
         // Tables created outside migrations (EnsureCreated in a test fixture,
-        // or by hand) have no history row, and Migrate() would fail with 42P07
-        // on them. Skip with a warning in that case instead of failing boot.
-        static bool RelationExists(DbContext db, string name) =>
-            db.Database.SqlQueryRaw<bool>(
-                "SELECT to_regclass({0}) IS NOT NULL AS \"Value\"", name).AsEnumerable().First();
-
-        static void MigrateIfManaged(DbContext db, string table, string historyTable)
+        // by hand, or by a concurrent host racing on the same database) make
+        // Migrate() fail with 42P07. These tables are not needed to boot, so
+        // warn and continue rather than fail startup.
+        static void MigrateIfManaged(DbContext db)
         {
-            if (RelationExists(db, table) && !RelationExists(db, $"\"{historyTable}\""))
+            try
+            {
+                db.Database.Migrate();
+            }
+            catch (Npgsql.PostgresException ex) when (ex.SqlState == "42P07")
             {
                 Log.Warning(
-                    "Skipping {Context} migrations: table {Table} exists without {History} "
-                    + "(created outside migrations)", db.GetType().Name, table, historyTable);
-                return;
+                    "Skipping {Context} migrations: {Message} (table created outside migrations)",
+                    db.GetType().Name, ex.MessageText);
             }
-            db.Database.Migrate();
         }
 
         var secretsDbFactory = scope.ServiceProvider.GetService<
@@ -4049,14 +4048,14 @@ using (var scope = app.Services.CreateScope())
         if (secretsDbFactory is not null)
         {
             using var secretsDb = secretsDbFactory.CreateDbContext();
-            MigrateIfManaged(secretsDb, "secrets", "__SecretStoreMigrationsHistory");
+            MigrateIfManaged(secretsDb);
         }
         var revealDbFactory = scope.ServiceProvider.GetService<
             IDbContextFactory<Tamma.Api.Services.Secrets.Reveal.SecretRevealDbContext>>();
         if (revealDbFactory is not null)
         {
             using var revealDb = revealDbFactory.CreateDbContext();
-            MigrateIfManaged(revealDb, "secret_reveal_tokens", "__SecretRevealMigrationsHistory");
+            MigrateIfManaged(revealDb);
         }
         Log.Information("Secret store migrations checked");
 
