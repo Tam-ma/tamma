@@ -233,9 +233,9 @@ The comment says what a re-queue will do, and that is what happens:
 
 | Reason | What the comment says | What a re-queue does |
 |--------|----------------------|----------------------|
-| No answer in time | Reply below with the answers, then re-queue the issue | Reads the replies posted after the hand-off comment and uses them. If there are none, posts the questions again and waits |
+| No answer in time | Answer the questions above in a reply (if you haven't already), then re-queue | Reads the replies posted since the questions (including any posted during the wait that didn't resume it) and uses them. If there are none, posts the questions again and waits |
 | Questions could not be posted | Re-queue to have Tamma post the questions again | Posts the questions again and waits. If that post fails too, hands off again |
-| Answers left it unclear | Reply below with more detail, then re-queue | Reads the replies posted after the hand-off comment. If there are none, posts the questions again and waits |
+| Answers left it unclear | Reply below with more detail, then re-queue | Reads only the replies posted after this hand-off comment (the earlier ones were already used). If there are none, posts the questions again and waits |
 
 Only replies from the issue author, or from someone with write access to the repository, count as answers. See [Who may answer](Workflow-Clarifying-Questions#who-may-answer).
 

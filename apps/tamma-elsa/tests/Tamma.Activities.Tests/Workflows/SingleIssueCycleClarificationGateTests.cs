@@ -163,6 +163,20 @@ public class SingleIssueCycleClarificationGateTests
     }
 
     [Test]
+    public void Only_the_still_unclear_hand_off_starts_a_new_round()
+    {
+        // A new round (the anchor) means "replies before this were already used". That is true
+        // only after answers were incorporated. After a timeout no answers were taken, so the
+        // replies since the questions — including any posted during the wait — must still count.
+        TammaCommentMarker.IsClarifyAnchor(SingleIssueCycleWorkflow.ClarificationHandOffMessage("clarified"))
+            .Should().BeTrue();
+        TammaCommentMarker.IsClarifyAnchor(SingleIssueCycleWorkflow.ClarificationHandOffMessage("timed_out"))
+            .Should().BeFalse("replies posted during the wait must still be read on re-queue");
+        TammaCommentMarker.IsClarifyAnchor(SingleIssueCycleWorkflow.ClarificationHandOffMessage("delivery_failed"))
+            .Should().BeFalse("no questions were posted, so there is no round to mark");
+    }
+
+    [Test]
     public void The_clarified_requirement_is_merged_into_the_work_item_for_planning()
     {
         var resolution = "{\"phase\":\"resolution\",\"clarifiedRequirement\":\"web app with OAuth2\",\"resolved\":true}";

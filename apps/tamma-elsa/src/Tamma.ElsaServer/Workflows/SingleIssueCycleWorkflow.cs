@@ -2503,20 +2503,28 @@ public class SingleIssueCycleWorkflow : WorkflowBase
     }
 
     /// <summary>The needs-human comment for a clarification hand-off.</summary>
-    /// <remarks>Each message says what a re-queue will do, and it is true: on re-queue,
-    /// clarifying-questions reads the replies posted after this comment (it carries the clarify
-    /// anchor); if there are none it posts the questions again before it waits.</remarks>
-    internal static string ClarificationHandOffMessage(string? status) => TammaCommentMarker.AppendClarifyAnchor(status switch
+    /// <remarks>
+    /// Each message says what a re-queue will do, and it is true. On re-queue,
+    /// clarifying-questions reads the people's replies after Tamma's latest clarify-round
+    /// comment; if there are none it posts the questions again before it waits.
+    /// <para>Only the "still unclear" hand-off starts a new round (carries the anchor): there the
+    /// earlier replies were already incorporated. The timeout hand-off does NOT: no answer was
+    /// taken in that round, so the replies since the questions comment — including any posted
+    /// during the wait that never reached it — still count. The delivery-failed hand-off has no
+    /// questions comment to follow, so it starts nothing either.</para>
+    /// </remarks>
+    internal static string ClarificationHandOffMessage(string? status) => status switch
     {
         "timed_out" => "🙋 Tamma asked clarifying questions on this issue but no answer arrived in time, so planning has not started. "
-            + "Handing this issue to a person. To continue: reply below with the answers, then re-queue the issue. "
-            + "Tamma reads replies posted after this comment by the issue author or a collaborator with write access.",
+            + "Handing this issue to a person. To continue: answer the questions above in a reply (if you have not already), "
+            + "then re-queue the issue. Tamma reads the replies posted since its questions by the issue author or someone with write access.",
         "delivery_failed" => "🙋 This request needs clarification before planning, but Tamma could not post its clarifying questions here, "
             + "so it is not waiting for answers. Handing this issue to a person. Re-queue the issue to have Tamma post the questions again.",
-        _ => "🙋 Tamma read the answers, but the requirements are still not clear enough to plan safely. "
+        _ => TammaCommentMarker.AppendClarifyAnchor(
+            "🙋 Tamma read the answers, but the requirements are still not clear enough to plan safely. "
             + "Handing this issue to a person. To continue: reply below with more detail, then re-queue the issue. "
-            + "If there is no new reply, Tamma posts the questions again and waits.",
-    });
+            + "If there is no new reply, Tamma posts the questions again and waits."),
+    };
 
     /// <summary>Human gates this cycle always has, whatever the governance settings: the merge
     /// approval, and the production deploy approval when the operator forces it.</summary>

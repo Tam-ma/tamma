@@ -98,7 +98,8 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
         {
             _logger.LogWarning(
                 "Ignored a comment on {Repo}#{Issue}: the permission lookup for the commenter failed, so it could not be "
-                + "confirmed they may answer. A re-queue reads the reply again.",
+                + "confirmed they may answer. The wait was not resumed; if it times out, a re-queue reads the replies "
+                + "posted since the questions again (and repeats this check).",
                 LogSanitizer.Clean(evt.RepoFullName), reply.IssueNumber);
             return;
         }

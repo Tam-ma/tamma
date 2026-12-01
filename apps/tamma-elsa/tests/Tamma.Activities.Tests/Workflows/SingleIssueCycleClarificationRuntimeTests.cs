@@ -49,11 +49,15 @@ public class SingleIssueCycleClarificationRuntimeTests
     private Api _api = null!;
     private ReEntry _reEntry = null!;
 
+    /// <summary>The modelled issue thread (author, body, posted by Tamma?), oldest first.</summary>
+    private static readonly ConcurrentQueue<(string Author, string Body, bool Tamma)> Thread = new();
+
     [SetUp]
     public void SetUp()
     {
         _api = new Api();
         _reEntry = new ReEntry();
+        Thread.Clear();
         Stubs.Reset();
     }
 
@@ -265,6 +269,43 @@ public class SingleIssueCycleClarificationRuntimeTests
     }
 
     [Test]
+    public async Task A_reply_posted_during_the_wait_that_never_resumed_it_is_used_on_requeue()
+    {
+        // The issue thread is modelled: the questions comment, a person's reply that never
+        // reached the wait (no comment events), Tamma's timeout hand-off, then a re-queue.
+        Stubs.AmbiguityDecision = "clarify";
+        _api.ModelThread = true;
+
+        // Attempt 1: ask, a reply lands on the issue but is not forwarded, the wait times out.
+        await using (var a = await HostAsync())
+        {
+            await StartCycleAsync(a);
+            var reply = await WaitForBookmarkAsync(a, b => b.Name == LifecycleBookmarks.ForIssueReply(Tenant.ToString(), Repo, Issue), "the wait");
+            Thread.Enqueue(("alice", "It is a web app using OAuth2.", false));
+            var store = a.GetRequiredService<IBookmarkStore>();
+            var timer = (await store.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = reply.WorkflowInstanceId }, CancellationToken.None))
+                .Single(b => ResumeAt(b) is not null);
+            var client = await a.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(reply.WorkflowInstanceId);
+            await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = timer.Id });
+            await UntilAsync(() => _api.CycleResults.Any(), "the timeout hand-off");
+        }
+        _api.CycleResults.Should().Equal(new[] { "needsHuman" });
+        Thread.Last().Tamma.Should().BeTrue("the hand-off comment is the last comment on the issue");
+        Stubs.Invoked.Should().NotContain("plan-generation");
+
+        // Attempt 2 (re-queue): the accepted questions are re-entered; the reply is read and used.
+        Stubs.Reset();
+        Stubs.AmbiguityDecision = "clarify";
+        _reEntry.AcceptedClarification = AcceptedQuestions;
+        await using var b = await HostAsync();
+        await StartCycleAsync(b);
+        await UntilAsync(() => Stubs.Invoked.Contains("plan-generation"), "planning from the reply posted during the wait");
+
+        Stubs.LifecycleActions.Should().Equal("incorporate-answers");
+        Stubs.IncorporationContext.Should().Contain("It is a web app using OAuth2.").And.Contain("alice");
+    }
+
+    [Test]
     public async Task Requeue_after_still_unclear_with_no_new_reply_asks_again_visibly_and_waits()
     {
         Stubs.AmbiguityDecision = "clarify";
@@ -419,6 +460,9 @@ public class SingleIssueCycleClarificationRuntimeTests
         /// <summary>Screened answers already on the issue (what the clarification-answers read returns).</summary>
         public List<(string Author, string Body)> IssueAnswers { get; } = new();
         public bool FailAnswerReads { get; set; }
+        /// <summary>Serve clarification answers from the modelled thread, the way mediation
+        /// selects them: people's comments after Tamma's latest clarify-round comment.</summary>
+        public bool ModelThread { get; set; }
         public int AnswerReads;
 
         public List<JsonElement> Events(string type)
@@ -457,6 +501,7 @@ public class SingleIssueCycleClarificationRuntimeTests
                     if (FailQuestionPosts && b.GetString()!.Contains("Clarifying Questions", StringComparison.Ordinal))
                         return Json(HttpStatusCode.OK, new { success = false, failureReason = "permission denied" });
                     IssueComments.Enqueue(b.GetString()!);
+                    Thread.Enqueue(("tamma", b.GetString()!, true));
                 }
             }
             if (path.EndsWith("/clarification-answers", StringComparison.Ordinal))
@@ -464,6 +509,17 @@ public class SingleIssueCycleClarificationRuntimeTests
                 Interlocked.Increment(ref AnswerReads);
                 if (FailAnswerReads)
                     return Json(HttpStatusCode.BadGateway, new { success = false, failureReason = "platform down" });
+                if (ModelThread)
+                {
+                    var entries = Thread.ToList();
+                    var anchor = entries.FindLastIndex(t => t.Tamma && TammaCommentMarker.IsClarifyAnchor(t.Body));
+                    var since = anchor < 0 ? new List<(string Author, string Body, bool Tamma)>() : entries.Skip(anchor + 1).Where(t => !t.Tamma).ToList();
+                    return Json(HttpStatusCode.OK, new
+                    {
+                        success = true,
+                        comments = since.Select((t, i) => new { id = i + 1, body = t.Body, author = t.Author, createdAt = DateTime.UtcNow }),
+                    });
+                }
                 return Json(HttpStatusCode.OK, new
                 {
                     success = true,
@@ -569,6 +625,8 @@ public class SingleIssueCycleClarificationRuntimeTests
                 Invoked.Add(id);
                 var input = new Dictionary<string, object>(context.WorkflowExecutionContext.Input);
                 Calls.Enqueue((id, input));
+                if (id == "update-issue-status" && input.TryGetValue("message", out var msg) && msg is not null)
+                    Thread.Enqueue(("tamma", msg.ToString()!, true));
                 if (id == "document-lifecycle")
                 {
                     var action = input.TryGetValue("producerAction", out var a) ? a?.ToString() ?? "" : "";

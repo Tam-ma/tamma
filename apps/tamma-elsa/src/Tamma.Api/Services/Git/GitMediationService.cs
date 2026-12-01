@@ -818,11 +818,12 @@ public sealed class GitMediationService : IGitMediationService
                 PlatformResult<PModels.RepoPermission>.Ok { Value: >= PModels.RepoPermission.Write } => AnswererCheck.Allowed,
                 PlatformResult<PModels.RepoPermission>.Ok => AnswererCheck.NotAllowed,
                 // A 404 on the permission read is treated as "not allowed", not as a failed
-                // lookup: the repo was already authorized for this tenant (GuardOrDeny /
-                // _authorizer above) and the credential can read it, so a 404 here is about
-                // the USER — the platforms answer 404 for a login that is not a collaborator
-                // (or does not exist). Treating it as a failure would log every drive-by
-                // commenter as a broken lookup.
+                // lookup: the repo was already authorized for this tenant (_authorizer above)
+                // and the credential can read it, so a 404 here is about the USER. On GitHub
+                // and Gitea/Forgejo that means the login does not exist; a real user who is
+                // not a collaborator gets 200 with read/none, which the Ok arm handles. On
+                // Gitea/Forgejo the read needs repo admin: a 403 lands in LookupFailed below
+                // (fail closed; only the issue author can then answer).
                 PlatformResult<PModels.RepoPermission>.Failed { Error: PlatformError.NotFound } => AnswererCheck.NotAllowed,
                 _ => AnswererCheck.LookupFailed,
             };

@@ -29,7 +29,10 @@ It reuses the [Assessment](/workflows/assessment) skeleton (llm-call → deliver
 
 When a re-queued issue reaches this workflow again and the store already holds accepted questions, or a resolution that is not resolved yet, the workflow never goes straight back to waiting:
 
-1. It first reads the answers already on the issue: replies posted after Tamma's latest clarification comment (the questions comment or the hand-off comment), screened like any other answer (see [Who may answer](#who-may-answer)). The engine reads them through `GET /api/v1/git/{owner}/{repo}/issues/{n}/clarification-answers`, which reads every page of the issue's comments.
+1. It first reads the answers already on the issue: replies posted after Tamma's latest clarification-round comment, screened like any other answer (see [Who may answer](#who-may-answer)). The engine reads them through `GET /api/v1/git/{owner}/{repo}/issues/{n}/clarification-answers`, which reads every page of the issue's comments.
+   - The questions comment starts a round. So after a **timeout**, the replies since the questions count, including any posted during the wait that never reached it.
+   - The **"still unclear"** hand-off comment also starts a round, because the earlier replies were already used. After it, only newer replies count.
+   - The timeout and delivery-failed hand-off comments don't start a round.
 2. **Answers found:** it incorporates them straight away (Run B), with no wait.
 3. **None found, or the issue could not be read:** it posts the questions again, as a new visible comment, and only then waits. If that post fails, it ends with `delivery_failed` again.
 
@@ -52,7 +55,7 @@ The webhook handler ignores:
 - comments from anyone who may not answer (below);
 - deliveries that could not be tied to a tenant.
 
-Platforms send comment events only when the hook subscribes to them. See [Git platforms](Multi-Git-Platform) and [GitHub integration](GitHub-Integration) for the one-time settings. Without them, a reply is still read when the issue is re-queued.
+Platforms send comment events only when the hook subscribes to them. See [Git platforms](Multi-Git-Platform) and [GitHub integration](GitHub-Integration) for the one-time settings. Without them, replies on the issue don't resume the wait. If a reply doesn't resume the wait and the wait times out, re-queueing the issue reads the replies posted since the questions, including that one.
 
 ## Who may answer
 
@@ -61,6 +64,7 @@ An answer becomes the requirement that drives planning and code, so not every co
 - **The issue author** may answer.
 - **On GitHub, the repository owner** (`author_association` OWNER) may answer.
 - **Anyone else** needs write access or more, checked with a permission lookup. This includes GitHub `MEMBER` and `COLLABORATOR` commenters, who can be read-only. Commenters GitHub reports as `CONTRIBUTOR` or `NONE` are refused without a lookup.
+- **On Gitea and Forgejo**, the permission lookup needs repository admin rights. For collaborators to answer there, Tamma's account needs repo admin; otherwise only the issue author can answer.
 - **Never** a bot account, a GitHub App's own `[bot]` account, or the account Tamma posts as.
 
 If the permission lookup fails, the comment is ignored and logged as a failed lookup.
