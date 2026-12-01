@@ -11,7 +11,7 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
 - **Controller:** Hamza Labs, {{CONTROLLER_ADDRESS}}. Privacy contact: {{PRIVACY_EMAIL}}.
 - **Your code stays on your computer.** Tamma Desktop calls AI providers directly from your machine, with your own accounts and keys. There is no Tamma AI key.
 - **Tamma AI** (optional) receives only:
-  - your request: what you type or paste (first 256 characters as the title, up to 4,000 more as the summary, plus labels). Recognisable credentials are replaced with `[REDACTED]` and your home folder's name with `~`;
+  - your request: what you type or paste (first 256 characters as the title, up to 4,000 more as the summary, plus labels). Recognisable credentials are replaced with `[REDACTED]` and your home folder's name with `~`. A scheduled Tamma AI run sends its stored request again each time it starts;
   - pass/fail results of tests, lint and review;
   - the type, SHA-256 fingerprint and size of what each step produced;
   - short step labels and reason codes from a fixed list;
@@ -21,6 +21,11 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
   - the device name (`Tamma Desktop` unless renamed from the command line).
 
   It never reads your code or files. Anything you type or paste into a request is sent with it.
+- **Phone relay (Saqr, optional):** messages are end-to-end encrypted; the relay can't read them. It sees random routing ids (computer, devices, commands, messages), key fingerprints, message sizes, timing and type, and connection times. It uses the IP address only as an abuse-limit key and doesn't log or store it. Offline messages are kept at most 24 hours; receipts up to 24 hours (expiry/refusal receipts at most 7 days); the paired-device list until you unpair. Runs on Cloudflare.
+- **Other services the app contacts directly** (not our sub-processors):
+  - GitHub Releases, for update checks and downloads (sees your IP address and standard request details, which can include the app version);
+  - the Agent Client Protocol registry (`cdn.agentclientprotocol.com`), for the public agent catalog (sees your IP address);
+  - TypeSafe (`api.typesafe.ai`), only if you turn on experimental Fast decisions with your own key. Off by default; it receives only abstract fields from fixed lists, never code, commands, paths, issue text or messages.
 - **Network addresses:** Cloudflare and Hetzner see your IP address to deliver traffic and limit abuse. It isn't stored with your account. The phone relay doesn't log it.
 - **No tracking.** No analytics, advertising or tracking cookies, and no mailing list. Fonts are self-hosted.
 - **No sale or sharing** of personal information. Global Privacy Control is honoured.
