@@ -10,7 +10,7 @@
 #     The default, ../backups next to this docker/ directory, is outside the
 #     tree the deploy workflow syncs with rsync --delete;
 #   - deleted once older than BACKUP_KEEP_DAYS days (default 7), together with
-#     any backup-*.sql files this script used to leave in the cwd.
+#     any backup-*.sql files this script used to leave next to itself.
 #
 # Usage:
 #   ./tamma-update.sh
