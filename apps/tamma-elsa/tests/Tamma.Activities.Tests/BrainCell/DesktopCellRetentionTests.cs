@@ -1,5 +1,6 @@
 using Elsa.Extensions;
 using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
@@ -20,80 +21,101 @@ namespace Tamma.Activities.Tests.BrainCell;
 public class DesktopRunRetentionTests
 {
     private static readonly DateTimeOffset Now = new(2026, 12, 1, 12, 0, 0, TimeSpan.Zero);
-    private static readonly DateTimeOffset Cutoff = DesktopRunRetention.Cutoff(Now, 48);
+    private static readonly RetentionCutoffs Cutoffs = DesktopRunRetention.Cutoffs(Now, 47, 168);
 
-    private static RetentionInstance I(string id, string? run, double hoursAgo) => new(id, run, Now.AddHours(-hoursAgo));
+    /// <summary>An instance of run <paramref name="root"/> created 50h ago, last updated <paramref name="hoursAgo"/>.</summary>
+    private static RetentionInstance I(string id, string root, double hoursAgo, double createdHoursAgo = 50)
+        => new(id, root, Now.AddHours(-createdHoursAgo), Now.AddHours(-hoursAgo));
+
+    private static IEnumerable<string> Ids(IEnumerable<ExpiredRun> runs) => runs.SelectMany(r => r.InstanceIds);
 
     [Test]
-    public void Cutoff_IsNowMinusRetentionHours()
+    public void Cutoffs_AreNowMinusTheWindowAndTheMaxAge()
     {
-        DesktopRunRetention.Cutoff(Now, 48).Should().Be(Now.AddHours(-48));
-        DesktopRunRetention.Cutoff(Now, 1).Should().Be(Now.AddHours(-1));
+        var c = DesktopRunRetention.Cutoffs(Now, 47, 168);
+        c.Idle.Should().Be(Now.AddHours(-47));
+        c.MaxAge.Should().Be(Now.AddHours(-168));
     }
 
-    [TestCase(0)]
-    [TestCase(-5)]
-    public void Cutoff_RejectsRetentionBelowOneHour(int hours)
-        => FluentActions.Invoking(() => DesktopRunRetention.Cutoff(Now, hours))
+    [TestCase(0, 168)]
+    [TestCase(-5, 168)]
+    [TestCase(47, 0)]
+    public void Cutoffs_RejectWindowsBelowOneHour(int hours, int maxAge)
+        => FluentActions.Invoking(() => DesktopRunRetention.Cutoffs(Now, hours, maxAge))
             .Should().Throw<ArgumentOutOfRangeException>();
 
     [Test]
     public void SelectExpired_DeletesOnlyRunsIdleLongerThanTheWindow()
     {
-        var candidates = new[] { I("a", "run-a", 49), I("b", "run-b", 100) };
-        DesktopRunRetention.SelectExpired(candidates, Array.Empty<RetentionInstance>(), Cutoff)
-            .Should().BeEquivalentTo("a", "b");
+        var members = new[] { I("a", "a", 48), I("b", "b", 100, 120), I("c", "c", 46) };
+        Ids(DesktopRunRetention.SelectExpired(members, Cutoffs)).Should().BeEquivalentTo("a", "b");
     }
 
     [Test]
     public void SelectExpired_ExactlyAtTheCutoff_IsKept()
     {
-        var atCutoff = new RetentionInstance("a", "run-a", Cutoff);
-        DesktopRunRetention.SelectExpired(new[] { atCutoff }, Array.Empty<RetentionInstance>(), Cutoff)
-            .Should().BeEmpty();
+        var atCutoff = new RetentionInstance("a", "a", Now.AddHours(-50), Cutoffs.Idle);
+        DesktopRunRetention.SelectExpired(new[] { atCutoff }, Cutoffs).Should().BeEmpty();
     }
 
     [Test]
     public void SelectExpired_KeepsTheWholeRun_WhileAnyInstanceInItIsRecent()
     {
         // Parent parked at fan-in for 60h; one child still moving 1h ago.
-        var candidates = new[] { I("parent", "run-1", 60), I("child-1", "run-1", 55) };
-        var members = new[] { I("parent", "run-1", 60), I("child-1", "run-1", 55), I("child-2", "run-1", 1) };
-
-        DesktopRunRetention.SelectExpired(candidates, members, Cutoff).Should().BeEmpty();
+        var members = new[] { I("parent", "parent", 60, 70), I("child-1", "parent", 55), I("child-2", "parent", 1) };
+        DesktopRunRetention.SelectExpired(members, Cutoffs).Should().BeEmpty();
     }
 
     [Test]
-    public void SelectExpired_DeletesEveryInstanceOfAnExpiredRun_IncludingMembersOutsideThePage()
+    public void SelectExpired_DeletesEveryInstanceOfAnExpiredRun()
     {
-        var candidates = new[] { I("parent", "run-1", 60) };
-        var members = new[] { I("parent", "run-1", 60), I("child-1", "run-1", 50), I("child-2", "run-1", 49) };
-
-        DesktopRunRetention.SelectExpired(candidates, members, Cutoff)
-            .Should().BeEquivalentTo("parent", "child-1", "child-2");
+        var members = new[] { I("parent", "parent", 60, 70), I("child-1", "parent", 50), I("child-2", "parent", 48) };
+        DesktopRunRetention.SelectExpired(members, Cutoffs).Should().ContainSingle()
+            .Which.Should().BeEquivalentTo(new ExpiredRun("parent", new[] { "child-1", "child-2", "parent" }));
     }
 
     [Test]
-    public void SelectExpired_InstancesWithoutCorrelation_AreTheirOwnRun()
+    public void SelectExpired_GroupsByRoot_NotByRunId()
     {
-        var candidates = new[] { I("x", null, 49), I("y", "", 49) };
-        var members = new[] { I("z", null, 1) };
-
-        DesktopRunRetention.SelectExpired(candidates, members, Cutoff).Should().BeEquivalentTo("x", "y");
+        // Two tenants started run "run-1"; the roots differ, so the runs are judged apart.
+        var members = new[]
+        {
+            I("tenant-a-root", "tenant-a-root", 60), I("tenant-a-child", "tenant-a-root", 49),
+            I("tenant-b-root", "tenant-b-root", 1),
+        };
+        Ids(DesktopRunRetention.SelectExpired(members, Cutoffs)).Should().BeEquivalentTo("tenant-a-root", "tenant-a-child");
     }
 
     [Test]
-    public void SelectExpired_IgnoresRecentRunsThatAreNotCandidates()
+    public void SelectExpired_HardCap_DeletesAnOldRunEvenWhileItIsFresh()
     {
-        var candidates = new[] { I("a", "run-a", 49) };
-        var members = new[] { I("a", "run-a", 49), I("other", "run-b", 100) };
+        var members = new[]
+        {
+            I("stuck", "stuck", hoursAgo: 0.1, createdHoursAgo: 169), I("stuck-child", "stuck", 0.1, 100),
+            I("young", "young", 0.1, createdHoursAgo: 167),
+        };
+        Ids(DesktopRunRetention.SelectExpired(members, Cutoffs)).Should().BeEquivalentTo("stuck", "stuck-child");
+    }
 
-        DesktopRunRetention.SelectExpired(candidates, members, Cutoff).Should().Equal("a");
+    [Test]
+    public void SelectExpired_IgnoresDuplicateRows()
+    {
+        var members = new[] { I("a", "a", 48), I("a", "a", 48) };
+        DesktopRunRetention.SelectExpired(members, Cutoffs).Single().InstanceIds.Should().Equal("a");
     }
 
     [Test]
     public void DefinitionIds_AreTheTwoDesktopWorkflows()
         => DesktopRunRetention.DefinitionIds.Should().BeEquivalentTo("desktop-issue-cycle", "desktop-subtask");
+
+    [Test]
+    public void EffectiveBound_WithTheDefaults_IsAtMost48Hours()
+    {
+        var o = new BrainCellOptions();
+        DesktopCellRetentionService.EffectiveBound(o).Should().BeLessThanOrEqualTo(TimeSpan.FromHours(48));
+        DesktopCellRetentionService.EffectiveBound(new BrainCellOptions { RunRetentionHours = 48 })
+            .Should().BeGreaterThan(TimeSpan.FromHours(48));
+    }
 
     // ── options ─────────────────────────────────────────────────────────
 
@@ -110,12 +132,28 @@ public class DesktopRunRetentionTests
     }
 
     [Test]
-    public void Options_DefaultTo48HoursAndHourlySweeps()
+    public void Options_DefaultTo47HoursHourlySweepsAndASevenDayCap()
     {
         var o = BrainCellOptions.FromConfiguration(Config());
-        o.RunRetentionHours.Should().Be(48);
+        o.RunRetentionHours.Should().Be(47);
         o.RetentionSweepMinutes.Should().Be(60);
+        o.RunMaxAgeHours.Should().Be(168);
     }
+
+    [Test]
+    public void Options_ReadRunMaxAgeHours()
+    {
+        BrainCellOptions.FromConfiguration(Config(("BrainCell:RunMaxAgeHours", "72"))).RunMaxAgeHours.Should().Be(72);
+        BrainCellOptions.FromConfiguration(Config(("BrainCell:RunMaxAgeHours", "72"), ("TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS", "24")))
+            .RunMaxAgeHours.Should().Be(24);
+    }
+
+    [TestCase("0")]
+    [TestCase("x")]
+    [TestCase("8761")]
+    public void Options_RejectInvalidRunMaxAgeHours(string raw)
+        => FluentActions.Invoking(() => BrainCellOptions.FromConfiguration(Config(("BrainCell:RunMaxAgeHours", raw))))
+            .Should().Throw<InvalidOperationException>().WithMessage("*RunMaxAgeHours*");
 
     [Test]
     public void Options_ReadTheBrainCellSection_AndEnvVarsWin()
@@ -269,6 +307,73 @@ public class DesktopCellRetentionExecutionTests
         (await InstanceExistsAsync(children[1].ElsaInstanceId)).Should().BeFalse();
     }
 
+    [Test]
+    public async Task Sweep_TwoTenantsWithTheSameRunId_AreJudgedSeparately()
+    {
+        var tenantA = await StartAsync("Tenant A", runId: "run-shared", tenantId: "tenant-a");
+        var tenantB = await StartAsync("Tenant B", runId: "run-shared", tenantId: "tenant-b");
+        tenantA.ElsaInstanceId.Should().NotBe(tenantB.ElsaInstanceId);
+
+        await BackdateAsync(tenantA.ElsaInstanceId, TimeSpan.FromHours(49));
+
+        (await Sweep()).Should().Be(1, "tenant B's recent run must not keep tenant A's idle run alive");
+        (await InstanceExistsAsync(tenantA.ElsaInstanceId)).Should().BeFalse();
+        (await BookmarkCountAsync(tenantA.ElsaInstanceId)).Should().Be(0);
+        (await InstanceExistsAsync(tenantB.ElsaInstanceId)).Should().BeTrue();
+        (await BookmarkCountAsync(tenantB.ElsaInstanceId)).Should().BeGreaterThan(0);
+
+        await BackdateAsync(tenantB.ElsaInstanceId, TimeSpan.FromHours(49));
+        (await Sweep()).Should().Be(1);
+        (await InstanceExistsAsync(tenantB.ElsaInstanceId)).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Sweep_HardCap_DeletesARunStartedOverSevenDaysAgo_EvenThoughItWasJustUpdated()
+    {
+        var stuck = await StartAsync("Stuck run");
+        var young = await StartAsync("Young run");
+        await SetCreatedAsync(stuck.ElsaInstanceId, TimeSpan.FromHours(169));
+        await SetCreatedAsync(young.ElsaInstanceId, TimeSpan.FromHours(167));
+
+        (await Sweep()).Should().Be(1);
+        (await InstanceExistsAsync(stuck.ElsaInstanceId)).Should().BeFalse();
+        (await BookmarkCountAsync(stuck.ElsaInstanceId)).Should().Be(0);
+        (await InstanceExistsAsync(young.ElsaInstanceId)).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task Sweep_MoreThanOneBatchOfCandidates_WithKeptRuns_DeletesEveryExpiredRun()
+    {
+        // 120 idle roots, all with the same timestamp (ties); every fourth has a recent child, so
+        // 30 runs are kept and 90 deleted across two batches.
+        const int roots = 120;
+        var idle = _clock.GetUtcNow().AddHours(-50);
+        var kept = new List<string>();
+        var gone = new List<string>();
+        for (var i = 0; i < roots; i++)
+        {
+            var rootId = $"r{i:000}";
+            await SaveInstanceAsync(rootId, DesktopRunRetention.DefinitionIds[0], parentId: null, idle, idle);
+            if (i % 4 == 0)
+            {
+                var childId = $"c{i:000}";
+                await SaveInstanceAsync(childId, DesktopRunRetention.DefinitionIds[1], rootId, idle, _clock.GetUtcNow().AddHours(-1));
+                kept.Add(rootId);
+                kept.Add(childId);
+            }
+            else
+            {
+                gone.Add(rootId);
+            }
+        }
+        roots.Should().BeGreaterThan(DesktopCellRetentionService.BatchSize);
+
+        (await Sweep()).Should().Be(gone.Count);
+        foreach (var id in gone) (await InstanceExistsAsync(id)).Should().BeFalse(id);
+        foreach (var id in kept) (await InstanceExistsAsync(id)).Should().BeTrue(id);
+        (await Sweep()).Should().Be(0);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private async Task<long> Sweep()
@@ -287,6 +392,35 @@ public class DesktopCellRetentionExecutionTests
         using var scope = _provider.CreateScope();
         await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>()
             .UpdateUpdatedTimestampAsync(instanceId, _clock.GetUtcNow() - age);
+    }
+
+    private async Task SetCreatedAsync(string instanceId, TimeSpan age)
+    {
+        using var scope = _provider.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var instance = (await store.FindAsync(new WorkflowInstanceFilter { Id = instanceId }))!;
+        instance.CreatedAt = _clock.GetUtcNow() - age;
+        instance.UpdatedAt = _clock.GetUtcNow();
+        await store.SaveAsync(instance);
+    }
+
+    private async Task SaveInstanceAsync(string id, string definitionId, string? parentId, DateTimeOffset created, DateTimeOffset updated)
+    {
+        using var scope = _provider.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>().SaveAsync(new WorkflowInstance
+        {
+            Id = id,
+            DefinitionId = definitionId,
+            DefinitionVersionId = definitionId + ":1",
+            Version = 1,
+            ParentWorkflowInstanceId = parentId,
+            CorrelationId = "run-" + id,
+            Status = Elsa.Workflows.WorkflowStatus.Running,
+            SubStatus = Elsa.Workflows.WorkflowSubStatus.Suspended,
+            WorkflowState = new Elsa.Workflows.State.WorkflowState { Id = id, DefinitionId = definitionId, DefinitionVersionId = definitionId + ":1", DefinitionVersion = 1 },
+            CreatedAt = created,
+            UpdatedAt = updated,
+        });
     }
 
     private async Task<bool> InstanceExistsAsync(string instanceId)
@@ -321,12 +455,13 @@ public class DesktopCellRetentionExecutionTests
         return page.TotalCount;
     }
 
-    private async Task<InternalCellDirectiveResponse> StartAsync(string title, List<string>? labels = null)
+    private async Task<InternalCellDirectiveResponse> StartAsync(
+        string title, List<string>? labels = null, string? runId = null, string tenantId = "tenant-a")
     {
         var result = await Bridge(b => b.StartAsync(new InternalCellStartRequest
         {
-            RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
-            Caller = Caller(),
+            RunId = runId ?? "run-" + Guid.NewGuid().ToString("N")[..8],
+            Caller = Caller(tenantId),
             WorkflowId = DesktopCyclePolicy.RootWorkflowId,
             Issue = new IssueContext { Title = title, Summary = string.Empty, Labels = labels ?? new(), Language = "csharp" },
             ProtocolVersion = "v2",
@@ -350,8 +485,8 @@ public class DesktopCellRetentionExecutionTests
         },
     };
 
-    private static InternalCaller Caller()
-        => new() { TenantId = "tenant-a", SeatId = "seat-1", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+    private static InternalCaller Caller(string tenantId = "tenant-a")
+        => new() { TenantId = tenantId, SeatId = "seat-1", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
     private async Task<BrainCellResult<T>> Bridge<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
     {

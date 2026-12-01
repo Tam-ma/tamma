@@ -14,7 +14,8 @@ namespace Tamma.ElsaServer.BrainCell;
 ///   <item><term><c>TAMMA_BRAIN_CELL_ENABLED</c></term><description>Defaults to enabled when a key or pool is configured. A configured pool requires the bridge.</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS</c></term><description>Signature freshness window (default 30).</description></item>
 ///   <item><term><c>TAMMA_BRAIN_PACK_VERSION</c></term><description>Pack version stamped on new runs (default <c>tamma-elsa@1.0.0</c>).</description></item>
-///   <item><term><c>TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS</c></term><description>Desktop pool: delete run data this many hours after its last update (default 48, ≥ 1).</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS</c></term><description>Desktop pool: delete run data this many hours after its last update (default 47, ≥ 1). With the hourly sweep, data is gone within 48 hours.</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS</c></term><description>Desktop pool: delete a run this many hours after it started, even if it is still being updated (default 168, ≥ 1).</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES</c></term><description>Desktop pool: minutes between retention sweeps (default 60, ≥ 1).</description></item>
 /// </list>
 ///
@@ -27,8 +28,13 @@ public sealed class BrainCellOptions
     public const int DefaultMaxSkewSeconds = 30;
     public const int MinKeyBytes = 32;
 
-    /// <summary>The privacy policy's promise for Tamma AI run data: 48 hours.</summary>
-    public const int DefaultRunRetentionHours = 48;
+    /// <summary>
+    /// The privacy policy promises Tamma AI run data is deleted within 48 hours of the run's last
+    /// activity. 47 hours plus one hourly sweep keeps that bound.
+    /// </summary>
+    public const int DefaultRunRetentionHours = 47;
+    /// <summary>Hard cap on a run's age (7 days), however recently it was updated.</summary>
+    public const int DefaultRunMaxAgeHours = 24 * 7;
     public const int MaxRunRetentionHours = 24 * 365;
     public const int DefaultRetentionSweepMinutes = 60;
     public const int MaxRetentionSweepMinutes = 24 * 60;
@@ -48,6 +54,12 @@ public sealed class BrainCellOptions
     /// once their run has not been updated for this many hours. See <c>DesktopCellRetentionService</c>.
     /// </summary>
     public int RunRetentionHours { get; set; } = DefaultRunRetentionHours;
+
+    /// <summary>
+    /// Desktop pool only: a run is deleted this many hours after its root was created, even if it
+    /// is still being updated (a stuck instance can look fresh forever).
+    /// </summary>
+    public int RunMaxAgeHours { get; set; } = DefaultRunMaxAgeHours;
 
     /// <summary>Desktop pool only: minutes between retention sweeps.</summary>
     public int RetentionSweepMinutes { get; set; } = DefaultRetentionSweepMinutes;
@@ -132,6 +144,10 @@ public sealed class BrainCellOptions
             Pick("TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS", "RunRetentionHours"),
             DefaultRunRetentionHours, MaxRunRetentionHours,
             "TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS (BrainCell:RunRetentionHours)");
+        options.RunMaxAgeHours = ParseBoundedInt(
+            Pick("TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS", "RunMaxAgeHours"),
+            DefaultRunMaxAgeHours, MaxRunRetentionHours,
+            "TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS (BrainCell:RunMaxAgeHours)");
         options.RetentionSweepMinutes = ParseBoundedInt(
             Pick("TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES", "RetentionSweepMinutes"),
             DefaultRetentionSweepMinutes, MaxRetentionSweepMinutes,
