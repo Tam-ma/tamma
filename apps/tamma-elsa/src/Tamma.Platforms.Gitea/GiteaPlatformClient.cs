@@ -949,23 +949,17 @@ public sealed class GiteaPlatformClient : IGitPlatformClient
         string owner, string repoName, string issueNumber, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
-        const int limit = 50;
-        var all = new List<IssueComment>();
-        for (var page = 1; page <= IGitPlatformClient.MaxIssueCommentPages; page++)
-        {
-            var path = $"/api/v1/repos/{Encode(owner)}/{Encode(repoName)}/issues/{Encode(issueNumber)}/comments?limit={limit}&page={page}";
-            var result = await _http.GetJsonAsync<List<GiteaIssueCommentDto>>(path, ct).ConfigureAwait(false);
-            if (result is not PlatformResult<List<GiteaIssueCommentDto>>.Ok ok)
-                return result.Map(_ => (IReadOnlyList<IssueComment>)all);
-            all.AddRange(ok.Value.Select(c => new IssueComment(
-                Id: c.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                Body: c.Body ?? string.Empty,
-                AuthorLogin: c.User?.Login ?? "unknown",
-                CreatedAt: c.CreatedAt)));
-            if (ok.Value.Count < limit) return PlatformResult<IReadOnlyList<IssueComment>>.FromOk(all);
-        }
-        return PlatformResult<IReadOnlyList<IssueComment>>.FromError(new PlatformError.InvalidRequest(
-            "too_many_comments", $"the issue has more than {IGitPlatformClient.MaxIssueCommentPages * limit} comments"));
+        // One request, no paging: Gitea/Forgejo's issue-comments endpoint
+        // (GET /repos/{owner}/{repo}/issues/{index}/comments) takes no page/limit and returns
+        // the whole thread, oldest first. A paging loop would re-read the same list on every
+        // "page" and wrongly fail with too_many_comments on threads of 50+ comments.
+        var path = $"/api/v1/repos/{Encode(owner)}/{Encode(repoName)}/issues/{Encode(issueNumber)}/comments";
+        var result = await _http.GetJsonAsync<List<GiteaIssueCommentDto>>(path, ct).ConfigureAwait(false);
+        return result.Map(list => (IReadOnlyList<IssueComment>)list.Select(c => new IssueComment(
+            Id: c.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Body: c.Body ?? string.Empty,
+            AuthorLogin: c.User?.Login ?? "unknown",
+            CreatedAt: c.CreatedAt)).ToList());
     }
 
     /// <inheritdoc />

@@ -329,9 +329,9 @@ public interface IGitPlatformClient
     Task<PlatformResult<string>> GetAuthenticatedLoginAsync(CancellationToken ct = default)
         => Task.FromResult(PlatformResult<string>.FromError(Unsupported("authenticated user lookup")));
 
-    /// <summary>Upper bound on comment pages a driver reads for one issue (100 per page on
-    /// GitHub/GitLab, 50 on Gitea). A thread longer than that fails loudly rather than being
-    /// read partially.</summary>
+    /// <summary>Upper bound on comment pages a paging driver reads for one issue (100 per page
+    /// on GitHub and GitLab). A thread longer than that fails loudly rather than being read
+    /// partially. Gitea/Forgejo return the whole thread in one response and do not page.</summary>
     public const int MaxIssueCommentPages = 50;
 
     private static PlatformError Unsupported(string capability)
