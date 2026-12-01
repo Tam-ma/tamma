@@ -109,12 +109,16 @@ public class DesktopRunRetentionTests
         => DesktopRunRetention.DefinitionIds.Should().BeEquivalentTo("desktop-issue-cycle", "desktop-subtask");
 
     [Test]
-    public void EffectiveBound_WithTheDefaults_IsAtMost48Hours()
+    public void EffectiveBounds_WithTheDefaults_KeepThePolicyWithHeadroom()
     {
         var o = new BrainCellOptions();
-        DesktopCellRetentionService.EffectiveBound(o).Should().BeLessThanOrEqualTo(TimeSpan.FromHours(48));
+        // Window plus two sweeps (one to notice, one more if the run is busy then).
+        DesktopCellRetentionService.EffectiveBound(o).Should().Be(TimeSpan.FromHours(47));
+        DesktopCellRetentionService.EffectiveMaxAge(o).Should().Be(TimeSpan.FromHours(167));
         DesktopCellRetentionService.EffectiveBound(new BrainCellOptions { RunRetentionHours = 48 })
             .Should().BeGreaterThan(TimeSpan.FromHours(48));
+        DesktopCellRetentionService.EffectiveMaxAge(new BrainCellOptions { RunMaxAgeHours = 168 })
+            .Should().BeGreaterThan(TimeSpan.FromHours(168));
     }
 
     // ── options ─────────────────────────────────────────────────────────
@@ -135,9 +139,9 @@ public class DesktopRunRetentionTests
     public void Options_DefaultTo47HoursHourlySweepsAndASevenDayCap()
     {
         var o = BrainCellOptions.FromConfiguration(Config());
-        o.RunRetentionHours.Should().Be(47);
-        o.RetentionSweepMinutes.Should().Be(60);
-        o.RunMaxAgeHours.Should().Be(168);
+        o.RunRetentionHours.Should().Be(46);
+        o.RetentionSweepMinutes.Should().Be(30);
+        o.RunMaxAgeHours.Should().Be(166);
     }
 
     [Test]
@@ -332,8 +336,9 @@ public class DesktopCellRetentionExecutionTests
     {
         var stuck = await StartAsync("Stuck run");
         var young = await StartAsync("Young run");
-        await SetCreatedAsync(stuck.ElsaInstanceId, TimeSpan.FromHours(169));
-        await SetCreatedAsync(young.ElsaInstanceId, TimeSpan.FromHours(167));
+        // The cap is 166 h, so with the sweep a run never reaches 7 days (168 h).
+        await SetCreatedAsync(stuck.ElsaInstanceId, TimeSpan.FromHours(166.5));
+        await SetCreatedAsync(young.ElsaInstanceId, TimeSpan.FromHours(165.5));
 
         (await Sweep()).Should().Be(1);
         (await InstanceExistsAsync(stuck.ElsaInstanceId)).Should().BeFalse();
@@ -372,6 +377,53 @@ public class DesktopCellRetentionExecutionTests
         foreach (var id in gone) (await InstanceExistsAsync(id)).Should().BeFalse(id);
         foreach (var id in kept) (await InstanceExistsAsync(id)).Should().BeTrue(id);
         (await Sweep()).Should().Be(0);
+    }
+
+    [Test]
+    public async Task Sweep_ARunThatCannotBeDeleted_DoesNotBlockTheRunsAfterIt()
+    {
+        var now = _clock.GetUtcNow();
+        // The poisoned run is the oldest, so it comes first in every sweep.
+        await SaveInstanceAsync("poison", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-60), now.AddHours(-60));
+        await SaveInstanceAsync("later", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-50), now.AddHours(-50));
+
+        var real = _provider.GetRequiredService<IServiceScopeFactory>();
+        var failing = new FailingDeleteScopeFactory(real, "poison");
+        var service = new DesktopCellRetentionService(
+            failing,
+            _provider.GetRequiredService<BrainCellOptions>(),
+            _clock,
+            _provider.GetRequiredService<DesktopCellRetentionMetrics>(),
+            NullLogger<DesktopCellRetentionService>.Instance);
+
+        (await service.SweepOnceAsync(CancellationToken.None)).Should().Be(1);
+        (await InstanceExistsAsync("later")).Should().BeFalse("a failing run is skipped, not a stop");
+        (await InstanceExistsAsync("poison")).Should().BeTrue();
+    }
+
+    /// <summary>Scopes whose <see cref="IWorkflowInstanceManager"/> fails to delete one instance id.</summary>
+    private sealed class FailingDeleteScopeFactory(IServiceScopeFactory inner, string poisonId) : IServiceScopeFactory
+    {
+        public IServiceScope CreateScope() => new Scope(inner.CreateScope(), poisonId);
+
+        private sealed class Scope(IServiceScope inner, string poisonId) : IServiceScope, IServiceProvider
+        {
+            public IServiceProvider ServiceProvider => this;
+            public object? GetService(Type serviceType)
+            {
+                var service = inner.ServiceProvider.GetService(serviceType);
+                if (serviceType != typeof(IWorkflowInstanceManager) || service is not IWorkflowInstanceManager real)
+                    return service;
+                var mock = new Moq.Mock<IWorkflowInstanceManager>();
+                mock.Setup(m => m.BulkDeleteAsync(Moq.It.IsAny<WorkflowInstanceFilter>(), Moq.It.IsAny<CancellationToken>()))
+                    .Returns((WorkflowInstanceFilter f, CancellationToken ct) =>
+                        f.Ids is not null && f.Ids.Contains(poisonId)
+                            ? throw new InvalidOperationException("simulated delete failure")
+                            : real.BulkDeleteAsync(f, ct));
+                return mock.Object;
+            }
+            public void Dispose() => inner.Dispose();
+        }
     }
 
     // ── helpers ─────────────────────────────────────────────────────────

@@ -30,13 +30,17 @@ public sealed class BrainCellOptions
 
     /// <summary>
     /// The privacy policy promises Tamma AI run data is deleted within 48 hours of the run's last
-    /// activity. 47 hours plus one hourly sweep keeps that bound.
+    /// activity. The worst case is the window plus two sweeps (the sweep that finds the run late,
+    /// and one more if the run is busy then): 46 h + 2 × 30 min = 47 h, an hour of headroom.
     /// </summary>
-    public const int DefaultRunRetentionHours = 47;
-    /// <summary>Hard cap on a run's age (7 days), however recently it was updated.</summary>
-    public const int DefaultRunMaxAgeHours = 24 * 7;
+    public const int DefaultRunRetentionHours = 46;
+    /// <summary>
+    /// Hard cap on a run's age, however recently it was updated. The policy promises at most
+    /// 7 days (168 h); 166 h + 2 × 30 min = 167 h keeps it with headroom.
+    /// </summary>
+    public const int DefaultRunMaxAgeHours = 24 * 7 - 2;
     public const int MaxRunRetentionHours = 24 * 365;
-    public const int DefaultRetentionSweepMinutes = 60;
+    public const int DefaultRetentionSweepMinutes = 30;
     public const int MaxRetentionSweepMinutes = 24 * 60;
 
     public bool Enabled { get; set; }

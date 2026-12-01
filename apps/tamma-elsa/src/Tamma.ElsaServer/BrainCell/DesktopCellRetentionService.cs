@@ -13,7 +13,9 @@ namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>One Desktop workflow instance as the retention rules see it.</summary>
 /// <param name="RootId">The run's root instance: the instance's parent when it has one (a fan-out
-/// child), otherwise itself. The bridge creates every child with <c>ParentId</c> = the root.</param>
+/// child), otherwise itself. The bridge creates every child with <c>ParentId</c> = the root, and
+/// runs are one level deep: a subtask cannot fan out (<c>DesktopCyclePolicy</c>). If that ever
+/// changes, a grandchild must be grouped under its root here.</param>
 public sealed record RetentionInstance(string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated)
 {
     public static RetentionInstance From(WorkflowInstance i) => new(
@@ -168,13 +170,24 @@ public sealed class DesktopCellRetentionService(
     /// <summary>The privacy policy's bound: run data is gone within this many hours of the last update.</summary>
     public const int PromisedHours = 48;
 
+    /// <summary>The privacy policy's cap: run data is never kept more than this many hours after the run starts.</summary>
+    public const int PromisedMaxAgeHours = 24 * 7;
+
     /// <summary>Whether this cell keeps Desktop run data and so must enforce retention.</summary>
     public static bool AppliesTo(BrainCellOptions options)
         => options.Enabled && options.Pool == CellPool.Desktop;
 
-    /// <summary>Worst case from a run's last update to its deletion: the idle window plus one sweep interval.</summary>
+    /// <summary>
+    /// Worst case from a run's last update to its deletion: the idle window plus two sweep
+    /// intervals (the sweep that first sees it expired can start up to one interval late, and a
+    /// run busy at that sweep waits for the next).
+    /// </summary>
     public static TimeSpan EffectiveBound(BrainCellOptions options)
-        => TimeSpan.FromHours(options.RunRetentionHours) + TimeSpan.FromMinutes(options.RetentionSweepMinutes);
+        => TimeSpan.FromHours(options.RunRetentionHours) + 2 * TimeSpan.FromMinutes(options.RetentionSweepMinutes);
+
+    /// <summary>Worst case from a run's start to its deletion under the hard cap, on the same terms.</summary>
+    public static TimeSpan EffectiveMaxAge(BrainCellOptions options)
+        => TimeSpan.FromHours(options.RunMaxAgeHours) + 2 * TimeSpan.FromMinutes(options.RetentionSweepMinutes);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -191,8 +204,15 @@ public sealed class DesktopCellRetentionService(
         {
             logger.LogWarning(
                 "Desktop run retention can keep run data up to {BoundHours:0.##}h after its last update "
-                + "(RunRetentionHours {RetentionHours} + RetentionSweepMinutes {SweepMinutes}); the privacy policy promises {PromisedHours}h.",
+                + "(RunRetentionHours {RetentionHours} + 2 × RetentionSweepMinutes {SweepMinutes}); the privacy policy promises {PromisedHours}h.",
                 EffectiveBound(options).TotalHours, options.RunRetentionHours, options.RetentionSweepMinutes, PromisedHours);
+        }
+        if (EffectiveMaxAge(options) > TimeSpan.FromHours(PromisedMaxAgeHours))
+        {
+            logger.LogWarning(
+                "Desktop run retention can keep run data up to {BoundHours:0.##}h after the run starts "
+                + "(RunMaxAgeHours {MaxAgeHours} + 2 × RetentionSweepMinutes {SweepMinutes}); the privacy policy promises {PromisedHours}h.",
+                EffectiveMaxAge(options).TotalHours, options.RunMaxAgeHours, options.RetentionSweepMinutes, PromisedMaxAgeHours);
         }
 
         using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.RetentionSweepMinutes), time);
@@ -232,28 +252,39 @@ public sealed class DesktopCellRetentionService(
         var cutoffs = DesktopRunRetention.Cutoffs(time.GetUtcNow(), options.RunRetentionHours, options.RunMaxAgeHours);
         var candidateIds = await SnapshotCandidatesAsync(cutoffs, ct).ConfigureAwait(false);
 
-        long deleted = 0, busy = 0;
+        long deleted = 0, busy = 0, failed = 0;
         var judgedRoots = new HashSet<string>(StringComparer.Ordinal);
         foreach (var batch in candidateIds.Chunk(BatchSize))
         {
-            List<ExpiredRun> expired;
-            await using (var scope = scopeFactory.CreateAsyncScope())
+            // One unreadable or undeletable run must not block the runs after it: candidates are
+            // sorted oldest first, so a run that always fails would otherwise stop every sweep at
+            // the same place. A batch that fails is retried one id at a time; a run that fails is
+            // counted and skipped.
+            var expired = await SelectExpiredAsync(batch, judgedRoots, cutoffs, ct).ConfigureAwait(false);
+            if (expired is null)
             {
-                var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
-                var found = await store.FindManyAsync(DesktopFilter(ids: batch), ct).ConfigureAwait(false);
-                var roots = found
-                    .Select(i => RetentionInstance.From(i).RootId)
-                    .Where(judgedRoots.Add)
-                    .ToList();
-                if (roots.Count == 0) continue;
-
-                var members = await LoadRunsAsync(store, roots, ct).ConfigureAwait(false);
-                expired = DesktopRunRetention.SelectExpired(members, cutoffs).ToList();
+                expired = new List<ExpiredRun>();
+                foreach (var id in batch)
+                {
+                    var one = await SelectExpiredAsync(new[] { id }, judgedRoots, cutoffs, ct).ConfigureAwait(false);
+                    if (one is null) failed++;
+                    else expired.AddRange(one);
+                }
             }
 
             foreach (var run in expired)
             {
-                var result = await DeleteRunAsync(run.RootId, cutoffs, ct).ConfigureAwait(false);
+                long? result;
+                try
+                {
+                    result = await DeleteRunAsync(run.RootId, cutoffs, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    failed++;
+                    logger.LogWarning("Desktop run retention could not delete a run ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+                    continue;
+                }
                 if (result is null) busy++;
                 else deleted += result.Value;
             }
@@ -261,11 +292,43 @@ public sealed class DesktopCellRetentionService(
 
         metrics.RecordSweep(deleted);
         metrics.RecordBusy(busy);
-        if (deleted > 0 || busy > 0)
+        for (var i = 0; i < failed; i++) metrics.RecordFailure();
+        if (deleted > 0 || busy > 0 || failed > 0)
             logger.LogInformation(
-                "Desktop run retention deleted {Count} workflow instance(s); {Busy} expired run(s) were busy and left for the next sweep.",
-                deleted, busy);
+                "Desktop run retention deleted {Count} workflow instance(s); {Busy} expired run(s) were busy and {Failed} failed, left for the next sweep.",
+                deleted, busy, failed);
         return deleted;
+    }
+
+    /// <summary>
+    /// The expired runs among the candidate ids whose root has not been judged yet this sweep, or
+    /// <c>null</c> when they could not be read (the roots are then not marked judged).
+    /// </summary>
+    private async Task<List<ExpiredRun>?> SelectExpiredAsync(
+        IReadOnlyCollection<string> ids, HashSet<string> judgedRoots, RetentionCutoffs cutoffs, CancellationToken ct)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var found = await store.FindManyAsync(DesktopFilter(ids: ids.ToList()), ct).ConfigureAwait(false);
+            var roots = found
+                .Select(i => RetentionInstance.From(i).RootId)
+                .Where(r => !judgedRoots.Contains(r))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (roots.Count == 0) return new List<ExpiredRun>();
+
+            var members = await LoadRunsAsync(store, roots, ct).ConfigureAwait(false);
+            var expired = DesktopRunRetention.SelectExpired(members, cutoffs).ToList();
+            judgedRoots.UnionWith(roots);
+            return expired;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Desktop run retention could not read {Count} candidate(s) ({ErrorType}).", ids.Count, ex.GetType().Name);
+            return null;
+        }
     }
 
     /// <summary>
