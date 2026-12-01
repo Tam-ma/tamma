@@ -43,6 +43,7 @@ fail() {
 # parses and carries summary.decision. Decisions compare without case; COMMENT
 # is not an approval and is read as request_changes. Output is the normalized
 # result.json `review` object. No match → no output → the run fails closed.
+# shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
 REVIEW_VERDICT_JQ='
 # One pass: every balanced {…} pair. Quotes count only inside an object, so an
 # apostrophe or a lone quote in prose cannot hide a brace.
