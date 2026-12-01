@@ -381,26 +381,30 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             failedStepId, failedDetail, "ambiguity-scoring",
             ctx => $"ambiguity-scoring returned no usable decision (status '{ambiguityStatus.Get(ctx)}')");
 
-        RecordAutomationVerdictActivity RecordVerdict(string id, string stage, Func<Elsa.Expressions.Models.ExpressionExecutionContext, string> clarity)
+        // The two verdict nodes are declared with literal Id/Name so the static workflow-map
+        // generator (packages/workflow-viewer) can read them; ConfigureVerdict wires the inputs.
+        RecordAutomationVerdictActivity ConfigureVerdict(
+            RecordAutomationVerdictActivity record, string stage,
+            Func<Elsa.Expressions.Models.ExpressionExecutionContext, string> clarity)
         {
-            var record = new RecordAutomationVerdictActivity
-            {
-                Id = id,
-                Name = $"Record Automation Verdict ({stage})",
-                Stage = new Input<string>(stage),
-                Clarity = new Input<string?>(ctx => clarity(ctx)),
-                AmbiguityScore = new Input<double>(ctx => ambiguityScore.Get(ctx)),
-                AmbiguityThreshold = new Input<double>(ctx => ambiguityThreshold.Get(ctx)),
-                FixedCheckpoints = new Input<string[]?>(ctx => FixedHumanCheckpoints(requireProdApproval.Get(ctx))),
-                Repository = new Input<string?>(ctx => repository.Get(ctx)),
-                IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
-                TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
-            };
-            record.SetDisplayText($"Record Automation Verdict ({stage})");
+            record.Stage = new Input<string>(stage);
+            record.Clarity = new Input<string?>(ctx => clarity(ctx));
+            record.AmbiguityScore = new Input<double>(ctx => ambiguityScore.Get(ctx));
+            record.AmbiguityThreshold = new Input<double>(ctx => ambiguityThreshold.Get(ctx));
+            record.FixedCheckpoints = new Input<string[]?>(ctx => FixedHumanCheckpoints(requireProdApproval.Get(ctx)));
+            record.Repository = new Input<string?>(ctx => repository.Get(ctx));
+            record.IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx));
+            record.TenantId = new Input<string?>(ctx => tenantId.Get(ctx));
+            record.SetDisplayText(record.Name ?? record.Id);
             return record;
         }
 
-        var recordVerdictAtIntake = RecordVerdict("RecordVerdictAtIntake", "intake",
+        var recordVerdictAtIntake = new RecordAutomationVerdictActivity
+        {
+            Id = "RecordVerdictAtIntake",
+            Name = "Record Automation Verdict (intake)",
+        };
+        ConfigureVerdict(recordVerdictAtIntake, "intake",
             ctx => ambiguityDecision.Get(ctx) == AmbiguityDecisionClarify
                 ? AutomationVerdict.ClarityUnclear
                 : AutomationVerdict.ClarityClear);
@@ -462,7 +466,12 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             ctx => (object)EnrichWorkItem(workItemJson.Get(ctx), clarifiedJson.Get(ctx)),
             "ApplyClarification", "Apply Clarified Requirement");
 
-        var recordVerdictAfterClarification = RecordVerdict("RecordVerdictAfterClarification", "after-clarification",
+        var recordVerdictAfterClarification = new RecordAutomationVerdictActivity
+        {
+            Id = "RecordVerdictAfterClarification",
+            Name = "Record Automation Verdict (after clarification)",
+        };
+        ConfigureVerdict(recordVerdictAfterClarification, "after-clarification",
             _ => AutomationVerdict.ClarityClarified);
 
         var notifyClarified = NotifyIssue("NotifyClarified", repository, issueNumber,

@@ -9,7 +9,7 @@ This page is the index for the 35 development-orchestration workflows in the sys
 | # | Workflow | Definition ID | Description | Page |
 |---|----------|---------------|-------------|------|
 | 1 | **ADL Orchestrator** | `adl-orchestrator` | Priority-based work item selection, fire-and-forget cycle dispatch, triage integration | [Details](Workflow-ADL-Orchestrator) |
-| 2 | **Single Issue Cycle** | `single-issue-cycle` | 15-step autonomous development cycle for one issue (receives pre-selected work item from ADL) | [Details](Workflow-Single-Issue-Cycle) |
+| 2 | **Single Issue Cycle** | `single-issue-cycle` | Autonomous development cycle for one issue (receives a pre-selected work item from ADL); asks clarifying questions before planning when the request is unclear | [Details](Workflow-Single-Issue-Cycle) |
 | 3 | **Issue Triage** | `issue-triage` | Fetch untriaged items, panel review, PO decision, apply labels | [Details](Workflow-Triage) |
 | 4 | **Context Gathering** | `context-gathering` | Sequential role-based codebase scanning via LLM Call sub-workflow | [Details](Workflow-Context-Gathering) |
 | 5 | **Plan Generation** | `plan-generation` | AI plan generation with human approval loop | [Details](Workflow-Plan-Generation) |
@@ -40,8 +40,8 @@ This page is the index for the 35 development-orchestration workflows in the sys
 | 30 | **Triage PO Decision** | `triage-po-decision` | PO makes final triage decision based on panel review | [Details](Workflow-Triage-PO-Decision) |
 | 31 | **Issue Decomposition** | `issue-decomposition` | Decompose a complex issue into ordered sub-tasks with dependencies via mediated LLM | [Details](Workflow-Issue-Decomposition) |
 | 32 | **Research** | `research` | Autonomous investigation: context gathering + ranked, confidence-scored research report | [Details](Workflow-Research) |
-| 33 | **Ambiguity Scoring** | `ambiguity-scoring` | Score requirement ambiguity (0..1 + itemised breakdown), threshold decides clarify vs proceed | [Details](Workflow-Ambiguity-Scoring) |
-| 34 | **Clarifying Questions** | `clarifying-questions` | LLM-generated clarifying questions, human answers via bookmark, incorporate into clarified requirement | [Details](Workflow-Clarifying-Questions) |
+| 33 | **Ambiguity Scoring** | `ambiguity-scoring` | Score requirement ambiguity (0..1 + itemised breakdown); the single issue cycle uses its clarify / proceed decision before planning | [Details](Workflow-Ambiguity-Scoring) |
+| 34 | **Clarifying Questions** | `clarifying-questions` | Post clarifying questions on the issue, wait for answers (API or a reply on the issue), incorporate them into a clarified requirement | [Details](Workflow-Clarifying-Questions) |
 | 35 | **Design Proposal** | `design-proposal` | Generate design proposal (alternatives + trade-offs), deliver to issue, human approve/reject gate | [Details](Workflow-Design-Proposal) |
 
 ## Dependency Diagram
