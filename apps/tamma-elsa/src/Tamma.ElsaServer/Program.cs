@@ -752,6 +752,14 @@ app.MapPost("/elsa/api/documents/input/resume",
     Tamma.ElsaServer.Endpoints.DocumentInputResumeEndpoint.Resume)
     .RequireAuthorization();
 
+// Issue-reply resume: Tamma.Api's issue-comment webhook handler forwards a person's reply on
+// the issue here; the endpoint resumes the clarification wait armed on the tenant+repo+issue
+// issue-reply-{tenant}-{repo}-{n} bookmark (WaitForDocumentInputActivity's second resume path).
+// Same auth model and engine-internal ungoverned-route accounting as the pr-merged resume seam.
+app.MapPost("/elsa/api/adl/issue-reply/resume",
+    Tamma.ElsaServer.Endpoints.IssueReplyResumeEndpoint.Resume)
+    .RequireAuthorization();
+
 // Epic 31 P3 (DG-5) — the engine-side half of the CI completion poller.
 // Tamma.Api's CiCompletionPollerService enumerates suspended CI-result waits
 // here (the WaitForCIResultsActivity bookmark under the common

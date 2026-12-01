@@ -21,6 +21,40 @@ Every step fires a parallel **UpdateIssueStatus** sub-workflow (fire-and-forget)
            |
            v
 +---------------------+
+| 1b. Pre-route       |
+| question / needs-   |
+| human / plan        |
++----------+----------+
+           | plan
+           v
++---------------------+
+| 1c. Score ambiguity |
+| (ambiguity-scoring) |
+| + record automation |
+|   verdict           |
++--+---------------+--+
+ clear          unclear
+   |               |
+   |               v
+   |    +---------------------+
+   |    | Ask clarifying      |
+   |    | questions on issue  |
+   |    | (clarifying-        |
+   |    |  questions), wait   |
+   |    +--+-------------+----+
+   |   answered     no answer /
+   |       |        still unclear
+   |       |            |
+   |       |            v
+   |       |     Hand off: needs-human
+   |       |     label + comment,
+   |       |     report needsHuman --> Finish
+   |       v
+   |   merge answers into the work
+   |   item, record verdict again
+   |       |
+   v       v
++---------------------+
 | 2. Gather Context   |
 | (context-gathering) |
 | PO LLM + vector DB  |
@@ -142,8 +176,10 @@ approved defer  split  needsHuman
 | Step | Activity / Sub-Workflow | Description |
 |------|------------------------|-------------|
 | 1 | `ValidateWorkItemActivity` | Validates the work item received from ADL (does not self-select issues) |
-| 2 | `context-gathering` (sub-workflow, wait) | PO LLM + vector DB gather codebase context, story metadata, patterns |
-| 3 | `plan-generation` (sub-workflow, wait) | Architect LLM generates implementation plan as a task DAG |
+| 1b | Pre-route | Reads the accepted triage decision. A question is answered and closed; a needs-human item is handed off; everything else goes on to planning |
+| 1c | `ambiguity-scoring` (sub-workflow, wait) + `clarifying-questions` (sub-workflow, wait) | Asks for requirements before planning. See [Asking for requirements before planning](#asking-for-requirements-before-planning) |
+| 2 | `context-gathering` (sub-workflow, wait) | PO LLM + vector DB gather codebase context, story metadata, patterns. Uses the clarified work item when clarification ran |
+| 3 | `plan-generation` (sub-workflow, wait) | Architect LLM generates implementation plan as a task DAG. Uses the clarified work item when clarification ran |
 | 4 | `plan-review` (sub-workflow, wait) | 7-role LLM panel (architect, dev, QA, security, devops, PO, orchestrator) reviews plan through iterative discussion rounds |
 | 5 | `task-creation` (sub-workflow, wait) | Senior dev LLM breaks plan into deep implementation plans per task |
 | 6 | `task-review` (sub-workflow, wait) | 4-role LLM panel (architect, senior dev, dev, QA) reviews tasks |
@@ -173,6 +209,46 @@ approved defer  split  needsHuman
 11. **Deployment pipeline** -- QA -> UAT -> Prod stages after merge
 12. **Issue updated at every step** -- tech writer LLM summarizes progress via `UpdateIssueStatus` sub-workflow (fire-and-forget)
 13. **Every exit reports to orchestrator** -- via engine callback API through `ReportCycleResultActivity`
+
+## Asking for requirements before planning
+
+After the pre-route, and before any context gathering or planning, the cycle checks whether the request is clear enough to build.
+
+1. **Score the request.** The cycle runs [Ambiguity Scoring](Workflow-Ambiguity-Scoring) (product owner role). It reads only the child's decision: `proceed` or `clarify`. The threshold comes from the acceptance rules, not from the cycle. Any other result (for example, the scoring run failed) fails the cycle loudly.
+2. **Clear request.** The cycle goes straight on to context gathering.
+3. **Unclear request.** The cycle runs [Clarifying Questions](Workflow-Clarifying-Questions) and waits for it to finish. That workflow posts the questions on the issue, waits for answers (a reply on the issue counts), and turns the answers into a clarified requirement.
+   - **Answers received and the requirement is resolved:** the clarified requirement is merged into the work item (the original fields are kept, and `clarifiedRequirement` and `clarification` are added). Context gathering and plan generation use this version.
+   - **No answer before the timeout, answers that still leave it unclear, or the questions could not be posted:** the cycle hands the issue to a person (see below).
+   - **The clarification run failed:** the cycle fails loudly (`CYCLE.STEP_FAILED`, `tamma-error`).
+
+### Hand-off to a person
+
+A hand-off is never a silent stop and never a success:
+
+- The cycle posts a comment and adds the `needs-human` label (and removes `tamma-processing`). It waits for the platform to confirm both. If that post fails, the cycle fails loudly instead.
+- It records `CYCLE.CLARIFICATION.HANDED_OFF`, with the reason (`timed_out`, `delivery_failed`, or `clarified` but unresolved) in `data.status`.
+- It reports `needsHuman` to the orchestrator.
+
+The comment says what a re-queue will do, and that is what happens:
+
+| Reason | What the comment says | What a re-queue does |
+|--------|----------------------|----------------------|
+| No answer in time | Answer the questions above in a reply (if you haven't already), then re-queue | Reads the replies posted since the questions (including any posted during the wait that didn't resume it) and uses them. If there are none, posts the questions again and waits |
+| Questions could not be posted | Re-queue to have Tamma post the questions again | Posts the questions again and waits. If that post fails too, hands off again |
+| Answers left it unclear | Reply below with more detail, then re-queue | Reads only the replies posted after this hand-off comment (the earlier ones were already used). If there are none, posts the questions again and waits |
+
+Only replies from the issue author, or from someone with write access to the repository, count as answers. See [Who may answer](Workflow-Clarifying-Questions#who-may-answer).
+
+### "Can this run fully automatic?" verdict
+
+The cycle records an advisory verdict as the `CYCLE.AUTOMATION_VERDICT.RECORDED` event, twice: at intake (right after scoring) and again after clarification. The orchestrator reads it from the event stream.
+
+- **Clarity:** `clear`, `clarified`, or `unclear`.
+- **Actions:** for each action the cycle will request (issue comments, branch, agent run, pull request create and undraft, merge to main, deploy to QA, UAT and production), the cycle asks the governance gate how it would answer. These are previews: they carry no correlation id, so they open no approval and spend no grant.
+- **Fixed human gates:** the merge approval always waits for a person in this cycle, and the production deploy approval does too when it is forced. So the best verdict today is `automatic-with-checkpoints`.
+- **Verdict:** `fully-automatic`, `automatic-with-checkpoints` (with the list of checkpoints), or `needs-you-first` (unclear request, or an action the gate denies). If the gate can't be reached for an action, that action counts as a checkpoint.
+
+The cycle never branches on the verdict, and no code compares the autonomy dial number. The governance gate already applies the dial and the action levels, and the enforcing gates still decide at each action.
 
 ## The draft step: why it exists
 
@@ -218,7 +294,7 @@ All exit paths converge to `ReportCycleResultActivity` which reports back to the
 | `success` | Deployment pipeline completed successfully |
 | `deferred` | Plan review decided to defer the issue |
 | `split` | Plan review decided to split into sub-issues |
-| `needsHuman` | Plan review determined human intervention needed |
+| `needsHuman` | Plan review determined human intervention needed, the pre-route sent the issue to a person, or clarification handed off (no answer, still unclear, or the questions could not be posted) |
 | `error` | Branch creation, PR creation, or other unrecoverable failure |
 | `tddFailed` | TDD loop failed after retries |
 | `reviewRejected` | PR review rejected the changes |
@@ -241,6 +317,7 @@ All exit paths converge to `ReportCycleResultActivity` which reports back to the
 | Activity | Event Type | Description |
 |----------|-----------|-------------|
 | `ValidateWorkItemActivity` | `CYCLE.WORKITEM.VALIDATE` | Validates incoming work item from ADL |
+| `RecordAutomationVerdictActivity` | `CYCLE.AUTOMATION_VERDICT.RECORDED` | Records the advisory "can this run fully automatic?" verdict at intake and after clarification |
 | `ReportCycleResultActivity` | `CYCLE.RESULT.REPORT` | Reports cycle outcome to orchestrator via engine callback API |
 | `WaitForPRApprovalActivity` | `CYCLE.PR.APPROVAL.WAIT` | Bookmark that blocks until PR is approved |
 | `WaitForPRMergedActivity` | `CYCLE.PR.MERGE.WAIT` | Bookmark that blocks until PR is merged |

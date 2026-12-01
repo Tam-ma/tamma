@@ -7,6 +7,8 @@ using Tamma.Data.Repositories;
 using Tamma.Platforms.Abstractions;
 using PModels = Tamma.Platforms.Abstractions.Models;
 
+using Tamma.Core.Requirements;
+
 namespace Tamma.Api.Services.Git;
 
 /// <summary>
@@ -84,6 +86,28 @@ public sealed class GitMediationService : IGitMediationService
         ArgumentNullException.ThrowIfNull(body);
         return ExecuteGuardedAsync(tenantId, repo, GitEventTypes.IssueUpdateOperation, GitEventTypes.IssueUpdatedFailed, body.CorrelationId, ct,
             () => UpdateIssueCoreAsync(tenantId, repo, issueNumber, body, ct));
+    }
+
+    public Task<GitMediationResult> ListClarificationAnswersAsync(Guid? tenantId, string repo, int issueNumber, string correlationId, CancellationToken ct = default)
+        => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.ClarificationAnswersReadOperation, GitEventTypes.ClarificationAnswersReadFailed, correlationId, ct,
+            () => ListClarificationAnswersCoreAsync(tenantId, repo, issueNumber, correlationId, ct));
+
+    public async Task<AnswererCheck> CheckAnswererAsync(Guid? tenantId, string repo, string commenterLogin, string? authorAssociation, bool authoredIssue, CancellationToken ct = default)
+    {
+        try
+        {
+            if (!(await _authorizer.AuthorizeAsync(tenantId, repo, ct).ConfigureAwait(false)).Allowed) return AnswererCheck.NotAllowed;
+            var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+            if (cred is null) return AnswererCheck.LookupFailed;
+            var (owner, repoName) = GitRepoName.Split(repo);
+            var screen = new AnswerScreen(cred.Client, owner, repoName);
+            return await screen.CheckAsync(commenterLogin, authorAssociation, authoredIssue, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "The answerer check failed on {Repo}", LogSanitizer.Clean(repo));
+            return AnswererCheck.LookupFailed;
+        }
     }
 
     public Task<GitMediationResult> GetPullRequestCommentsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default)
@@ -490,7 +514,10 @@ public sealed class GitMediationService : IGitMediationService
         // surfaces a loud typed failure (no partial false success).
         if (!string.IsNullOrWhiteSpace(body.Body))
         {
-            var comment = await cred.Client.CreateIssueCommentAsync(owner, repoName, issueText, body.Body!, ct).ConfigureAwait(false);
+            // Every comment Tamma posts carries a hidden marker, so the issue-comment webhook
+            // never reads Tamma's own comment back as a person's answer (IssueReplyWebhookHandler).
+            var comment = await cred.Client.CreateIssueCommentAsync(
+                owner, repoName, issueText, Tamma.Core.Requirements.TammaCommentMarker.Append(body.Body), ct).ConfigureAwait(false);
             if (comment is not PlatformResult<PModels.IssueComment>.Ok)
                 return await IssueFailAsync(tenantId, repo, issueNumber, body.CorrelationId, cred.Source, Describe(comment), ct).ConfigureAwait(false);
         }
@@ -625,6 +652,182 @@ public sealed class GitMediationService : IGitMediationService
         await EmitAsync(GitEventTypes.PrCommentsReadSuccess, op, tenantId, repo, correlationId, cred.Source, null,
             new { prNumber, commentCount = comments.Count }, ct).ConfigureAwait(false);
         return ok;
+    }
+
+    // ===================================================================
+    // Clarification answers — people's replies since Tamma's latest round
+    // ===================================================================
+
+    private async Task<GitMediationResult> ListClarificationAnswersCoreAsync(Guid? tenantId, string repo, int issueNumber, string correlationId, CancellationToken ct)
+    {
+        var op = GitEventTypes.ClarificationAnswersReadOperation;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, GitEventTypes.ClarificationAnswersReadFailed, correlationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, GitEventTypes.ClarificationAnswersReadFailed, correlationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var issueText = issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var res = await cred.Client.ListIssueCommentsAsync(owner, repoName, issueText, ct).ConfigureAwait(false);
+        if (res is not PlatformResult<IReadOnlyList<PModels.IssueComment>>.Ok resOk)
+        {
+            var failure = Describe(res);
+            var failCode = failure.CapabilityUnsupported ? GitFailureCodes.CapabilityUnsupported : MapReadFailure(failure.Reason);
+            await EmitAsync(GitEventTypes.ClarificationAnswersReadFailed, op, tenantId, repo, correlationId, cred.Source, failCode,
+                new { issueNumber }, ct).ConfigureAwait(false);
+            return new GitMediationResult
+            {
+                Success = false,
+                CredentialSource = cred.Source,
+                Outcome = "Error",
+                FailureCode = failCode,
+                FailureReason = failure.Reason,
+                PlatformStatusCode = ParsePlatformStatus(failure.Reason),
+                CorrelationId = correlationId,
+            };
+        }
+
+        var screen = new AnswerScreen(cred.Client, owner, repoName, issueText);
+        var answers = new List<PrCommentDto>();
+        var lookupFailures = 0;
+        foreach (var c in AnswerScreen.SinceLatestRound(resOk.Value))
+        {
+            var check = await screen.CheckAsync(c.AuthorLogin, c.AuthorAssociation, authoredIssue: null, ct).ConfigureAwait(false);
+            if (check == AnswererCheck.LookupFailed) lookupFailures++;
+            if (check != AnswererCheck.Allowed)
+                continue;
+            answers.Add(new PrCommentDto
+            {
+                Id = long.TryParse(c.Id, out var id) ? id : 0,
+                Body = c.Body,
+                Author = c.AuthorLogin,
+                CreatedAt = c.CreatedAt.UtcDateTime,
+            });
+        }
+
+        await EmitAsync(GitEventTypes.ClarificationAnswersReadSuccess, op, tenantId, repo, correlationId, cred.Source, null,
+            new { issueNumber, answerCount = answers.Count, lookupFailures }, ct).ConfigureAwait(false);
+        return new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = "Done",
+            Comments = answers,
+            CorrelationId = correlationId,
+        };
+    }
+
+    /// <summary>
+    /// Who may answer Tamma's clarifying questions on one repo. The answer becomes the
+    /// requirement that drives planning and code, so only the issue author or someone with
+    /// write access (or a trusted GitHub association) counts; Tamma's own identity never does.
+    /// Every lookup failure fails closed. Caches per login.
+    /// </summary>
+    internal sealed class AnswerScreen
+    {
+        private readonly IGitPlatformClient _client;
+        private readonly string _owner;
+        private readonly string _repo;
+        private readonly string? _issueNumber;
+        private readonly Dictionary<string, AnswererCheck> _cache = new(StringComparer.OrdinalIgnoreCase);
+        private string? _ownLogin;
+        private bool _ownLoaded;
+        private string? _issueAuthor;
+        private bool _issueAuthorLoaded;
+
+        public AnswerScreen(IGitPlatformClient client, string owner, string repo, string? issueNumber = null)
+        {
+            _client = client;
+            _owner = owner;
+            _repo = repo;
+            _issueNumber = issueNumber;
+        }
+
+        /// <summary>People's substantive comments after Tamma's latest clarification comment
+        /// (questions or hand-off); none when there is no such comment.</summary>
+        public static IEnumerable<PModels.IssueComment> SinceLatestRound(IReadOnlyList<PModels.IssueComment> comments)
+        {
+            var anchor = -1;
+            for (var i = 0; i < comments.Count; i++)
+                if (TammaCommentMarker.IsMarked(comments[i].Body) && TammaCommentMarker.IsClarifyAnchor(comments[i].Body))
+                    anchor = i;
+            if (anchor < 0) yield break;
+            for (var i = anchor + 1; i < comments.Count; i++)
+            {
+                var c = comments[i];
+                if (TammaCommentMarker.IsMarked(c.Body) || c.AuthorIsBot
+                    || c.AuthorLogin.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase)
+                    || !IssueReplyPolicy.IsSubstantive(c.Body))
+                    continue;
+                yield return c;
+            }
+        }
+
+        /// <param name="authoredIssue">Known from a webhook payload; null → look it up.</param>
+        public async Task<AnswererCheck> CheckAsync(string? login, string? association, bool? authoredIssue, CancellationToken ct)
+        {
+            if (string.IsNullOrWhiteSpace(login)) return AnswererCheck.NotAllowed;
+            if (_cache.TryGetValue(login, out var cached)) return cached;
+            var result = await DecideAsync(login, association, authoredIssue, ct).ConfigureAwait(false);
+            _cache[login] = result;
+            return result;
+        }
+
+        private async Task<AnswererCheck> DecideAsync(string login, string? association, bool? authoredIssue, CancellationToken ct)
+        {
+            // Any App bot — including a GitHub App installation's own {slug}[bot] account — is
+            // never a person answering. (App drivers don't call /user; this rule covers them.)
+            if (login.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase)) return AnswererCheck.NotAllowed;
+
+            // Tamma's own identity (a PAT user on platforms that don't flag bots).
+            if (!_ownLoaded)
+            {
+                _ownLoaded = true;
+                if (await _client.GetAuthenticatedLoginAsync(ct).ConfigureAwait(false) is PlatformResult<string>.Ok me)
+                    _ownLogin = me.Value;
+            }
+            if (!string.IsNullOrWhiteSpace(_ownLogin) && string.Equals(_ownLogin, login, StringComparison.OrdinalIgnoreCase))
+                return AnswererCheck.NotAllowed;
+
+            // Only the repo owner is trusted outright; MEMBER / COLLABORATOR can be read-only.
+            if (IssueReplyPolicy.IsOwnerAssociation(association)) return AnswererCheck.Allowed;
+
+            var isAuthor = authoredIssue;
+            if (isAuthor is null && _issueNumber is not null)
+            {
+                if (!_issueAuthorLoaded)
+                {
+                    _issueAuthorLoaded = true;
+                    if (await _client.GetIssueAuthorAsync(_owner, _repo, _issueNumber, ct).ConfigureAwait(false) is PlatformResult<string>.Ok author)
+                        _issueAuthor = author.Value;
+                }
+                isAuthor = IssueReplyPolicy.IsIssueAuthor(login, _issueAuthor);
+            }
+            if (isAuthor == true) return AnswererCheck.Allowed;
+
+            // GitHub reports the association authoritatively: CONTRIBUTOR / NONE / … are not
+            // collaborators, so no permission round-trip is needed.
+            if (!IssueReplyPolicy.MayHaveRepoAccess(association)) return AnswererCheck.NotAllowed;
+
+            var permission = await _client.GetRepoPermissionAsync(_owner, _repo, login, ct).ConfigureAwait(false);
+            return permission switch
+            {
+                PlatformResult<PModels.RepoPermission>.Ok { Value: >= PModels.RepoPermission.Write } => AnswererCheck.Allowed,
+                PlatformResult<PModels.RepoPermission>.Ok => AnswererCheck.NotAllowed,
+                // A 404 on the permission read is treated as "not allowed", not as a failed
+                // lookup: the repo was already authorized for this tenant (_authorizer above)
+                // and the credential can read it, so a 404 here is about the USER. On GitHub
+                // and Gitea/Forgejo that means the login does not exist; a real user who is
+                // not a collaborator gets 200 with read/none, which the Ok arm handles. On
+                // Gitea/Forgejo the read needs repo admin: a 403 lands in LookupFailed below
+                // (fail closed; only the issue author can then answer).
+                PlatformResult<PModels.RepoPermission>.Failed { Error: PlatformError.NotFound } => AnswererCheck.NotAllowed,
+                _ => AnswererCheck.LookupFailed,
+            };
+        }
     }
 
     // ===================================================================

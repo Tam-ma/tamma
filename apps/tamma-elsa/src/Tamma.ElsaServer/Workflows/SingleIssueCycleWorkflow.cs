@@ -15,6 +15,7 @@ using Tamma.Activities.Context;
 using Tamma.Activities.Documents;
 using Tamma.Core.Documents.Resume;
 using Tamma.Core.Documents.Types;
+using Tamma.Core.Requirements;
 using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
 
@@ -27,7 +28,11 @@ namespace Tamma.ElsaServer.Workflows;
 /// Receives a pre-selected work item from the ADL Orchestrator.
 ///
 /// Flow:
-///   Validate Work Item → Gather Context → Generate Plan → Review Plan
+///   Validate Work Item → Pre-Route → Score Ambiguity (+ advisory automation verdict)
+///     ├─ unclear → Clarifying Questions (posted on the issue; a reply there resumes the
+///     │    wait) → answers incorporated → Gather Context; no answer → needs-human hand-off
+///     └─ clear → Gather Context
+///   Gather Context → Generate Plan → Review Plan
 ///     ├─ approved → Create Tasks → Review Tasks → Create Branch
 ///     │    → TDD Cycle (per task) → Create PR → CI Check
 ///     │    → Code Review → Merge → Report Complete
@@ -318,6 +323,215 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         reportPreRouteNeedsHuman.SetDisplayText("Report Pre-Route Needs Human");
 
         // ================================================================
+        // 1c. Ask for requirements before planning.
+        // Score how clear the request is (product_owner / score-ambiguity, via the
+        // ambiguity-scoring lifecycle binding; the threshold is acceptance-rules config,
+        // never a constant here). A clear request goes on to context gathering. An unclear
+        // one runs clarifying-questions: the questions are posted on the issue, the wait
+        // has a durable timeout, a reply on the issue (issue-comment webhook) resumes it,
+        // and product_owner / incorporate-answers produces the clarified requirement that
+        // planning then uses. No answer → an honest needs-human hand-off (label + comment
+        // + needsHuman report), never a silent continue. Every awaited result is checked.
+        // An advisory automation verdict is recorded at intake and after clarification;
+        // nothing here branches on it (the orchestrator reads it).
+        // ================================================================
+        var ambiguityDecision = builder.WithVariable<string>("AmbiguityDecision", "").Persisted();
+        var ambiguityStatus = builder.WithVariable<string>("AmbiguityStatus", "").Persisted();
+        var ambiguityScore = builder.WithVariable<double>("AmbiguityScore", 0d).Persisted();
+        var ambiguityThreshold = builder.WithVariable<double>("AmbiguityThreshold", 0d).Persisted();
+        var ambiguityAssessment = builder.WithVariable<string>("AmbiguityAssessment", "").Persisted();
+        var clarifyRoute = builder.WithVariable<string>("ClarifyRoute", ClarifyRouteFailed).Persisted();
+        var clarifyStatus = builder.WithVariable<string>("ClarifyStatus", "").Persisted();
+        var clarifyHandOffMessage = builder.WithVariable<string>("ClarifyHandOffMessage", "").Persisted();
+        // The work item enriched with the clarified requirement; empty until clarification
+        // succeeds (planning then reads the original work item).
+        var requirementsJson = builder.WithVariable<string>("RequirementsJson", "").Persisted();
+        // The accepted resolution document from clarifying-questions (incorporate-answers).
+        var clarifiedJson = builder.WithVariable<string>("ClarifiedJson", "").Persisted();
+
+        var scoreAmbiguity = new DispatchWorkflow
+        {
+            Id = "ScoreAmbiguity",
+            Name = "Score Ambiguity",
+            WorkflowDefinitionId = new("ambiguity-scoring"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["issueId"] = $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}",
+                ["requirement"] = workItemJson.Get(ctx),
+                ["context"] = "",
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        scoreAmbiguity.SetDisplayText("Score Ambiguity");
+
+        var extractAmbiguity = Assign(ambiguityDecision, ctx =>
+        {
+            var result = subResult.Get(ctx);
+            ambiguityStatus.Set(ctx, ReadString(result, "status"));
+            ambiguityScore.Set(ctx, ReadDouble(result, "score"));
+            ambiguityThreshold.Set(ctx, ReadDouble(result, "threshold"));
+            ambiguityAssessment.Set(ctx, ReadString(result, "assessment"));
+            return (object)ReadString(result, "decision");
+        }, "ExtractAmbiguity", "Extract Ambiguity");
+
+        var ambiguityOk = StepGate("AmbiguityOk", "Ambiguity Scored?",
+            ctx => IsAmbiguityDecisionUsable(ambiguityDecision.Get(ctx)),
+            failedStepId, failedDetail, "ambiguity-scoring",
+            ctx => $"ambiguity-scoring returned no usable decision (status '{ambiguityStatus.Get(ctx)}')");
+
+        // The two verdict nodes are declared with literal Id/Name so the static workflow-map
+        // generator (packages/workflow-viewer) can read them; ConfigureVerdict wires the inputs.
+        RecordAutomationVerdictActivity ConfigureVerdict(
+            RecordAutomationVerdictActivity record, string stage,
+            Func<Elsa.Expressions.Models.ExpressionExecutionContext, string> clarity)
+        {
+            record.Stage = new Input<string>(stage);
+            record.Clarity = new Input<string?>(ctx => clarity(ctx));
+            record.AmbiguityScore = new Input<double>(ctx => ambiguityScore.Get(ctx));
+            record.AmbiguityThreshold = new Input<double>(ctx => ambiguityThreshold.Get(ctx));
+            record.FixedCheckpoints = new Input<string[]?>(ctx => FixedHumanCheckpoints(requireProdApproval.Get(ctx)));
+            record.Repository = new Input<string?>(ctx => repository.Get(ctx));
+            record.IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx));
+            record.TenantId = new Input<string?>(ctx => tenantId.Get(ctx));
+            record.SetDisplayText(record.Name ?? record.Id);
+            return record;
+        }
+
+        var recordVerdictAtIntake = new RecordAutomationVerdictActivity
+        {
+            Id = "RecordVerdictAtIntake",
+            Name = "Record Automation Verdict (intake)",
+        };
+        ConfigureVerdict(recordVerdictAtIntake, "intake",
+            ctx => ambiguityDecision.Get(ctx) == AmbiguityDecisionClarify
+                ? AutomationVerdict.ClarityUnclear
+                : AutomationVerdict.ClarityClear);
+
+        var needsClarification = new FlowDecision(ctx => ambiguityDecision.Get(ctx) == AmbiguityDecisionClarify)
+        {
+            Id = "NeedsClarification",
+            Name = "Needs Clarification?",
+        };
+        needsClarification.SetDisplayText("Needs Clarification?");
+
+        var askClarifyingQuestions = new DispatchWorkflow
+        {
+            Id = "AskClarifyingQuestions",
+            Name = "Ask Clarifying Questions",
+            WorkflowDefinitionId = new("clarifying-questions"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["sessionId"] = Guid.NewGuid(),
+                ["issueId"] = $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}",
+                ["requirement"] = workItemJson.Get(ctx),
+                ["ambiguityContext"] = ambiguityAssessment.Get(ctx) ?? "",
+                // The questions are posted on this issue, and a reply there resumes the wait.
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        askClarifyingQuestions.SetDisplayText("Ask Clarifying Questions");
+
+        var extractClarification = Assign(clarifyRoute, ctx =>
+        {
+            var result = subResult.Get(ctx);
+            var status = ReadString(result, "status");
+            clarifyStatus.Set(ctx, status);
+            var route = RouteClarification(result);
+            clarifiedJson.Set(ctx, ReadString(result, "clarifiedRequirement"));
+            clarifyHandOffMessage.Set(ctx, ClarificationHandOffMessage(status));
+            return (object)route;
+        }, "ExtractClarification", "Extract Clarification");
+
+        var clarificationOutcome = new FlowSwitch
+        {
+            Id = "ClarificationOutcome",
+            Name = "Clarification Outcome",
+            Cases =
+            {
+                new FlowSwitchCase("Clarified", ctx => clarifyRoute.Get(ctx) == ClarifyRouteClarified),
+                new FlowSwitchCase("HandOff", ctx => clarifyRoute.Get(ctx) == ClarifyRouteHandOff),
+                new FlowSwitchCase("Failed", ctx => true),
+            },
+        };
+        clarificationOutcome.SetDisplayText("Clarification Outcome");
+
+        // Clarified: planning reads the enriched work item (see EffectiveWorkItem below).
+        var applyClarification = Assign(requirementsJson,
+            ctx => (object)EnrichWorkItem(workItemJson.Get(ctx), clarifiedJson.Get(ctx)),
+            "ApplyClarification", "Apply Clarified Requirement");
+
+        var recordVerdictAfterClarification = new RecordAutomationVerdictActivity
+        {
+            Id = "RecordVerdictAfterClarification",
+            Name = "Record Automation Verdict (after clarification)",
+        };
+        ConfigureVerdict(recordVerdictAfterClarification, "after-clarification",
+            _ => AutomationVerdict.ClarityClarified);
+
+        var notifyClarified = NotifyIssue("NotifyClarified", repository, issueNumber,
+            "✅ Thanks — the answers were incorporated into the requirements. Continuing to planning.");
+
+        var clarificationFailed = StepGate("ClarificationFailed", "Clarification Failed",
+            _ => false,
+            failedStepId, failedDetail, "clarifying-questions",
+            ctx => $"clarifying-questions did not produce a usable result (status '{clarifyStatus.Get(ctx)}')");
+
+        // HandOff: awaited, so the label and the comment are confirmed before we report.
+        var handOffClarification = new DispatchWorkflow
+        {
+            Id = "HandOffClarification",
+            Name = "Hand Off: Requirements Unclear",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["message"] = clarifyHandOffMessage.Get(ctx),
+                ["addLabels"] = new[] { "needs-human" },
+                ["removeLabels"] = new[] { "tamma-processing" },
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        handOffClarification.SetDisplayText("Hand Off: Requirements Unclear");
+
+        var clarificationHandOffPosted = StepGate("ClarificationHandOffPosted", "Hand-Off Posted?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "clarification-handoff",
+            ctx => "update-issue-status did not confirm the needs-human hand-off was posted: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
+
+        var emitClarificationHandedOff = new EmitCycleEventActivity
+        {
+            Id = "EmitClarificationHandedOff",
+            Name = "Emit CYCLE.CLARIFICATION.HANDED_OFF",
+            EventType = new Input<string>(_ => CycleEvents.ClarificationHandedOff),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            StepId = new Input<string?>(_ => "clarifying-questions"),
+            // A timeout or an unanswered question is an outcome, not an error.
+            OutcomeStatus = new Input<string?>(ctx => clarifyStatus.Get(ctx)),
+        };
+        emitClarificationHandedOff.SetDisplayText("Emit CYCLE.CLARIFICATION.HANDED_OFF");
+
+        var reportClarificationNeedsHuman = new ReportCycleResultActivity
+        {
+            Id = "ReportClarificationNeedsHuman",
+            Name = "Report Clarification Needs Human",
+            Reason = new("needsHuman"),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        reportClarificationNeedsHuman.SetDisplayText("Report Clarification Needs Human");
+
+        // ================================================================
         // 2. Gather Context (sub-workflow)
         // ================================================================
         var gatherContext = new DispatchWorkflow
@@ -329,7 +543,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             {
                 ["repository"] = repository.Get(ctx),
                 ["issueNumber"] = issueNumber.Get(ctx),
-                ["workItemJson"] = workItemJson.Get(ctx),
+                ["workItemJson"] = EffectiveWorkItem(workItemJson.Get(ctx), requirementsJson.Get(ctx)),
                 ["conventions"] = conventions.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
             }),
@@ -363,7 +577,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["poSummary"] = poSummary.Get(ctx),
                 ["contextIds"] = contextIds.Get(ctx),
-                ["workItemJson"] = workItemJson.Get(ctx),
+                ["workItemJson"] = EffectiveWorkItem(workItemJson.Get(ctx), requirementsJson.Get(ctx)),
                 ["reviewNotes"] = reviewNotes.Get(ctx),
                 ["revisionNumber"] = planRevisionCount.Get(ctx),
                 ["conventions"] = conventions.Get(ctx),
@@ -1808,6 +2022,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 answerQuestion, extractQuestionAnswer, answerQuestionOk, notifyQuestionAnswered,
                 questionAnswerPostedOk, ackAnswerDelivered, reportQuestionAnswered, reportPreRouteNeedsHuman,
                 emitCycleStarted,
+                // Ask for requirements before planning
+                scoreAmbiguity, extractAmbiguity, ambiguityOk, recordVerdictAtIntake, needsClarification,
+                askClarifyingQuestions, extractClarification, clarificationOutcome,
+                applyClarification, recordVerdictAfterClarification, notifyClarified, clarificationFailed,
+                handOffClarification, clarificationHandOffPosted, emitClarificationHandedOff, reportClarificationNeedsHuman,
                 gatherContext, extractContext, contextOk,
                 generatePlan, extractPlan, planOk,
                 reviewPlan, extractReviewDecision, reviewOutcome,
@@ -1887,7 +2106,33 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Pre-Route: Plan (bug/feature/chore/docs/security) → existing pipeline unchanged
                 ConnectOutcome(issuePreRoute, "Plan", notifyProcessing),
                 ConnectOutcome(issuePreRoute, "Plan", emitCycleStarted),
-                Connect(emitCycleStarted, gatherContext),
+                Connect(emitCycleStarted, scoreAmbiguity),
+
+                // 1c. Ask for requirements before planning.
+                Connect(scoreAmbiguity, extractAmbiguity),
+                Connect(extractAmbiguity, ambiguityOk),
+                ConnectOutcome(ambiguityOk, "True", recordVerdictAtIntake),
+                ConnectOutcome(ambiguityOk, "False", emitStepFailed),
+                Connect(recordVerdictAtIntake, needsClarification),
+                ConnectOutcome(needsClarification, "False", gatherContext),
+                ConnectOutcome(needsClarification, "True", askClarifyingQuestions),
+                Connect(askClarifyingQuestions, extractClarification),
+                Connect(extractClarification, clarificationOutcome),
+                //   answers incorporated → planning with the clarified requirement
+                ConnectOutcome(clarificationOutcome, "Clarified", applyClarification),
+                Connect(applyClarification, recordVerdictAfterClarification),
+                Connect(recordVerdictAfterClarification, notifyClarified),
+                Connect(recordVerdictAfterClarification, gatherContext),
+                //   no answer / still unclear → honest needs-human hand-off
+                ConnectOutcome(clarificationOutcome, "HandOff", handOffClarification),
+                Connect(handOffClarification, clarificationHandOffPosted),
+                ConnectOutcome(clarificationHandOffPosted, "True", emitClarificationHandedOff),
+                ConnectOutcome(clarificationHandOffPosted, "False", emitStepFailed),
+                Connect(emitClarificationHandedOff, reportClarificationNeedsHuman),
+                Connect(reportClarificationNeedsHuman, finish),
+                //   the clarification run itself failed → loud sink
+                ConnectOutcome(clarificationOutcome, "Failed", clarificationFailed),
+                ConnectOutcome(clarificationFailed, "False", emitStepFailed),
                 ConnectOutcome(validateItem, "Invalid", notifyInvalid),
                 ConnectOutcome(validateItem, "Invalid", reportError),
 
@@ -2209,8 +2454,138 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // Without explicit WaitAny joins Elsa treats them as implicit WaitAllActive joins
         // that never fire once a loop (the re-review) is in play — the run then ends
         // silently without its failure report (FlowJoins).
+        // gatherContext is reached either straight from a clear request or after clarification.
+        FlowJoins.WaitAny(flowchart, gatherContext);
         FlowJoins.WaitAny(flowchart, resolveReviewPrompt, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
         builder.Root = flowchart;
+    }
+
+    // ── Ask for requirements before planning ─────────────────────────
+
+    /// <summary>ambiguity-scoring's decision when the request needs clarification.</summary>
+    internal const string AmbiguityDecisionClarify = "clarify";
+
+    /// <summary>ambiguity-scoring's decision when the request is clear enough.</summary>
+    internal const string AmbiguityDecisionProceed = "proceed";
+
+    internal const string ClarifyRouteClarified = "clarified";
+    internal const string ClarifyRouteHandOff = "handOff";
+    internal const string ClarifyRouteFailed = "failed";
+
+    /// <summary>Only an explicit clarify / proceed decision is usable; anything else (a failed
+    /// or unreadable scoring run) goes to the loud sink.</summary>
+    internal static bool IsAmbiguityDecisionUsable(string? decision)
+        => decision is AmbiguityDecisionClarify or AmbiguityDecisionProceed;
+
+    /// <summary>
+    /// Route a clarifying-questions result. <c>clarified</c> with a resolved requirement →
+    /// planning; <c>timed_out</c>, or answers that did not resolve the ambiguity → an honest
+    /// needs-human hand-off; anything else (failed, missing) → the loud sink.
+    /// </summary>
+    internal static string RouteClarification(IDictionary<string, object>? result)
+    {
+        var status = ReadString(result, "status");
+        var resolved = result != null && result.TryGetValue("resolved", out var r) && r switch
+        {
+            bool b => b,
+            JsonElement { ValueKind: JsonValueKind.True } => true,
+            _ => string.Equals(r?.ToString(), "true", StringComparison.OrdinalIgnoreCase),
+        };
+        return status switch
+        {
+            "clarified" when resolved => ClarifyRouteClarified,
+            "clarified" => ClarifyRouteHandOff,
+            "timed_out" => ClarifyRouteHandOff,
+            // The questions could not be posted, so nobody could answer: hand off now.
+            "delivery_failed" => ClarifyRouteHandOff,
+            _ => ClarifyRouteFailed,
+        };
+    }
+
+    /// <summary>The needs-human comment for a clarification hand-off.</summary>
+    /// <remarks>
+    /// Each message says what a re-queue will do, and it is true. On re-queue,
+    /// clarifying-questions reads the people's replies after Tamma's latest clarify-round
+    /// comment; if there are none it posts the questions again before it waits.
+    /// <para>Only the "still unclear" hand-off starts a new round (carries the anchor): there the
+    /// earlier replies were already incorporated. The timeout hand-off does NOT: no answer was
+    /// taken in that round, so the replies since the questions comment — including any posted
+    /// during the wait that never reached it — still count. The delivery-failed hand-off has no
+    /// questions comment to follow, so it starts nothing either.</para>
+    /// </remarks>
+    internal static string ClarificationHandOffMessage(string? status) => status switch
+    {
+        "timed_out" => "🙋 Tamma asked clarifying questions on this issue but no answer arrived in time, so planning has not started. "
+            + "Handing this issue to a person. To continue: answer the questions above in a reply (if you have not already), "
+            + "then re-queue the issue. Tamma reads the replies posted since its questions by the issue author or someone with write access.",
+        "delivery_failed" => "🙋 This request needs clarification before planning, but Tamma could not post its clarifying questions here, "
+            + "so it is not waiting for answers. Handing this issue to a person. Re-queue the issue to have Tamma post the questions again.",
+        _ => TammaCommentMarker.AppendClarifyAnchor(
+            "🙋 Tamma read the answers, but the requirements are still not clear enough to plan safely. "
+            + "Handing this issue to a person. To continue: reply below with more detail, then re-queue the issue. "
+            + "If there is no new reply, Tamma posts the questions again and waits."),
+    };
+
+    /// <summary>Human gates this cycle always has, whatever the governance settings: the merge
+    /// approval, and the production deploy approval when the operator forces it.</summary>
+    internal static string[] FixedHumanCheckpoints(bool requireProdApproval)
+        => requireProdApproval ? new[] { "merge-approval", "deploy-prod-approval" } : new[] { "merge-approval" };
+
+    /// <summary>The work item planning reads: the clarified one when clarification ran.</summary>
+    internal static string EffectiveWorkItem(string? workItemJson, string? requirementsJson)
+        => string.IsNullOrWhiteSpace(requirementsJson) ? workItemJson ?? "" : requirementsJson!;
+
+    /// <summary>
+    /// Merge the clarification (the accepted resolution document) into the work item:
+    /// the original fields are kept, <c>clarifiedRequirement</c> is added at the top level and
+    /// the whole resolution under <c>clarification</c>. A non-JSON work item is kept under
+    /// <c>original</c>. Never throws.
+    /// </summary>
+    internal static string EnrichWorkItem(string? workItemJson, string? clarificationJson)
+    {
+        var node = new System.Text.Json.Nodes.JsonObject();
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(workItemJson ?? "") is System.Text.Json.Nodes.JsonObject obj)
+                node = obj;
+            else
+                node["original"] = workItemJson ?? "";
+        }
+        catch (JsonException)
+        {
+            node["original"] = workItemJson ?? "";
+        }
+
+        System.Text.Json.Nodes.JsonNode? clarification = null;
+        try { clarification = System.Text.Json.Nodes.JsonNode.Parse(clarificationJson ?? ""); }
+        catch (JsonException) { clarification = System.Text.Json.Nodes.JsonValue.Create(clarificationJson ?? ""); }
+
+        if (clarification is System.Text.Json.Nodes.JsonObject c
+            && c.TryGetPropertyValue("clarifiedRequirement", out var req) && req is not null)
+            node["clarifiedRequirement"] = req.DeepClone();
+        node["clarification"] = clarification;
+        return node.ToJsonString();
+    }
+
+    private static string ReadString(IDictionary<string, object>? result, string key)
+        => result != null && result.TryGetValue(key, out var v) && v is not null
+            ? v is JsonElement { ValueKind: JsonValueKind.String } e ? e.GetString() ?? "" : v.ToString() ?? ""
+            : "";
+
+    private static double ReadDouble(IDictionary<string, object>? result, string key)
+    {
+        if (result == null || !result.TryGetValue(key, out var v) || v is null) return 0d;
+        return v switch
+        {
+            double d => d,
+            float f => f,
+            decimal m => (double)m,
+            int i => i,
+            long l => l,
+            JsonElement { ValueKind: JsonValueKind.Number } e => e.GetDouble(),
+            _ => double.TryParse(v.ToString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var p) ? p : 0d,
+        };
     }
 
     /// <summary>Agent session id for the PR review run. Deliberately not a

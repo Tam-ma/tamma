@@ -656,13 +656,26 @@ public class MediationClientEffectSweepTests
             + "would require clearing a governance gate just to ask whether the tenant's plan "
             + "allowance permits running the next cycle, which would deadlock fail-closed limit "
             + "checks whenever autonomy is tightened."),
+
+        new("GetClarificationAnswersAsync", "2026-12-01", "PR #591 (ask for requirements before planning)",
+            "read-only: the clarification re-entry CHECK STEP (GET /api/v1/git/{owner}/{repo}/issues/"
+            + "{n}/clarification-answers). It ASKS whether people already answered Tamma's clarifying "
+            + "questions on the issue, so the workflow can choose between incorporating those answers "
+            + "and posting the questions again BEFORE either runs, and it changes nothing outside "
+            + "Tamma; the action it decides about (effect:git.issue.comment, the re-post) is "
+            + "separately catalogued and bound. Mapping the read to an ExternalEffect would be "
+            + "circular in the GetGitPlatformCapabilitiesAsync direction: gating the check on the "
+            + "comment's governance would require clearing the comment gate to learn whether a "
+            + "comment is needed at all, so a denial would deadlock the clarification at its "
+            + "re-entry instead of routing to the honest hand-off."),
     ];
 
     /// <summary>The exception set's own count pin — RE-SEEDED 2026-11-26 (Story 35-6)
-    /// at 3 when GetTokenQuotaAsync was admitted; a re-seed is a two-file edit (this
+    /// at 3 when GetTokenQuotaAsync was admitted, and 2026-12-01 (PR #591) at 4 when
+    /// GetClarificationAnswersAsync was admitted; a re-seed is a two-file edit (this
     /// seed + the RatchetDisciplineTests registry) made deliberately visible in the
     /// diff, per the D17 admission rule.</summary>
-    internal static readonly int[] NonEffectExceptionPinHistory = [3];
+    internal static readonly int[] NonEffectExceptionPinHistory = [4];
 
     /// <summary>
     /// The value <see cref="NonEffectExceptionPinHistory"/> was SEEDED at, and the
@@ -671,7 +684,7 @@ public class MediationClientEffectSweepTests
     /// named seed rather than an invisible edit to the array's first element
     /// (review F3).
     /// </summary>
-    internal const int NonEffectExceptionPinSeed = 3;
+    internal const int NonEffectExceptionPinSeed = 4;
 
     /// <summary>See <see cref="NonEffectExceptionPinSeed"/>.</summary>
     internal const int NonEffectPinSeed = 19;
@@ -878,9 +891,11 @@ public class MediationClientEffectSweepTests
         // 45 → 46 (Story 35-6, 2026-11-26): + GetTokenQuotaAsync, the pre-flight
         // plan token-quota probe called by CheckLimitsActivity alongside GetBudgetAsync.
         // Accounted for by a third D17 reviewed exception.
-        discovered.Should().HaveCount(46,
+        // 46 → 47 (PR #591, 2026-12-01): + GetClarificationAnswersAsync, the clarification
+        // re-entry check step's read. Accounted for by a fourth D17 reviewed exception.
+        discovered.Should().HaveCount(47,
             "the mediation surface is pinned exactly: 24 effect-performing + 19 baselined "
-            + "non-effect + 3 reviewed-exception methods. A change here is a new (or removed) "
+            + "non-effect + 4 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
     }
@@ -1067,11 +1082,12 @@ public class MediationClientEffectSweepTests
         // the MEMBERSHIP makes admitting a method a sentence a reviewer reads.
         ReviewedNonEffectExceptions.Select(e => e.Method)
             .Should().BeEquivalentTo(
-                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync" },
+                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync" },
                 "these methods, and only these methods, are D17 reviewed exceptions "
                 + "(EvaluateGovernanceAsync: Story 43-9; GetGitPlatformCapabilitiesAsync: Epic 31 "
                 + "P2's §4 capability probe; GetTokenQuotaAsync: Story 35-6's pre-flight plan "
-                + "token-quota probe). Admitting another is a governance decision: name it "
+                + "token-quota probe; GetClarificationAnswersAsync: PR #591's clarification re-entry "
+                + "check step). Admitting another is a governance decision: name it "
                 + "here, argue the circularity in its justification, and do NOT pay for it by "
                 + "dropping the baseline pin.");
     }

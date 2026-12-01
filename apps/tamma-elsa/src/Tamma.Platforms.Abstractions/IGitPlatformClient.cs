@@ -301,6 +301,44 @@ public interface IGitPlatformClient
         CancellationToken ct = default);
 
     /// <summary>
+    /// List the top-level comments on an ISSUE, oldest first, across ALL pages (bounded by
+    /// <see cref="MaxIssueCommentPages"/>). Used to read clarification answers posted while no
+    /// wait was listening — a first page alone could hold an old round and hide the newest, so
+    /// stale comments would read as answers. Drivers without it answer
+    /// <c>capability_unsupported</c>.
+    /// </summary>
+    Task<PlatformResult<IReadOnlyList<IssueComment>>> ListIssueCommentsAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<IssueComment>>.FromError(Unsupported("issue comment listing")));
+
+    /// <summary>The login of the user who opened the issue. Drivers without it answer
+    /// <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<string>> GetIssueAuthorAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<string>.FromError(Unsupported("issue author lookup")));
+
+    /// <summary>A user's access level on the repository (collaborator permission). Drivers
+    /// without it answer <c>capability_unsupported</c>; callers must then fail closed.</summary>
+    Task<PlatformResult<RepoPermission>> GetRepoPermissionAsync(
+        string owner, string repoName, string userLogin, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<RepoPermission>.FromError(Unsupported("repo permission lookup")));
+
+    /// <summary>The login of the account the driver's credential acts as (Tamma's own
+    /// identity on this platform). Used to ignore Tamma's own comments when the platform does
+    /// not flag them as a bot. Drivers without it answer <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<string>> GetAuthenticatedLoginAsync(CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<string>.FromError(Unsupported("authenticated user lookup")));
+
+    /// <summary>Upper bound on comment pages a paging driver reads for one issue (100 per page
+    /// on GitHub and GitLab). A thread longer than that fails loudly rather than being read
+    /// partially. Gitea/Forgejo return the whole thread in one response and do not page.</summary>
+    public const int MaxIssueCommentPages = 50;
+
+    private static PlatformError Unsupported(string capability)
+        => new PlatformError.InvalidRequest("capability_unsupported",
+            $"this driver does not implement {capability}");
+
+    /// <summary>
     /// Register an inbound webhook so the platform calls back to
     /// Tamma. Story 31-7 ships the receiver that consumes these.
     /// </summary>

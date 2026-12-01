@@ -386,11 +386,20 @@ public sealed class WebhookRegistrationService : IWebhookRegistrationService
         || driver.Capabilities.Contains(PlatformCapability.WebhookStaticToken);
 
     /// <summary>Event vocabulary per platform — GitLab names them
-    /// differently (see the driver's boolean-flag mapping).</summary>
+    /// differently (see the driver's boolean-flag mapping). Comment events
+    /// (<c>issue_comment</c>, GitLab <c>note</c>) carry replies to clarifying
+    /// questions (IssueReplyWebhookHandler).
+    ///
+    /// <para><b>Hooks registered before comment events were added do not receive
+    /// them.</b> Registration only creates hooks; it does not update existing ones.
+    /// For those repos, enable "Issue comments" (Gitea/Forgejo) or "Comments"
+    /// (GitLab) on the existing hook once, or reconnect the platform. GitHub App
+    /// installations subscribe through the App's settings ("Issue comment" event),
+    /// which live outside this repo.</para></summary>
     internal static IReadOnlyList<string> EventsFor(PlatformKind kind) =>
         kind == PlatformKind.GitLab
-            ? new[] { "push", "merge_request", "issue", "pipeline" }
-            : new[] { "push", "pull_request", "issues", "workflow_run" };
+            ? new[] { "push", "merge_request", "issue", "pipeline", "note" }
+            : new[] { "push", "pull_request", "issues", "workflow_run", "issue_comment" };
 
     private static string MintSecret() =>
         Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();

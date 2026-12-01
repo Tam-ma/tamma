@@ -924,6 +924,134 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
             .ConfigureAwait(false);
     }
 
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<IssueComment>>> ListIssueCommentsAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
+        var pid = EncodeProjectRef(owner, repoName);
+        const int perPage = 100;
+        var all = new List<IssueComment>();
+        try
+        {
+            for (var page = 1; page <= IGitPlatformClient.MaxIssueCommentPages; page++)
+            {
+                var (resp, notes) = await _http.GetJsonAsync<List<GitLabNote>>(
+                    $"projects/{pid}/issues/{Uri.EscapeDataString(issueNumber)}/notes?sort=asc&order_by=created_at&per_page={perPage}&page={page}", ct)
+                    .ConfigureAwait(false);
+                using (resp)
+                {
+                    if (!resp.Response.IsSuccessStatusCode)
+                        return PlatformResult<IReadOnlyList<IssueComment>>.FromError(
+                            GitLabErrorMapper.Map(resp.Response.StatusCode, resp.Body, resp.RetryAfter));
+                    var pageNotes = notes ?? new List<GitLabNote>();
+                    all.AddRange(pageNotes
+                        .Where(n => !n.System)
+                        .Select(n => new IssueComment(
+                            Id: n.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            Body: n.Body ?? string.Empty,
+                            AuthorLogin: n.Author?.Username ?? string.Empty,
+                            CreatedAt: n.CreatedAt,
+                            AuthorIsBot: n.Author?.Bot ?? false)));
+                    // Page size is counted before the system-note filter.
+                    if (pageNotes.Count < perPage)
+                        return PlatformResult<IReadOnlyList<IssueComment>>.FromOk(all);
+                }
+            }
+            return PlatformResult<IReadOnlyList<IssueComment>>.FromError(new PlatformError.InvalidRequest(
+                "too_many_comments", $"the issue has more than {IGitPlatformClient.MaxIssueCommentPages * perPage} notes"));
+        }
+        catch (HttpRequestException)
+        {
+            return PlatformResult<IReadOnlyList<IssueComment>>.FromError(new PlatformError.ServiceUnavailable());
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<string>> GetIssueAuthorAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
+        var pid = EncodeProjectRef(owner, repoName);
+        try
+        {
+            var (resp, issue) = await _http.GetJsonAsync<GitLabIssueAuthorDto>(
+                $"projects/{pid}/issues/{Uri.EscapeDataString(issueNumber)}", ct).ConfigureAwait(false);
+            using (resp)
+            {
+                if (!resp.Response.IsSuccessStatusCode)
+                    return PlatformResult<string>.FromError(
+                        GitLabErrorMapper.Map(resp.Response.StatusCode, resp.Body, resp.RetryAfter));
+                return PlatformResult<string>.FromOk(issue?.Author?.Username ?? string.Empty);
+            }
+        }
+        catch (HttpRequestException)
+        {
+            return PlatformResult<string>.FromError(new PlatformError.ServiceUnavailable());
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<string>> GetAuthenticatedLoginAsync(CancellationToken ct = default)
+    {
+        try
+        {
+            var (resp, user) = await _http.GetJsonAsync<GitLabUser>("user", ct).ConfigureAwait(false);
+            using (resp)
+            {
+                if (!resp.Response.IsSuccessStatusCode)
+                    return PlatformResult<string>.FromError(
+                        GitLabErrorMapper.Map(resp.Response.StatusCode, resp.Body, resp.RetryAfter));
+                return PlatformResult<string>.FromOk(user?.Username ?? string.Empty);
+            }
+        }
+        catch (HttpRequestException)
+        {
+            return PlatformResult<string>.FromError(new PlatformError.ServiceUnavailable());
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>GitLab's member endpoint is keyed by user id; <c>members/all?query=</c>
+    /// searches by username (including inherited group membership) and the exact match is
+    /// taken. Not a member → <see cref="RepoPermission.None"/>.</remarks>
+    public async Task<PlatformResult<RepoPermission>> GetRepoPermissionAsync(
+        string owner, string repoName, string userLogin, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userLogin);
+        var pid = EncodeProjectRef(owner, repoName);
+        try
+        {
+            var (resp, members) = await _http.GetJsonAsync<List<GitLabMember>>(
+                $"projects/{pid}/members/all?query={Uri.EscapeDataString(userLogin)}&per_page=100", ct).ConfigureAwait(false);
+            using (resp)
+            {
+                if (!resp.Response.IsSuccessStatusCode)
+                    return PlatformResult<RepoPermission>.FromError(
+                        GitLabErrorMapper.Map(resp.Response.StatusCode, resp.Body, resp.RetryAfter));
+                var level = (members ?? new List<GitLabMember>())
+                    .Where(m => string.Equals(m.Username, userLogin, StringComparison.OrdinalIgnoreCase))
+                    .Select(m => m.AccessLevel)
+                    .DefaultIfEmpty(0)
+                    .Max();
+                return PlatformResult<RepoPermission>.FromOk(MapAccessLevel(level));
+            }
+        }
+        catch (HttpRequestException)
+        {
+            return PlatformResult<RepoPermission>.FromError(new PlatformError.ServiceUnavailable());
+        }
+    }
+
+    /// <summary>GitLab access level → coarse permission (developer = write).</summary>
+    internal static RepoPermission MapAccessLevel(int level) => level switch
+    {
+        >= 40 => RepoPermission.Admin,
+        >= 30 => RepoPermission.Write,
+        >= 10 => RepoPermission.Read,
+        _ => RepoPermission.None,
+    };
+
     /// <summary>Shared notes POST for the two per-noteable comment surfaces
     /// (<c>issues</c> / <c>merge_requests</c> — same payload, same response
     /// shape, DIFFERENT iid sequences).</summary>
@@ -979,6 +1107,8 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
             merge_requests_events = events.Contains("merge_request") || events.Contains("merge_requests"),
             issues_events = events.Contains("issue") || events.Contains("issues"),
             pipeline_events = events.Contains("pipeline") || events.Contains("pipelines"),
+            // Comment events: issue replies resume a clarification wait (IssueReplyWebhookHandler).
+            note_events = events.Contains("note") || events.Contains("notes") || events.Contains("issue_comment"),
             enable_ssl_verification = true,
         };
         try
@@ -1001,6 +1131,7 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
                 if (hook.MergeRequestsEvents) registeredEvents.Add("merge_request");
                 if (hook.IssuesEvents) registeredEvents.Add("issue");
                 if (hook.PipelineEvents) registeredEvents.Add("pipeline");
+                if (hook.NoteEvents) registeredEvents.Add("note");
                 return PlatformResult<WebhookRegistration>.FromOk(new WebhookRegistration(
                     Id: hook.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
                     Url: hook.Url ?? request.DeliveryUrl,

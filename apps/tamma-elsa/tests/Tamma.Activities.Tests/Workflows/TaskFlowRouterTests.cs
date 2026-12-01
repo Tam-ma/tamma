@@ -162,7 +162,8 @@ public sealed class TaskFlowRouterTests
             .And.NotContain("GeneratePlan");
 
         HasEdge("IssuePreRoute", "Plan", "EmitCycleStarted").Should().BeTrue();
-        HasEdge("EmitCycleStarted", null, "GatherContext").Should().BeTrue();
+        // Planning starts only after the clarity check (ask for requirements before planning).
+        HasEdge("EmitCycleStarted", null, "ScoreAmbiguity").Should().BeTrue();
     }
 
     // ── AC5 & AC7: RouteEvents replay + ResumeBehavior preservation ───────
@@ -387,6 +388,7 @@ public sealed class TaskFlowRouterTests
         {
             elsa.AddActivitiesFrom<WaitForAgentRunActivity>();
             elsa.AddWorkflow<SingleIssueCycleWorkflow>();
+            elsa.AddWorkflow<RouterStubs.AmbiguityScoring>();
             elsa.AddWorkflow<RouterStubs.ContextGathering>();
             elsa.AddWorkflow<RouterStubs.PlanGeneration>();
             elsa.AddWorkflow<RouterStubs.PlanReview>();
@@ -561,6 +563,8 @@ public sealed class TaskFlowRouterTests
             protected override void Execute(ActivityExecutionContext context) => run(context);
         }
 
+        // A clear request: the cycle goes straight on to context gathering.
+        public sealed class AmbiguityScoring : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "ambiguity-scoring", () => new() { ["status"] = "scored", ["decision"] = "proceed" }); }
         public sealed class ContextGathering : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "context-gathering", () => new() { ["summary"] = "ok", ["contextIds"] = "c1" }); }
         public sealed class PlanGeneration : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "plan-generation", () => new() { ["planJson"] = """{"tasks":[]}""" }); }
         public sealed class PlanReview : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "plan-review", () => new() { ["decision"] = "approved" }); }

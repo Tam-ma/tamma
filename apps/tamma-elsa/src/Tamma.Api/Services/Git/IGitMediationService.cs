@@ -17,6 +17,24 @@ public interface IGitMediationService
     Task<GitMediationResult> GetPullRequestCommentsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default);
 
     /// <summary>
+    /// The answers to Tamma's clarifying questions posted on an issue: people's comments
+    /// after Tamma's latest clarification comment (questions or hand-off), keeping only
+    /// substantive replies from someone allowed to answer (issue author, or write access and
+    /// up). Read op — guard→token→platform→one event. Returned as <c>Comments</c>, oldest first.
+    /// </summary>
+    Task<GitMediationResult> ListClarificationAnswersAsync(Guid? tenantId, string repo, int issueNumber, string correlationId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Whether <paramref name="commenterLogin"/> may answer Tamma's clarifying questions on
+    /// <paramref name="repo"/>: never a bot or Tamma's own identity; the repo OWNER, the issue
+    /// author, or anyone the permission lookup shows with write access or more (GitHub
+    /// MEMBER / COLLABORATOR included — they can be read-only). A failed lookup is reported as
+    /// <see cref="AnswererCheck.LookupFailed"/>, not as a refusal; callers must still ignore
+    /// the comment (fail closed).
+    /// </summary>
+    Task<AnswererCheck> CheckAnswererAsync(Guid? tenantId, string repo, string commenterLogin, string? authorAssociation, bool authoredIssue, CancellationToken ct = default);
+
+    /// <summary>
     /// Story 43-12 — read a PR's details (its base/target branch) so the merge gate
     /// can resolve the per-target catalog key (<c>git.merge.dev|qa|main</c>) BEFORE
     /// deciding. Read op — guard→token→platform→one event. On any failure the
@@ -72,4 +90,17 @@ public interface IGitMediationService
 
     /// <summary>Toggle the PR's draft state (GraphQL-backed on GitHub). Write op.</summary>
     Task<GitMediationResult> SetPullRequestDraftAsync(Guid? tenantId, string repo, int prNumber, PrDraftRequest body, CancellationToken ct = default);
+}
+
+/// <summary>The answer to "may this commenter answer Tamma's clarifying questions?".</summary>
+public enum AnswererCheck
+{
+    /// <summary>The commenter may answer.</summary>
+    Allowed,
+
+    /// <summary>The commenter may not answer (not the author, no write access, a bot, or Tamma).</summary>
+    NotAllowed,
+
+    /// <summary>The check could not be completed (permission read failed). Fail closed.</summary>
+    LookupFailed,
 }
