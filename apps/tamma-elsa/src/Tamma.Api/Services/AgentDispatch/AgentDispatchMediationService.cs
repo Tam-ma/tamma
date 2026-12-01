@@ -237,8 +237,10 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         }
         else if (RequiredRunnerVersion(body.Inputs) is not null)
         {
+            // Not RUNNER_OUTDATED: there is no runner to upgrade on this platform, and the
+            // engine tells people to upgrade when it sees that code.
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
-                AgentDispatchFailureCodes.RunnerOutdated,
+                AgentDispatchFailureCodes.CapabilityUnsupported,
                 $"This platform's runner has no read-only {ReadOnlyTaskName(body.Inputs)} mode, so the {ReadOnlyTaskName(body.Inputs)} was not dispatched.",
                 null, ct).ConfigureAwait(false);
         }

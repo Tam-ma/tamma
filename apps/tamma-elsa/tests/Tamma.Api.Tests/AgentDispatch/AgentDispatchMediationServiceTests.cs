@@ -404,7 +404,8 @@ public class AgentDispatchMediationServiceTests
             result.Success.Should().Be(!engineSkips, $"{kind} / {task}");
             if (engineSkips)
             {
-                result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+                result.FailureCode.Should().Be(AgentDispatchFailureCodes.CapabilityUnsupported,
+                    "RUNNER_OUTDATED means \"upgrade the runner\"; there is none to upgrade here");
                 result.FailureReason.Should().Contain("no read-only");
                 _actions.DispatchCalls.Should().BeEmpty();
             }

@@ -379,6 +379,7 @@ public sealed record GitMergePrRequest
     [JsonPropertyName("branchName")] public string? BranchName { get; init; }
     [JsonPropertyName("autoDeleteBranch")] public bool AutoDeleteBranch { get; init; } = true;
     [JsonPropertyName("closeAssociatedIssue")] public bool CloseAssociatedIssue { get; init; } = true;
+    [JsonPropertyName("expectedHeadSha")] public string? ExpectedHeadSha { get; init; }
     [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
 }
 

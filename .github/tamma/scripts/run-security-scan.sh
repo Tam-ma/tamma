@@ -92,6 +92,7 @@ SCAN_TIMEOUT="${TAMMA_SCAN_STEP_TIMEOUT_SECONDS:-600}"
 case "$SCAN_TIMEOUT" in (''|*[!0-9]*) SCAN_TIMEOUT=600 ;; esac
 
 # bounded <cmd...>: run with the per-scanner time limit when `timeout` exists.
+# <cmd> must be a program, never a shell function: `timeout` cannot run one.
 bounded() {
   if command -v timeout >/dev/null 2>&1; then timeout "$SCAN_TIMEOUT" "$@"; else "$@"; fi
 }
@@ -312,19 +313,19 @@ scan_npm() {
 # `dotnet restore` evaluates the project files, and those can run code. So the
 # scan does not do it unless the repo owner turned it on. When it runs, it gets
 # no token and none of the Actions command files.
-untrusted() {
-  env -u GH_TOKEN -u GITHUB_TOKEN -u GH_REPO \
-      -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY \
-      -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL -u ACTIONS_RESULTS_URL \
-      -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL \
-      "$@"
-}
+# This is an argument list, not a function: `bounded` hands the command to the
+# `timeout` program where there is one (Linux), and a program cannot run a
+# shell function. `env` is a program, so the stripped environment survives it.
+UNTRUSTED=(env -u GH_TOKEN -u GITHUB_TOKEN -u GH_REPO
+  -u GITHUB_ENV -u GITHUB_OUTPUT -u GITHUB_PATH -u GITHUB_STATE -u GITHUB_STEP_SUMMARY
+  -u ACTIONS_RUNTIME_TOKEN -u ACTIONS_RUNTIME_URL -u ACTIONS_CACHE_URL -u ACTIONS_RESULTS_URL
+  -u ACTIONS_ID_TOKEN_REQUEST_TOKEN -u ACTIONS_ID_TOKEN_REQUEST_URL)
 
 # dotnet_vulnerable <root> <target> <out.jsonl>: 0 when the listing answered.
 dotnet_vulnerable() {
   local raw="${WORK}/dotnet.raw.json"
-  (cd "$1" && bounded untrusted dotnet restore "$2" >/dev/null 2>&1 \
-    && bounded untrusted dotnet list "$2" package --vulnerable --include-transitive --format json) > "$raw" 2>/dev/null
+  (cd "$1" && bounded "${UNTRUSTED[@]}" dotnet restore "$2" >/dev/null 2>&1 \
+    && bounded "${UNTRUSTED[@]}" dotnet list "$2" package --vulnerable --include-transitive --format json) > "$raw" 2>/dev/null
   jq -e 'type == "object" and (.projects | type) == "array"' "$raw" >/dev/null 2>&1 || return 1
   jq -c --arg file "$2" '[.projects[]?.frameworks[]? | (.topLevelPackages // [])[], (.transitivePackages // [])[]]
     | unique_by([.id, .resolvedVersion]) | .[] | . as $p | ($p.vulnerabilities // [])[] | {

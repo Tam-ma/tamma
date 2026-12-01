@@ -76,6 +76,8 @@ public class MergeWorkflow : WorkflowBase
         var branchDeletedVar = builder.WithVariable<bool>("BranchDeleted", false).Persisted();
         var alreadyMergedVar = builder.WithVariable<bool>("AlreadyMerged", false).Persisted();
         var failureCodeVar = builder.WithVariable<string>("FailureCode", "").Persisted();
+        // The commit the scan and review judged; the merge happens only if the branch is still at it.
+        var expectedHeadShaVar = builder.WithVariable<string>("ExpectedHeadSha", "").Persisted();
         var failureReasonVar = builder.WithVariable<string>("FailureReason", "").Persisted();
         var startedAtTicksVar = builder.WithVariable<long>("StartedAtTicks", 0).Persisted();
 
@@ -100,6 +102,7 @@ public class MergeWorkflow : WorkflowBase
                 mergeStrategyVar.Set(ctx, MergePullRequestActivity.NormalizeStrategy(strategy));
 
                 tenantIdVar.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                expectedHeadShaVar.Set(ctx, ctx.GetInput<string>("expectedHeadSha") ?? "");
                 closeAssociatedIssueVar.Set(ctx, UpdateIssueStatusWorkflow.ReadOptionalBool(ctx.GetInput<object>("closeAssociatedIssue"), true));
                 startedAtTicksVar.Set(ctx, DateTime.UtcNow.Ticks);
                 return (object)repo;
@@ -119,6 +122,7 @@ public class MergeWorkflow : WorkflowBase
             BranchName = new Input<string>(ctx => branchNameVar.Get(ctx)),
             MergeStrategy = new Input<string>(ctx => mergeStrategyVar.Get(ctx)),
             CloseAssociatedIssue = new Input<bool>(ctx => closeAssociatedIssueVar.Get(ctx)),
+            ExpectedHeadSha = new Input<string?>(ctx => expectedHeadShaVar.Get(ctx)),
             MergeSha = new Output<string?>(mergeShaVar),
             IssueClosed = new Output<bool>(issueClosedVar),
             BranchDeleted = new Output<bool>(branchDeletedVar),

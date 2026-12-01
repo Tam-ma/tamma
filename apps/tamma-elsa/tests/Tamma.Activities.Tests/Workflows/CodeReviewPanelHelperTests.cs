@@ -148,6 +148,84 @@ public class CodeReviewPanelHelperTests
     }
 
     [Test]
+    public void TheMergeGate_OpensOnlyForTheJudgedCommit_AndAStaleMergeIsAHandOver()
+    {
+        var g = new FlowGraph(new SingleIssueCycleWorkflow());
+        // Every way into the merge gate goes through the head check.
+        g.Sources("MergeApprovalGate").Should().Equal("CheckJudgedHead");
+        g.HasEdge("CheckJudgedHead", "MergeApprovalGate", "Current").Should().BeTrue();
+        foreach (var outcome in new[] { "Moved", "Unknown" })
+        {
+            g.Reachable("CheckJudgedHead", outcome).Should().Contain("ReportJudgedHeadStaleAtGate")
+                .And.NotContain("MergeApprovalGate").And.NotContain("WaitForPRMerged");
+        }
+        g.Ports("CheckJudgedHead").Distinct().Should().BeEquivalentTo("Current", "Moved", "Unknown");
+        g.Activity<ReportCycleResultActivity>("ReportJudgedHeadStaleAtGate").Reason.Expression!.Value.Should().Be("needsHuman");
+
+        // The gate's "stale" outcome (the API refused the merge) is a hand-over too, never the merge wait.
+        g.Reachable("GateOutcomeSwitch", "Stale").Should().Contain("ReportJudgedHeadStaleAtMerge")
+            .And.NotContain("WaitForPRMerged").And.NotContain("EmitStepFailed");
+
+        // The gate passes the judged commit down to the merge.
+        var gate = new FlowGraph(new MergeApprovalWorkflow());
+        gate.HasEdge("EmitMergeFailed", "MergeRefusedStale").Should().BeTrue();
+        gate.HasEdge("MergeRefusedStale", "StaleOutputs", "True").Should().BeTrue();
+        gate.HasEdge("MergeRefusedStale", "EmitEscalated", "False").Should().BeTrue("any other merge failure still escalates");
+        MergeApprovalWorkflow.IsHeadMoved("HEAD_MOVED").Should().BeTrue();
+        MergeApprovalWorkflow.IsHeadMoved("GIT_CONFLICT").Should().BeFalse();
+        MergeApprovalWorkflow.IsHeadMoved(null).Should().BeFalse();
+        TaxonomyDriftBuildTests.MaterializeDispatchInput(nameof(MergeApprovalWorkflow), "DispatchMerge")!
+            .Should().ContainKey("expectedHeadSha");
+    }
+
+    [Test]
+    public void AnOldRunner_IsAHandOver_NotAnError()
+    {
+        var g = new FlowGraph(new SingleIssueCycleWorkflow());
+        g.HasEdge("SecurityScanOk", "ScanRunnerOutdated", "True").Should().BeTrue();
+        g.Reachable("ScanRunnerOutdated", "True").Should().Contain("ReportRunnerOutdatedAtScan")
+            .And.NotContain("EmitStepFailed").And.NotContain("ReviewPanel").And.NotContain("MergeApprovalGate");
+        g.Reachable("PanelRunnerOutdated", "True").Should().Contain("ReportRunnerOutdatedAtReview")
+            .And.NotContain("EmitStepFailed").And.NotContain("MergeApprovalGate");
+        g.Activity<ReportCycleResultActivity>("ReportRunnerOutdatedAtScan").Reason.Expression!.Value.Should().Be("needsHuman");
+
+        SecurityScanWorkflow.IsRunnerOutdated(false, "RUNNER_OUTDATED").Should().BeTrue();
+        SecurityScanWorkflow.IsRunnerOutdated(false, "capability_unsupported").Should().BeFalse(
+            "a platform with no scan mode has no runner to upgrade");
+        SecurityScanWorkflow.IsRunnerOutdated(true, "RUNNER_OUTDATED").Should().BeFalse();
+
+        // The note names the version the shipped runner carries, so it cannot go stale silently.
+        var shipped = System.Text.RegularExpressions.Regex.Match(
+            File.ReadAllText(Path.Combine(ElsaRoot(), "runner", "github-actions", "tamma-agent.yml")),
+            "(?m)^# tamma-runner-version: (.+)$").Groups[1].Value.Trim();
+        CodeReviewPanel.RunnerUpgradeNote.Should().StartWith($"Upgrade the Tamma runner to {shipped} to enable code review and security scan");
+        CodeReviewPanel.RunnerUpgradeNote.Should().Contain("/runner/install").And.Contain("install-runner.sh --upgrade");
+    }
+
+    private static string ElsaRoot()
+    {
+        var dir = new DirectoryInfo(TestContext.CurrentContext.TestDirectory);
+        while (dir is not null && !File.Exists(Path.Combine(dir.FullName, "Tamma.sln"))) dir = dir.Parent;
+        return dir!.FullName;
+    }
+
+    [Test]
+    public void TheReviewedCommit_IsTheOneCommitTheMembersWithAVerdictReviewed()
+    {
+        static PanelMemberResult M(string role, string? decision, string? sha, string? error = null)
+            => new(role, "a", decision, "s", "[]", error, sha);
+
+        CodeReviewPanel.JudgedCommit(new[] { M("a", "approve", "abc"), M("b", "approve", "ABC") }).Should().Be("abc");
+        CodeReviewPanel.JudgedCommit(new[] { M("a", "approve", "abc"), M("b", "approve", "def") }).Should().Be(JudgedHead.Mixed);
+        CodeReviewPanel.JudgedCommit(new[] { M("a", "approve", "abc"), M("b", null, "def", "no verdict") }).Should().Be("abc",
+            "a member without a verdict judged nothing");
+        CodeReviewPanel.JudgedCommit(Array.Empty<PanelMemberResult>()).Should().BeNull();
+
+        CodeReviewPanelWorkflow.ReadMember("a", "x", true, "approve", "s", "[]", null, " abc ").CommitSha.Should().Be("abc");
+        CodeReviewPanelWorkflow.ReadMember("a", "x", false, "approve", "s", "[]", "failed", "abc").CommitSha.Should().BeNull();
+    }
+
+    [Test]
     public void BothGates_DeclareTheirSuspendActivity()
     {
         foreach (var type in new[] { typeof(CodeReviewPanelWorkflow), typeof(SecurityScanWorkflow) })
@@ -191,6 +269,8 @@ public class CodeReviewPanelHelperTests
         ReviewGateEvents.StatusFor(ReviewGateEvents.PanelCompleted, CodeReviewPanel.Unreadable).Should().Be("error");
         ReviewGateEvents.StatusFor(ReviewGateEvents.MemberReviewed, "no_verdict").Should().Be("error");
         ReviewGateEvents.StatusFor(ReviewGateEvents.PanelSkipped, CodeReviewPanel.Skipped).Should().Be("success");
+        ReviewGateEvents.StatusFor(ReviewGateEvents.RunnerOutdated, CodeReviewPanel.RunnerOutdated).Should().Be("error");
+        ReviewGateEvents.StatusFor(ReviewGateEvents.HeadMoved, JudgedHead.Moved).Should().Be("error");
     }
 
     [Test]

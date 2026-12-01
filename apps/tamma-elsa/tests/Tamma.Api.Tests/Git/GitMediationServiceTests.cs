@@ -270,6 +270,81 @@ public class GitMediationServiceTests
         _events.Appended.Should().ContainSingle().Which.Type.Should().Be(GitEventTypes.PrMergeFailed);
     }
 
+    // ===================================================================
+    // The merge happens only for the commit that was scanned and reviewed
+    // ===================================================================
+
+    private const string JudgedSha = "9f2c1a7d4b6e8c05f31a2b4d6e8f0a1c3d5e7f90";
+
+    private void MergeableOpenPr()
+    {
+        Allow();
+        ResolveDriver(GitCredentialSources.Byok);
+        _client.Setup(c => c.GetPullRequestAsync("acme", "widgets", "15", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(Pr(state: PullRequestState.Open, mergeable: true)));
+        _client.Setup(c => c.MergePullRequestAsync(It.IsAny<MergePullRequestRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(Pr(state: PullRequestState.Merged, mergeSha: "sha-123")));
+    }
+
+    [Test]
+    public async Task Merge_WhenTheBranchIsStillAtTheJudgedCommit_Merges_AndMakesTheMergeConditionalOnIt()
+    {
+        MergeableOpenPr();
+        _client.Setup(c => c.GetBranchAsync("acme", "widgets", "feature", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(new Branch("feature", JudgedSha.ToUpperInvariant(), false)));
+
+        var result = await _sut.MergePullRequestAsync(_tenant, Repo, 15, MergeBody() with { ExpectedHeadSha = JudgedSha });
+
+        result.Merged.Should().Be(true);
+        _client.Verify(c => c.MergePullRequestAsync(
+            It.Is<MergePullRequestRequest>(r => r.ExpectedHeadSha == JudgedSha), It.IsAny<CancellationToken>()), Times.Once,
+            "the platform is told the commit too, which closes the gap between the read and the merge");
+    }
+
+    [Test]
+    public async Task Merge_WhenTheBranchMovedAfterItWasJudged_IsRefused_AndNothingIsMerged()
+    {
+        MergeableOpenPr();
+        _client.Setup(c => c.GetBranchAsync("acme", "widgets", "feature", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(new Branch("feature", "1111111111111111111111111111111111111111", false)));
+
+        var result = await _sut.MergePullRequestAsync(_tenant, Repo, 15, MergeBody() with { ExpectedHeadSha = JudgedSha });
+
+        result.Success.Should().BeFalse();
+        result.Merged.Should().Be(false);
+        result.FailureCode.Should().Be(GitFailureCodes.HeadMoved);
+        result.FailureReason.Should().Contain("moved after it was scanned and reviewed");
+        _client.Verify(c => c.MergePullRequestAsync(It.IsAny<MergePullRequestRequest>(), It.IsAny<CancellationToken>()), Times.Never,
+            "a head nobody scanned is never merged");
+        _events.Appended.Should().ContainSingle().Which.Type.Should().Be(GitEventTypes.PrMergeFailed);
+    }
+
+    [Test]
+    public async Task Merge_WhenTheHeadCannotBeRead_IsRefused()
+    {
+        MergeableOpenPr();
+        _client.Setup(c => c.GetBranchAsync("acme", "widgets", "feature", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Fail<Branch>(new PlatformError.Unknown("boom")));
+
+        var result = await _sut.MergePullRequestAsync(_tenant, Repo, 15, MergeBody() with { ExpectedHeadSha = JudgedSha });
+
+        result.FailureCode.Should().Be(GitFailureCodes.HeadMoved, "unverifiable is not current");
+        _client.Verify(c => c.MergePullRequestAsync(It.IsAny<MergePullRequestRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
+    public async Task Merge_WithNoJudgedCommit_IsUnconditional_AsBefore()
+    {
+        MergeableOpenPr();
+
+        var result = await _sut.MergePullRequestAsync(_tenant, Repo, 15, MergeBody());
+
+        result.Merged.Should().Be(true);
+        _client.Verify(c => c.GetBranchAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        _client.Verify(c => c.MergePullRequestAsync(
+            It.Is<MergePullRequestRequest>(r => r.ExpectedHeadSha == null), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [Test]
     public async Task Merge_ConflictOnMerge_GitConflict_PreservesPlatformStatusCode()
     {

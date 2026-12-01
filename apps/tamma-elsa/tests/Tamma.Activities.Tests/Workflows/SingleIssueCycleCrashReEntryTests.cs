@@ -385,6 +385,135 @@ public class SingleIssueCycleCrashReEntryTests
         Stubs.Invoked.Should().NotContain("merge-approval");
     }
 
+    // ── Never merge a head nobody scanned ────────────────────────────────
+
+    private async Task RunToTheGatesAsync(IServiceProvider host)
+    {
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+    }
+
+    [Test]
+    public async Task The_merge_gate_gets_the_judged_commit_so_the_merge_is_conditional_on_it()
+    {
+        await using var host = await HostAsync("github_actions");
+        await RunToTheGatesAsync(host);
+        await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "the merge gate opened");
+
+        Stubs.Calls.Single(c => c.Id == "merge-approval").Input["expectedHeadSha"].Should().Be(JudgedCommit,
+            "the merge is asked to happen only for the commit that was scanned and reviewed");
+        _world.Events(ReviewGateEvents.HeadMoved).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task A_branch_that_moved_after_the_scan_and_review_never_opens_the_merge_gate()
+    {
+        _world.BranchHead = "1111111111111111111111111111111111111111"; // someone pushed after the review
+        await using var host = await HostAsync("github_actions");
+        await RunToTheGatesAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        Stubs.Invoked.Should().NotContain("merge-approval", "nobody is asked to approve merging a head nobody scanned");
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty("stale results are a hand-over, not an error");
+        var moved = _world.Events(ReviewGateEvents.HeadMoved).Should().ContainSingle().Subject;
+        Data(moved).GetProperty("detail").GetString().Should().Contain("merge gate was about to open")
+            .And.Contain(JudgedCommit[..12]).And.Contain("111111111111");
+        Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
+                             && (m as string ?? "").Contains("changed after the security scan and code review ran")
+                             && (m as string ?? "").Contains("did not merge"))
+            .Should().BeTrue("the issue says plainly why nothing was merged");
+    }
+
+    [Test]
+    public async Task A_branch_head_that_cannot_be_read_is_not_treated_as_current()
+    {
+        _world.BranchHead = null;
+        await using var host = await HostAsync("github_actions");
+        await RunToTheGatesAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        Stubs.Invoked.Should().NotContain("merge-approval");
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        Data(_world.Events(ReviewGateEvents.HeadMoved).Single()).GetProperty("detail").GetString().Should().Contain("could not be read");
+    }
+
+    [Test]
+    public async Task A_scan_and_a_review_of_different_commits_are_stale_even_if_one_matches_the_head()
+    {
+        _world.ReviewedCommit = "2222222222222222222222222222222222222222"; // the branch moved between the scan and the review
+        _world.BranchHead = _world.ReviewedCommit;
+        await using var host = await HostAsync("github_actions");
+        await RunToTheGatesAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        Stubs.Invoked.Should().NotContain("merge-approval", "the scan never saw the commit the branch is at");
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        Data(_world.Events(ReviewGateEvents.HeadMoved).Single()).GetProperty("detail").GetString().Should().Contain("different commits");
+    }
+
+    [Test]
+    public async Task A_merge_refused_because_the_branch_moved_goes_to_a_person_not_to_an_error()
+    {
+        Stubs.GateOutcome = MergeApprovalWorkflow.StaleOutcome; // the API refused the merge: HEAD_MOVED
+        await using var host = await HostAsync("github_actions");
+        await RunToTheGatesAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
+        Data(_world.Events(ReviewGateEvents.HeadMoved).Single()).GetProperty("detail").GetString().Should().Contain("right before the merge");
+        _world.Events(CycleEvents.DeliveryAcknowledged).Should().BeEmpty("nothing was merged");
+    }
+
+    // ── A base branch whose runner is too old ─────────────────────────────
+
+    [Test]
+    public async Task A_runner_too_old_to_scan_hands_the_issue_to_a_person_with_the_upgrade_note()
+    {
+        _world.RunnerOutdatedFor = "security-scan";
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" }, "an old runner is something a person fixes, not a cycle error");
+        _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
+        _world.ReviewSessions.Should().BeEmpty("the same runner cannot review either");
+        Stubs.Invoked.Should().NotContain("merge-approval");
+
+        var note = Stubs.Calls.Single(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
+                                           && (m as string ?? "").Contains("Upgrade the Tamma runner"));
+        ((string)note.Input["message"]).Should().Contain("Upgrade the Tamma runner to 1.2.0 to enable code review and security scan")
+            .And.Contain("/runner/install").And.Contain("install-runner.sh --upgrade");
+        ((string[])note.Input["addLabels"]).Should().Contain("needs-human");
+        _world.PrComments.Should().ContainSingle().Which.Should().Contain("security scan: could not run")
+            .And.Contain("Upgrade the Tamma runner to 1.2.0");
+        var recorded = _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle().Subject;
+        Data(recorded).GetProperty("outcome").GetString().Should().Be("runner_outdated");
+        await WaitUntilAsync(() => _world.Events(CycleEvents.OutcomeRecorded).Any(), "the attempt's outcome row");
+        Data(_world.Events(CycleEvents.OutcomeRecorded).Single()).GetProperty("outcome").GetString().Should().Be("needsHuman");
+    }
+
+    [Test]
+    public async Task A_runner_too_old_to_review_hands_the_issue_to_a_person_with_the_upgrade_note()
+    {
+        _world.RunnerOutdatedFor = "review";
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverScanAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
+        Stubs.Invoked.Should().NotContain("merge-approval");
+        _world.PrComments.Should().Contain(c => c.Contains("code review panel: did not run")
+                                                && c.Contains("Upgrade the Tamma runner to 1.2.0") && c.Contains("not an approval"));
+        _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle();
+    }
+
     // ── A platform with no read-only review mode (GitLab) ─────────────────
 
     [Test]
@@ -590,13 +719,16 @@ public class SingleIssueCycleCrashReEntryTests
         id = t.Id, description = $"implement {t.Id}", files = new[] { t.File }, dependsOn = Array.Empty<string>(), testing = "unit",
     }));
 
+    /// <summary>The commit the scan and the reviews judge, and (by default) the branch is at.</summary>
+    private const string JudgedCommit = "9f2c1a7d4b6e8c05f31a2b4d6e8f0a1c3d5e7f90";
+
     private const string CleanScanJson =
-        "{\"status\":\"passed\",\"scanners\":[{\"name\":\"gitleaks\",\"kind\":\"secrets\",\"status\":\"ran\"}," +
+        "{\"status\":\"passed\",\"head_sha\":\"" + JudgedCommit + "\",\"scanners\":[{\"name\":\"gitleaks\",\"kind\":\"secrets\",\"status\":\"ran\"}," +
         "{\"name\":\"npm-audit\",\"kind\":\"dependencies\",\"status\":\"ran\"}," +
         "{\"name\":\"semgrep\",\"kind\":\"sast\",\"status\":\"unavailable\",\"reason\":\"semgrep is not installed on this runner\"}],\"findings\":[]}";
 
     private const string BlockingScanJson =
-        "{\"status\":\"blocked\",\"scanners\":[{\"name\":\"gitleaks\",\"kind\":\"secrets\",\"status\":\"ran\"}," +
+        "{\"status\":\"blocked\",\"head_sha\":\"" + JudgedCommit + "\",\"scanners\":[{\"name\":\"gitleaks\",\"kind\":\"secrets\",\"status\":\"ran\"}," +
         "{\"name\":\"npm-audit\",\"kind\":\"dependencies\",\"status\":\"ran\"}]," +
         "\"findings\":[{\"scanner\":\"gitleaks\",\"kind\":\"secrets\",\"severity\":\"critical\",\"rule\":\"aws-access-token\"," +
         "\"title\":\"AWS access token\",\"file\":\"src/a.cs\",\"line\":12}]}";
@@ -617,6 +749,12 @@ public class SingleIssueCycleCrashReEntryTests
         public ConcurrentQueue<string> ReviewVerdicts { get; } = new();
         /// <summary>Roles whose review run was dispatched, in order (from the session id).</summary>
         public ConcurrentQueue<string> ReviewSessions { get; } = new();
+        /// <summary>The commit the platform says the PR branch is at; null = the read fails.</summary>
+        public string? BranchHead { get; set; } = JudgedCommit;
+        /// <summary>The commit the review runs report they reviewed.</summary>
+        public string ReviewedCommit { get; set; } = JudgedCommit;
+        /// <summary>A read-only task ("security-scan" / "review") whose dispatch is refused because the runner is too old.</summary>
+        public string? RunnerOutdatedFor { get; set; }
         /// <summary>For each scan and review run: the ref it was dispatched on, and the branch it judges.</summary>
         public ConcurrentQueue<(string RunRef, string Branch)> ReadOnlyRunRefs { get; } = new();
         /// <summary>Prompt render calls, as "role/action".</summary>
@@ -856,7 +994,13 @@ public class SingleIssueCycleCrashReEntryTests
                 // As the API does: a platform whose runner has no read-only mode refuses these.
                 if (world.PlatformKind == "gitlab")
                     return Task.FromResult(new AgentDispatchResult(false, null,
-                        "This platform's runner has no read-only mode, so the run was not dispatched.", DateTime.UtcNow));
+                        "This platform's runner has no read-only mode, so the run was not dispatched.", DateTime.UtcNow,
+                        ErrorCode: "capability_unsupported"));
+                // As the API does: the base branch's runner is older than 1.2.0.
+                if (world.RunnerOutdatedFor == request.Task)
+                    return Task.FromResult(new AgentDispatchResult(false, null,
+                        "The Tamma runner in acme/widgets is version '1.1.0'; it needs 1.2.0 or later.", DateTime.UtcNow,
+                        ErrorCode: "RUNNER_OUTDATED"));
                 world.ReadOnlyRunRefs.Enqueue((request.RunRef, request.BranchName));
                 if (request.Task == "review") world.ReviewSessions.Enqueue(request.SessionId);
                 else Interlocked.Increment(ref world.ScansDispatched);
@@ -882,7 +1026,7 @@ public class SingleIssueCycleCrashReEntryTests
             if (request.Task == "review")
             {
                 var verdict = world.ReviewVerdicts.TryDequeue(out var v) ? v : "approve";
-                return Task.FromResult(new AgentExecutionResult(true, 7, "https://gh.test/pr/7", "sha-review",
+                return Task.FromResult(new AgentExecutionResult(true, 7, "https://gh.test/pr/7", world.ReviewedCommit,
                     Array.Empty<string>(), 0, true, 10, 60, null, "review", request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions,
                     ReviewDecision: verdict == "" ? null : verdict,
                     ReviewSummary: "s",
@@ -932,6 +1076,10 @@ public class SingleIssueCycleCrashReEntryTests
             }
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
                 return Json(HttpStatusCode.OK, new { success = true, platformKind = world.PlatformKind, capabilities = Array.Empty<string>() });
+            if (path.EndsWith("/commits", StringComparison.Ordinal))
+                return world.BranchHead is null
+                    ? Json(HttpStatusCode.OK, new { success = false, outcome = "platform_error" })
+                    : Json(HttpStatusCode.OK, new { success = true, commits = new[] { new { sha = world.BranchHead }, new { sha = "older" } } });
             if (path.Contains("/pull-requests/", StringComparison.Ordinal) && request.Content is not null
                 && (path.EndsWith("/comments", StringComparison.Ordinal) || path.EndsWith("/review-comments", StringComparison.Ordinal)))
             {

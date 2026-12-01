@@ -335,6 +335,7 @@ public class RunnerSecurityScanTests
             ["GITHUB_ENV"] = "/tmp/env", ["GITHUB_OUTPUT"] = "/tmp/out", ["GITHUB_PATH"] = "/tmp/path",
         }).Report)!;
 
+        repo.FakeLog().Should().Contain("timeout env", "dotnet runs under the time limit, through `env`, which strips the token");
         var calls = repo.FakeLog().Where(l => l.StartsWith("dotnet ")).ToList();
         calls.Should().Contain(l => l.StartsWith("dotnet restore")).And.Contain(l => l.StartsWith("dotnet list"));
         calls.Should().OnlyContain(l => l.Contains("token=unset") && l.Contains("github_token=unset")
@@ -598,6 +599,14 @@ public class RunnerSecurityScanTests
                 printf '[]' > "$out"
                 """);
             foreach (var tool in new[] { "gh", "npm", "dotnet", "semgrep" }) repo.Fake(tool, "exit 1");
+            // Linux has the `timeout` program and the script runs every scanner through it;
+            // macOS has none. A stand-in puts every machine on the Linux path, where the
+            // command must be a program (a shell function cannot be run by `timeout`).
+            repo.Fake("timeout", """
+                echo "timeout $2" >> "$FAKE_LOG"
+                shift
+                exec "$@"
+                """);
             return repo;
         }
 

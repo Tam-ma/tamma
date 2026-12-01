@@ -12,8 +12,10 @@ namespace Tamma.Core.CodeReview;
 /// <param name="Summary">The reviewer's summary.</param>
 /// <param name="CommentsJson">JSON array of <c>{file,line,comment,severity}</c>.</param>
 /// <param name="Error">Why there is no usable verdict (null when there is one).</param>
+/// <param name="CommitSha">The commit the run reviewed (null when it gave no verdict).</param>
 public sealed record PanelMemberResult(
-    string Role, string Action, string? Decision, string? Summary, string? CommentsJson, string? Error);
+    string Role, string Action, string? Decision, string? Summary, string? CommentsJson, string? Error,
+    string? CommitSha = null);
 
 /// <summary>One finding, with the reviewer that raised it.</summary>
 public sealed record PanelFinding(string Role, string File, int? Line, string Comment, string Severity);
@@ -42,6 +44,25 @@ public static class CodeReviewPanel
 
     /// <summary>The platform cannot run a read-only review; the panel did not run.</summary>
     public const string Skipped = "skipped";
+
+    /// <summary>
+    /// The base branch's Tamma runner is too old to review. Not an error and not a verdict:
+    /// a person upgrades the runner. See <see cref="RunnerOutdatedCode"/>.
+    /// </summary>
+    public const string RunnerOutdated = "runner_outdated";
+
+    /// <summary>The dispatch failure code the API answers for a runner that is too old.</summary>
+    public const string RunnerOutdatedCode = "RUNNER_OUTDATED";
+
+    /// <summary>What a person is told when the runner is too old for the two gates.</summary>
+    public const string RunnerUpgradeNote =
+        "Upgrade the Tamma runner to 1.2.0 to enable code review and security scan. " +
+        "Upgrade it with `POST /api/v1/repos/{owner}/{repo}/runner/install` (body `{\"upgrade\": true}`), " +
+        "or run `install-runner.sh --upgrade` from a Tamma checkout, then merge the pull request it opens into the base branch.";
+
+    /// <summary>The one commit the members with a verdict reviewed: null, a sha, or <see cref="JudgedHead.Mixed"/>.</summary>
+    public static string? JudgedCommit(IReadOnlyList<PanelMemberResult> members)
+        => JudgedHead.CommonCommit(members.Where(m => string.IsNullOrWhiteSpace(m.Error) && m.Decision is not null).Select(m => m.CommitSha));
 
     /// <summary>Line-anchored comments posted per panel run. The summary lists every finding.</summary>
     public const int MaxInlineComments = 30;

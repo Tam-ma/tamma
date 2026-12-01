@@ -1271,6 +1271,103 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // ================================================================
         var scanStatus = builder.WithVariable<string>("SecurityScanStatus", "").Persisted();
         var prReviewDecision = builder.WithVariable<string>("PrReviewDecision", "").Persisted();
+        // The commit each gate judged. Checked against the branch head when the merge gate
+        // opens, and by the API right before the merge.
+        var scannedSha = builder.WithVariable<string>("ScannedSha", "").Persisted();
+        var reviewedSha = builder.WithVariable<string>("ReviewedSha", "").Persisted();
+        var judgedSha = builder.WithVariable<string>("JudgedSha", "").Persisted();
+        var judgedHeadDetail = builder.WithVariable<string>("JudgedHeadDetail", "").Persisted();
+        var scanRunnerOutdated = builder.WithVariable<bool>("ScanRunnerOutdated", false).Persisted();
+
+        // The base branch's Tamma runner is too old for the two gates. Not an error: a
+        // person upgrades it. Comment with the upgrade command, record it, hand over.
+        (DispatchWorkflow Notify, EmitReviewGateEventActivity Emit, ReportCycleResultActivity Report) RunnerOutdatedHandOff(string suffix)
+        {
+            var notify = NotifyIssue("NotifyRunnerOutdated" + suffix, repository, issueNumber,
+                "🔧 " + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
+                + " Until then Tamma cannot review or scan this pull request, so a person needs to take it from here.",
+                new[] { "needs-human" });
+            var emit = new EmitReviewGateEventActivity
+            {
+                Id = "EmitRunnerOutdated" + suffix,
+                Name = "Emit REVIEW_GATES.RUNNER.OUTDATED",
+                EventType = new Input<string>(_ => ReviewGateEvents.RunnerOutdated),
+                IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+                PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
+                Repository = new Input<string?>(ctx => repository.Get(ctx)),
+                TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+                Outcome = new Input<string?>(_ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated),
+                Detail = new Input<string?>(_ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote),
+            };
+            emit.SetDisplayText("Emit REVIEW_GATES.RUNNER.OUTDATED");
+            var report = new ReportCycleResultActivity
+            {
+                Id = "ReportRunnerOutdated" + suffix, Name = "Report Runner Outdated",
+                Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            };
+            report.SetDisplayText("Report Runner Outdated");
+            return (notify, emit, report);
+        }
+        var scanOutdated = RunnerOutdatedHandOff("AtScan");
+        var panelOutdated = RunnerOutdatedHandOff("AtReview");
+
+        var scanRunnerOutdatedCheck = new FlowDecision(ctx => scanRunnerOutdated.Get(ctx))
+        { Id = "ScanRunnerOutdated", Name = "Runner Too Old To Scan?" };
+        scanRunnerOutdatedCheck.SetDisplayText("Runner Too Old To Scan?");
+
+        var panelRunnerOutdatedCheck = new FlowDecision(ctx =>
+            prReviewDecision.Get(ctx) == Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated)
+        { Id = "PanelRunnerOutdated", Name = "Runner Too Old To Review?" };
+        panelRunnerOutdatedCheck.SetDisplayText("Runner Too Old To Review?");
+
+        // The merge gate opens only for the commit that was judged. If the branch moved
+        // since the scan and the review (or its head cannot be read), their results are
+        // stale: a person takes over. Tamma never asks for approval to merge a head
+        // nobody scanned.
+        var checkJudgedHead = new CheckJudgedHeadActivity
+        {
+            Id = "CheckJudgedHead",
+            Name = "Still The Judged Commit?",
+            Repository = new Input<string>(ctx => repository.Get(ctx)),
+            BranchName = new Input<string>(ctx => branchName.Get(ctx)),
+            ScannedSha = new Input<string?>(ctx => scannedSha.Get(ctx)),
+            ReviewedSha = new Input<string?>(ctx => reviewedSha.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            JudgedSha = new Output<string?>(judgedSha),
+            Detail = new Output<string?>(judgedHeadDetail),
+        };
+        checkJudgedHead.SetDisplayText("Still The Judged Commit?");
+
+        (DispatchWorkflow Notify, EmitReviewGateEventActivity Emit, ReportCycleResultActivity Report) StaleHandOff(string suffix, string when)
+        {
+            var notify = NotifyIssue("NotifyJudgedHeadStale" + suffix, repository, issueNumber,
+                "⏸️ The pull request branch changed after the security scan and code review ran (" + when + "), "
+                + "so nobody has scanned or reviewed the commit it is at now. Tamma did not merge it. "
+                + "A person needs to review the new commits, or re-run the cycle for this issue.",
+                new[] { "needs-human" }, new[] { "tamma-processing" });
+            var emit = new EmitReviewGateEventActivity
+            {
+                Id = "EmitJudgedHeadStale" + suffix,
+                Name = "Emit REVIEW_GATES.HEAD.MOVED",
+                EventType = new Input<string>(_ => ReviewGateEvents.HeadMoved),
+                IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+                PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
+                Repository = new Input<string?>(ctx => repository.Get(ctx)),
+                TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+                Outcome = new Input<string?>(_ => Tamma.Core.CodeReview.JudgedHead.Moved),
+                Detail = new Input<string?>(ctx => when + ": " + (judgedHeadDetail.Get(ctx) ?? "")),
+            };
+            emit.SetDisplayText("Emit REVIEW_GATES.HEAD.MOVED");
+            var report = new ReportCycleResultActivity
+            {
+                Id = "ReportJudgedHeadStale" + suffix, Name = "Report Stale Scan And Review",
+                Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            };
+            report.SetDisplayText("Report Stale Scan And Review");
+            return (notify, emit, report);
+        }
+        var staleAtGate = StaleHandOff("AtGate", "found when the merge gate was about to open");
+        var staleAtMerge = StaleHandOff("AtMerge", "found right before the merge");
 
         var securityScan = new DispatchWorkflow
         {
@@ -1298,6 +1395,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             {
                 var result = subResult.Get(ctx);
                 scanStatus.Set(ctx, ReadString(result, "status"));
+                scannedSha.Set(ctx, ReadString(result, "headSha"));
+                scanRunnerOutdated.Set(ctx, ReadFlag(result, "runnerOutdated"));
                 return IsSecurityScanResult(result);
             },
             failedStepId, failedDetail, "security-scan",
@@ -1365,6 +1464,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             {
                 var result = subResult.Get(ctx);
                 prReviewDecision.Set(ctx, ReadString(result, "decision"));
+                reviewedSha.Set(ctx, ReadString(result, "headSha"));
                 return IsReviewPanelResult(result);
             },
             failedStepId, failedDetail, "code-review",
@@ -1478,6 +1578,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["prUrl"] = prUrl.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
+                // The commit the scan and review judged: the merge happens only if the
+                // branch is still at it. Empty when nothing was judged for a commit.
+                ["expectedHeadSha"] = judgedSha.Get(ctx) ?? "",
                 // The merge must not close the issue: the cycle closes it after deploying.
                 ["closeAssociatedIssue"] = false,
             }),
@@ -1512,6 +1615,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             {
                 new FlowSwitchCase("Merge", ctx => gateOutcome.Get(ctx) == "merge"),
                 new FlowSwitchCase("Reject", ctx => gateOutcome.Get(ctx) == "reject"),
+                // The merge was refused: the branch moved after it was scanned and reviewed.
+                new FlowSwitchCase("Stale", ctx => gateOutcome.Get(ctx) == MergeApprovalWorkflow.StaleOutcome),
                 new FlowSwitchCase("Escalated", ctx => true), // escalated + any unknown
             },
         };
@@ -2093,6 +2198,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
                 securityScan, securityScanOk, securityScanRoute, securityScanRouteUnknown, notifySecurityBlocked, reportSecurityBlocked,
+                scanRunnerOutdatedCheck, scanOutdated.Notify, scanOutdated.Emit, scanOutdated.Report,
+                panelRunnerOutdatedCheck, panelOutdated.Notify, panelOutdated.Emit, panelOutdated.Report,
+                checkJudgedHead, staleAtGate.Notify, staleAtGate.Emit, staleAtGate.Report,
+                staleAtMerge.Notify, staleAtMerge.Emit, staleAtMerge.Report,
                 notifySecurityUnavailable, codeReviewPanel, reviewPanelOk,
                 reviewApproved,
                 reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
@@ -2383,7 +2492,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(ciOk, "True", securityScan),
                 Connect(securityScan, securityScanOk),
                 ConnectOutcome(securityScanOk, "False", emitStepFailed),
-                ConnectOutcome(securityScanOk, "True", securityScanRoute),
+                // A runner too old to scan cannot review either: hand over with the upgrade note.
+                ConnectOutcome(securityScanOk, "True", scanRunnerOutdatedCheck),
+                ConnectOutcome(scanRunnerOutdatedCheck, "True", scanOutdated.Notify),
+                ConnectOutcome(scanRunnerOutdatedCheck, "True", scanOutdated.Emit),
+                Connect(scanOutdated.Emit, scanOutdated.Report),
+                Connect(scanOutdated.Report, finish),
+                ConnectOutcome(scanRunnerOutdatedCheck, "False", securityScanRoute),
                 // A block never reaches the review or the merge gate: a person takes over.
                 ConnectOutcome(securityScanRoute, "Blocked", notifySecurityBlocked),
                 ConnectOutcome(securityScanRoute, "Blocked", reportSecurityBlocked),
@@ -2398,7 +2513,12 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // cannot run the panel) reaches the un-draft check and the merge gate.
                 Connect(codeReviewPanel, reviewPanelOk),
                 ConnectOutcome(reviewPanelOk, "False", emitStepFailed),
-                ConnectOutcome(reviewPanelOk, "True", reviewApproved),
+                ConnectOutcome(reviewPanelOk, "True", panelRunnerOutdatedCheck),
+                ConnectOutcome(panelRunnerOutdatedCheck, "True", panelOutdated.Notify),
+                ConnectOutcome(panelRunnerOutdatedCheck, "True", panelOutdated.Emit),
+                Connect(panelOutdated.Emit, panelOutdated.Report),
+                Connect(panelOutdated.Report, finish),
+                ConnectOutcome(panelRunnerOutdatedCheck, "False", reviewApproved),
                 ConnectOutcome(reviewApproved, "True", checkUndraftSupported),
                 // request_changes → a person (needsHuman). No automatic fix round: review-fix
                 // does not commit yet, so a re-review would review the same branch.
@@ -2416,10 +2536,18 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // §4.3 safety net onto the SAME alternative step.
                 ConnectOutcome(checkUndraftSupported, "Supported", markPrReady),
                 ConnectOutcome(checkUndraftSupported, "Unsupported", markDraftSkipped),
-                ConnectOutcome(markPrReady, "DraftSet", mergeApprovalGate),
+                ConnectOutcome(markPrReady, "DraftSet", checkJudgedHead),
                 ConnectOutcome(markPrReady, "Error", emitStepFailed),
                 ConnectOutcome(markPrReady, "Unsupported", markDraftSkipped),
-                Connect(markDraftSkipped, mergeApprovalGate),
+                Connect(markDraftSkipped, checkJudgedHead),
+                // The gate opens only for the commit that was scanned and reviewed.
+                ConnectOutcome(checkJudgedHead, "Current", mergeApprovalGate),
+                ConnectOutcome(checkJudgedHead, "Moved", staleAtGate.Notify),
+                ConnectOutcome(checkJudgedHead, "Moved", staleAtGate.Emit),
+                ConnectOutcome(checkJudgedHead, "Unknown", staleAtGate.Notify),
+                ConnectOutcome(checkJudgedHead, "Unknown", staleAtGate.Emit),
+                Connect(staleAtGate.Emit, staleAtGate.Report),
+                Connect(staleAtGate.Report, finish),
 
                 // 11b-12. Merge-Approval Gate (human merge/test/reject + acts on it)
                 //         → branch on the gate `outcome`. ONLY merge → WaitForPRMerged.
@@ -2435,6 +2563,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(gateOutcomeSwitch, "Merge", waitForMerged),
 
                 // reject → human-handoff terminal (loud), never waitForMerged
+                // Refused right before the merge because the branch moved: a person takes over.
+                ConnectOutcome(gateOutcomeSwitch, "Stale", staleAtMerge.Notify),
+                ConnectOutcome(gateOutcomeSwitch, "Stale", staleAtMerge.Emit),
+                Connect(staleAtMerge.Emit, staleAtMerge.Report),
+                Connect(staleAtMerge.Report, finish),
                 ConnectOutcome(gateOutcomeSwitch, "Reject", notifyMergeRejected),
                 ConnectOutcome(gateOutcomeSwitch, "Reject", reportMergeRejected),
                 Connect(reportMergeRejected, finish),
@@ -2671,7 +2804,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
     internal static bool IsReviewPanelResult(IDictionary<string, object>? result)
         => (ReadString(result, "decision") is Tamma.Core.CodeReview.CodeReviewPanel.Approve
                or Tamma.Core.CodeReview.CodeReviewPanel.RequestChanges
-               or Tamma.Core.CodeReview.CodeReviewPanel.Skipped)
+               or Tamma.Core.CodeReview.CodeReviewPanel.Skipped
+               or Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated)
            && ReadFlag(result, "findingsPosted");
 
     /// <summary>Only an all-approve panel, or a panel the platform cannot run, goes to the merge gate.</summary>

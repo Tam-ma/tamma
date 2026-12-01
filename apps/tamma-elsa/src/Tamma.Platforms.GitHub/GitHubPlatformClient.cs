@@ -466,6 +466,11 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         {
             body["commit_message"] = request.CommitMessage;
         }
+        if (!string.IsNullOrWhiteSpace(request.ExpectedHeadSha))
+        {
+            // GitHub refuses the merge (409) unless the PR head is still this commit.
+            body["sha"] = request.ExpectedHeadSha.Trim();
+        }
 
         var mergeResult = await _http
             .PutJsonAsync<GitHubMergeResultDto>(path, body, ct)

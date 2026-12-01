@@ -37,9 +37,13 @@ namespace Tamma.ElsaServer.Workflows;
 /// <para>A platform whose runner has no read-only review mode skips the panel with a
 /// <c>CODE_REVIEW.PANEL.SKIPPED</c> event: <c>decision=skipped</c>.</para>
 ///
-/// <para>Outputs: <c>decision</c> (approve | request_changes | unreadable | skipped),
-/// <c>detail</c>, <c>membersJson</c>, <c>findingsCount</c>, <c>findingsPosted</c>,
-/// <c>error</c>. The caller must check <c>findingsPosted</c> before it points anyone at
+/// <para>A base branch whose Tamma runner is too old to review gives
+/// <c>decision=runner_outdated</c>: the pull request comment says how to upgrade.</para>
+///
+/// <para>Outputs: <c>decision</c> (approve | request_changes | unreadable | skipped |
+/// runner_outdated), <c>detail</c>, <c>membersJson</c>, <c>findingsCount</c>,
+/// <c>findingsPosted</c>, <c>headSha</c> (the commit the members reviewed, or
+/// <c>mixed</c>), <c>error</c>. The caller must check <c>findingsPosted</c> before it points anyone at
 /// the pull request.</para>
 /// </summary>
 [ResumeBehavior(ResumeMode.BookmarkSuspend, SuspendActivities = new[] { typeof(WaitForAgentRunActivity) })]
@@ -80,6 +84,10 @@ public class CodeReviewPanelWorkflow : WorkflowBase
         var runDecision = builder.WithVariable<string>("RunDecision", "").Persisted();
         var runSummary = builder.WithVariable<string>("RunSummary", "").Persisted();
         var runCommentsJson = builder.WithVariable<string>("RunCommentsJson", "").Persisted();
+        var runCommitSha = builder.WithVariable<string>("RunCommitSha", "").Persisted();
+        var runErrorCode = builder.WithVariable<string>("RunErrorCode", "").Persisted();
+        var runnerOutdated = builder.WithVariable<bool>("RunnerOutdated", false).Persisted();
+        var headSha = builder.WithVariable<string>("HeadSha", "").Persisted();
         var lastRole = builder.WithVariable<string>("LastRole", "").Persisted();
         var lastOutcome = builder.WithVariable<string>("LastOutcome", "").Persisted();
         var lastDetail = builder.WithVariable<string>("LastDetail", "").Persisted();
@@ -226,6 +234,8 @@ public class CodeReviewPanelWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(runSuccess),
             ErrorMessage = new Output<string?>(runError),
+            ErrorCode = new Output<string?>(runErrorCode),
+            CommitSha = new Output<string>(runCommitSha),
             ReviewDecision = new Output<string?>(runDecision),
             ReviewSummary = new Output<string?>(runSummary),
             ReviewCommentsJson = new Output<string?>(runCommentsJson),
@@ -261,7 +271,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
         {
             var seat = CurrentSeat(ctx);
             return ReadMember(seat.Role, seat.Action, runSuccess.Get(ctx), runDecision.Get(ctx),
-                runSummary.Get(ctx), runCommentsJson.Get(ctx), runError.Get(ctx));
+                runSummary.Get(ctx), runCommentsJson.Get(ctx), runError.Get(ctx), runCommitSha.Get(ctx));
         });
         var recordPromptFailed = Record("RecordMemberPromptFailed", "Record Reviewer Prompt Failure", ctx =>
         {
@@ -272,6 +282,9 @@ public class CodeReviewPanelWorkflow : WorkflowBase
         var recordRunFailed = Record("RecordMemberRunFailed", "Record Reviewer Run Failure", ctx =>
         {
             var seat = CurrentSeat(ctx);
+            // A runner too old to review is not a failed review: a person upgrades it.
+            if (string.Equals(runErrorCode.Get(ctx)?.Trim(), CodeReviewPanel.RunnerOutdatedCode, StringComparison.Ordinal))
+                runnerOutdated.Set(ctx, true);
             return new PanelMemberResult(seat.Role, seat.Action, null, null, null,
                 string.IsNullOrWhiteSpace(runError.Get(ctx))
                     ? "the review run timed out or could not be dispatched"
@@ -327,8 +340,21 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                 var verdict = string.IsNullOrWhiteSpace(seatsError.Get(ctx))
                     ? CodeReviewPanel.Aggregate(roster, members)
                     : new PanelVerdict(CodeReviewPanel.Unreadable, seatsError.Get(ctx));
-                detail.Set(ctx, verdict.Detail);
+                // The commit the members reviewed. The merge gate checks the branch is still there.
+                headSha.Set(ctx, CodeReviewPanel.JudgedCommit(members) ?? "");
                 findingsCount.Set(ctx, CodeReviewPanel.Findings(members).Count);
+                if (runnerOutdated.Get(ctx) && verdict.Decision != CodeReviewPanel.RequestChanges)
+                {
+                    // The base branch's runner cannot review. Say what to do; this is a
+                    // hand-over to a person, not a failed review.
+                    detail.Set(ctx, CodeReviewPanel.RunnerUpgradeNote);
+                    inlineJson.Set(ctx, "[]");
+                    commentBody.Set(ctx,
+                        "## Tamma code review panel: did not run\n\n" + CodeReviewPanel.RunnerUpgradeNote +
+                        "\n\nThis is not an approval.\n");
+                    return (object)CodeReviewPanel.RunnerOutdated;
+                }
+                detail.Set(ctx, verdict.Detail);
                 commentBody.Set(ctx, CodeReviewPanel.BuildSummaryComment(verdict, members));
                 inlineJson.Set(ctx, CodeReviewPanel.SerializeInlineComments(CodeReviewPanel.InlineComments(members)));
                 return (object)verdict.Decision;
@@ -374,6 +400,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = id + "Detail", OutputName = new("detail"), OutputValue = new(ctx => (object)detail.Get(ctx)) }, "Set Detail"),
                 WithLabel(new SetOutput { Id = id + "Members", OutputName = new("membersJson"), OutputValue = new(ctx => (object)membersJson.Get(ctx)) }, "Set Members"),
                 WithLabel(new SetOutput { Id = id + "Findings", OutputName = new("findingsCount"), OutputValue = new(ctx => (object)findingsCount.Get(ctx)) }, "Set Findings Count"),
+                WithLabel(new SetOutput { Id = id + "HeadSha", OutputName = new("headSha"), OutputValue = new(ctx => (object)(headSha.Get(ctx) ?? "")) }, "Set Reviewed Commit"),
                 WithLabel(new SetOutput { Id = id + "Posted", OutputName = new("findingsPosted"), OutputValue = new(_ => (object)posted) }, "Set Findings Posted"),
                 WithLabel(new SetOutput { Id = id + "Error", OutputName = new("error"), OutputValue = new(ctx => (object)(posted ? "" : postError.Get(ctx) ?? "")) }, "Set Error"),
             },
@@ -446,10 +473,12 @@ public class CodeReviewPanelWorkflow : WorkflowBase
     /// run with an exact <c>approve</c> or <c>request_changes</c>; anything else is an error.
     /// </summary>
     public static PanelMemberResult ReadMember(
-        string role, string action, bool runSucceeded, string? decision, string? summary, string? commentsJson, string? runError)
+        string role, string action, bool runSucceeded, string? decision, string? summary, string? commentsJson, string? runError,
+        string? commitSha = null)
     {
         if (runSucceeded && (decision is CodeReviewPanel.Approve or CodeReviewPanel.RequestChanges))
-            return new PanelMemberResult(role, action, decision, summary, commentsJson, null);
+            return new PanelMemberResult(role, action, decision, summary, commentsJson, null,
+                string.IsNullOrWhiteSpace(commitSha) ? null : commitSha.Trim());
         return new PanelMemberResult(role, action, null, null, null,
             string.IsNullOrWhiteSpace(runError)
                 ? "the review run gave no verdict"

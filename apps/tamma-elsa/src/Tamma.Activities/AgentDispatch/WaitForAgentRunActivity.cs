@@ -185,6 +185,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "Error details if the agent failed")]
     public Output<string?> ErrorMessage { get; set; } = default!;
 
+    [Output(Description = "Machine-readable failure code, when there is one (e.g. RUNNER_OUTDATED from a refused dispatch)")]
+    public Output<string?> ErrorCode { get; set; } = default!;
+
     [Output(Description = "Agent log summary")]
     public Output<string?> AgentLogSummary { get; set; } = default!;
 
@@ -561,6 +564,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         TokensUsed.Set(context, r.TokensUsed);
         DurationSeconds.Set(context, r.DurationSeconds);
         ErrorMessage.Set(context, r.ErrorMessage);
+        ErrorCode.Set(context, r.ErrorCode);
         AgentLogSummary.Set(context, r.AgentLogSummary);
         ReviewDecision.Set(context, r.ReviewDecision);
         ReviewSummary.Set(context, r.ReviewSummary);

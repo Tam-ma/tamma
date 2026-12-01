@@ -142,8 +142,13 @@ public class MergeApprovalWorkflowTests
     {
         HasEdge("MergeSucceeded", "False", "EmitMergeFailed").Should().BeTrue(
             "a failed merge (success=false) must emit a loud MERGE.FAILED event");
-        HasEdge("EmitMergeFailed", null, "EmitEscalated").Should().BeTrue(
+        // A failed merge funnels into the escalate terminal, unless it was refused because
+        // the branch moved after it was scanned and reviewed (outcome="stale", a hand-over).
+        HasEdge("EmitMergeFailed", null, "MergeRefusedStale").Should().BeTrue();
+        HasEdge("MergeRefusedStale", "False", "EmitEscalated").Should().BeTrue(
             "a failed merge must funnel into the escalate terminal");
+        HasEdge("MergeRefusedStale", "True", "StaleOutputs").Should().BeTrue();
+        Reachable("StaleOutputs").Should().NotContain("MergeOutputs").And.NotContain("EmitMerged");
 
         var failureReach = Reachable("EmitMergeFailed");
         // A failed merge must NOT reach the merge/success outputs (outcome="merge").

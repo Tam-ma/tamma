@@ -106,7 +106,8 @@ public class FalseDeliveryTests
         g.HasEdge("MarkCiSkipped", "CheckUndraftSupported").Should().BeFalse();
         g.Sources("CheckUndraftSupported").Should().Equal("ReviewApproved");
         g.HasEdge("ReviewPanel", "ReviewPanelOk").Should().BeTrue();
-        g.HasEdge("ReviewPanelOk", "ReviewApproved", "True").Should().BeTrue();
+        g.HasEdge("ReviewPanelOk", "PanelRunnerOutdated", "True").Should().BeTrue();
+        g.HasEdge("PanelRunnerOutdated", "ReviewApproved", "False").Should().BeTrue();
         g.HasEdge("ReviewApproved", "CheckUndraftSupported", "True").Should().BeTrue();
         g.HasEdge("ReviewPanelOk", "EmitStepFailed", "False").Should().BeTrue("an unreadable or unposted result fails the cycle loud");
         g.Reachable("ReviewPanelOk", "False").Should().NotContain("MergeApprovalGate");
@@ -130,6 +131,9 @@ public class FalseDeliveryTests
         SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("approve")).Should().BeTrue();
         SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("request_changes")).Should().BeTrue();
         SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("skipped")).Should().BeTrue();
+        SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("runner_outdated")).Should().BeTrue(
+            "an old runner is routed to its own hand-over, not to the error sink");
+        SingleIssueCycleWorkflow.ReviewPanelAllowsMergeGate("runner_outdated").Should().BeFalse();
         SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("unreadable")).Should().BeFalse("an unreadable panel fails closed");
         SingleIssueCycleWorkflow.IsReviewPanelResult(PanelResult("request_changes", posted: false)).Should().BeFalse(
             "a hand-over must not point at comments that were never posted");
@@ -164,7 +168,8 @@ public class FalseDeliveryTests
         g.HasEdge("CiOk", "ReviewPanel", "True").Should().BeFalse("the panel is reached only through the scan");
         g.HasEdge("SecurityScan", "SecurityScanOk").Should().BeTrue();
         g.HasEdge("SecurityScanOk", "EmitStepFailed", "False").Should().BeTrue("an unreported scan result fails the cycle loud");
-        g.HasEdge("SecurityScanOk", "SecurityScanRoute", "True").Should().BeTrue();
+        g.HasEdge("SecurityScanOk", "ScanRunnerOutdated", "True").Should().BeTrue();
+        g.HasEdge("ScanRunnerOutdated", "SecurityScanRoute", "False").Should().BeTrue();
 
         // Blocked → a person. Nothing after a block can reach the review or the merge.
         g.HasEdge("SecurityScanRoute", "ReportSecurityScanBlocked", "Blocked").Should().BeTrue();

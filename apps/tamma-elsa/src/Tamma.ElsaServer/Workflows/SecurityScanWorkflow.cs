@@ -32,8 +32,10 @@ namespace Tamma.ElsaServer.Workflows;
 /// </list>
 ///
 /// <para>Outputs: <c>status</c>, <c>detail</c>, <c>reported</c> (the result was posted on
-/// the pull request), <c>error</c> (why it was not), <c>findingsCount</c>. The caller must
-/// check <c>reported</c>: a result nobody can read is a failure.</para>
+/// the pull request), <c>error</c> (why it was not), <c>findingsCount</c>, <c>headSha</c>
+/// (the commit the report is for) and <c>runnerOutdated</c> (the base branch's runner is
+/// too old to scan). The caller must check <c>reported</c>: a result nobody can read is a
+/// failure.</para>
 /// </summary>
 [ResumeBehavior(ResumeMode.BookmarkSuspend, SuspendActivities = new[] { typeof(WaitForAgentRunActivity) })]
 public class SecurityScanWorkflow : WorkflowBase
@@ -60,6 +62,9 @@ public class SecurityScanWorkflow : WorkflowBase
 
         var scanSuccess = builder.WithVariable<bool>("ScanSuccess", false).Persisted();
         var scanError = builder.WithVariable<string>("ScanError", "").Persisted();
+        var scanErrorCode = builder.WithVariable<string>("ScanErrorCode", "").Persisted();
+        var scanHeadSha = builder.WithVariable<string>("ScanHeadSha", "").Persisted();
+        var runnerOutdated = builder.WithVariable<bool>("RunnerOutdated", false).Persisted();
         var scanJson = builder.WithVariable<string>("ScanJson", "").Persisted();
         var status = builder.WithVariable<string>("Status", SecurityScanGate.Unavailable).Persisted();
         var detail = builder.WithVariable<string>("Detail", "").Persisted();
@@ -103,6 +108,7 @@ public class SecurityScanWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(scanSuccess),
             ErrorMessage = new Output<string?>(scanError),
+            ErrorCode = new Output<string?>(scanErrorCode),
             SecurityScanJson = new Output<string?>(scanJson),
         };
         scanRun.SetDisplayText("Run Security Scan (runner)");
@@ -117,9 +123,16 @@ public class SecurityScanWorkflow : WorkflowBase
             Value = new Input<object?>(ctx =>
             {
                 var (decision, report) = Decide(scanSuccess.Get(ctx), scanJson.Get(ctx), scanError.Get(ctx));
+                // The base branch's runner is too old to scan: the caller hands the issue
+                // to a person with the upgrade note, instead of carrying on.
+                var outdated = IsRunnerOutdated(scanSuccess.Get(ctx), scanErrorCode.Get(ctx));
+                runnerOutdated.Set(ctx, outdated);
                 detail.Set(ctx, decision.Detail);
                 findingsCount.Set(ctx, report?.Findings.Count ?? 0);
-                commentBody.Set(ctx, SecurityScanGate.BuildComment(decision, report));
+                // The commit the used report is for. The merge gate checks the branch is still there.
+                scanHeadSha.Set(ctx, report?.HeadSha ?? "");
+                commentBody.Set(ctx, SecurityScanGate.BuildComment(decision, report)
+                    + (outdated ? "\n" + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote + "\n" : ""));
                 return (object)decision.Status;
             }),
         };
@@ -161,6 +174,8 @@ public class SecurityScanWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = id + "Status", OutputName = new("status"), OutputValue = new(ctx => (object)status.Get(ctx)) }, "Set Status"),
                 WithLabel(new SetOutput { Id = id + "Detail", OutputName = new("detail"), OutputValue = new(ctx => (object)detail.Get(ctx)) }, "Set Detail"),
                 WithLabel(new SetOutput { Id = id + "Findings", OutputName = new("findingsCount"), OutputValue = new(ctx => (object)findingsCount.Get(ctx)) }, "Set Findings Count"),
+                WithLabel(new SetOutput { Id = id + "HeadSha", OutputName = new("headSha"), OutputValue = new(ctx => (object)(scanHeadSha.Get(ctx) ?? "")) }, "Set Scanned Commit"),
+                WithLabel(new SetOutput { Id = id + "RunnerOutdated", OutputName = new("runnerOutdated"), OutputValue = new(ctx => (object)runnerOutdated.Get(ctx)) }, "Set Runner Outdated"),
                 WithLabel(new SetOutput { Id = id + "Reported", OutputName = new("reported"), OutputValue = new(_ => (object)reported) }, "Set Reported"),
                 WithLabel(new SetOutput { Id = id + "Error", OutputName = new("error"), OutputValue = new(ctx => (object)(reported ? "" : postError.Get(ctx) ?? "")) }, "Set Error"),
             },
@@ -214,6 +229,10 @@ public class SecurityScanWorkflow : WorkflowBase
         if (runSucceeded || decision.Status == SecurityScanGate.Blocked) return (decision, report);
         return (SecurityScanGate.Evaluate(null, MissingReason(runSucceeded, runError)), null);
     }
+
+    /// <summary>True when the scan was refused because the base branch's runner is too old.</summary>
+    public static bool IsRunnerOutdated(bool runSucceeded, string? errorCode)
+        => !runSucceeded && string.Equals(errorCode?.Trim(), Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdatedCode, StringComparison.Ordinal);
 
     /// <summary>Why there is no report, in words a person can act on.</summary>
     public static string MissingReason(bool runSucceeded, string? runError)

@@ -24,6 +24,12 @@ public static class ReviewGateEvents
     /// <summary>The platform cannot run a read-only review; the panel did not run.</summary>
     public const string PanelSkipped = "CODE_REVIEW.PANEL.SKIPPED";
 
+    /// <summary>The base branch's Tamma runner is too old to review or scan; a person upgrades it.</summary>
+    public const string RunnerOutdated = "REVIEW_GATES.RUNNER.OUTDATED";
+
+    /// <summary>The branch moved after the scan and review, so their results are stale. Nothing was merged.</summary>
+    public const string HeadMoved = "REVIEW_GATES.HEAD.MOVED";
+
     public const string ScanPassed = "SECURITY.SCAN.PASSED";
     public const string ScanBlocked = "SECURITY.SCAN.BLOCKED";
 
@@ -40,7 +46,7 @@ public static class ReviewGateEvents
     /// <summary>A block, a missing scan and an unreadable panel are loud (error-status) rows.</summary>
     public static string StatusFor(string type, string? outcome) => type switch
     {
-        ScanBlocked or ScanUnavailable => "error",
+        ScanBlocked or ScanUnavailable or RunnerOutdated or HeadMoved => "error",
         PanelCompleted or MemberReviewed when outcome is not ("approve" or "request_changes") => "error",
         _ => "success",
     };

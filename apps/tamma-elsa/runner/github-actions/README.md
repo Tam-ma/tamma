@@ -199,8 +199,20 @@ also names the commit that was scanned. The runner and Tamma both check that the
 branch is still at that commit; a report for another commit is not used, and the
 scan is unavailable.
 
-Tamma records a scan as unavailable when the base branch's runner is older than
-1.2.0.
+**When the base branch's runner is older than 1.2.0** Tamma cannot scan or
+review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
+runner to 1.2.0 to enable code review and security scan" with the upgrade
+command on the issue and the pull request, records the outcome, and hands the
+issue to a person.
+
+## The merge is for the commit that was judged
+
+The scan report and every review name the commit they ran on. Tamma compares
+them with the branch head when the merge gate is about to open, and the API
+compares again right before it merges (on GitHub the merge call itself carries
+the commit, so the platform refuses a branch that moved). If the branch moved,
+or its head cannot be read, nothing is merged and the issue goes to a person: a
+head nobody scanned or reviewed is never merged on an older result.
 
 ## Verify the install without spending tokens
 
