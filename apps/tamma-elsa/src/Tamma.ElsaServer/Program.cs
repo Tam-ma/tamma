@@ -67,6 +67,17 @@ builder.Host.UseSerilog();
 
 var brainCell = Tamma.ElsaServer.Endpoints.BrainCellEndpoints.AddBrainCell(builder.Services, builder.Configuration);
 var desktopCell = brainCell.Enabled && brainCell.Pool == Tamma.ElsaServer.BrainCell.CellPool.Desktop;
+
+// Pool capability policy: Desktop cells run full Elsa (management, runtime, seeder,
+// admin-authenticated Studio API) while gating SaaS-only capabilities (GitHub Actions
+// dispatch, ADL watchdog, remote SaaS event drain) to typed CELL.UNSUPPORTED_IN_POOL results.
+Tamma.Activities.BrainCell.ICellCapabilityPolicy cellCapabilities = desktopCell
+    ? Tamma.Activities.BrainCell.CellCapabilityPolicy.Desktop
+    : brainCell.Enabled
+        ? Tamma.Activities.BrainCell.CellCapabilityPolicy.Saas
+        : Tamma.Activities.BrainCell.CellCapabilityPolicy.Standalone;
+builder.Services.AddSingleton(cellCapabilities);
+builder.Services.AddSingleton<Tamma.ElsaServer.WorkflowSeedReadiness>();
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
 if (brainCell.Enabled && string.IsNullOrWhiteSpace(connectionString) &&
     builder.Configuration.GetConnectionString("Elsa") is { Length: > 0 } legacyConnection)
@@ -82,6 +93,22 @@ if (string.IsNullOrWhiteSpace(connectionString))
 // Downstream services read the resolved name from IConfiguration too.
 builder.Configuration["ConnectionStrings:DefaultConnection"] = connectionString;
 
+// B1 — Validate per-pool Elsa Identity signing key, admin password, and optional admin API key.
+// In Production and on Brain cell hosts, startup fails closed on missing, weak, or committed/default credentials.
+var adminAuthConfig = Tamma.ElsaServer.BrainCell.CellAdminAuth.ResolveAndValidate(
+    builder.Configuration,
+    isBrainCell: brainCell.Enabled,
+    isProduction: !builder.Environment.IsDevelopment());
+builder.Services.AddSingleton(adminAuthConfig);
+
+// S2 — Cross-process PostgreSQL advisory lock provider shared by Elsa's runtime,
+// WorkflowSeeder, and BrainCellBridgeService so multiple cells per pool DB never race.
+var lockMaxPoolSize = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
+    .ResolveMaxPoolSize(builder.Configuration);
+Medallion.Threading.IDistributedLockProvider distributedLockProvider =
+    new Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider(connectionString, lockMaxPoolSize);
+builder.Services.AddSingleton(distributedLockProvider);
+
 // Add ELSA services
 builder.Services.AddElsa(elsa =>
 {
@@ -93,31 +120,30 @@ builder.Services.AddElsa(elsa =>
             ef.RunMigrations = true;
         }));
 
-    // Workflow runtime — persists bookmarks, execution logs
+    // Workflow runtime — persists bookmarks, execution logs, and coordinates instances across
+    // multi-cell pools via PostgreSQL advisory distributed locks.
     elsa.UseWorkflowRuntime(runtime =>
+    {
         runtime.UseEntityFrameworkCore(ef =>
         {
             ef.UsePostgreSql(connectionString);
             ef.RunMigrations = true;
-        }));
+        });
+        runtime.DistributedLockProvider = _ => distributedLockProvider;
+    });
 
-    if (desktopCell)
-    {
-        elsa.AddActivity<Tamma.Activities.BrainCell.WaitForDesktopStepActivity>();
-        elsa.AddWorkflow<DesktopIssueCycleWorkflow>();
-        elsa.AddWorkflow<DesktopSubtaskWorkflow>();
-        return;
-    }
-
-    var signingKey = builder.Configuration["Elsa:Identity:SigningKey"]
-        ?? throw new InvalidOperationException("Set Elsa__Identity__SigningKey.");
-    // Identity & authentication
+    // Identity & authentication (admin-only Studio and management API in both Desktop and SaaS pools).
+    // Replaces Elsa's hardcoded admin/password and default all-zeros API key with validated per-pool secrets.
     elsa.UseIdentity(identity =>
     {
-        identity.TokenOptions = options => options.SigningKey = signingKey;
-        identity.UseAdminUserProvider();
+        identity.TokenOptions = options => options.SigningKey = adminAuthConfig.SigningKey;
+        identity.UserProvider = sp => new Tamma.ElsaServer.BrainCell.ConfiguredAdminUserProvider(
+            sp.GetRequiredService<Tamma.ElsaServer.BrainCell.CellAdminAuthConfig>(),
+            sp.GetRequiredService<Elsa.Identity.Contracts.ISecretHasher>());
+        identity.RoleProvider = _ => new Elsa.Identity.Providers.AdminRoleProvider();
     });
-    elsa.UseDefaultAuthentication(auth => auth.UseAdminApiKey());
+    elsa.UseDefaultAuthentication(auth =>
+        auth.UseApiKeyAuthorization<Tamma.ElsaServer.BrainCell.ConfiguredAdminApiKeyProvider>());
 
     // Agents module — DB-backed agent config store with Studio UI and REST API.
     // Auto-creates AgentDefinitions, ApiKeysDefinitions, ServicesDefinitions tables.
@@ -128,10 +154,10 @@ builder.Services.AddElsa(elsa =>
     elsa.UseAgents();
     elsa.UseAgentsApi();
 
-    // Scheduling (timer/cron activities)
+    // Scheduling (timer/cron activities, including durable human-wait expiry timers)
     elsa.UseScheduling();
 
-    // REST API for workflow CRUD
+    // REST API for workflow CRUD (admin-authenticated; used by Elsa Studio)
     elsa.UseWorkflowsApi();
 
     // HTTP trigger/response activities
@@ -140,43 +166,37 @@ builder.Services.AddElsa(elsa =>
             httpOptions.BaseUrl = new Uri(
                 builder.Configuration["Elsa:Server:BaseUrl"] ?? "http://localhost:5000"));
 
-    // Register all custom Tamma activities from the Activities assembly.
-    // AddActivitiesFrom<T>() registers every [Activity]-marked type in T's
-    // assembly, so ClaudeAnalysisActivity brings along the Analytics
-    // (Story 28-10) activities too without an extra call.
+    // Register all custom Tamma activities from both the Activities and ElsaServer assemblies
+    // so Desktop cycle activities and WaitForHumanResponseActivity appear in Studio's palette
+    // and materialize cleanly from DB-stored JSON definitions.
     elsa.AddActivitiesFrom<ClaudeAnalysisActivity>();
+    elsa.AddActivitiesFrom<Tamma.ElsaServer.BrainCell.DesktopCycleInitActivity>();
 
     // Durable DCB-event persistence — drain the in-process tamma:events
     // transient list to POST /api/engine/events (-> tenant domain_events).
-    // CRITICAL: this APPENDS the drain to the FULL Elsa default activity- and
-    // workflow-execution pipelines (re-installing the activity invoker that
-    // actually runs activities) instead of REPLACING the pipeline. The old
-    // app.Services.ConfigureDefaultActivityExecutionPipeline(p => p.Use(...))
-    // wiring called IActivityExecutionPipeline.Setup, which discarded the
-    // invoker and turned every workflow into a silent no-op (it also mutated
-    // only the root-scope pipeline, never the per-run scoped one). This call
-    // runs from the AppFeature configurator, which Elsa invokes LAST — after
-    // ElsaFeature's own WithDefaultActivityExecutionPipeline() — so it is the
-    // authoritative final pipeline. See EventPersistencePipelineExtensions.
+    // Desktop cells skip the remote SaaS HTTP drain via ICellCapabilityPolicy while
+    // persisting run/stage events inside the pool's own Postgres WorkflowState.
     elsa.UseWorkflows(workflows => workflows.UseTammaEventPersistence());
 
-    // Register all code-first WorkflowBase subclasses from the ElsaServer
-    // assembly. HourlyAnalyticsRollupWorkflow (Story 28-10) is picked up
-    // by the same assembly sweep as LlmCallWorkflow.
-    elsa.AddWorkflowsFrom<LlmCallWorkflow>();
+    // Register classic code-first WorkflowBase subclasses EXCEPT those owned by
+    // WorkflowSeeder (DesktopIssueCycleWorkflow, DesktopSubtaskWorkflow), which are
+    // seeded into Postgres as editable, versioned definitions for Elsa Studio.
+    elsa.UseWorkflowRuntime(runtime =>
+    {
+        var addWorkflowMethod = typeof(Elsa.Workflows.Runtime.Features.WorkflowRuntimeFeature)
+            .GetMethods(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .First(m => m.Name == nameof(Elsa.Workflows.Runtime.Features.WorkflowRuntimeFeature.AddWorkflow)
+                        && m.IsGenericMethodDefinition
+                        && m.GetParameters().Length == 0);
+        foreach (var wfType in typeof(LlmCallWorkflow).Assembly.GetTypes()
+            .Where(t => t is { IsAbstract: false, IsInterface: false }
+                        && typeof(Elsa.Workflows.IWorkflow).IsAssignableFrom(t)
+                        && !Tamma.ElsaServer.WorkflowSeeder.CodeSeededWorkflowTypes.Contains(t)))
+        {
+            addWorkflowMethod.MakeGenericMethod(wfType).Invoke(runtime, null);
+        }
+    });
 });
-
-// A Desktop cell hosts only the signed bridge and its two workflow definitions.
-if (desktopCell)
-{
-    var desktop = builder.Build();
-    Tamma.ElsaServer.Endpoints.BrainCellEndpoints.MapBrainCellEndpoints(desktop, brainCell);
-    desktop.Map("/elsa/{**path}", () => Results.Json(
-        new { code = "CELL.UNSUPPORTED_IN_POOL" }, statusCode: 422));
-    desktop.MapGet("/health", () => Results.Ok());
-    desktop.Run();
-    return;
-}
 
 // Story 43-14 (D5) — decorate IWorkflowDispatcher so every dispatched
 // sub-workflow inherits the run correlation (the cycle instance id) from the
@@ -212,44 +232,79 @@ if (desktopCell)
     }
 }
 
-// Story 28-10 — scheduler that fires HourlyAnalyticsRollupWorkflow on
-// the configured cron offset (default: minute 5 of every hour, UTC).
-// Lightweight in-process scheduler — preferred over an external cron
-// dependency since the Elsa host is the only consumer.
-builder.Services.AddOptions<Tamma.ElsaServer.Workflows.HourlyAnalyticsRollupSchedulerOptions>()
-    .Configure(opts =>
-        builder.Configuration
-            .GetSection(Tamma.ElsaServer.Workflows.HourlyAnalyticsRollupSchedulerOptions.SectionName)
-            .Bind(opts));
+// Decorate IWorkflowRuntime so EVERY IWorkflowClient execution/resume/cancel — including
+// Elsa's DelayFor timer (ResumeWorkflowTask) — acquires the shared PostgreSQL advisory lock
+// `workflow-instance:{id}` and re-checks bookmark existence against post-lock state. This
+// serializes timer firing against /respond across multiple cells sharing one pool Postgres DB.
+{
+    var runtimeDescriptor = builder.Services.LastOrDefault(
+        d => d.ServiceType == typeof(Elsa.Workflows.Runtime.IWorkflowRuntime));
+    if (runtimeDescriptor is not null)
+    {
+        builder.Services.Remove(runtimeDescriptor);
+        builder.Services.Add(new Microsoft.Extensions.DependencyInjection.ServiceDescriptor(
+            typeof(Elsa.Workflows.Runtime.IWorkflowRuntime),
+            sp =>
+            {
+                Elsa.Workflows.Runtime.IWorkflowRuntime inner = runtimeDescriptor switch
+                {
+                    { ImplementationInstance: Elsa.Workflows.Runtime.IWorkflowRuntime i } => i,
+                    { ImplementationFactory: { } f } =>
+                        (Elsa.Workflows.Runtime.IWorkflowRuntime)f(sp),
+                    { ImplementationType: { } t } =>
+                        (Elsa.Workflows.Runtime.IWorkflowRuntime)
+                            Microsoft.Extensions.DependencyInjection.ActivatorUtilities
+                                .CreateInstance(sp, t),
+                    _ => throw new InvalidOperationException(
+                        "IWorkflowRuntime descriptor has no resolvable implementation."),
+                };
+                var elsaLockOpts = sp.GetService<Microsoft.Extensions.Options.IOptions<Elsa.Common.DistributedHosting.DistributedLockingOptions>>()?.Value;
+                var lockTimeout = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
+                    .ResolveLockAcquisitionTimeout(builder.Configuration, elsaLockOpts);
+                return new Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime(
+                    inner,
+                    sp.GetService<Medallion.Threading.IDistributedLockProvider>(),
+                    sp.GetService<Tamma.ElsaServer.BrainCell.BrainCellInstanceLocks>(),
+                    lockTimeout,
+                    sp.GetService<Elsa.Scheduling.IWorkflowScheduler>(),
+                    logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>());
+            },
+            runtimeDescriptor.Lifetime));
+    }
+}
+
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
     .TryAddSingleton<TimeProvider>(builder.Services, _ => TimeProvider.System);
-builder.Services.AddHostedService<Tamma.ElsaServer.Workflows.HourlyAnalyticsRollupScheduler>();
 
-// ── Autonomous-loop liveness (lane: "the loop must be trustworthy") ──────────
-// adl-orchestrator restarts itself and NOTHING else dispatches it, so a lost
-// restart ends the loop permanently. The stop switch is the operator's brake on
-// new dispatch; the watchdog is the out-of-band observer that makes a stopped
-// loop loud (durable ADL.LOOP.STALLED) and, by default, re-arms it; the orphan
-// sweep frees cycles a crash left mid-execution (they otherwise hold a
-// MaxConcurrent slot forever, which stalls the loop just as effectively).
-builder.Services.AddSingleton<Tamma.Activities.ADL.AdlLoopConfigCache>();
-Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
-    .TryAddSingleton<Tamma.Activities.ADL.IAdlStopSwitch>(
-        builder.Services,
-        sp => new Tamma.Activities.ADL.ConfigAdlStopSwitch(
-            sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()));
-builder.Services.AddOptions<Tamma.ElsaServer.Workflows.AdlLoopWatchdogOptions>()
-    .Configure(opts =>
-        builder.Configuration
-            .GetSection(Tamma.ElsaServer.Workflows.AdlLoopWatchdogOptions.SectionName)
-            .Bind(opts));
-builder.Services.AddHostedService<Tamma.ElsaServer.Workflows.AdlLoopWatchdogService>();
-builder.Services.AddOptions<Tamma.ElsaServer.Workflows.OrphanedCycleRecoveryOptions>()
-    .Configure(opts =>
-        builder.Configuration
-            .GetSection(Tamma.ElsaServer.Workflows.OrphanedCycleRecoveryOptions.SectionName)
-            .Bind(opts));
-builder.Services.AddHostedService<Tamma.ElsaServer.Workflows.OrphanedCycleRecoveryService>();
+// SaaS-only autonomous schedulers and watchdogs — gated OFF in Desktop cells.
+if (cellCapabilities.AllowsAdlWatchdog)
+{
+    builder.Services.AddOptions<Tamma.ElsaServer.Workflows.HourlyAnalyticsRollupSchedulerOptions>()
+        .Configure(opts =>
+            builder.Configuration
+                .GetSection(Tamma.ElsaServer.Workflows.HourlyAnalyticsRollupSchedulerOptions.SectionName)
+                .Bind(opts));
+    builder.Services.AddHostedService<Tamma.ElsaServer.Workflows.HourlyAnalyticsRollupScheduler>();
+
+    builder.Services.AddSingleton<Tamma.Activities.ADL.AdlLoopConfigCache>();
+    Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
+        .TryAddSingleton<Tamma.Activities.ADL.IAdlStopSwitch>(
+            builder.Services,
+            sp => new Tamma.Activities.ADL.ConfigAdlStopSwitch(
+                sp.GetService<Microsoft.Extensions.Configuration.IConfiguration>()));
+    builder.Services.AddOptions<Tamma.ElsaServer.Workflows.AdlLoopWatchdogOptions>()
+        .Configure(opts =>
+            builder.Configuration
+                .GetSection(Tamma.ElsaServer.Workflows.AdlLoopWatchdogOptions.SectionName)
+                .Bind(opts));
+    builder.Services.AddHostedService<Tamma.ElsaServer.Workflows.AdlLoopWatchdogService>();
+    builder.Services.AddOptions<Tamma.ElsaServer.Workflows.OrphanedCycleRecoveryOptions>()
+        .Configure(opts =>
+            builder.Configuration
+                .GetSection(Tamma.ElsaServer.Workflows.OrphanedCycleRecoveryOptions.SectionName)
+                .Bind(opts));
+    builder.Services.AddHostedService<Tamma.ElsaServer.Workflows.OrphanedCycleRecoveryService>();
+}
 
 // Story 36-2 — dimensional analytics projection seams. The margin/pricing
 // config is the Story 36-7 seam; until 36-7 lands the Null impl yields a zero
@@ -311,7 +366,7 @@ Tamma.Activities.AgentDispatch.TaskReEntryRegistration.AddTaskLoopReEntry<
 // the fallback so a single-DB dev composition still wires the bridge.
 var cpConnection = builder.Configuration.GetConnectionString("ControlPlane")
     ?? connectionString;
-if (!string.IsNullOrWhiteSpace(cpConnection))
+if (!desktopCell && !string.IsNullOrWhiteSpace(cpConnection))
 {
     builder.Services.AddDbContextFactory<Tamma.Data.ControlPlaneDbContext>(opts =>
         opts.UseNpgsql(cpConnection, npgsql =>
@@ -476,12 +531,24 @@ Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorE
 builder.Services.AddSingleton<Tamma.Activities.SecretsRotation.Contracts.IRotationAuditEmitter,
     Tamma.Activities.SecretsRotation.Activities.DrainRotationAuditEmitter>();
 
-builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentDispatchService,
-    Tamma.Activities.AgentDispatch.AgentDispatchService>();
-builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentMonitorService,
-    Tamma.Activities.AgentDispatch.AgentMonitorService>();
-builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentResultCollectorService,
-    Tamma.Activities.AgentDispatch.AgentResultCollectorService>();
+if (cellCapabilities.AllowsGitHubActionsDispatch)
+{
+    builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentDispatchService,
+        Tamma.Activities.AgentDispatch.AgentDispatchService>();
+    builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentMonitorService,
+        Tamma.Activities.AgentDispatch.AgentMonitorService>();
+    builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentResultCollectorService,
+        Tamma.Activities.AgentDispatch.AgentResultCollectorService>();
+}
+else
+{
+    builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentDispatchService,
+        Tamma.Activities.BrainCell.DesktopPoolUnsupportedAgentDispatchService>();
+    builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentMonitorService,
+        Tamma.Activities.BrainCell.DesktopPoolUnsupportedAgentMonitorService>();
+    builder.Services.AddScoped<Tamma.Activities.AgentDispatch.IAgentResultCollectorService,
+        Tamma.Activities.BrainCell.DesktopPoolUnsupportedAgentResultCollectorService>();
+}
 builder.Services.AddSingleton<Tamma.Activities.AgentDispatch.IProcessRunner,
     Tamma.Activities.AgentDispatch.DefaultProcessRunner>();
 builder.Services.AddScoped<Tamma.Activities.AgentDispatch.GitHubActionsExecutor>();
@@ -565,11 +632,12 @@ if (ScriptedProviderPosture.AssertAllowed(builder.Configuration))
 // Health checks
 builder.Services.AddHealthChecks();
 
-// Seed workflow definitions from JSON files at startup
+// Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
 builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();
 
-// Seed default agent definitions (prompts, settings) into ELSA Agents store
-builder.Services.AddHostedService<Tamma.ElsaServer.AgentSeeder>();
+// Seed default agent definitions (prompts, settings) into ELSA Agents store on SaaS/standalone hosts
+if (!desktopCell)
+    builder.Services.AddHostedService<Tamma.ElsaServer.AgentSeeder>();
 
 var app = builder.Build();
 

@@ -222,6 +222,15 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         const string mode = ExecutionModeNames.GitHubActions;
         context.SetVariable("AgentExecutionMode", mode);
 
+        var capabilities = context.GetService<Tamma.Activities.BrainCell.ICellCapabilityPolicy>();
+        if (capabilities is { AllowsGitHubActionsDispatch: false })
+        {
+            var unsupportedMsg = $"{Tamma.Activities.BrainCell.CellCapabilityPolicy.UnsupportedInPoolCode}: "
+                + $"workflow_dispatch is not supported in pool '{capabilities.Pool}'.";
+            await FailAsync(context, request, startedAt, ExecutionModeNames.UnsupportedInPool, unsupportedMsg);
+            return;
+        }
+
         // ── GitHub Actions: dispatch, then suspend ────────────────────────
         var dispatch = context.GetService<IAgentDispatchService>();
         var collector = context.GetService<IAgentResultCollectorService>();

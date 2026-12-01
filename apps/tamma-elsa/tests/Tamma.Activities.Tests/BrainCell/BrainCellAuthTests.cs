@@ -337,6 +337,10 @@ public class BrainCellAuthTests
 
         public Task<BrainCellResult<InternalCellDirectiveResponse>> NextStepAsync(InternalCellNextStepRequest r, CancellationToken ct)
             => throw new NotSupportedException();
+        public Task<BrainCellResult<InternalCellDirectiveResponse>> RespondAsync(InternalCellRespondRequest r, CancellationToken ct)
+            => throw new NotSupportedException();
+        public Task<BrainCellResult<RunEventsResponse>> EventsAsync(InternalCellEventsRequest r, CancellationToken ct)
+            => throw new NotSupportedException();
         public Task<BrainCellResult<EvaluateResponse>> EvaluateAsync(InternalCellEvaluateRequest r, CancellationToken ct)
             => throw new NotSupportedException();
         public Task<BrainCellResult<OrcDecideResponse>> OrcDecideAsync(InternalCellOrcRequest r, CancellationToken ct)

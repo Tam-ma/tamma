@@ -18,6 +18,7 @@ namespace Tamma.Activities.AgentDispatch.Models;
 public static class ExecutionModeNames
 {
     public const string GitHubActions = "github_actions";
+    public const string UnsupportedInPool = "unsupported_in_pool";
 }
 
 /// <summary>
@@ -71,7 +72,9 @@ public sealed record AgentExecutionResult(
     string? AgentLogSummary,
     string AgentProvider,
     string? AgentVersion,
-    string ExecutionMode)
+    string ExecutionMode,
+    bool UnsupportedInPool = false,
+    string? ErrorCode = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -97,6 +100,28 @@ public sealed record AgentExecutionResult(
             AgentProvider: agentProvider,
             AgentVersion: null,
             ExecutionMode: executionMode);
+
+    public static AgentExecutionResult UnsupportedInPoolResult(
+        string agentProvider,
+        string pool,
+        string capability) =>
+        new(
+            Success: false,
+            PrNumber: null,
+            PrUrl: null,
+            CommitSha: string.Empty,
+            FilesChanged: System.Array.Empty<string>(),
+            CommitsCount: 0,
+            ChecksPassed: null,
+            TokensUsed: 0,
+            DurationSeconds: 0,
+            ErrorMessage: $"CELL.UNSUPPORTED_IN_POOL: capability '{capability}' is not supported in pool '{pool}'.",
+            AgentLogSummary: null,
+            AgentProvider: agentProvider,
+            AgentVersion: null,
+            ExecutionMode: ExecutionModeNames.UnsupportedInPool,
+            UnsupportedInPool: true,
+            ErrorCode: "CELL.UNSUPPORTED_IN_POOL");
 }
 
 /// <summary>
@@ -109,7 +134,19 @@ public sealed record AgentDispatchResult(
     bool Success,
     string? WorkflowRunUrl,
     string? ErrorMessage,
-    DateTime DispatchedAt);
+    DateTime DispatchedAt,
+    bool UnsupportedInPool = false,
+    string? ErrorCode = null)
+{
+    public static AgentDispatchResult UnsupportedInPoolResult(string pool, string capability) =>
+        new(
+            Success: false,
+            WorkflowRunUrl: null,
+            ErrorMessage: $"CELL.UNSUPPORTED_IN_POOL: capability '{capability}' is not supported in pool '{pool}'.",
+            DispatchedAt: DateTime.UtcNow,
+            UnsupportedInPool: true,
+            ErrorCode: "CELL.UNSUPPORTED_IN_POOL");
+}
 
 /// <summary>
 /// Story 19-3 output — terminal state of the monitored workflow_run.
