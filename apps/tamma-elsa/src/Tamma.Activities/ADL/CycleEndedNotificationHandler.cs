@@ -69,6 +69,8 @@ public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotification
         // One terminal outcome per attempt, for every end.
         var outcome = CycleOutcome.Classify(state.SubStatus, ReadReportedReason(state.Output));
         var outcomeEvt = CycleOutcome.Build(issue, repository, tenant, context.Id, outcome);
+        // Ties "completed" to "scheduled": the dispatch event's childInstanceId and dispatchKey.
+        outcomeEvt.Tags!["dispatchKey"] = DetachedDispatch.CycleKey(tenant, repository, issue);
         outcomeEvt.Timestamp = DateTime.UtcNow;
         outcomeEvt.ActivityName = nameof(CycleEndedNotificationHandler);
         list.Add(outcomeEvt);

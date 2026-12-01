@@ -56,6 +56,8 @@ public static class ReviewFixEvents
     public const string AppliedSuccess = "REVIEW_FIX.APPLIED.SUCCESS";
     public const string AppliedFailed = "REVIEW_FIX.APPLIED.FAILED";
     public const string Escalated = "REVIEW_FIX.ESCALATED";
+    public const string VerifiedSuccess = "REVIEW_FIX.VERIFIED.SUCCESS";
+    public const string VerifiedFailed = "REVIEW_FIX.VERIFIED.FAILED";
 
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow
