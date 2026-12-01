@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# Renders the SaaS VPS `.env` (read by docker compose via --env-file) from
+# environment variables of the same name, and writes it to the path in $1.
+#
+# Both deploy workflows (deploy.yml and docker-publish.yml) call this script,
+# so they always write the same set of variables. ci/check-deploy-env.sh fails
+# CI when a compose file requires a variable (`${VAR:?...}`) this script does
+# not write, or when a deploy workflow does not pass one of these inputs.
+#
+# The script validates every value BEFORE writing anything, so a missing secret
+# fails the deploy without touching the server's existing .env.
+#
+# Usage:
+#   render-prod-env.sh <output-file>   # validate + write
+#   render-prod-env.sh --keys          # print every key it writes (for CI)
+#   render-prod-env.sh --inputs        # print the env vars it reads (for CI)
+set -euo pipefail
+
+# Must be non-empty.
+REQUIRED=(
+  POSTGRES_PASSWORD
+  GITHUB_APP_ID
+  GITHUB_WEBHOOK_SECRET
+  GITHUB_OAUTH_CLIENT_ID
+  GITHUB_OAUTH_CLIENT_SECRET
+  JWT_SECRET
+  OAUTH2_PROXY_COOKIE_SECRET
+  ELSA_SIGNING_KEY
+  ELSA_ADMIN_PASSWORD
+  ELSA_ADMIN_API_KEY
+  TAMMA_CONTROL_PLANE_CONNECTION_STRING
+  CRANL_ENCRYPTION_KEY
+  TAMMA_SECRET_STORE_KEK_PRIMARY
+  TAMMA_APP_DB_PASSWORD
+)
+
+# May be empty (the compose files default them).
+OPTIONAL=(
+  TAMMA_GITHUB_INSTALLATION_ID
+  TAMMA_GITHUB_OWNER
+  TAMMA_GITHUB_REPO
+  ANTHROPIC_API_KEY
+  TAMMA_SERVICE_API_KEY
+)
+
+# Same for every production deploy.
+FIXED=(
+  "API_BASE_URL=https://api.tamma.dev"
+  "DASHBOARD_URL=https://admin.tamma.dev"
+  "CUSTOMER_DASHBOARD_URL=https://dash.tamma.dev"
+  "DASHBOARD_ADDITIONAL_ORIGINS=https://app.tamma.dev"
+)
+
+case "${1:-}" in
+  --keys)
+    printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}"
+    for kv in "${FIXED[@]}"; do printf '%s\n' "${kv%%=*}"; done
+    exit 0
+    ;;
+  --inputs)
+    printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}"
+    exit 0
+    ;;
+  ''|-*)
+    echo "usage: $0 <output-file> | --keys | --inputs" >&2
+    exit 2
+    ;;
+esac
+
+out="$1"
+errors=()
+
+for k in "${REQUIRED[@]}"; do
+  [ -n "${!k:-}" ] || errors+=("$k is missing or empty")
+done
+for k in "${REQUIRED[@]}" "${OPTIONAL[@]}"; do
+  case "${!k:-}" in
+    *$'\n'*|*$'\r'*) errors+=("$k contains a newline") ;;
+    # docker compose expands $NAME in unquoted .env values, silently
+    # corrupting the secret. Refuse rather than deploy a wrong value.
+    *'$'*) errors+=("$k contains '\$', which docker compose would expand") ;;
+  esac
+done
+
+# base64 that decodes to exactly 32 bytes.
+is_b64_32() {
+  local n
+  n=$(printf '%s' "$1" | base64 -d 2>/dev/null | wc -c) || return 1
+  [ "$n" -eq 32 ]
+}
+
+if [ -n "${CRANL_ENCRYPTION_KEY:-}" ] && ! is_b64_32 "$CRANL_ENCRYPTION_KEY"; then
+  errors+=("CRANL_ENCRYPTION_KEY must be base64 of 32 bytes")
+fi
+if [ -n "${TAMMA_SECRET_STORE_KEK_PRIMARY:-}" ]; then
+  kek_id="${TAMMA_SECRET_STORE_KEK_PRIMARY%%:*}"
+  kek_key="${TAMMA_SECRET_STORE_KEK_PRIMARY#*:}"
+  if ! [[ "$kek_id" =~ ^[0-9]{1,3}$ ]] || [ "$kek_id" -gt 255 ] || ! is_b64_32 "$kek_key"; then
+    errors+=("TAMMA_SECRET_STORE_KEK_PRIMARY must be '<slot 0-255>:<base64 of 32 bytes>'")
+  fi
+fi
+if [ -n "${ELSA_SIGNING_KEY:-}" ] && [ "${#ELSA_SIGNING_KEY}" -lt 32 ]; then
+  errors+=("ELSA_SIGNING_KEY must be at least 32 characters")
+fi
+if [ -n "${ELSA_ADMIN_PASSWORD:-}" ] && { [ "$ELSA_ADMIN_PASSWORD" = "password" ] || [ "${#ELSA_ADMIN_PASSWORD}" -lt 12 ]; }; then
+  errors+=("ELSA_ADMIN_PASSWORD must be at least 12 characters and not 'password'")
+fi
+if [ -n "${ELSA_ADMIN_API_KEY:-}" ] && { [ "$ELSA_ADMIN_API_KEY" = "00000000-0000-0000-0000-000000000000" ] || [ "${#ELSA_ADMIN_API_KEY}" -lt 24 ]; }; then
+  errors+=("ELSA_ADMIN_API_KEY must be at least 24 characters and not the all-zero GUID")
+fi
+if [ -n "${JWT_SECRET:-}" ] && [ "${#JWT_SECRET}" -lt 32 ]; then
+  errors+=("JWT_SECRET must be at least 32 characters")
+fi
+
+if [ "${#errors[@]}" -gt 0 ]; then
+  for e in "${errors[@]}"; do echo "::error::$e" >&2; done
+  exit 1
+fi
+
+umask 077
+{
+  for k in "${REQUIRED[@]}" "${OPTIONAL[@]}"; do
+    printf '%s=%s\n' "$k" "${!k:-}"
+  done
+  printf '%s\n' "${FIXED[@]}"
+} > "$out"
+echo "Rendered $(wc -l < "$out" | tr -d ' ') variables to $out"
