@@ -964,8 +964,10 @@ public class MentorshipWorkflow : WorkflowBase
                     new FlowEndpoint(failed)),
 
                 // 17b. ASSESS Timeout -> DIAGNOSE_BLOCKER
+                // An explicit "no response" signal gets help (the blocker ladder), not the end
+                // of the session; the assessment wait itself escalates and keeps waiting.
                 new(new FlowEndpoint(assessJunior, "Timeout"),
-                    new FlowEndpoint(timeout)),
+                    new FlowEndpoint(diagnoseBlocker)),
 
                 // 18. CLARIFY Clarified -> ASSESS (re-assess after clarification)
                 new(new FlowEndpoint(clarifyRequirements, "Clarified"),

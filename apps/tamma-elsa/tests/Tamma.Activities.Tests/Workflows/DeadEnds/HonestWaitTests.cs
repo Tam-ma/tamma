@@ -3,6 +3,7 @@ using Microsoft.Extensions.Configuration;
 using NUnit.Framework;
 using Tamma.Activities.ADL;
 using Tamma.Activities.Assessment;
+using Tamma.Activities.Core;
 using Tamma.Activities.Documents;
 using Tamma.ElsaServer.Workflows;
 
@@ -17,57 +18,68 @@ namespace Tamma.Activities.Tests.Workflows.DeadEnds;
 [TestFixture]
 public class HonestWaitTests
 {
-    // ── Assessment: the response window is a real timer ───────────────
+    // ── Shared schedule: escalate, keep waiting, back off ────────────
 
     [Test]
-    public void AssessmentWait_ArmsADurableTimeout_NotOnlyAnExternalSignal()
+    public void Reminders_BackOff_FromAnHourFloor_ToAWeekCap()
+    {
+        WaitReminders.NextDelayMinutes(1440, 0).Should().Be(1440);
+        WaitReminders.NextDelayMinutes(1440, 1).Should().Be(2880);
+        WaitReminders.NextDelayMinutes(1, 0).Should().Be(60, "a config typo cannot mean one event a minute");
+        WaitReminders.NextDelayMinutes(1440, 30).Should().Be(7 * 24 * 60);
+    }
+
+    // ── Assessment: a person's window that escalates, never ends the session ──
+
+    [Test]
+    public void AssessmentWait_EscalatesAndKeepsWaiting_InsteadOfTimingOut()
     {
         var src = ReadSource("Tamma.Activities", "Assessment", "WaitForResponseActivity.cs");
-        src.Should().Contain("context.DelayFor(", "the skill-level deadline must be armed, not only logged");
-        src.Should().Contain("OnTimeoutAsync");
-        src.Should().NotContain("ScheduleAtAsync(", "an in-memory timer is lost on restart");
+        src.Should().Contain("context.DelayFor(", "the window is a durable timer");
+        src.Should().Contain("AssessmentEvents.ResponseOverdue");
+        var overdue = src[src.IndexOf("private ValueTask OnOverdueAsync", StringComparison.Ordinal)..];
+        overdue = overdue[..overdue.IndexOf("\n    }", StringComparison.Ordinal)];
+        overdue.Should().NotContain("CompleteActivityWithOutcomesAsync", "an overdue answer escalates; the wait stays open");
+        overdue.Should().Contain("context.DelayFor(", "the next reminder is scheduled");
     }
 
     [Test]
-    public void AssessmentTimeout_UsesTheSkillLevelWindow_AndIsNeverZero()
+    public void AssessmentWindow_IsADayByDefault()
     {
-        WaitForResponseActivity.GetTimeoutMinutes(null, 1).Should().Be(10);
-        WaitForResponseActivity.GetTimeoutMinutes(null, 5).Should().Be(5);
-        var zero = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?> { ["Assessment:TimeoutMinutes:3"] = "0" }).Build();
-        WaitForResponseActivity.GetTimeoutMinutes(zero, 3).Should().Be(1);
-    }
-
-    // ── Deployment approvals expire ───────────────────────────────────
-
-    [Test]
-    public void DeploymentApproval_HasATimedOutOutcome_AndASaneDefaultSla()
-    {
-        WaitForDeploymentApprovalActivity.ResolveTimeoutMinutes(null).Should().Be(1440);
-        WaitForDeploymentApprovalActivity.ResolveTimeoutMinutes(0).Should().Be(1);
-        var src = ReadSource("Tamma.Activities", "ADL", "WaitForDeploymentApprovalActivity.cs");
-        src.Should().Contain("context.DelayFor(");
-        src.Should().Contain("CompleteActivityWithOutcomesAsync(\"TimedOut\")");
-    }
-
-    [TestCase("WaitQaApproval", "EmitQaApprovalTimedOut", "SetQAFailed")]
-    [TestCase("WaitUatApproval", "EmitUatApprovalTimedOut", "SetUATFailed")]
-    [TestCase("WaitProdApproval", "EmitProdApprovalTimedOut", "SetProdFailed")]
-    public void EveryStageApproval_TimesOutIntoThatStagesFailure(string gate, string emit, string failed)
-    {
-        var g = new FlowGraph(new DeploymentPipelineWorkflow());
-        g.HasEdge(gate, emit, "TimedOut").Should().BeTrue();
-        g.HasEdge(emit, failed).Should().BeTrue();
-        g.Reachable(gate, "TimedOut").Should().NotContain(n => n.EndsWith("Deploy", StringComparison.Ordinal),
-            "an expired approval never deploys");
+        WaitForResponseActivity.GetTimeoutMinutes(null, 1).Should().Be(WaitForResponseActivity.DefaultWindowMinutes);
+        WaitForResponseActivity.DefaultWindowMinutes.Should().Be(1440);
     }
 
     [Test]
-    public void ApprovalTimeoutEvents_AreLoud()
+    public void Mentorship_RoutesANoResponseSignalToHelp_NotToTheSessionsEnd()
     {
-        DeployEvents.IsFailureType(DeployEvents.StageApprovalTimedOut).Should().BeTrue();
-        DeployEvents.IsFailureType(DeployEvents.ProductionApprovalTimedOut).Should().BeTrue();
+        var g = new FlowGraph(new MentorshipWorkflow());
+        g.HasEdge("AssessJuniorCapability", "DiagnoseBlocker", "Timeout").Should().BeTrue();
+        g.HasEdge("AssessJuniorCapability", "Timeout", "Timeout").Should().BeFalse();
     }
+
+    // ── Deployment approvals escalate and stay resumable ─────────────
+
+    [Test]
+    public void DeploymentApproval_HasNoTimeoutOutcome_AndCancelIsExplicit()
+    {
+        var outcomes = typeof(WaitForDeploymentApprovalActivity)
+            .GetCustomAttributes(typeof(Elsa.Workflows.Activities.Flowchart.Attributes.FlowNodeAttribute), false)
+            .Cast<Elsa.Workflows.Activities.Flowchart.Attributes.FlowNodeAttribute>().Single().Outcomes;
+        outcomes.Should().BeEquivalentTo(new[] { "Approve", "Reject", "Invalid" }, "expiry is not an outcome");
+        WaitForDeploymentApprovalActivity.Normalize("cancel").Should().Be(("Reject", "cancel"));
+
+        var e = WaitForDeploymentApprovalActivity.BuildEscalationEvent("production", 42, "acme/widgets", "sha", null, 1);
+        e.EventType.Should().Be(DeployEvents.ProductionApprovalEscalated);
+        e.Data["needsHuman"].Should().Be(true);
+        DeployEvents.IsFailureType(e.EventType).Should().BeFalse("an escalation is not a failure");
+    }
+
+    [TestCase("WaitQaApproval")]
+    [TestCase("WaitUatApproval")]
+    [TestCase("WaitProdApproval")]
+    public void NoStageApproval_HasAnExpiryEdge(string gate)
+        => new FlowGraph(new DeploymentPipelineWorkflow()).Ports(gate).Should().NotContain("TimedOut");
 
     // ── Document decision: explicit pending, reminder, cancel ─────────
 
@@ -85,8 +97,9 @@ public class HonestWaitTests
         reminder.EventType.Should().Be(ApprovalEvents.ReminderSent);
         reminder.Data["status"].Should().Be("pending");
 
-        WaitForDocumentDecisionActivity.ResolveReminderMinutes(null).Should().Be(1440);
-        WaitForDocumentDecisionActivity.ResolveReminderMinutes(-5).Should().Be(1);
+        WaitForDocumentDecisionActivity.ReminderDelayMinutes(null, 0).Should().Be(1440);
+        WaitForDocumentDecisionActivity.ReminderDelayMinutes(1, 0).Should().Be(60, "an hour floor");
+        WaitForDocumentDecisionActivity.ReminderDelayMinutes(null, 1).Should().Be(2880, "reminders back off");
     }
 
     private static string ReadSource(params string[] parts)

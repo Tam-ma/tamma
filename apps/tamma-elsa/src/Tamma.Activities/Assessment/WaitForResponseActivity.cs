@@ -7,6 +7,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using System.Text.Json.Serialization;
 using Tamma.Activities.Assessment.Models;
+using Tamma.Activities.Core;
 
 namespace Tamma.Activities.Assessment;
 
@@ -15,17 +16,17 @@ namespace Tamma.Activities.Assessment;
 /// or a timeout occurs. The bookmark name follows the pattern:
 /// assessment-{sessionId}-{attemptNumber}
 ///
-/// Timeout varies by skill level:
-///   Level 1-2: 10 minutes
-///   Level 3:    7 minutes
-///   Level 4-5:  5 minutes
+/// Response window: 24 hours by default (configurable per skill level with
+/// Assessment:TimeoutMinutes:{level}, floored at an hour by <see cref="WaitReminders"/>).
 ///
 /// Outcomes: "Responded" when a response is received, "Timeout" on expiry.
 ///
-/// <para>The expiry is armed as a durable <c>DelayFor</c> bookmark next to the response
-/// bookmark (the WaitForPRMerged / WaitForMergeApproval pattern), so the wait ends on its
-/// own even when nobody sends a timeout signal, and survives a host restart. An explicit
-/// <c>Timeout=true</c> resume is still accepted.</para>
+/// <para>The window is a durable <c>DelayFor</c> bookmark next to the response bookmark. When
+/// it passes, the wait does NOT end the session: it emits
+/// <c>ASSESSMENT.RESPONSE.OVERDUE</c> (a person is asked to follow up), keeps the response
+/// bookmark, and reminds again on the <see cref="WaitReminders"/> schedule. A late answer
+/// still resumes it. Only an explicit <c>Timeout=true</c> resume takes the Timeout outcome
+/// (which the mentorship flow routes to blocker help, not to the session's end).</para>
 /// </summary>
 [Activity(
     "Tamma.Assessment",
@@ -99,20 +100,35 @@ public class WaitForResponseActivity : Activity
                 AutoBurn = true
             });
 
-        // Durable expiry: Elsa.Scheduling re-arms this Delay bookmark after a restart.
-        context.DelayFor(TimeSpan.FromMinutes(timeoutMinutes), OnTimeoutAsync);
+        // Durable window: Elsa.Scheduling re-arms this Delay bookmark after a restart.
+        context.DelayFor(TimeSpan.FromMinutes(WaitReminders.NextDelayMinutes(timeoutMinutes, 0)), OnOverdueAsync);
     }
 
     /// <summary>
-    /// Durable timeout path: no response arrived within the skill-level window. Takes the
-    /// Timeout outcome; the still-armed response bookmark is burned on completion.
+    /// The window passed with no answer. Escalate (needs a person) and keep waiting: the
+    /// response bookmark stays armed and the next reminder is scheduled with back-off.
     /// </summary>
-    private async ValueTask OnTimeoutAsync(ActivityExecutionContext context)
+    private ValueTask OnOverdueAsync(ActivityExecutionContext context)
     {
-        _logger?.LogInformation("Assessment response window expired for session {SessionId}", SessionId.Get(context));
-        JuniorResponse.Set(context, string.Empty);
-        ResponseReceived.Set(context, false);
-        await context.CompleteActivityWithOutcomesAsync("Timeout");
+        var sessionId = SessionId.Get(context);
+        var sent = WaitReminders.MarkSent(context);
+        _logger?.LogWarning("Assessment response overdue for session {SessionId} (reminder {Sent}); still waiting", sessionId, sent);
+        TammaEventEmitter.Emit(context, this, _logger, new TammaEvent
+        {
+            EventType = AssessmentEvents.ResponseOverdue,
+            Status = "started",
+            Data = new Dictionary<string, object?>
+            {
+                ["sessionId"] = sessionId.ToString(),
+                ["attemptNumber"] = AttemptNumber.Get(context),
+                ["remindersSent"] = sent,
+                ["needsHuman"] = true,
+            },
+            Tags = new Dictionary<string, object?> { ["sessionId"] = sessionId.ToString() },
+        });
+        var window = GetTimeoutMinutes(_configuration ?? context.GetService<IConfiguration>(), Math.Clamp(SkillLevel.Get(context), 1, 5));
+        context.DelayFor(TimeSpan.FromMinutes(WaitReminders.NextDelayMinutes(window, sent)), OnOverdueAsync);
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>
@@ -158,6 +174,9 @@ public class WaitForResponseActivity : Activity
     /// Get timeout duration in minutes based on skill level.
     /// Reads from configuration or uses defaults.
     /// </summary>
+    /// <summary>Default response window before the wait escalates (24h). Per-level override: Assessment:TimeoutMinutes:{level}.</summary>
+    public const int DefaultWindowMinutes = 1440;
+
     public static int GetTimeoutMinutes(IConfiguration? configuration, int skillLevel)
     {
         var configKey = $"Assessment:TimeoutMinutes:{skillLevel}";
@@ -168,14 +187,7 @@ public class WaitForResponseActivity : Activity
             return Math.Max(1, configured);
         }
 
-        return skillLevel switch
-        {
-            1 => 10,
-            2 => 10,
-            3 => 7,
-            4 => 5,
-            5 => 5,
-            _ => 7
-        };
+        // A person answers these questions; a few minutes is not a reasonable window.
+        return DefaultWindowMinutes;
     }
 }

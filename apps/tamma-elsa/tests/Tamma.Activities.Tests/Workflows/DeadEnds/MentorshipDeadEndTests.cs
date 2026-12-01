@@ -174,7 +174,7 @@ public class MentorshipDeadEndTests
         g.HasEdge("CheckSessionAfterReview", "Cancelled", "Cancelled").Should().BeTrue();
         g.HasEdge("CheckSessionAfterReview", "Timeout", "TimedOut").Should().BeTrue();
         g.HasEdge("MonitorReview", "Timeout", "TimedOut").Should().BeTrue();
-        g.HasEdge("AssessJuniorCapability", "Timeout", "Timeout").Should().BeTrue();
+
     }
 
     // ── Legacy JSON merge step ────────────────────────────────────────

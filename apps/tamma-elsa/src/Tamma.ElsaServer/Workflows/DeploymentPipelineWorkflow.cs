@@ -248,10 +248,6 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
-        var emitQaApprovalTimedOut = EmitDeployEvent("EmitQaApprovalTimedOut", "Emit QA APPROVAL_TIMED_OUT",
-            DeployEvents.StageApprovalTimedOut, WaitForDeploymentApprovalActivity.StageQa,
-            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
-            approver: approverVar, feedback: feedbackVar);
 
         var emitQaStarted = EmitDeployEvent("EmitQaStarted", "Emit QA STARTED",
             DeployEvents.StageStarted, "qa",
@@ -339,10 +335,6 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
-        var emitUatApprovalTimedOut = EmitDeployEvent("EmitUatApprovalTimedOut", "Emit UAT APPROVAL_TIMED_OUT",
-            DeployEvents.StageApprovalTimedOut, WaitForDeploymentApprovalActivity.StageUat,
-            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
-            approver: approverVar, feedback: feedbackVar);
 
         var emitUatStarted = EmitDeployEvent("EmitUatStarted", "Emit UAT STARTED",
             DeployEvents.StageStarted, "uat",
@@ -514,10 +506,6 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
-        var emitProdApprovalTimedOut = EmitDeployEvent("EmitProdApprovalTimedOut", "Emit PRODUCTION.APPROVAL_TIMED_OUT",
-            DeployEvents.ProductionApprovalTimedOut, "production",
-            repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
-            approver: approverVar, feedback: feedbackVar);
 
         // ================================================================
         // 5. Production Stage
@@ -719,19 +707,19 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 init,
                 // QA approval gate (Story 43-19)
                 checkQaGate, setQaGateDenied,
-                qaApprovalNeeded, waitQaApproval, emitQaApproved, emitQaRejected, emitQaApprovalTimedOut,
+                qaApprovalNeeded, waitQaApproval, emitQaApproved, emitQaRejected,
                 // QA
                 emitQaStarted, qaDeployCall, extractQaResult, qaOk, emitQaSuccess,
                 qaRetryCheck, qaIncrement, emitQaFailed,
                 // UAT approval gate (Story 43-19)
                 checkUatGate, setUatGateDenied,
-                uatApprovalNeeded, waitUatApproval, emitUatApproved, emitUatRejected, emitUatApprovalTimedOut,
+                uatApprovalNeeded, waitUatApproval, emitUatApproved, emitUatRejected,
                 // UAT
                 emitUatStarted, uatDeployCall, extractUatResult, uatOk, emitUatSuccess,
                 uatRetryCheck, uatIncrement, emitUatFailed,
                 // Prod approval gate (+ 43-9 Seam E's additive check)
                 checkProdGate, setProdGateDenied,
-                prodApprovalNeeded, waitProdApproval, emitProdApproved, emitProdRejected, emitProdApprovalTimedOut,
+                prodApprovalNeeded, waitProdApproval, emitProdApproved, emitProdRejected,
                 // Prod
                 emitProdStarted, prodDeployCall, extractProdResult, prodOk, emitProdSuccess,
                 prodRetryCheck, prodIncrement, emitProdFailed,
@@ -760,9 +748,6 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 ConnectOutcome(waitQaApproval, "Reject", emitQaRejected),
                 ConnectOutcome(waitQaApproval, "Invalid", emitQaRejected),
                 Connect(emitQaRejected, setQaFailed),
-                // No decision within the approval SLA → loud timed-out event → QA failure.
-                ConnectOutcome(waitQaApproval, "TimedOut", emitQaApprovalTimedOut),
-                Connect(emitQaApprovalTimedOut, setQaFailed),
 
                 Connect(emitQaStarted, qaDeployCall),
                 Connect(qaDeployCall, extractQaResult),
@@ -791,8 +776,6 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 ConnectOutcome(waitUatApproval, "Reject", emitUatRejected),
                 ConnectOutcome(waitUatApproval, "Invalid", emitUatRejected),
                 Connect(emitUatRejected, setUatFailed),
-                ConnectOutcome(waitUatApproval, "TimedOut", emitUatApprovalTimedOut),
-                Connect(emitUatApprovalTimedOut, setUatFailed),
 
                 Connect(emitUatStarted, uatDeployCall),
                 Connect(uatDeployCall, extractUatResult),
@@ -833,8 +816,6 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 ConnectOutcome(waitProdApproval, "Reject", emitProdRejected),
                 ConnectOutcome(waitProdApproval, "Invalid", emitProdRejected),
                 Connect(emitProdRejected, setProdFailed),
-                ConnectOutcome(waitProdApproval, "TimedOut", emitProdApprovalTimedOut),
-                Connect(emitProdApprovalTimedOut, setProdFailed),
 
                 // ── Production deploy ──
                 Connect(emitProdStarted, prodDeployCall),

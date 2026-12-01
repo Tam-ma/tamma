@@ -46,8 +46,9 @@ namespace Tamma.Activities.Documents;
 /// it (resume through the document-decision endpoint; cancel by resuming with a
 /// <c>reject</c> decision, which ends the lifecycle at its rejected terminal); and a durable
 /// <c>DelayFor</c> reminder (<see cref="ReminderConfigKey"/>, default
-/// <see cref="DefaultReminderMinutes"/>) emits <c>APPROVAL.REMINDER.SENT</c> and re-arms
-/// itself. A reminder never decides anything.</para>
+/// <see cref="DefaultReminderMinutes"/>) emits <c>APPROVAL.REMINDER.SENT</c> and re-arms with
+/// back-off (<see cref="WaitReminders"/>: at least an hour, doubling, at most a week). A
+/// reminder never decides anything.</para>
 ///
 /// <para><b>Events (D3).</b> The gate emits both <c>APPROVAL.*</c> events itself,
 /// via <see cref="TammaEventEmitter"/> → the durable <c>EventDrain</c>:
@@ -191,8 +192,13 @@ public class WaitForDocumentDecisionActivity : Activity
         ArmReminder(context);
     }
 
-    /// <summary>Reminder interval in minutes; unset → default, floored at 1. Pure; exposed for tests.</summary>
-    public static int ResolveReminderMinutes(int? configured) => Math.Max(1, configured ?? DefaultReminderMinutes);
+    /// <summary>
+    /// Minutes until reminder number <paramref name="sent"/>: the configured interval (default
+    /// 24h), doubling per reminder, floored at an hour and capped at a week
+    /// (<see cref="WaitReminders"/>). Pure; exposed for tests.
+    /// </summary>
+    public static int ReminderDelayMinutes(int? configured, int sent)
+        => WaitReminders.NextDelayMinutes(configured ?? DefaultReminderMinutes, sent);
 
     private static void MarkPending(ActivityExecutionContext context, Guid sessionId)
     {
@@ -205,7 +211,7 @@ public class WaitForDocumentDecisionActivity : Activity
     {
         var configuration = context.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
         var raw = configuration?[ReminderConfigKey];
-        var minutes = ResolveReminderMinutes(int.TryParse(raw, out var m) ? m : null);
+        var minutes = ReminderDelayMinutes(int.TryParse(raw, out var m) ? m : null, WaitReminders.Sent(context));
         context.DelayFor(TimeSpan.FromMinutes(minutes), OnReminderAsync);
     }
 
@@ -217,6 +223,7 @@ public class WaitForDocumentDecisionActivity : Activity
     {
         var sessionId = SessionId.Get(context);
         var tenantId = TenantId.GetOrDefault(context);
+        WaitReminders.MarkSent(context);
         TammaEventEmitter.Emit(context, this, _logger, BuildReminderEvent(
             sessionId, tenantId,
             IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
