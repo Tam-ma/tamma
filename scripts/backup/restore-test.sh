@@ -52,8 +52,9 @@ done
 rm -f "$KEY_FILE"
 
 jq -e '.users | length > 0' "$WORK/rabbitmq-definitions.json" >/dev/null || fail "rabbitmq definitions have no users"
-tar -tf "$WORK/chromadb.tar" | grep -q "chroma.sqlite3" || fail "chromadb archive has no chroma.sqlite3"
-echo "rabbitmq: $(jq '.users|length' "$WORK/rabbitmq-definitions.json") users, $(jq '.queues|length' "$WORK/rabbitmq-definitions.json") queues; chromadb: $(tar -tf "$WORK/chromadb.tar" | wc -l) entries"
+tar -tf "$WORK/chromadb.tar" > "$WORK/chromadb.list" || fail "chromadb archive is not a valid tar"
+grep -q "chroma.sqlite3" "$WORK/chromadb.list" || fail "chromadb archive has no chroma.sqlite3"
+echo "rabbitmq: $(jq '.users|length' "$WORK/rabbitmq-definitions.json") users, $(jq '.queues|length' "$WORK/rabbitmq-definitions.json") queues; chromadb: $(wc -l < "$WORK/chromadb.list") entries"
 
 # Restore into a throwaway Postgres (same major version as production).
 docker run -d --name "$CONTAINER" -e POSTGRES_PASSWORD="$(openssl rand -hex 16)" postgres:17-alpine >/dev/null
@@ -66,8 +67,13 @@ docker exec "$CONTAINER" pg_isready -U postgres -q || fail "throwaway postgres d
 sleep 3
 docker exec "$CONTAINER" pg_isready -U postgres -q || sleep 5
 
-docker exec -i "$CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -q -o /dev/null \
-  < "$WORK/postgres.sql" || fail "restore of postgres.sql failed"
+# This repo is public, so its Actions logs are too. psql error output can quote
+# row data (COPY context, key DETAIL), so keep it in a file and print only the
+# terse first line, which names the failing statement type, not the data.
+if ! docker exec -i "$CONTAINER" psql -U postgres -v ON_ERROR_STOP=1 -v VERBOSITY=terse -q -o /dev/null \
+     < "$WORK/postgres.sql" 2> "$WORK/restore.err"; then
+  fail "restore of postgres.sql failed: $(head -1 "$WORK/restore.err" | cut -c1-120)"
+fi
 
 q() { docker exec "$CONTAINER" psql -U postgres -d "$1" -Atc "$2"; }
 

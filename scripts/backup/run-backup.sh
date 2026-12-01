@@ -45,6 +45,11 @@ for entry in "${ARTIFACTS[@]}"; do
     echo "::error::$name is only $size bytes (minimum $min)"; exit 1
   fi
 
+  # `wrangler r2 object put` refuses objects over ~300 MiB. Warn well before.
+  if [ "$size" -gt $((250 * 1024 * 1024)) ]; then
+    echo "::warning::$name is $size bytes; wrangler uploads stop at ~300 MiB. Switch to the S3 API (see docs/runbooks/saas-backup-restore.md)."
+  fi
+
   key="$BUCKET/$PREFIX/$name"
   r2 put "$key" --file "$file" --content-type application/octet-stream
   r2 get "$key" --file "$file.check"
