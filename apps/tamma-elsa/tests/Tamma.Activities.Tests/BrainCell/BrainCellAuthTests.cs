@@ -217,6 +217,25 @@ public class BrainCellAuthTests
         o.ToString().Should().NotContain(Base64Url(Key));
     }
 
+    [Test]
+    public void LegacyCellEnvironment_UsesThePoolKeyAndConvertsMilliseconds()
+    {
+        var options = BrainCellOptions.FromConfiguration(Config(
+            ("CELL_POOL", "desktop"), ("CELL_ID", "c1"), ("BRAIN_SERVICE_KEY", Base64Url(Key)),
+            ("BRAIN_SIG_MAX_SKEW_MS", "45000")));
+        options.Key.Should().Equal(Key);
+        options.MaxSkewSeconds.Should().Be(45);
+    }
+
+    [TestCase(null)]
+    [TestCase("false")]
+    public void ConfiguredPool_CannotFallBackToStandalone(string? enabled)
+    {
+        var act = () => BrainCellOptions.FromConfiguration(Config(
+            ("CELL_POOL", "desktop"), ("CELL_ID", "c1"), ("TAMMA_BRAIN_CELL_ENABLED", enabled ?? "")));
+        act.Should().Throw<InvalidOperationException>();
+    }
+
     [TestCase("bogus", "cell-1", true, TestName = "Config_EnabledWithBadPool_Throws")]
     [TestCase("desktop", "", true, TestName = "Config_EnabledWithoutCellId_Throws")]
     [TestCase("desktop", "cell 1", true, TestName = "Config_EnabledWithInvalidCellId_Throws")]

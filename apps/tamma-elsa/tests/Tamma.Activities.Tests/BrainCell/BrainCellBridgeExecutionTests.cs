@@ -241,10 +241,10 @@ public class BrainCellBridgeExecutionTests
     // ── refusals ────────────────────────────────────────────────────────
 
     [Test]
-    public async Task UnknownOrChildOnlyWorkflow_Is404()
+    public async Task UnsupportedDesktopRoot_Is422()
     {
-        (await Bridge(b => b.StartAsync(StartRequest("x", workflowId: "no-such-workflow"), default))).StatusCode.Should().Be(404);
-        (await Bridge(b => b.StartAsync(StartRequest("x", workflowId: "desktop-subtask"), default))).StatusCode.Should().Be(404);
+        (await Bridge(b => b.StartAsync(StartRequest("x", workflowId: "no-such-workflow"), default))).StatusCode.Should().Be(422);
+        (await Bridge(b => b.StartAsync(StartRequest("x", workflowId: "desktop-subtask"), default))).StatusCode.Should().Be(422);
     }
 
     [Test]

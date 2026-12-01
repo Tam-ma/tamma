@@ -65,25 +65,26 @@ Log.Logger = logConfig.CreateLogger();
 
 builder.Host.UseSerilog();
 
-var connectionString = builder.Configuration.GetConnectionString("DefaultConnection")
-    ?? throw new InvalidOperationException(
-        "Connection string 'DefaultConnection' is not configured.");
+var brainCell = Tamma.ElsaServer.Endpoints.BrainCellEndpoints.AddBrainCell(builder.Services, builder.Configuration);
+var desktopCell = brainCell.Enabled && brainCell.Pool == Tamma.ElsaServer.BrainCell.CellPool.Desktop;
+var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (brainCell.Enabled && string.IsNullOrWhiteSpace(connectionString) &&
+    builder.Configuration.GetConnectionString("Elsa") is { Length: > 0 } legacyConnection)
+{
+    Log.Warning("ConnectionStrings__Elsa is deprecated. Configure ConnectionStrings__DefaultConnection.");
+    connectionString = legacyConnection;
+}
+if (!brainCell.Enabled && connectionString is null)
+    connectionString = builder.Configuration.GetConnectionString("StandaloneDefault");
+if (string.IsNullOrWhiteSpace(connectionString))
+    throw new InvalidOperationException("Connection string 'DefaultConnection' is required.");
 
-var signingKey = builder.Configuration["Elsa:Identity:SigningKey"]
-    ?? throw new InvalidOperationException(
-        "Elsa identity signing key is not configured. Set Elsa__Identity__SigningKey.");
+// Downstream services read the resolved name from IConfiguration too.
+builder.Configuration["ConnectionStrings:DefaultConnection"] = connectionString;
 
 // Add ELSA services
 builder.Services.AddElsa(elsa =>
 {
-    // Identity & authentication
-    elsa.UseIdentity(identity =>
-    {
-        identity.TokenOptions = options => options.SigningKey = signingKey;
-        identity.UseAdminUserProvider();
-    });
-    elsa.UseDefaultAuthentication(auth => auth.UseAdminApiKey());
-
     // Workflow management — persists workflow definitions
     elsa.UseWorkflowManagement(management =>
         management.UseEntityFrameworkCore(ef =>
@@ -99,6 +100,24 @@ builder.Services.AddElsa(elsa =>
             ef.UsePostgreSql(connectionString);
             ef.RunMigrations = true;
         }));
+
+    if (desktopCell)
+    {
+        elsa.AddActivity<Tamma.Activities.BrainCell.WaitForDesktopStepActivity>();
+        elsa.AddWorkflow<DesktopIssueCycleWorkflow>();
+        elsa.AddWorkflow<DesktopSubtaskWorkflow>();
+        return;
+    }
+
+    var signingKey = builder.Configuration["Elsa:Identity:SigningKey"]
+        ?? throw new InvalidOperationException("Set Elsa__Identity__SigningKey.");
+    // Identity & authentication
+    elsa.UseIdentity(identity =>
+    {
+        identity.TokenOptions = options => options.SigningKey = signingKey;
+        identity.UseAdminUserProvider();
+    });
+    elsa.UseDefaultAuthentication(auth => auth.UseAdminApiKey());
 
     // Agents module — DB-backed agent config store with Studio UI and REST API.
     // Auto-creates AgentDefinitions, ApiKeysDefinitions, ServicesDefinitions tables.
@@ -146,6 +165,18 @@ builder.Services.AddElsa(elsa =>
     // by the same assembly sweep as LlmCallWorkflow.
     elsa.AddWorkflowsFrom<LlmCallWorkflow>();
 });
+
+// A Desktop cell hosts only the signed bridge and its two workflow definitions.
+if (desktopCell)
+{
+    var desktop = builder.Build();
+    Tamma.ElsaServer.Endpoints.BrainCellEndpoints.MapBrainCellEndpoints(desktop, brainCell);
+    desktop.Map("/elsa/{**path}", () => Results.Json(
+        new { code = "CELL.UNSUPPORTED_IN_POOL" }, statusCode: 422));
+    desktop.MapGet("/health", () => Results.Ok());
+    desktop.Run();
+    return;
+}
 
 // Story 43-14 (D5) — decorate IWorkflowDispatcher so every dispatched
 // sub-workflow inherits the run correlation (the cycle instance id) from the
@@ -279,7 +310,7 @@ Tamma.Activities.AgentDispatch.TaskReEntryRegistration.AddTaskLoopReEntry<
 // disabled message at startup. ConnectionStrings:DefaultConnection is
 // the fallback so a single-DB dev composition still wires the bridge.
 var cpConnection = builder.Configuration.GetConnectionString("ControlPlane")
-    ?? builder.Configuration.GetConnectionString("DefaultConnection");
+    ?? connectionString;
 if (!string.IsNullOrWhiteSpace(cpConnection))
 {
     builder.Services.AddDbContextFactory<Tamma.Data.ControlPlaneDbContext>(opts =>
@@ -539,11 +570,6 @@ builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();
 
 // Seed default agent definitions (prompts, settings) into ELSA Agents store
 builder.Services.AddHostedService<Tamma.ElsaServer.AgentSeeder>();
-
-// Wave 15A — tamma-brain Elsa cell bridge (/internal/brain/v1/*). Off unless a cell key is
-// configured (TAMMA_BRAIN_CELL_KEY / TAMMA_BRAIN_CELL_ENABLED); enabled-but-misconfigured
-// (pool / id / key) throws here, so a cell never boots half-secured. See BrainCellOptions.
-var brainCell = Tamma.ElsaServer.Endpoints.BrainCellEndpoints.AddBrainCell(builder.Services, builder.Configuration);
 
 var app = builder.Build();
 
