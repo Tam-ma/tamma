@@ -246,6 +246,9 @@ services:
       TAMMA_SERVICE_API_KEY: ${TAMMA_SERVICE_API_KEY:-}
       ConnectionStrings__ControlPlane: ${TAMMA_CONTROL_PLANE_CONNECTION_STRING:?TAMMA_CONTROL_PLANE_CONNECTION_STRING is required}
       Jwt__Secret: ${JWT_SECRET:?JWT_SECRET is required}
+      # Set to 1 to skip the startup wipe of Tamma tables (Program.cs) — needed
+      # after restoring a backup. Empty (the default) keeps today's behaviour.
+      TAMMA_PRESERVE_DB: ${TAMMA_PRESERVE_DB:-}
       Cranl__EncryptionKey: ${CRANL_ENCRYPTION_KEY:?CRANL_ENCRYPTION_KEY is required}
       TAMMA_SECRET_STORE_KEK_PRIMARY: ${TAMMA_SECRET_STORE_KEK_PRIMARY:?TAMMA_SECRET_STORE_KEK_PRIMARY is required}
       GitHub__AppId: ${GITHUB_APP_ID:?GITHUB_APP_ID is required}
