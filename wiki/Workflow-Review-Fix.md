@@ -89,6 +89,16 @@ The Review Fix workflow analyzes PR review comments and applies AI-generated fix
 | `hasComments` | bool | Whether actionable review comments were found |
 | `fixesApplied` | bool | Whether AI fixes were applied |
 
+## Verification
+
+After a round of fixes, the workflow checks the round against the review analysis. Every actionable review comment must have an applied fix: a fix on the same file that names the same line or quotes the comment. A bare "the file was touched" counts only when that file has exactly one comment, so one fix cannot clear every comment on a file.
+
+- All comments addressed: `REVIEW_FIX.VERIFIED.SUCCESS`, and the run succeeds.
+- Some comments left: `REVIEW_FIX.VERIFIED.FAILED`, and the next round works only on what is left.
+- After 3 rounds with comments still left: `REVIEW_FIX.ESCALATED`, and the run returns `success = false`.
+
+This check is evidence that each comment was covered. It is not a test run, and the workflow does not commit or push the fixes. For that reason the [Single Issue Cycle](Workflow-Single-Issue-Cycle) does not start a fix round after a review that requests changes; it hands the issue to a person.
+
 ## Key Details
 
 - `AnalyzeReviewActivity` fetches PR review comments and determines if any are actionable

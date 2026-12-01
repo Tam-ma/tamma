@@ -283,6 +283,24 @@ REVIEW    |          |      |
 ### Review Iteration (max 5)
 `REVIEW -> [ChangesRequested] -> GUIDE_FIXES -> RE_REQUEST -> REVIEW`
 
+## How each step decides
+
+Every routing step decides from the result of the step before it. A missing or unreadable result takes the failing or escalating route; nothing is decided at random.
+
+| Step | Decides from | Routes |
+|------|--------------|--------|
+| Assessment | The assessment child's status | Its status, or Error when it reported none |
+| Plan review | The answer to the plan's acceptance request | Accepted → approved. Rejected → adjust, up to the iteration limit, then a senior developer. Escalated → a senior developer |
+| Progress | The TDD child's result | Complete only when it reported success |
+| Quality gate | The testing child's result | Passes only when it reported `passed = true`. Testing runs before the gate that judges it |
+| Code review | The code-review child's result | Approved only for a successful, approved review that produced a merge commit. Timed out when the review timed out. Otherwise escalate |
+| Merge | The merge commit | Merged only when there is a merge commit sha. A session whose merge failed is not completed |
+| Blocker help | How many times this session was already helped | Hint, then guidance, then hands-on assistance, then a senior developer. The count is not reset, so a blocker that keeps coming back reaches a senior developer |
+
+### Cancel and timeout
+
+The session's status is checked after the TDD step and after the review step. A cancelled session ends at the Cancelled terminal and a timed-out session at the Timeout terminal. A review that timed out ends at the Timeout terminal too. An assessment that timed out escalates to a senior developer.
+
 ## State Inventory (28 states)
 
 | Category | States |

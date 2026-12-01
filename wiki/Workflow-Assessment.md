@@ -164,7 +164,15 @@ Confidence is mapped to a 1-5 skill level:
 | >= 0.2 | 2 |
 | < 0.2 | 1 |
 
+## Waiting for the answer
+
+The wait for the junior's answer has a response window: 24 hours by default, or `Assessment:TimeoutMinutes:{level}` per skill level, never less than an hour. The window is a durable timer, so it survives a restart.
+
+When the window passes with no answer, the session does **not** end. The wait emits `ASSESSMENT.RESPONSE.OVERDUE` (a person is asked to follow up), keeps waiting, and reminds again with a growing interval, up to seven days. A late answer still resumes it.
+
 ## Timeout Behavior
+
+The Timeout outcome is taken only when the wait is resumed with an explicit timeout. The [Mentorship](Workflow-Mentorship) workflow then escalates to a senior developer.
 
 On timeout, the workflow sets:
 - `status` = `Timeout`

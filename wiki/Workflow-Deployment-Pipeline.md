@@ -106,6 +106,14 @@ Each stage dispatches `llm-call` with:
 - Variables: `stage`, `repository`, `mergeSha`, `issueNumber`, `branchName`, `completedStages`
 - `enableTools=true`
 
+## Approvals
+
+Before each stage the pipeline asks the autonomy gate whether Tamma may deploy by itself (`effect:deploy.qa`, `effect:deploy.uat`, `effect:deploy.prod`). When a person must approve, the stage waits on `WaitForDeploymentApprovalActivity`.
+
+- **Approve** deploys the stage.
+- **Reject** or **cancel** ends the stage without deploying.
+- **Nobody decides.** The wait does not expire and does not fail the pipeline: by this point the change is already merged. After `Deployment:ApprovalEscalationMinutes` (default 24 hours) the gate emits `DEPLOY.STAGE.APPROVAL_ESCALATED` (QA, UAT) or `DEPLOY.PRODUCTION.APPROVAL_ESCALATED`, keeps waiting, and reminds again with a growing interval (the window, then twice it, four times it, up to seven days). A late decision still resumes it. A reminder never deploys anything.
+
 ## Variables
 
 | Variable | Type | Description |

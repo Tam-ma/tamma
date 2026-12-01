@@ -167,9 +167,22 @@ The orchestrator terminates when:
 
 - `InitAdlConfigActivity` validates configuration and fails fast on invalid input
 - `SelectWorkItemActivity` handles API errors gracefully (GitHub rate limits, network issues)
-- `DispatchCycleActivity` is fire-and-forget -- cycle failures do not stop the orchestrator
-- `DispatchTriageActivity` failures are logged but do not stop the loop
+- `DispatchCycleActivity` is fire-and-forget -- cycle failures do not stop the orchestrator. A cycle that could not be started is recorded as `ADL.CYCLE.DISPATCH.FAILED` (`dispatchStatus = failed_to_start`), not as a success
+- `DispatchTriageActivity` failures do not stop the loop either. A triage run that could not be started is recorded as `ADL.TRIAGE.DISPATCH.FAILED`
+- When the configuration `SelectWorkItemActivity` needs is missing, it records `ADL.WORKITEM.SELECT.FAILED` and selects nothing. It does not make up work items
 - The loop continues selecting new work items until limits are hit or nothing remains
+
+### Following a dispatched cycle
+
+A dispatched cycle is reported in three separate records, linked by the child's instance id and a stable key for the work item:
+
+| Record | Event | Meaning |
+|--------|-------|---------|
+| Scheduled | `ADL.CYCLE.DISPATCH.COMPLETED` (`dispatchStatus = scheduled`) | The dispatcher accepted the cycle |
+| Failed to start | `ADL.CYCLE.DISPATCH.FAILED` (`dispatchStatus = failed_to_start`) | No dispatcher, no published definition, or the dispatch threw |
+| Ended | `CYCLE.OUTCOME.RECORDED`, written by the cycle itself | How the cycle ended. See [Single Issue Cycle](Workflow-Single-Issue-Cycle) |
+
+"Scheduled" does not mean the cycle delivered anything; the cycle's own records say that.
 
 ## Loop durability -- why the restart edge matters
 

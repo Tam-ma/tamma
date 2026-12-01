@@ -241,6 +241,25 @@ Tamma does not re-run the scan and the review by itself when the branch moves. A
 
 If neither gate produced a result for a commit (the scan was unavailable and the platform has no review mode), there is nothing to compare, and the person at the merge gate is the only judge.
 
+## Success means delivered
+
+The cycle reports `success` only for work the platform confirmed.
+
+- **A question issue.** The answer is posted and the issue is closed, both awaited and checked, before the cycle reports success. A failed post or close fails the cycle.
+- **A merged change.** The issue is closed only after the deployment succeeded, and the close is confirmed before the "resolved" comment and the `tamma-completed` label are posted. The merge itself does not close the issue. A failed deployment leaves the issue open.
+- **Work left for a person.** A task the cycle hands to a person (for example a docs task) is recorded. A cycle with such a task leaves the issue open, says which task is left, and reports `partial`, not `success`.
+
+## How a cycle ends is recorded
+
+Two events describe the end of a cycle attempt. They answer different questions.
+
+| Event | Written | Says |
+|-------|---------|------|
+| `CYCLE.OUTCOME.RECORDED` | Once for every attempt, however it ended | How the attempt ended: the reported exit reason, or `faulted`, `cancelled`, or `unreported` |
+| `CYCLE.DELIVERY.ACKNOWLEDGED` | Only after the platform confirmed a delivery | What was delivered: `answer` (answer posted and issue closed), `resolved` (merged, deployed and issue closed), or `partial` (partial delivery posted on the issue) |
+
+There is exactly one outcome row per attempt, even when two writers try to record it. An attempt that ended in `needsHuman`, `deferred`, `split` or `partial` is recorded as a normal end; `error`, a fault, a cancellation or an end that reported nothing is recorded as a failure. An attempt with an outcome row and no delivery row finished without delivering.
+
 ## The draft step: why it exists
 
 The cycle opens its pull request as a **draft** at step 8, deliberately — the plan `.md` files are committed before any code, and presenting that as ready-for-review would be misleading.
