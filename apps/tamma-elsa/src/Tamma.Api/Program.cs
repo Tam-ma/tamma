@@ -4016,6 +4016,30 @@ using (var scope = app.Services.CreateScope())
         Log.Information("Database migrations applied successfully ({Count} total)",
             dbContext.Database.GetAppliedMigrations().Count());
 
+        // Epic 29 secret cabinet (secrets / secret_versions) and reveal-once
+        // tokens (secret_reveal_tokens) live in their own DbContexts with their
+        // own history tables (__SecretStoreMigrationsHistory /
+        // __SecretRevealMigrationsHistory). Nothing else applies them, so
+        // without this the tables never exist: every cabinet read fails and
+        // RevealTokenSweeper logs an error every 30s. Cabinet first — the
+        // reveal flow writes into its tables. Neither is in the wipe list
+        // above, so their data survives deploys.
+        var secretsDbFactory = scope.ServiceProvider.GetService<
+            IDbContextFactory<Tamma.Api.Services.Secrets.Postgres.SecretsDbContext>>();
+        if (secretsDbFactory is not null)
+        {
+            using var secretsDb = secretsDbFactory.CreateDbContext();
+            secretsDb.Database.Migrate();
+        }
+        var revealDbFactory = scope.ServiceProvider.GetService<
+            IDbContextFactory<Tamma.Api.Services.Secrets.Reveal.SecretRevealDbContext>>();
+        if (revealDbFactory is not null)
+        {
+            using var revealDb = revealDbFactory.CreateDbContext();
+            revealDb.Database.Migrate();
+        }
+        Log.Information("Secret store migrations applied");
+
         // ── Startup seeds (insert-missing-only, no-op on re-run) ────────────
         //
         // Plans: the three default tiers referenced by tenants.Plan and by
