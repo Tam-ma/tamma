@@ -90,6 +90,30 @@ Without `gh` the issue comment is skipped (never fatal).
 6. Always writes `.tamma/result.json`, uploads it as the `tamma-result` artifact
    (1-day retention), comments on the issue, and fails the run if the agent failed.
 
+## Review runs (`task=review`, runner 1.1.0+)
+
+A review is a separate job, `tamma-review`, with `contents: read`, no stored git
+credentials, and no commit step. The agent gets only the Read, Grep and Glob
+tools.
+
+- **Diff.** The branch is diffed against `origin/<baseBranch>`. A missing base, a
+  failed diff or an empty diff fails the run. A diff over 200 KB is cut, the
+  instructions say `TRUNCATED`, and an APPROVE of a cut diff fails the run.
+- **Verdict.** The answer must end with the JSON object from the
+  `senior_developer/code-review` prompt:
+  `{"issues":[…],"summary":{"decision":"APPROVE|REQUEST_CHANGES","text":"…"}}`.
+  `run-claude-code.sh` keeps the last JSON object in the answer that has
+  `summary.decision`, ignores braces in prose, and compares the decision without
+  case. COMMENT counts as REQUEST_CHANGES. No readable verdict fails the run.
+- **Read-only proof.** The run fails if `HEAD` moved, the working tree changed, or
+  the branch head on GitHub is no longer the commit the review started from.
+
+**Upgrade before reviews run.** Tamma refuses to dispatch a review to a runner
+older than 1.1.0 (`RUNNER_OUTDATED`): a 1.0.0 runner treats every task as
+"implement" and pushes. Upgrade with
+`POST /api/v1/repos/{owner}/{repo}/runner/install` (`upgrade: true`) or
+`install-runner.sh --upgrade`.
+
 ## Verify the install without spending tokens
 
 The `mock` provider exercises the whole loop — dispatch, prepare, collect, upload,
@@ -127,7 +151,8 @@ byte-identical to the files here. Changing one side alone fails Tamma's build.
 - Tamma's inputs (`plan_json` above all) are attacker-shaped text and are passed to
   every `run:` block through `env:`, never interpolated into a shell body.
 - Job permissions are `contents: write`, `pull-requests: write`, `issues: write` —
-  nothing else.
+  nothing else. A review job gets `contents: read`, `pull-requests: read`,
+  `issues: write`.
 
 ## History
 

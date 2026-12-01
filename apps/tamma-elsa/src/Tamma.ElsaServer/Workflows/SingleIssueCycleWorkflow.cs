@@ -128,6 +128,12 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Value = new Input<object?>(ctx =>
             {
                 var repo = ctx.GetInput<string>("repository") ?? "";
+                // Remember the cycle's identity first (before tenant validation can throw), so
+                // every end — an invalid work item, a pre-route handoff, an early fault —
+                // records its one CYCLE.OUTCOME.RECORDED.
+                CycleEndedNotificationHandler.RememberCycle(
+                    ctx.GetWorkflowExecutionContext().Properties,
+                    ctx.GetInput<int>("issueNumber"), repo, ctx.GetInput<string>("tenantId"));
                 workItemJson.Set(ctx, ctx.GetInput<string>("workItemJson") ?? "");
                 botAssignee.Set(ctx, ctx.GetInput<string>("botAssignee") ?? "tamma-bot");
                 baseBranch.Set(ctx, ctx.GetInput<string>("baseBranch") ?? "main");
@@ -278,10 +284,20 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["addLabels"] = new[] { "tamma-answered", "tamma-completed" },
                 ["removeLabels"] = new[] { "tamma-processing" },
                 ["closeIssue"] = true,
+                ["tenantId"] = tenantId.Get(ctx),
             }),
-            WaitForCompletion = new(false),
+            // Awaited: the answer is the deliverable. Success is reported only after the
+            // comment is posted and the issue is confirmed closed.
+            WaitForCompletion = new(true),
+            Result = new(subResult),
         };
         notifyQuestionAnswered.SetDisplayText("Post Question Answer & Close");
+
+        var questionAnswerPostedOk = StepGate("QuestionAnswerPostedOk", "Answer Posted & Issue Closed?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "post-question-answer",
+            ctx => "update-issue-status did not confirm the answer was posted and the issue closed: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
 
         var reportQuestionAnswered = new ReportCycleResultActivity
         {
@@ -930,6 +946,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         };
         emitTaskDeferredDocs.SetDisplayText("Emit ROUTE.TASK.DEFERRED_TO_HUMAN (docs)");
 
+        // Deferred work is carried to the end of the cycle: a cycle that deferred a task
+        // does not close the issue or report a plain success.
+        var deferredTaskIds = builder.WithVariable<string>("DeferredTaskIds", "").Persisted();
+        var recordDeferredDocs = Assign(deferredTaskIds, ctx =>
+            (object)AppendDeferredTask(deferredTaskIds.Get(ctx), currentTaskId.Get(ctx)),
+            "RecordDeferredDocs", "Record Deferred Task");
+
         var notifyDocsDeferred = NotifyIssue("NotifyDocsDeferred", repository, issueNumber,
             "📝 Documentation task deferred to human assignee (docs workflow pending Epic 41-24/25/26).",
             new[] { "needs-human" });
@@ -1014,24 +1037,99 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             "IncrementTask", "Next Task");
 
         // ================================================================
-        // 11a. Dispatch Code Review (fire & forget — LLM reviews the PR)
+        // 11a. Code review of the cycle's PR (awaited, gates the merge).
+        //
+        // A read-only review agent run (task = "review") over the PR branch, driven by the
+        // tenant's senior_developer/code-review prompt. The runner skips commit/push for a
+        // review, fails a run that changed the tree, and returns a structured verdict
+        // (approve | request_changes + comments). The gate reads the verdict, never the
+        // exit status: no verdict is a failure. request_changes hands the issue to a
+        // human with an honest needsHuman outcome. There is no automatic fix round yet:
+        // review-fix does not commit or push, so a "fixed" re-review would only review the
+        // same branch again and report fixes that are not there. When review-fix commits,
+        // its round must go back through CI before the re-review. (This replaced a fire-and-forget call to the mentorship code-review
+        // workflow, whose input contract the cycle never met.)
         // ================================================================
-        var dispatchCodeReview = new DispatchWorkflow
+        var reviewAgentSuccess = builder.WithVariable<bool>("ReviewAgentSuccess", false).Persisted();
+        var reviewAgentError = builder.WithVariable<string>("ReviewAgentError", "").Persisted();
+        var prReviewDecision = builder.WithVariable<string>("PrReviewDecision", "").Persisted();
+        var reviewCommentsJson = builder.WithVariable<string>("ReviewCommentsJson", "").Persisted();
+        var reviewPlanJson = builder.WithVariable<string>("ReviewPlanJson", "").Persisted();
+        var reviewPromptError = builder.WithVariable<string>("ReviewPromptError", "").Persisted();
+
+        var resolveReviewPrompt = new ResolveReviewPromptActivity
         {
-            Id = "DispatchCodeReview",
-            Name = "Dispatch Code Review",
-            WorkflowDefinitionId = new("code-review"),
-            Input = new(ctx => new Dictionary<string, object>
-            {
-                ["repository"] = repository.Get(ctx),
-                ["prNumber"] = prNumber.Get(ctx),
-                ["branchName"] = branchName.Get(ctx),
-                ["conventions"] = conventions.Get(ctx),
-                ["tenantId"] = tenantId.Get(ctx),
-            }),
-            WaitForCompletion = new(false), // fire & forget
+            Id = "ResolveReviewPrompt",
+            Name = "Resolve Review Prompt",
+            Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            WorkItemJson = new Input<string?>(ctx => workItemJson.Get(ctx)),
+            PlanJson = new Input<string?>(ctx => planJson.Get(ctx)),
+            BaseBranch = new Input<string?>(ctx => baseBranch.Get(ctx)),
+            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
+            PrUrl = new Input<string?>(ctx => prUrl.Get(ctx)),
+            Conventions = new Input<string?>(ctx => conventions.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            ReviewPlanJson = new Output<string?>(reviewPlanJson),
+            Error = new Output<string?>(reviewPromptError),
         };
-        dispatchCodeReview.SetDisplayText("Dispatch Code Review");
+        resolveReviewPrompt.SetDisplayText("Resolve Review Prompt");
+
+        var reviewPromptFailed = StepGate("ReviewPromptFailed", "Review Prompt Unavailable",
+            _ => false, failedStepId, failedDetail, "code-review",
+            ctx => reviewPromptError.Get(ctx));
+
+        var reviewPullRequest = new WaitForAgentRunActivity
+        {
+            Id = "ReviewPullRequest",
+            Name = "Review Pull Request (agent)",
+            Repository = new Input<string>(ctx => repository.Get(ctx)),
+            BranchName = new Input<string>(ctx => branchName.Get(ctx)),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx)),
+            Task = new Input<string>("review"),
+            PlanJson = new Input<string>(ctx => reviewPlanJson.Get(ctx)),
+            // Not a TaskSessionId (task re-entry must not count it).
+            SessionId = new Input<string>(ctx => ReviewSessionId(issueNumber.Get(ctx))),
+            AgentProvider = new Input<string>("claude-code"),
+            AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
+            TimeoutMinutes = new Input<int>(30),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Success = new Output<bool>(reviewAgentSuccess),
+            ErrorMessage = new Output<string?>(reviewAgentError),
+            ReviewDecision = new Output<string?>(prReviewDecision),
+            ReviewCommentsJson = new Output<string?>(reviewCommentsJson),
+        };
+        reviewPullRequest.SetDisplayText("Review Pull Request (agent)");
+
+        var reviewResultOk = StepGate("ReviewResultOk", "Review Gave A Verdict?",
+            ctx => IsReviewVerdict(reviewAgentSuccess.Get(ctx), prReviewDecision.Get(ctx)),
+            failedStepId, failedDetail, "code-review",
+            ctx => string.IsNullOrWhiteSpace(reviewAgentError.Get(ctx))
+                ? "the review run gave no verdict"
+                : $"the review run gave no verdict: {reviewAgentError.Get(ctx)}");
+
+        var reviewApproved = new FlowDecision(ctx =>
+            string.Equals(prReviewDecision.Get(ctx), "approve", StringComparison.Ordinal))
+        { Id = "ReviewApproved", Name = "Review Approved?" };
+        reviewApproved.SetDisplayText("Review Approved?");
+
+        var reviewChangesStillRequested = NotifyIssue("NotifyReviewChangesRequested", repository, issueNumber,
+            "🔍 Code review requested changes. Tamma does not apply review fixes automatically yet, so a person needs to address the review comments on the PR.",
+            new[] { "needs-human" });
+
+        var reportReviewChangesRequested = new ReportCycleResultActivity
+        {
+            Id = "ReportReviewChangesRequested", Name = "Report Review Changes Requested",
+            Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        reportReviewChangesRequested.SetDisplayText("Report Review Changes Requested");
+
+        var reviewWaitEscalate = StepGate("ReviewWaitEscalate", "Review Run Timed Out / Not Dispatched",
+            _ => false,
+            failedStepId, failedDetail, "code-review",
+            ctx => string.IsNullOrWhiteSpace(reviewAgentError.Get(ctx))
+                ? "the review agent run timed out or could not be dispatched"
+                : $"the review agent run timed out or could not be dispatched: {reviewAgentError.Get(ctx)}");
 
         // ================================================================
         // 11b-12. Merge-Approval Gate (sub-workflow — the human APPROVAL_GATE)
@@ -1124,6 +1222,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["prUrl"] = prUrl.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
+                // The merge must not close the issue: the cycle closes it after deploying.
+                ["closeAssociatedIssue"] = false,
             }),
             WaitForCompletion = new(true), // block until the human decides + the gate acts
             Result = new(subResult),       // capture the gate's outputs (incl. `outcome`)
@@ -1196,9 +1296,99 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // ================================================================
         // 14. Update & Close Issue
         // ================================================================
-        var closeIssue = NotifyIssue("CloseIssue", repository, issueNumber,
-            "🎉 PR merged! Issue resolved.",
-            new[] { "tamma-completed" }, new[] { "tamma-processing" });
+        // The only place the cycle closes the issue: after a successful deployment (the
+        // PR body only references the issue and the merge is told not to close it). The
+        // close runs first and must be confirmed; only then is the "resolved" comment and
+        // the tamma-completed label posted, so a failed close never leaves a "resolved"
+        // issue behind.
+        var closeIssue = new DispatchWorkflow
+        {
+            Id = "CloseIssue",
+            Name = "Close Issue",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["message"] = "",
+                ["closeIssue"] = true,
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        closeIssue.SetDisplayText("Close Issue");
+
+        var postResolved = new DispatchWorkflow
+        {
+            Id = "PostResolved",
+            Name = "Post Resolved",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["message"] = "🎉 PR merged and deployed. Issue resolved.",
+                ["addLabels"] = new[] { "tamma-completed" },
+                ["removeLabels"] = new[] { "tamma-processing" },
+                ["prNumber"] = prNumber.Get(ctx),
+                ["prUrl"] = prUrl.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        postResolved.SetDisplayText("Post Resolved");
+
+        var postResolvedOk = StepGate("PostResolvedOk", "Resolved Comment Posted?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "close-issue",
+            ctx => "the issue is closed but the resolved comment / labels were not confirmed: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
+
+        var closeIssueOk = StepGate("CloseIssueOk", "Issue Closed?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "close-issue",
+            ctx => "update-issue-status did not confirm the issue was closed: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
+
+        var hasDeferredWork = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(deferredTaskIds.Get(ctx)))
+        {
+            Id = "HasDeferredWork",
+            Name = "Deferred Work Remains?",
+        };
+        hasDeferredWork.SetDisplayText("Deferred Work Remains?");
+
+        // Merged and deployed, but at least one task was deferred to a human: the issue
+        // stays open, labelled for a human, and the cycle reports "partial" ("deferred"
+        // keeps its one meaning: the plan was deferred to new issues).
+        var notifyPartialDelivery = new DispatchWorkflow
+        {
+            Id = "NotifyPartialDelivery",
+            Name = "Report Partial Delivery On Issue",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["message"] = "🚧 PR merged and deployed, but these tasks were deferred to a human and are "
+                              + $"not done: {deferredTaskIds.Get(ctx)}. The issue stays open.",
+                ["addLabels"] = new[] { "needs-human", "tamma-partial" },
+                ["removeLabels"] = new[] { "tamma-processing" },
+                ["prNumber"] = prNumber.Get(ctx),
+                ["prUrl"] = prUrl.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        notifyPartialDelivery.SetDisplayText("Report Partial Delivery On Issue");
+
+        var partialDeliveryNoticeOk = StepGate("PartialDeliveryNoticeOk", "Partial Delivery Posted?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "partial-delivery-notice",
+            ctx => "update-issue-status did not confirm the partial-delivery notice: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
 
         // ================================================================
         // 15. Deployment Pipeline (sub-workflow — QA → UAT → Prod)
@@ -1231,6 +1421,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Reason = new("success"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
         };
         reportSuccess.SetDisplayText("Report Success");
+
+        var reportDeliveredWithDeferredWork = new ReportCycleResultActivity
+        {
+            Id = "ReportDeliveredWithDeferredWork", Name = "Report Delivered With Deferred Work",
+            Reason = new("partial"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        reportDeliveredWithDeferredWork.SetDisplayText("Report Delivered With Deferred Work");
 
         var reportDeferred = new ReportCycleResultActivity
         {
@@ -1340,8 +1537,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             "✅ TDD complete. Creating PR...");
         var notifyCiPassed = NotifyIssue("NotifyCiPassed", repository, issueNumber,
             "✅ CI passed. Starting code review...");
-        var notifyMerged = NotifyIssue("NotifyMerged", repository, issueNumber,
-            "🎉 PR merged! Issue resolved.", new[] { "tamma-completed" }, new[] { "tamma-processing" });
         var notifyError = NotifyIssue("NotifyError", repository, issueNumber,
             "❌ Error encountered.", new[] { "tamma-error" }, new[] { "tamma-processing" });
 
@@ -1362,6 +1557,26 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
         };
         emitCycleStarted.SetDisplayText("Emit CYCLE.STARTED");
+
+        // Delivery acknowledgements: written only after the platform confirmed the delivery,
+        // independent of how the attempt ends (CYCLE.OUTCOME.RECORDED) or the re-entry marker.
+        EmitCycleEventActivity DeliveryAck(string id, string kind)
+        {
+            var ack = new EmitCycleEventActivity
+            {
+                Id = id, Name = $"Emit CYCLE.DELIVERY.ACKNOWLEDGED ({kind})",
+                EventType = new Input<string>(_ => CycleEvents.DeliveryAcknowledged),
+                IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+                Repository = new Input<string?>(ctx => repository.Get(ctx)),
+                TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+                DeliveryKind = new Input<string?>(_ => kind),
+            };
+            ack.SetDisplayText($"Emit CYCLE.DELIVERY.ACKNOWLEDGED ({kind})");
+            return ack;
+        }
+        var ackAnswerDelivered = DeliveryAck("AckAnswerDelivered", "answer");
+        var ackResolvedDelivered = DeliveryAck("AckResolvedDelivered", "resolved");
+        var ackPartialDelivered = DeliveryAck("AckPartialDelivered", "partial");
 
         var emitCycleCompleted = new EmitCycleEventActivity
         {
@@ -1580,7 +1795,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // ================================================================
         // Flowchart
         // ================================================================
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "SingleIssueCycleFlowchart",
             Start = initInputs,
@@ -1591,7 +1806,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Story 41-29: Issue-level pre-route
                 readTriage, resolveIssuePreRoute, emitIssuePrerouted, issuePreRoute,
                 answerQuestion, extractQuestionAnswer, answerQuestionOk, notifyQuestionAnswered,
-                reportQuestionAnswered, reportPreRouteNeedsHuman,
+                questionAnswerPostedOk, ackAnswerDelivered, reportQuestionAnswered, reportPreRouteNeedsHuman,
                 emitCycleStarted,
                 gatherContext, extractContext, contextOk,
                 generatePlan, extractPlan, planOk,
@@ -1610,17 +1825,20 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 emitTaskDispatchedTest, dispatchTestTask, testTaskOk,
                 emitTaskDispatchedInvestigation, dispatchInvestigationTask, investigationTaskOk,
                 emitTaskDispatchedDesign, dispatchDesignTask, designTaskOk,
-                emitTaskDeferredDocs, notifyDocsDeferred,
+                emitTaskDeferredDocs, recordDeferredDocs, notifyDocsDeferred,
                 emitTaskUnknownKind, unknownTaskKindEscalate,
                 tddForTask, incrementTask,
                 tddResultOk, tddWaitEscalate,
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
-                dispatchCodeReview, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
+                resolveReviewPrompt, reviewPromptFailed, reviewPullRequest, reviewResultOk, reviewWaitEscalate,
+                reviewApproved,
+                reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
                 extractGateOutcome, gateOutcomeSwitch,
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
-                waitForMerged, closeIssue, deploymentPipeline, deployOk,
-                emitCycleCompleted,
+                waitForMerged, closeIssue, closeIssueOk, postResolved, postResolvedOk, deploymentPipeline, deployOk,
+                hasDeferredWork, notifyPartialDelivery, partialDeliveryNoticeOk,
+                emitCycleCompleted, ackResolvedDelivered, ackPartialDelivered,
                 // Notifications (fire-and-forget)
                 notifyProcessing, notifyInvalid, notifyContextDone,
                 notifyPlanDone, notifyPlanApproved,
@@ -1629,11 +1847,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 incrementPlanRevision, planMaxRevisionsCheck,
                 incrementTaskRevision, taskMaxRevisionsCheck,
                 notifyTasksApproved, notifyBranchCreated,
-                notifyTddDone, notifyMerged, notifyError,
+                notifyTddDone, notifyError,
                 // Shared fail-the-cycle sink
                 emitStepFailed,
                 // Exit paths
-                reportSuccess, reportDeferred, reportSplit,
+                reportSuccess, reportDeliveredWithDeferredWork, reportDeferred, reportSplit,
                 reportNeedsHuman, reportError, finish,
                 reportMergeRejected, reportMergeEscalated, reportMergeTimeout,
             },
@@ -1654,7 +1872,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(answerQuestion, extractQuestionAnswer),
                 Connect(extractQuestionAnswer, answerQuestionOk),
                 ConnectOutcome(answerQuestionOk, "True", notifyQuestionAnswered),
-                ConnectOutcome(answerQuestionOk, "True", reportQuestionAnswered),
+                Connect(notifyQuestionAnswered, questionAnswerPostedOk),
+                ConnectOutcome(questionAnswerPostedOk, "True", ackAnswerDelivered),
+                Connect(ackAnswerDelivered, reportQuestionAnswered),
+                ConnectOutcome(questionAnswerPostedOk, "False", emitStepFailed),
                 Connect(reportQuestionAnswered, finish),
                 ConnectOutcome(answerQuestionOk, "False", emitStepFailed),
 
@@ -1820,7 +2041,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Docs (unbuilt Epic 41 target) → human-assigned deferral → advance loop
                 ConnectOutcome(flowSwitchByKind, "Docs", emitTaskDeferredDocs),
                 Connect(emitTaskDeferredDocs, notifyDocsDeferred),
-                Connect(emitTaskDeferredDocs, incrementTask),
+                Connect(emitTaskDeferredDocs, recordDeferredDocs),
+                Connect(recordDeferredDocs, incrementTask),
 
                 // Unknown / out-of-vocab kind → loud escalation through shared sink (never TDD)
                 ConnectOutcome(flowSwitchByKind, "Unknown", emitTaskUnknownKind),
@@ -1867,11 +2089,28 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // DG-7 alternative step → code review + the un-draft check →
                 // the HUMAN merge-approval gate (skips the false "CI passed"
                 // milestone notification).
-                Connect(markCiSkipped, dispatchCodeReview),
-                Connect(markCiSkipped, checkUndraftSupported),
+                Connect(markCiSkipped, resolveReviewPrompt),
                 // CI passed → notify + dispatch code review + merge-approval gate.
                 ConnectOutcome(ciOk, "True", notifyCiPassed),
-                ConnectOutcome(ciOk, "True", dispatchCodeReview),
+                ConnectOutcome(ciOk, "True", resolveReviewPrompt),
+                ConnectOutcome(resolveReviewPrompt, "Resolved", reviewPullRequest),
+                ConnectOutcome(resolveReviewPrompt, "Failed", reviewPromptFailed),
+                ConnectOutcome(reviewPromptFailed, "False", emitStepFailed),
+                // The review gates the merge: only an affirmative review reaches the
+                // un-draft check and the merge gate. A rejecting review, a timeout or a
+                // failed dispatch fails the cycle loud.
+                ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeReceived, reviewResultOk),
+                ConnectOutcome(reviewResultOk, "True", reviewApproved),
+                ConnectOutcome(reviewApproved, "True", checkUndraftSupported),
+                // request_changes → a person (needsHuman). No automatic fix round: review-fix
+                // does not commit yet, so a re-review would review the same branch.
+                ConnectOutcome(reviewApproved, "False", reviewChangesStillRequested),
+                ConnectOutcome(reviewApproved, "False", reportReviewChangesRequested),
+                Connect(reportReviewChangesRequested, finish),
+                ConnectOutcome(reviewResultOk, "False", emitStepFailed),
+                ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeTimeout, reviewWaitEscalate),
+                ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeFailed, reviewWaitEscalate),
+                ConnectOutcome(reviewWaitEscalate, "False", emitStepFailed),
                 // CI passed → §4 CHECK STEP → mark the PR ready (it was opened as a
                 // draft, and GitHub cannot merge a draft) and only THEN open the
                 // merge gate. A failed un-draft fails the cycle loud rather than
@@ -1881,7 +2120,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // merge gate) instead of perma-failing the cycle. markPrReady's own
                 // Unsupported outcome (exact capability_unsupported code) is the
                 // §4.3 safety net onto the SAME alternative step.
-                ConnectOutcome(ciOk, "True", checkUndraftSupported),
                 ConnectOutcome(checkUndraftSupported, "Supported", markPrReady),
                 ConnectOutcome(checkUndraftSupported, "Unsupported", markDraftSkipped),
                 ConnectOutcome(markPrReady, "DraftSet", mergeApprovalGate),
@@ -1916,7 +2154,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // 13. Merged → Close Issue + Deployment Pipeline (parallel) — the
                 //      happy path, now gated on the explicit "Merged" outcome so the
                 //      durable merge-SLA "TimedOut" outcome can escalate separately.
-                ConnectOutcome(waitForMerged, "Merged", closeIssue),
                 ConnectOutcome(waitForMerged, "Merged", deploymentPipeline),
 
                 // 13b. Merge SLA elapsed with no merge webhook (§Missing #6) → the
@@ -1932,11 +2169,28 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 //     loud sink. A successful deploy → notify + emit CYCLE.COMPLETED +
                 //     report success → finish.
                 Connect(deploymentPipeline, deployOk),
-                ConnectOutcome(deployOk, "True", notifyMerged),
-                ConnectOutcome(deployOk, "True", emitCycleCompleted),
+                ConnectOutcome(deployOk, "False", emitStepFailed),
+                // Deployed → was any task deferred to a human?
+                //   no  → close the issue (awaited, confirmed) → CYCLE.COMPLETED → success
+                //   yes → post the partial-delivery notice (awaited), leave the issue
+                //         open, report "partial". Never a plain success.
+                ConnectOutcome(deployOk, "True", hasDeferredWork),
+                ConnectOutcome(hasDeferredWork, "False", closeIssue),
+                Connect(closeIssue, closeIssueOk),
+                ConnectOutcome(closeIssueOk, "True", postResolved),
+                Connect(postResolved, postResolvedOk),
+                ConnectOutcome(postResolvedOk, "True", ackResolvedDelivered),
+                ConnectOutcome(postResolvedOk, "False", emitStepFailed),
+                Connect(ackResolvedDelivered, emitCycleCompleted),
+                ConnectOutcome(closeIssueOk, "False", emitStepFailed),
                 Connect(emitCycleCompleted, reportSuccess),
                 Connect(reportSuccess, finish),
-                ConnectOutcome(deployOk, "False", emitStepFailed),
+                ConnectOutcome(hasDeferredWork, "True", notifyPartialDelivery),
+                Connect(notifyPartialDelivery, partialDeliveryNoticeOk),
+                ConnectOutcome(partialDeliveryNoticeOk, "True", ackPartialDelivered),
+                Connect(ackPartialDelivered, reportDeliveredWithDeferredWork),
+                ConnectOutcome(partialDeliveryNoticeOk, "False", emitStepFailed),
+                Connect(reportDeliveredWithDeferredWork, finish),
 
                 // Shared LOUD fail-the-cycle sink — every result gate's False edge +
                 // the not-converged TDD path converge here: audit CYCLE.STEP_FAILED,
@@ -1948,6 +2202,57 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(reportError, finish),
             }
         };
+
+        // Convergence points with mutually exclusive inbound branches behind awaited
+        // children, suspends or loops (the review is reached from "CI passed" or "CI
+        // skipped"; the shared failure sink and the needs-human terminal from every gate).
+        // Without explicit WaitAny joins Elsa treats them as implicit WaitAllActive joins
+        // that never fire once a loop (the re-review) is in play — the run then ends
+        // silently without its failure report (FlowJoins).
+        FlowJoins.WaitAny(flowchart, resolveReviewPrompt, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
+        builder.Root = flowchart;
+    }
+
+    /// <summary>Agent session id for the PR review run. Deliberately not a
+    /// <see cref="TaskSessionId"/>, so task re-entry never counts it as a task.</summary>
+    internal static string ReviewSessionId(int issueNumber, int round = 0)
+        => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"adl-{issueNumber}-review-{round}");
+
+    /// <summary>A review counts only with a clean run AND an explicit approve / request_changes verdict.</summary>
+    internal static bool IsReviewVerdict(bool runSucceeded, string? decision)
+        => runSucceeded && decision is "approve" or "request_changes";
+
+    /// <summary>Adds a task id to the comma-separated deferred list, once.</summary>
+    internal static string AppendDeferredTask(string? current, string? taskId)
+    {
+        var id = string.IsNullOrWhiteSpace(taskId) ? "unnamed-task" : taskId.Trim();
+        var ids = (current ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        if (!ids.Contains(id, StringComparer.Ordinal)) ids.Add(id);
+        return string.Join(", ", ids);
+    }
+
+    /// <summary>
+    /// True only when an awaited update-issue-status child explicitly reported
+    /// <c>success=true</c>. A missing result or missing flag is not a confirmation.
+    /// </summary>
+    internal static bool IsIssueUpdateConfirmed(IDictionary<string, object>? result)
+    {
+        if (result == null || !result.TryGetValue("success", out var s)) return false;
+        return s switch
+        {
+            bool b => b,
+            JsonElement { ValueKind: JsonValueKind.True } => true,
+            _ => string.Equals(s?.ToString(), "true", StringComparison.OrdinalIgnoreCase),
+        };
+    }
+
+    private static string DescribeIssueUpdateFailure(IDictionary<string, object>? result)
+    {
+        if (result == null || result.Count == 0) return "no result from the child workflow";
+        var code = result.TryGetValue("errorCode", out var c) ? c?.ToString() : null;
+        var reason = result.TryGetValue("exitReason", out var r) ? r?.ToString() : null;
+        var parts = new[] { code, reason }.Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
+        return parts.Length == 0 ? "the child reported no success" : string.Join(": ", parts);
     }
 
     /// <summary>

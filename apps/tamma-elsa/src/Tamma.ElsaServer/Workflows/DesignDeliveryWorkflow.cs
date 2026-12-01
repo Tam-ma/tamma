@@ -1,9 +1,13 @@
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities;
+using Elsa.Workflows.Activities.Flowchart.Activities;
+using Elsa.Workflows.Management.Activities.SetOutput;
 using Tamma.Activities.Design;
 using Tamma.Activities.Design.Models;
 using Tamma.ElsaServer.Workflows.Helpers;
+
+using Endpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 
 using static Tamma.ElsaServer.Workflows.ActivityDisplayTextExtensions;
 
@@ -20,6 +24,11 @@ namespace Tamma.ElsaServer.Workflows;
 /// <c>design-proposal</c> workflow did. Runs to completion (no suspend); the accept gate lives
 /// in the parent lifecycle. Run-to-completion leaf (no suspend / re-entry) — allow-listed
 /// in <c>ResumableStandardStructuralTests</c>.
+///
+/// <para>Delivery is checked: <c>DESIGN.PROPOSAL.DELIVERED</c> and <c>success=true</c> only when
+/// <see cref="DeliverDesignProposalActivity"/> reports success. A failed post emits
+/// <c>DESIGN.PROPOSAL.FAILED</c> and returns <c>success=false</c>, which the parent lifecycle
+/// escalates as <c>delivery-failed</c>.</para>
 /// </summary>
 public class DesignDeliveryWorkflow : WorkflowBase
 {
@@ -93,10 +102,65 @@ public class DesignDeliveryWorkflow : WorkflowBase
         };
         emitDelivered.SetDisplayText("Emit Proposal Delivered");
 
-        builder.Root = new Sequence
+        var deliveredGate = new FlowDecision(ctx => deliveryResult.Get(ctx)?.Success == true)
+        { Id = "DeliveredGate", Name = "Delivered?" };
+        deliveredGate.SetDisplayText("Delivered?");
+
+        var emitFailed = new EmitDesignEventActivity
         {
-            Id = "DesignDeliverySequence",
-            Activities = { readInputs, emitGenerated, deliverProposal, emitDelivered },
+            Id = "EmitProposalDeliveryFailed", Name = "Emit Proposal Delivery Failed",
+            EventType = new(DesignEvents.ProposalFailed),
+            SessionId = new(ctx => sessionId.Get(ctx).ToString()),
+            IssueId = new(ctx => issueId.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            Channel = new(ctx => deliveryResult.Get(ctx)?.Channel ?? "issue-comment"),
+            AlternativeCount = new(ctx => alternativeCount.Get(ctx)),
+            Detail = new(ctx => deliveryResult.Get(ctx)?.Message ?? "delivery produced no result"),
         };
+        emitFailed.SetDisplayText("Emit Proposal Delivery Failed");
+
+        var successOutputs = new Sequence
+        {
+            Id = "DeliveredOutputs",
+            Activities =
+            {
+                WithLabel(new SetOutput { Id = "OutDeliveredSuccess", OutputName = new("success"), OutputValue = new(_ => (object)true) }, "Output success=true"),
+                WithLabel(new SetOutput { Id = "OutDeliveredChannel", OutputName = new("channel"), OutputValue = new(ctx => (object)(deliveryResult.Get(ctx)?.Channel ?? "")) }, "Output channel"),
+            },
+        };
+        successOutputs.SetDisplayText("Delivered Outputs");
+
+        var failureOutputs = new Sequence
+        {
+            Id = "DeliveryFailedOutputs",
+            Activities =
+            {
+                WithLabel(new SetOutput { Id = "OutFailedSuccess", OutputName = new("success"), OutputValue = new(_ => (object)false) }, "Output success=false"),
+                WithLabel(new SetOutput { Id = "OutFailedError", OutputName = new("error"), OutputValue = new(ctx => (object)(deliveryResult.Get(ctx)?.Message ?? "delivery produced no result")) }, "Output error"),
+            },
+        };
+        failureOutputs.SetDisplayText("Delivery Failed Outputs");
+
+        var flowchart = new Flowchart
+        {
+            Id = "DesignDeliveryFlowchart",
+            Start = readInputs,
+            Activities =
+            {
+                readInputs, emitGenerated, deliverProposal, deliveredGate,
+                emitDelivered, successOutputs, emitFailed, failureOutputs,
+            },
+            Connections =
+            {
+                new(new Endpoint(readInputs), new Endpoint(emitGenerated)),
+                new(new Endpoint(emitGenerated), new Endpoint(deliverProposal)),
+                new(new Endpoint(deliverProposal), new Endpoint(deliveredGate)),
+                new(new Endpoint(deliveredGate, "True"), new Endpoint(emitDelivered)),
+                new(new Endpoint(emitDelivered), new Endpoint(successOutputs)),
+                new(new Endpoint(deliveredGate, "False"), new Endpoint(emitFailed)),
+                new(new Endpoint(emitFailed), new Endpoint(failureOutputs)),
+            },
+        };
+        builder.Root = flowchart;
     }
 }

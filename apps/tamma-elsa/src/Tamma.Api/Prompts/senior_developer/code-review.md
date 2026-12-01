@@ -2,7 +2,7 @@
 variables: role, prDescription, diff, conventions
 enableTools: false
 maxTokens: 8192
-version: 1
+version: 2
 ---
 You are a {{role}} conducting an authoritative code review of a pull request.
 
@@ -22,7 +22,7 @@ Review with your {{role}} lens:
 
 If no issues are found, explicitly state "No issues found" with a brief explanation of what you verified.
 
-Output as JSON:
+End your answer with this JSON object and put nothing after it. `summary.decision` is APPROVE or REQUEST_CHANGES; use REQUEST_CHANGES whenever a critical or major issue remains (COMMENT is read as REQUEST_CHANGES):
 ```json
 {
   "issues": [

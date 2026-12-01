@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.0.0
+# tamma-runner-version: 1.1.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -24,7 +24,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -113,6 +113,37 @@ case "$AGENT_OUTCOME" in
     ;;
 esac
 
+# ── Review verdict (task=review only) ────────────────────────────────────
+# run-claude-code.sh writes .tamma/review.json only for a valid verdict from a
+# read-only run. A review without one is a failed run, never an approval.
+REVIEW_JSON="null"
+if [ "$TASK" = "review" ]; then
+  if [ -s "${TAMMA_DIR}/review.json" ] && command -v jq >/dev/null 2>&1 && jq -e . "${TAMMA_DIR}/review.json" >/dev/null 2>&1; then
+    REVIEW_JSON="$(jq -c . "${TAMMA_DIR}/review.json")"
+  elif [ "$SUCCESS" = true ]; then
+    SUCCESS=false
+    ERROR_MESSAGE="The review run produced no verdict."
+  fi
+  # Read-only also means nothing reached the remote: the branch head must still
+  # be the commit the review started from. Unverifiable → failed, never passed.
+  if [ "$SUCCESS" = true ]; then
+    REVIEW_BASE_SHA=""
+    [ -f "${TAMMA_DIR}/base-sha" ] && REVIEW_BASE_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
+    REMOTE_SHA=""
+    if [ -n "$BRANCH" ] && [ -n "${GH_REPO:-}" ] && [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
+      REMOTE_SHA="$(gh api "repos/${GH_REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha' 2>/dev/null | tr -dc '0-9a-f' || true)"
+    fi
+    if [ -z "$REVIEW_BASE_SHA" ] || [ -z "$REMOTE_SHA" ]; then
+      SUCCESS=false
+      ERROR_MESSAGE="Could not confirm that the review left ${BRANCH} unchanged on the remote, so the verdict is not used."
+    elif [ "$REMOTE_SHA" != "$REVIEW_BASE_SHA" ]; then
+      SUCCESS=false
+      ERROR_MESSAGE="${BRANCH} moved on the remote during the review (${REVIEW_BASE_SHA:0:12} → ${REMOTE_SHA:0:12}); the verdict is not used."
+    fi
+  fi
+  [ "$SUCCESS" = true ] || REVIEW_JSON="null"
+fi
+
 # ── Log summary ────────────────────────────────────────────────────────────
 LOG_SUMMARY=""
 if [ -f "${TAMMA_DIR}/agent.log" ]; then
@@ -138,6 +169,7 @@ if command -v jq >/dev/null 2>&1; then
     --argjson duration_seconds "$DURATION" \
     --arg agent_provider "$PROVIDER" \
     --arg agent_version "$AGENT_VERSION" \
+    --argjson review "$REVIEW_JSON" \
     '{
       success: $success,
       task: $task,
@@ -152,7 +184,8 @@ if command -v jq >/dev/null 2>&1; then
       tokens_used: $tokens_used,
       duration_seconds: $duration_seconds,
       agent_provider: $agent_provider,
-      agent_version: (if $agent_version == "" then null else $agent_version end)
+      agent_version: (if $agent_version == "" then null else $agent_version end),
+      review: $review
     }' > "$RESULT_PATH"
 
   # Self-check: the emitted key set must be exactly the contract. A drift here
@@ -188,7 +221,8 @@ else
   "tokens_used": ${TOKENS},
   "duration_seconds": ${DURATION},
   "agent_provider": "${safe_provider}",
-  "agent_version": null
+  "agent_version": null,
+  "review": null
 }
 EOF
 fi

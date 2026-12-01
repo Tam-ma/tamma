@@ -129,10 +129,16 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
 
             var hasAnyEndpoint = !string.IsNullOrWhiteSpace(configuration?["Engine:CallbackUrl"])
                 || !string.IsNullOrWhiteSpace(configuration?["Tamma:ApiUrl"]);
-            if (!hasAnyEndpoint || (httpClientFactory is null && registry is null))
+            var notConfigured = IntakeNotConfiguredError(hasAnyEndpoint, httpClientFactory is not null || registry is not null);
+            if (notConfigured is not null)
             {
-                Logger?.LogWarning("No Engine:CallbackUrl or Tamma:ApiUrl configured, using mock candidates");
-                candidates = SimulateCandidates(repo);
+                // A missing intake configuration is a failure, not a backlog. It used to
+                // fall back to invented candidates (SimulateCandidates), which dispatched a
+                // real cycle for an issue that does not exist. It now records a fetch
+                // error (ADL.WORKITEM.SELECT.FAILED) and selects nothing. Mock candidates
+                // come only from the explicit Anthropic:UseMock switch.
+                Logger?.LogError("Work intake is not configured for {Repo}: {Error}", repo, notConfigured);
+                fetchErrors.Add(notConfigured);
             }
             else
             {
@@ -229,6 +235,17 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
             selected.Key, selected.Number, selected.Source.ToWire(), selected.Type, selected.Title, selected.Priority);
 
         await context.CompleteActivityWithOutcomesAsync("Selected");
+    }
+
+    /// <summary>
+    /// Why intake cannot run (no API endpoint, or no HTTP client / registry to call it),
+    /// or null when it can. Pure; exposed for unit testing.
+    /// </summary>
+    internal static string? IntakeNotConfiguredError(bool hasEndpoint, bool hasClient)
+    {
+        if (!hasEndpoint) return "intake: neither Engine:CallbackUrl nor Tamma:ApiUrl is configured";
+        if (!hasClient) return "intake: no HTTP client factory or intake registry is available";
+        return null;
     }
 
     private static WorkIntakeSourceRegistry BuildDefaultRegistry(

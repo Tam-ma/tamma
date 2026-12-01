@@ -19,7 +19,8 @@
     "tokens_used",
     "duration_seconds",
     "agent_provider",
-    "agent_version"
+    "agent_version",
+    "review"
   ],
   "properties": {
     "success": {
@@ -91,6 +92,29 @@
       "type": ["string", "null"],
       "maxLength": 2048,
       "description": "Version string of the agent CLI that ran. Null when unknown."
+    },
+    "review": {
+      "type": ["object", "null"],
+      "description": "task=review only: the reviewer's structured verdict, null for every other task. A review run without a valid verdict reports success:false.",
+      "additionalProperties": false,
+      "required": ["decision", "summary", "comments"],
+      "properties": {
+        "decision": { "type": "string", "enum": ["approve", "request_changes"] },
+        "summary": { "type": "string", "maxLength": 4096 },
+        "comments": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "properties": {
+              "file": { "type": "string", "maxLength": 2048 },
+              "line": { "type": ["integer", "null"] },
+              "comment": { "type": "string", "maxLength": 4096 },
+              "severity": { "type": "string", "maxLength": 32 }
+            }
+          }
+        }
+      }
     }
   }
 }

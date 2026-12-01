@@ -46,6 +46,14 @@ public class DispatchCycleActivity : TammaAsyncActivity
     [Output(Description = "Dispatched workflow instance ID")]
     public Output<string?> InstanceId { get; set; } = default!;
 
+    [Output(Description = "scheduled | failed_to_start")]
+    public Output<string?> DispatchStatus { get; set; } = default!;
+
+    [Output(Description = "Stable key of the work item's cycle (same across attempts); the attempt is InstanceId")]
+    public Output<string?> DispatchKey { get; set; } = default!;
+
+    private const string FailureKey = "adl:cycle-dispatch:error";
+
     [JsonConstructor]
     public DispatchCycleActivity() { }
 
@@ -61,15 +69,17 @@ public class DispatchCycleActivity : TammaAsyncActivity
 
     protected override async Task RunAsync(ActivityExecutionContext context)
     {
+        var tenantId = TenantRunScope.Require(TenantId.Get(context));
+        DispatchKey.Set(context, DetachedDispatch.CycleKey(tenantId, Repository.Get(context), IssueNumber.Get(context)));
+
         var dispatcher = _dispatcher ?? context.GetService<IWorkflowDispatcher>();
         if (dispatcher == null)
         {
-            Logger?.LogWarning("No IWorkflowDispatcher available, skipping dispatch");
-            InstanceId.Set(context, (string?)null);
+            Logger?.LogError("No IWorkflowDispatcher available; the cycle for issue #{IssueNumber} was not started", IssueNumber.Get(context));
+            FailedToStart(context, "no IWorkflowDispatcher available");
             return;
         }
 
-        var tenantId = TenantRunScope.Require(TenantId.Get(context));
         var configuration = _configuration ?? context.GetService<IConfiguration>();
         var requireProdApproval =
             configuration?.GetValue<bool>("Deployment:RequireProdApproval") ?? false;
@@ -97,12 +107,20 @@ public class DispatchCycleActivity : TammaAsyncActivity
             {
                 Input = input,
                 InstanceId = instanceId,
+                // Per-attempt on purpose: governance standing grants are scoped by the run
+                // correlation, so it must not be shared across attempts of the same issue.
                 CorrelationId = instanceId,
             };
 
-            await dispatcher.DispatchAsync(request, default);
+            var response = await dispatcher.DispatchAsync(request, default);
+            if (response is { Succeeded: false })
+            {
+                FailedToStart(context, response.Fault?.Message ?? "the dispatcher rejected the request");
+                return;
+            }
 
             InstanceId.Set(context, instanceId);
+            DispatchStatus.Set(context, DetachedDispatch.StatusScheduled);
 
             Logger?.LogInformation(
                 "Dispatched single-issue-cycle for issue #{IssueNumber}, instance {InstanceId}, tenant {TenantId}, requireProdApproval={RequireProdApproval}",
@@ -110,7 +128,7 @@ public class DispatchCycleActivity : TammaAsyncActivity
         }
         catch (Exception ex)
         {
-            InstanceId.Set(context, (string?)null);
+            FailedToStart(context, ex.Message);
             Logger?.LogError(
                 ex,
                 "Failed to dispatch single-issue-cycle for issue #{IssueNumber}; continuing so the ADL loop restarts",
@@ -130,5 +148,25 @@ public class DispatchCycleActivity : TammaAsyncActivity
         ["issueNumber"] = IssueNumber.Get(context),
         ["instanceId"] = this.GetOutput<string?>(context, nameof(InstanceId)),
         ["tenantId"] = TenantId.Get(context),
+        ["dispatchStatus"] = this.GetOutput<string?>(context, nameof(DispatchStatus)),
+        ["dispatchKey"] = this.GetOutput<string?>(context, nameof(DispatchKey)),
     };
+
+    public override Dictionary<string, object?>? BuildTags(ActivityExecutionContext context) => new()
+    {
+        ["dispatchKey"] = this.GetOutput<string?>(context, nameof(DispatchKey)),
+        ["childInstanceId"] = this.GetOutput<string?>(context, nameof(InstanceId)),
+        ["issueNumber"] = IssueNumber.Get(context).ToString(System.Globalization.CultureInfo.InvariantCulture),
+    };
+
+    /// <summary>A dispatch that did not start is reported as ADL.CYCLE.DISPATCH.FAILED, not as a success.</summary>
+    public override string? GetSoftFailureReason(ActivityExecutionContext context)
+        => context.WorkflowExecutionContext.TransientProperties.TryGetValue($"{FailureKey}:{context.Activity.Id}", out var e) ? e?.ToString() : null;
+
+    private void FailedToStart(ActivityExecutionContext context, string reason)
+    {
+        InstanceId.Set(context, (string?)null);
+        DispatchStatus.Set(context, DetachedDispatch.StatusFailedToStart);
+        context.WorkflowExecutionContext.TransientProperties[$"{FailureKey}:{context.Activity.Id}"] = $"cycle failed to start: {reason}";
+    }
 }

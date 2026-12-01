@@ -248,6 +248,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
 
+
         var emitQaStarted = EmitDeployEvent("EmitQaStarted", "Emit QA STARTED",
             DeployEvents.StageStarted, "qa",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus);
@@ -333,6 +334,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             DeployEvents.StageRejected, WaitForDeploymentApprovalActivity.StageUat,
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
+
 
         var emitUatStarted = EmitDeployEvent("EmitUatStarted", "Emit UAT STARTED",
             DeployEvents.StageStarted, "uat",
@@ -503,6 +505,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             DeployEvents.ProductionRejected, "production",
             repository, mergeSha, issueNumber, tenantId, stageResult, stageError, completedStages, rollbackStatus,
             approver: approverVar, feedback: feedbackVar);
+
 
         // ================================================================
         // 5. Production Stage

@@ -147,6 +147,9 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             AgentLogSummary = artifact?.AgentLogSummary,
             AgentProvider = artifact?.AgentProvider ?? request.AgentProvider,
             AgentVersion = artifact?.AgentVersion,
+            ReviewDecision = artifact?.Review?.Decision,
+            ReviewSummary = artifact?.Review?.Summary,
+            ReviewComments = artifact?.Review?.Comments,
             CorrelationId = request.CorrelationId,
         };
     }

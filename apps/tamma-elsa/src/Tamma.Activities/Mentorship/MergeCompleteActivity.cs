@@ -112,8 +112,9 @@ public class MergeCompleteActivity : CodeActivity<MergeCompleteOutput>
                 return;
             }
 
-            // Step 1: Merge the PR (mediated; soft-fail — a merge failure does not fail the
-            // whole completion, the PR can be merged manually).
+            // Step 1: Merge the PR (mediated). With autoMerge the session completes only on
+            // a confirmed merge; a failed merge (or nothing to merge into) stops here and the
+            // session stays in MERGE_AND_COMPLETE for a person to finish.
             GitHubMergeResult? mergeResult = null;
             if (autoMerge && !string.IsNullOrEmpty(story.RepositoryUrl))
             {
@@ -126,10 +127,26 @@ public class MergeCompleteActivity : CodeActivity<MergeCompleteOutput>
                         ct));
 
                 if (!mergeResult.Success)
-                {
                     _logger?.LogWarning("PR merge failed: {Error}", mergeResult.Error);
-                    // Don't fail the whole process - PR can be merged manually
-                }
+            }
+
+            var gate = CompletionGate(autoMerge, !string.IsNullOrEmpty(story.RepositoryUrl), mergeResult);
+            if (!gate.Complete)
+            {
+                await _repository.LogEventAsync(new Tamma.Core.Entities.MentorshipEvent
+                {
+                    SessionId = sessionId,
+                    EventType = Tamma.Core.Entities.EventTypes.Warning,
+                    StateFrom = MentorshipState.MERGE_AND_COMPLETE,
+                    StateTo = MentorshipState.MERGE_AND_COMPLETE,
+                });
+                context.SetResult(new MergeCompleteOutput
+                {
+                    Success = false,
+                    MergeSuccessful = false,
+                    Message = gate.Reason,
+                });
+                return;
             }
 
             // Step 2: Generate session report
@@ -210,6 +227,20 @@ public class MergeCompleteActivity : CodeActivity<MergeCompleteOutput>
                 Message = $"Completion failed: {ex.Message}"
             });
         }
+    }
+
+    /// <summary>
+    /// Whether the session may be marked completed. With <paramref name="autoMerge"/> the merge
+    /// is part of the deliverable, so completion needs a confirmed merge; without it the caller
+    /// has merged (or chosen not to) and completion proceeds. Pure; exposed for unit testing.
+    /// </summary>
+    public static (bool Complete, string Reason) CompletionGate(bool autoMerge, bool hasRepositoryUrl, GitHubMergeResult? mergeResult)
+    {
+        if (!autoMerge) return (true, "merge not requested");
+        if (!hasRepositoryUrl) return (false, "Cannot complete: auto-merge requested but the story has no repository URL");
+        if (mergeResult is not { Success: true })
+            return (false, $"Cannot complete: the PR was not merged ({mergeResult?.Error ?? "no merge result"})");
+        return (true, "merged");
     }
 
     private async Task<SessionReport> GenerateSessionReport(

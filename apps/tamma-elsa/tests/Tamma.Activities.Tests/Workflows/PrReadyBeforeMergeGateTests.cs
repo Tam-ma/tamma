@@ -55,10 +55,11 @@ public class PrReadyBeforeMergeGateTests
         var gate = flowchart.Activities.Single(a => a.Id == "MergeApprovalGate");
         var ciOk = flowchart.Activities.Single(a => a.Id == "CiOk");
 
-        // CI passed → the §4 check step (support decided BEFORE the action)
+        // CI passed → PR review → approved → the §4 check step (support decided BEFORE the action)
+        var reviewOk = flowchart.Activities.Single(a => a.Id == "ReviewApproved");
         flowchart.Connections.Should().Contain(
-            c => c.Source.Activity == ciOk && c.Source.Port == "True" && c.Target.Activity == check,
-            "the is-supported check step must hang off the CI-passed edge");
+            c => c.Source.Activity == reviewOk && c.Source.Port == "True" && c.Target.Activity == check,
+            "the is-supported check step must hang off the review-approved edge that follows CI");
 
         // check says supported → the action step runs as today
         flowchart.Connections.Should().Contain(
@@ -170,7 +171,7 @@ public class PrReadyBeforeMergeGateTests
         errorEdges.Should().NotContain(c => c.Target.Activity == gate,
             "a failed un-draft must NEVER open the merge gate — asking a human to approve a merge "
             + "that cannot complete is the exact failure this fix removes");
-        errorEdges.Should().Contain(c => c.Target.Activity.Id == "EmitStepFailed",
+        errorEdges.Should().Contain(c => WorkflowTestHelper.ResolvedTargetId(flowchart, c) == "EmitStepFailed",
             "it routes to the shared loud fail-the-cycle sink");
     }
 

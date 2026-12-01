@@ -87,6 +87,7 @@ public class MergeApprovalWorkflow : WorkflowBase
         var prUrlVar = builder.WithVariable<string>("PrUrl", "").Persisted();
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
         var breakingChangeVar = builder.WithVariable<bool>("BreakingChange", false).Persisted();
+        var closeAssociatedIssueVar = builder.WithVariable<bool>("CloseAssociatedIssue", true).Persisted();
 
         var decisionVar = builder.WithVariable<string>("Decision", "").Persisted();
         var feedbackVar = builder.WithVariable<string>("Feedback", "").Persisted();
@@ -137,6 +138,7 @@ public class MergeApprovalWorkflow : WorkflowBase
                 prUrlVar.Set(ctx, ctx.GetInput<string>("prUrl") ?? "");
                 tenantIdVar.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 breakingChangeVar.Set(ctx, ctx.GetInput<bool>("breakingChange"));
+                closeAssociatedIssueVar.Set(ctx, UpdateIssueStatusWorkflow.ReadOptionalBool(ctx.GetInput<object>("closeAssociatedIssue"), true));
                 return (object)repo;
             })
         };
@@ -180,6 +182,9 @@ public class MergeApprovalWorkflow : WorkflowBase
                 ["prNumber"] = prNumberVar.Get(ctx),
                 ["branchName"] = branchName.Get(ctx),
                 ["issueNumber"] = issueNumberVar.Get(ctx),
+                ["tenantId"] = tenantIdVar.Get(ctx),
+                // The single-issue cycle passes false: it closes the issue itself, after deploy.
+                ["closeAssociatedIssue"] = closeAssociatedIssueVar.Get(ctx),
             }),
             WaitForCompletion = new(true),
             Result = new(subResult), // CRITICAL-2 — read the merge `success` output

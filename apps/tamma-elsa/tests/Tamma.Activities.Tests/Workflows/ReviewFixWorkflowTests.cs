@@ -323,7 +323,7 @@ public class ReviewFixWorkflowTests
         => _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == sourceId &&
             (port == null || c.Source.Port == port) &&
-            c.Target.Activity.Id == targetId);
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == targetId);
 
     private HashSet<string> Reachable(string startId)
     {

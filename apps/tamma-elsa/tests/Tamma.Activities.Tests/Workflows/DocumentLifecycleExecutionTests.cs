@@ -82,6 +82,59 @@ public class DocumentLifecycleExecutionTests
         CapturedTypes(capture).Should().Contain(DocumentEvents.Accepted);
     }
 
+    // ── pending decision: explicit, reminded, still decidable ──────────
+
+    [Test]
+    public async Task PendingDecision_IsExplicit_RemindsDurably_AndStillTakesTheDecision()
+    {
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var run = await RunToSuspendRunAsync(provider, publisher);
+        var session = run.Request!.DecisionSessionId;
+        await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, session);
+
+        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(run.InstanceId);
+        var state = await client.ExportStateAsync();
+        state.Output["status"]?.ToString().Should().Be(WaitForDocumentDecisionActivity.StatusPending,
+            "a suspended decision must read as pending, not as nothing");
+
+        // The reminder is a durable timer; fire it now.
+        await ElsaRuntimeHarness.FireTimerAsync(provider, run.InstanceId);
+        await ElsaRuntimeHarness.UntilAsync(() => CapturedTypes(capture).Contains(ApprovalEvents.ReminderSent),
+            "the pending-decision reminder event");
+
+        var decisionName = WaitForDocumentDecisionActivity.DecisionBookmarkName(TenantId, session);
+        (await ElsaRuntimeHarness.BookmarksAsync(provider, run.InstanceId, decisionName)).Should().ContainSingle(
+            "the reminder keeps exactly one decision bookmark");
+        (await ElsaRuntimeHarness.BookmarksAsync(provider, run.InstanceId))
+            .Should().Contain(b => b.Name != decisionName, "the next reminder is re-armed");
+
+        var result = await ResumeAsync(provider, session, Accept(), channel: "orchestrator");
+        Status(result).Should().Be(DocumentLifecycleResult.StatusAccepted);
+    }
+
+    [Test]
+    public async Task PendingDecision_CancelledWithAReject_EndsAtTheRejectedTerminal()
+    {
+        ScriptedResponder.Llm.Add(ValidDecomposition());
+        ScriptedResponder.Reviews.Add(ApproveReview());
+
+        var capture = new CapturingHandler();
+        var publisher = new CapturingPublisher();
+        await using var provider = BuildProvider(capture, publisher);
+
+        var request = await RunToSuspendAsync(provider);
+        var result = await ResumeAsync(provider, request!.DecisionSessionId,
+            "{\"kind\":\"" + WaitForDocumentDecisionActivity.CancelDecisionKind + "\",\"reason\":\"no longer needed\"}",
+            channel: "user", deciderId: "owner@x.test");
+        Status(result).Should().Be(DocumentLifecycleResult.StatusRejected);
+    }
+
     // ── (b) assigned-user resume variant (same bookmark) ───────────────
 
     [Test]

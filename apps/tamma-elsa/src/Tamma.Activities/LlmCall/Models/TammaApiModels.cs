@@ -682,6 +682,9 @@ public sealed record AgentRunResultsApiResponse
     [JsonPropertyName("agentLogSummary")] public string? AgentLogSummary { get; init; }
     [JsonPropertyName("agentProvider")] public string? AgentProvider { get; init; }
     [JsonPropertyName("agentVersion")] public string? AgentVersion { get; init; }
+    [JsonPropertyName("reviewDecision")] public string? ReviewDecision { get; init; }
+    [JsonPropertyName("reviewSummary")] public string? ReviewSummary { get; init; }
+    [JsonPropertyName("reviewComments")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.ReviewVerdictComment>? ReviewComments { get; init; }
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("platformStatusCode")] public int? PlatformStatusCode { get; init; }

@@ -199,7 +199,8 @@ public class SingleIssueCycleSafetyTests
 
         HasEdge("DeployOk", "ReportSuccess", "True").Should().BeFalse(
             "success is reported via EmitCycleCompleted on the deploy-OK path");
-        HasEdge("DeployOk", "EmitCycleCompleted", "True").Should().BeTrue();
+        ReachableFromPort("DeployOk", "True").Should().Contain("EmitCycleCompleted",
+            "a deployed cycle reaches CYCLE.COMPLETED once the issue is confirmed closed");
         HasEdge("EmitCycleCompleted", "ReportSuccess").Should().BeTrue();
 
         ReachableFromPort("DeployOk", "False").Should().NotContain("ReportSuccess",
@@ -329,7 +330,7 @@ public class SingleIssueCycleSafetyTests
     private bool HasEdge(string sourceId, string targetId, string? port = null)
         => _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == sourceId &&
-            c.Target.Activity.Id == targetId &&
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == targetId &&
             (port == null || c.Source.Port == port));
 
     private HashSet<string> ReachableFromPort(string sourceId, string port)

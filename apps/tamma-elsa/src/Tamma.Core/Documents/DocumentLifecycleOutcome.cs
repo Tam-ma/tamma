@@ -16,6 +16,8 @@ namespace Tamma.Core.Documents;
 /// Reviewed).</item>
 /// <item><c>AmbiguityAboveThreshold</c> — the input ambiguity score exceeded the
 /// autonomy threshold.</item>
+/// <item><c>DeliveryFailed</c> — the pre-ACCEPT delivery child did not confirm the
+/// document reached the decider (fires from Accept, before the request is published).</item>
 /// </list>
 /// Shipped here in <c>Tamma.Core/Documents</c> so 39-6 has a compile-time target;
 /// pinned by a drift test.
@@ -26,6 +28,7 @@ public enum DocumentLifecycleOutcome
     [Wire("ambiguity-above-threshold")] AmbiguityAboveThreshold,
     [Wire("rounds-exhausted")]          RoundsExhausted,
     [Wire("validation-exhausted")]      ValidationExhausted,
+    [Wire("delivery-failed")]           DeliveryFailed,
 }
 
 public static class DocumentLifecycleOutcomeExtensions

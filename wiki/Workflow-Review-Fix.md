@@ -85,7 +85,7 @@ The Review Fix workflow analyzes PR review comments and applies AI-generated fix
 
 | Output | Type | Description |
 |--------|------|-------------|
-| `success` | bool | Always `true` (workflow itself does not fail) |
+| `success` | bool | `true` only when every actionable comment got an applied fix (verified per round; unaddressed comments are retried up to 3 rounds, then the run escalates and returns `false`) |
 | `hasComments` | bool | Whether actionable review comments were found |
 | `fixesApplied` | bool | Whether AI fixes were applied |
 

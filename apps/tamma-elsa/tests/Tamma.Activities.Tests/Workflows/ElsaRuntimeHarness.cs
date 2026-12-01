@@ -117,6 +117,41 @@ internal static class ElsaRuntimeHarness
         => UntilAsync(() => Task.FromResult(condition()), what, timeout);
 
     /// <summary>
+    /// Fires the instance's durable <c>DelayFor</c> timer (the bookmark carrying a
+    /// <c>ResumeAt</c>) now, instead of waiting for it, and returns the timers that were
+    /// armed. Waits until at least one timer exists for <paramref name="instanceId"/>.
+    /// </summary>
+    public static async Task<int> FireTimerAsync(IServiceProvider provider, string instanceId)
+    {
+        var store = provider.GetRequiredService<Elsa.Workflows.Runtime.IBookmarkStore>();
+        List<Elsa.Workflows.Runtime.Entities.StoredBookmark> timers = new();
+        await UntilAsync(async () =>
+        {
+            timers = (await store.FindManyAsync(
+                    new Elsa.Workflows.Runtime.Filters.BookmarkFilter { WorkflowInstanceId = instanceId }, CancellationToken.None))
+                .Where(b => ResumeAt(b) is not null).ToList();
+            return timers.Count > 0;
+        }, $"a durable timer on instance {instanceId}");
+
+        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+        await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = timers[0].Id });
+        return timers.Count;
+    }
+
+    /// <summary>Bookmarks of <paramref name="instanceId"/> (optionally only those named <paramref name="name"/>).</summary>
+    public static async Task<List<Elsa.Workflows.Runtime.Entities.StoredBookmark>> BookmarksAsync(
+        IServiceProvider provider, string instanceId, string? name = null)
+    {
+        var store = provider.GetRequiredService<Elsa.Workflows.Runtime.IBookmarkStore>();
+        return (await store.FindManyAsync(
+                new Elsa.Workflows.Runtime.Filters.BookmarkFilter { WorkflowInstanceId = instanceId }, CancellationToken.None))
+            .Where(b => name is null || b.Name == name).ToList();
+    }
+
+    private static object? ResumeAt(Elsa.Workflows.Runtime.Entities.StoredBookmark b)
+        => b.Payload?.GetType().GetProperty("ResumeAt")?.GetValue(b.Payload);
+
+    /// <summary>
     /// Waits until a document-decision bookmark for <paramref name="session"/> exists (any
     /// tenant). The AcceptanceRequest is published one step BEFORE the gate activity
     /// creates its bookmark, so a resume sent the moment the request lands can find

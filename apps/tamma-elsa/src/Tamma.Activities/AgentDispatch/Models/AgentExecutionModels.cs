@@ -73,6 +73,9 @@ public sealed record AgentExecutionResult(
     string AgentProvider,
     string? AgentVersion,
     string ExecutionMode,
+    string? ReviewDecision = null,
+    string? ReviewSummary = null,
+    string? ReviewCommentsJson = null,
     bool UnsupportedInPool = false,
     string? ErrorCode = null)
 {
@@ -178,4 +181,19 @@ public sealed record AgentResultArtifact(
     int TokensUsed,
     int DurationSeconds,
     string AgentProvider,
-    string? AgentVersion);
+    string? AgentVersion,
+    ReviewVerdict? Review = null);
+
+/// <summary>
+/// The structured verdict of a <c>task=review</c> run (result.json <c>review</c>). Present
+/// only when the read-only review ended with a valid decision; a review without it is a
+/// failed run, never an approval.
+/// </summary>
+public sealed record ReviewVerdict(string Decision, string Summary, IReadOnlyList<ReviewVerdictComment> Comments)
+{
+    public const string Approve = "approve";
+    public const string RequestChanges = "request_changes";
+}
+
+/// <summary>One reviewer comment in a <see cref="ReviewVerdict"/>.</summary>
+public sealed record ReviewVerdictComment(string File, int? Line, string Comment, string Severity);

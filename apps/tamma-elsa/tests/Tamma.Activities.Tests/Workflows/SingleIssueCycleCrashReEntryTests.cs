@@ -98,6 +98,7 @@ public class SingleIssueCycleCrashReEntryTests
         await using var b = await HostAsync("github_actions");
         await StartCycleAsync(b);
         await DeliverAsync(b, taskIndex: 2);
+        await DeliverReviewAsync(b);
         await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "the cycle got past the task loop");
 
         _world.Dispatched.Should().Equal(new[] { TaskSessionId.For(Issue, 2) },
@@ -111,6 +112,7 @@ public class SingleIssueCycleCrashReEntryTests
         // AC4: exactly one successful run per task across the crash.
         _world.Events(AgentRunWaitEventTypes.Received)
             .Where(e => Data(e).GetProperty("success").GetBoolean())
+            .Where(e => Data(e).TryGetProperty("taskIndex", out var ti) && ti.ValueKind == JsonValueKind.Number) // task runs, not the PR review
             .Select(e => Data(e).GetProperty("taskIndex").GetInt32())
             .Should().BeEquivalentTo(new[] { 0, 1, 2 }, o => o.WithStrictOrdering());
     }
@@ -189,6 +191,7 @@ public class SingleIssueCycleCrashReEntryTests
         await DeliverAsync(b, taskIndex: 1);
         await WaitUntilAsync(() => Dispatched(TaskSessionId.For(Issue, 2)), "task 2 dispatched after restart");
         await DeliverAsync(b, taskIndex: 2);
+        await DeliverReviewAsync(b);
         await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "the cycle got past the task loop");
 
         _world.LocalRuns.TakeLast(2).Should().Equal(new[] { TaskSessionId.For(Issue, 1), TaskSessionId.For(Issue, 2) },
@@ -235,6 +238,7 @@ public class SingleIssueCycleCrashReEntryTests
         {
             await StartCycleAsync(a);
             for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(a, taskIndex: i);
+            await DeliverReviewAsync(a);
             await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "attempt A ended at the reject terminal");
         }
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
@@ -251,15 +255,129 @@ public class SingleIssueCycleCrashReEntryTests
         _world.Events(AgentRunWaitEventTypes.TaskReentered).Should().BeEmpty();
     }
 
+    // ── The PR review gates the merge on its verdict ─────────────────────
+
+    [Test]
+    public async Task Review_requesting_changes_hands_the_issue_to_a_human_without_a_fix_round()
+    {
+        _world.ReviewVerdicts.Enqueue("request_changes");
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        Stubs.Invoked.Should().NotContain("review-fix",
+            "review-fix does not commit, so a fix round would report fixes that are not on the branch");
+        Stubs.Invoked.Should().NotContain("merge-approval", "an unapproved PR never reaches the merge gate");
+        _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty("changes requested is a hand-over, not an error");
+    }
+
+    [Test]
+    public async Task Review_run_without_a_verdict_fails_the_cycle_and_never_reaches_the_merge_gate()
+    {
+        _world.ReviewVerdicts.Enqueue(""); // the run exited cleanly but gave no verdict
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        string.Join(",", _world.Events("CYCLE.STEP_FAILED").Select(e => e.GetRawText())).Should().Contain("no verdict");
+        _world.CycleResults.Should().Equal(new[] { "error" }, "a clean exit is not an approval");
+        Stubs.Invoked.Should().NotContain("merge-approval");
+    }
+
+    // ── After the merge: deploy, then close (the merge never closes) ──────
+
+    private void MergeApproved()
+    {
+        Stubs.GateOutcome = "merge";
+        _world.MergeBuffer.Record(WaitForPRMergedActivity.BookmarkName(Tenant.ToString(), Repo, 7), "merge-sha");
+    }
+
+    private static bool IsClose((string Id, IDictionary<string, object> Input) c)
+        => c.Id == "update-issue-status" && c.Input.TryGetValue("closeIssue", out var v) && v is true;
+
+    [Test]
+    public async Task A_merged_and_deployed_cycle_closes_the_issue_only_after_deploying_and_acknowledges_delivery()
+    {
+        MergeApproved();
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+        await WaitUntilAsync(() => _world.CycleResults.Contains("success"), "the cycle reported success");
+
+        var calls = Stubs.Calls.ToList();
+        calls.Single(c => c.Id == "merge-approval").Input["closeAssociatedIssue"].Should().Be(false,
+            "the merge must not close the issue");
+        var deployAt = calls.FindIndex(c => c.Id == "deployment-pipeline");
+        var closeAt = calls.FindIndex(IsClose);
+        deployAt.Should().BeGreaterThanOrEqualTo(0);
+        closeAt.Should().BeGreaterThan(deployAt, "the issue is closed only after the deployment succeeded");
+        calls.FindIndex(c => c.Id == "update-issue-status" && c.Input.TryGetValue("addLabels", out var l)
+                                 && l is string[] labels && labels.Contains("tamma-completed"))
+            .Should().BeGreaterThan(closeAt, "\"resolved\" is posted only once the close is confirmed");
+
+        await WaitUntilAsync(() => _world.Events(CycleEvents.DeliveryAcknowledged).Any(), "the delivery acknowledgement");
+        _world.Events(CycleEvents.Completed).Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task A_failed_deployment_never_closes_the_issue()
+    {
+        MergeApproved();
+        Stubs.DeploymentStatus = "failed:qa";
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+        await WaitUntilAsync(() => _world.CycleResults.Contains("error"), "the cycle reported the failed deploy");
+
+        Stubs.Calls.Should().NotContain(c => IsClose(c), "an undeployed change must leave the issue open");
+        _world.Events(CycleEvents.DeliveryAcknowledged).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task A_deployed_cycle_with_a_deferred_docs_task_leaves_the_issue_open()
+    {
+        MergeApproved();
+        Stubs.TasksJson = JsonSerializer.Serialize(StoredTasks.Select(t => (object)new
+        {
+            id = t.Id, kind = "code", description = $"implement {t.Id}", files = new[] { t.File }, dependsOn = Array.Empty<string>(), testing = "unit",
+        }).Append(new
+        {
+            id = "T4", kind = "docs", description = "update the README", files = new[] { "README.md" }, dependsOn = Array.Empty<string>(), testing = "review",
+        }));
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        Stubs.Calls.Should().NotContain(c => IsClose(c), "deferred work keeps the issue open — and the notice says so truthfully");
+        _world.CycleResults.Should().Equal(new[] { "partial" });
+        Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
+                             && (m as string ?? "").Contains("T4")).Should().BeTrue("the partial-delivery notice names the deferred task");
+    }
+
     [Test]
     public async Task A_rejected_merge_reports_needs_human_before_the_cycle_ends()
     {
         await using var host = await HostAsync("github_actions");
         await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended at the reject terminal");
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" }, "a rejected merge hands the issue to a human");
+
+        // Finished, not delivered: one outcome row for the attempt, no delivery acknowledgement.
+        await WaitUntilAsync(() => _world.Events(CycleEvents.OutcomeRecorded).Any(), "the attempt's outcome row");
+        Data(_world.Events(CycleEvents.OutcomeRecorded).Single()).GetProperty("outcome").GetString().Should().Be("needsHuman");
+        _world.Events(CycleEvents.DeliveryAcknowledged).Should().BeEmpty("a rejected merge delivered nothing");
     }
 
     [Test]
@@ -269,6 +387,7 @@ public class SingleIssueCycleCrashReEntryTests
         await using var host = await HostAsync("github_actions");
         await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended at the escalated terminal");
 
         _world.CycleResults.Should().Equal(new[] { "error" }, "an escalated merge gate is a cycle error");
@@ -343,6 +462,10 @@ public class SingleIssueCycleCrashReEntryTests
         private readonly object _gate = new();
 
         public HashSet<string> BranchFiles { get; } = new(StringComparer.Ordinal);
+        /// <summary>Merged-PR notifications that arrived before the cycle waited (consumed by WaitForPRMerged).</summary>
+        public PendingPrMergeBuffer MergeBuffer { get; } = new();
+        /// <summary>Verdicts the review runs return, in order ("approve" when empty; "" = no verdict).</summary>
+        public ConcurrentQueue<string> ReviewVerdicts { get; } = new();
         public List<string> Dispatched { get; } = new();
         public List<string> LocalRuns { get; } = new();
         public Mock<IEventRepository> EventRepo { get; } = new();
@@ -420,6 +543,7 @@ public class SingleIssueCycleCrashReEntryTests
         services.AddSingleton<IAgentDispatchService>(new FakeDispatch(world));
         services.AddSingleton<IAgentResultCollectorService>(new FakeCollector(world));
         services.AddSingleton<PendingAgentRunCompletionBuffer>();
+        services.AddSingleton(world.MergeBuffer);
 
         // AC3: the REAL re-entry read, registered explicitly (not inherited from a default).
         services.AddSingleton<ITaskLoopReEntryService>(new TaskLoopReEntryService(
@@ -440,6 +564,7 @@ public class SingleIssueCycleCrashReEntryTests
             elsa.AddWorkflow<Stubs.TddRetry>();
             elsa.AddWorkflow<Stubs.CiGate>();
             elsa.AddWorkflow<Stubs.CodeReview>();
+            elsa.AddWorkflow<Stubs.ReviewFix>();
             elsa.AddWorkflow<Stubs.MergeApproval>();
             elsa.AddWorkflow<Stubs.CreateIssues>();
             elsa.AddWorkflow<Stubs.Deployment>();
@@ -475,15 +600,21 @@ public class SingleIssueCycleCrashReEntryTests
     }
 
     /// <summary>Wait for task <paramref name="taskIndex"/>'s bookmark, then deliver its completion like the webhook path.</summary>
-    private async Task DeliverAsync(IServiceProvider provider, int taskIndex)
+    private Task DeliverAsync(IServiceProvider provider, int taskIndex)
+        => DeliverSessionAsync(provider, TaskSessionId.For(Issue, taskIndex), 1000 + taskIndex);
+
+    /// <summary>Deliver the PR review run (after the task loop and CI) like the webhook path.</summary>
+    private Task DeliverReviewAsync(IServiceProvider provider, int round = 0)
+        => DeliverSessionAsync(provider, SingleIssueCycleWorkflow.ReviewSessionId(Issue, round), 1999 + round * 10);
+
+    private async Task DeliverSessionAsync(IServiceProvider provider, string session, int runId)
     {
-        var session = TaskSessionId.For(Issue, taskIndex);
         var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, Branch, session);
         await WaitForBookmarkAsync(provider, b => b.Name == name, $"the wait for {session}");
 
         var result = await AgentRunResumeEndpoint.Resume(
             new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, Branch, session, name, null,
-                WorkflowRunId: 1000 + taskIndex, Status: "completed", Conclusion: "success",
+                WorkflowRunId: runId, Status: "completed", Conclusion: "success",
                 WorkflowRunUrl: "u", ArtifactsUrl: "a", DurationSeconds: 60),
             provider.GetRequiredService<IBookmarkStore>(),
             provider.GetRequiredService<IWorkflowRuntime>(),
@@ -534,7 +665,9 @@ public class SingleIssueCycleCrashReEntryTests
     {
         public Task<AgentDispatchResult> DispatchAsync(AgentExecutionRequest request, CancellationToken cancellationToken = default)
         {
-            lock (world.Dispatched) world.Dispatched.Add(request.SessionId);
+            // Dispatched records task runs only; the PR review run is delivered separately.
+            if (request.Task != "review")
+                lock (world.Dispatched) world.Dispatched.Add(request.SessionId);
             return Task.FromResult(new AgentDispatchResult(true, "https://gh.test/run", null, DateTime.UtcNow));
         }
     }
@@ -544,6 +677,17 @@ public class SingleIssueCycleCrashReEntryTests
     {
         public Task<AgentExecutionResult> CollectAsync(AgentExecutionRequest request, AgentMonitorResult monitor, CancellationToken cancellationToken = default)
         {
+            if (request.Task == "review")
+            {
+                var verdict = world.ReviewVerdicts.TryDequeue(out var v) ? v : "approve";
+                return Task.FromResult(new AgentExecutionResult(true, 7, "https://gh.test/pr/7", "sha-review",
+                    Array.Empty<string>(), 0, true, 10, 60, null, "review", request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions,
+                    ReviewDecision: verdict == "" ? null : verdict,
+                    ReviewSummary: "s",
+                    ReviewCommentsJson: verdict == "request_changes"
+                        ? "[{\"File\":\"src/a.cs\",\"Line\":3,\"Comment\":\"null check missing\",\"Severity\":\"major\"}]"
+                        : "[]"));
+            }
             lock (world.LocalRuns) world.LocalRuns.Add(request.SessionId);
             var file = StoredTasks[IndexOf(request.SessionId)].File;
             world.Push(file);
@@ -578,6 +722,8 @@ public class SingleIssueCycleCrashReEntryTests
                 using var doc = JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
                 world.CycleResults.Enqueue(doc.RootElement.GetProperty("exitReason").GetString() ?? "");
             }
+            if (path.Contains("/api/prompts/", StringComparison.Ordinal) && path.EndsWith("/render", StringComparison.Ordinal))
+                return Json(HttpStatusCode.OK, new { renderedTemplate = "Review this pull request.", renderedSystemPrompt = "" });
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
                 return Json(HttpStatusCode.OK, new { success = true, platformKind = "test", capabilities = Array.Empty<string>() });
             return Json(HttpStatusCode.OK, new { ok = true, success = true });
@@ -597,14 +743,19 @@ public class SingleIssueCycleCrashReEntryTests
     private static class Stubs
     {
         public static readonly ConcurrentBag<string> Invoked = new();
+        /// <summary>Every stub run in order, with the input it received.</summary>
+        public static readonly ConcurrentQueue<(string Id, IDictionary<string, object> Input)> Calls = new();
         public static string TasksJson = SingleIssueCycleCrashReEntryTests.TasksJson(StoredTasks);
 
         public static string GateOutcome = "reject";
+        public static string DeploymentStatus = "success";
 
         public static void Reset()
         {
             Invoked.Clear();
+            Calls.Clear();
             GateOutcome = "reject";
+            DeploymentStatus = "success";
             TasksJson = SingleIssueCycleCrashReEntryTests.TasksJson(StoredTasks);
         }
 
@@ -630,7 +781,11 @@ public class SingleIssueCycleCrashReEntryTests
         {
             private readonly string _id;
             public Record(string id) => _id = id;
-            protected override void Execute(ActivityExecutionContext context) => Invoked.Add(_id);
+            protected override void Execute(ActivityExecutionContext context)
+            {
+                Invoked.Add(_id);
+                Calls.Enqueue((_id, new Dictionary<string, object>(context.WorkflowExecutionContext.Input)));
+            }
         }
 
         public class ContextGathering : Stub
@@ -682,8 +837,13 @@ public class SingleIssueCycleCrashReEntryTests
         public class TddRetry : Stub { protected override string Id => "tdd-with-debug-retry"; }
         public class CiGate : Stub { protected override string Id => "ci-with-debug-retry"; }
         public class CodeReview : Stub { protected override string Id => "code-review"; }
+        public class ReviewFix : Stub { protected override string Id => "review-fix"; }
         public class CreateIssues : Stub { protected override string Id => "create-issues"; }
-        public class Deployment : Stub { protected override string Id => "deployment-pipeline"; }
+        public class Deployment : Stub
+        {
+            protected override string Id => "deployment-pipeline";
+            protected override Dictionary<string, Func<object>> Outputs => new() { ["deploymentStatus"] = () => DeploymentStatus };
+        }
         public class UpdateIssueStatus : Stub { protected override string Id => "update-issue-status"; }
 
         public class MergeApproval : Stub

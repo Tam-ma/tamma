@@ -185,6 +185,15 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "Agent log summary")]
     public Output<string?> AgentLogSummary { get; set; } = default!;
 
+    [Output(Description = "task=review only: approve | request_changes (null = the run gave no verdict)")]
+    public Output<string?> ReviewDecision { get; set; } = default!;
+
+    [Output(Description = "task=review only: the reviewer's summary")]
+    public Output<string?> ReviewSummary { get; set; } = default!;
+
+    [Output(Description = "task=review only: JSON array of reviewer comments {file,line,comment,severity}")]
+    public Output<string?> ReviewCommentsJson { get; set; } = default!;
+
     [Output(Description = "The agent-run bookmark name (LifecycleBookmarks.ForAgentRun)")]
     public Output<string?> BookmarkName { get; set; } = default!;
 
@@ -263,7 +272,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
 
         if (!dispatchResult.Success)
         {
-            await FailAsync(context, request, startedAt, mode, dispatchResult.ErrorMessage ?? "Dispatch failed");
+            await FailAsync(context, request, startedAt, mode, dispatchResult.ErrorMessage ?? "Dispatch failed",
+                dispatchResult.ErrorCode);
             return;
         }
 
@@ -400,11 +410,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     }
 
     private async ValueTask FailAsync(
-        ActivityExecutionContext context, AgentExecutionRequest request, DateTime startedAt, string mode, string message)
+        ActivityExecutionContext context, AgentExecutionRequest request, DateTime startedAt, string mode, string message,
+        string? errorCode = null)
     {
-        _logger?.LogError("WaitForAgentRunActivity failed for {Repository}/{Branch}: {Error}",
-            request.Repository, request.BranchName, message);
-        SetResult(context, AgentExecutionResult.Failed(message, request.AgentProvider, mode));
+        _logger?.LogError("WaitForAgentRunActivity failed for {Repository}/{Branch}: {Error} ({Code})",
+            request.Repository, request.BranchName, message, errorCode ?? "none");
+        SetResult(context, AgentExecutionResult.Failed(message, request.AgentProvider, mode) with { ErrorCode = errorCode });
         TammaEventEmitter.EmitFailure(context, this, this, _logger, DateTime.UtcNow - startedAt, message);
         await context.CompleteActivityWithOutcomesAsync(OutcomeFailed);
     }
@@ -533,6 +544,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         DurationSeconds.Set(context, r.DurationSeconds);
         ErrorMessage.Set(context, r.ErrorMessage);
         AgentLogSummary.Set(context, r.AgentLogSummary);
+        ReviewDecision.Set(context, r.ReviewDecision);
+        ReviewSummary.Set(context, r.ReviewSummary);
+        ReviewCommentsJson.Set(context, r.ReviewCommentsJson);
         context.SetVariable("LastAgentExecutionResult", r);
     }
 }

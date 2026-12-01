@@ -51,6 +51,9 @@ public static class ApprovalEvents
     public const string Requested = "APPROVAL.REQUESTED";
     public const string Provided = "APPROVAL.PROVIDED";
 
+    /// <summary>A decision is still pending; the gate re-announced it (durable reminder).</summary>
+    public const string ReminderSent = "APPROVAL.REMINDER.SENT";
+
     // The exception surface. TRIGGERED is a LOUD (error-status) row.
     public const string EscalationTriggered = "ESCALATION.TRIGGERED";
     public const string EscalationResolved = "ESCALATION.RESOLVED";
@@ -76,6 +79,7 @@ public static class ApprovalEvents
     {
         EscalationTriggered => "error",
         Requested => "started",
+        ReminderSent => "started",
         _ => "success",
     };
 }
