@@ -144,6 +144,7 @@ public class SingleIssueCycleClarificationGateTests
     [TestCase("clarified", true, SingleIssueCycleWorkflow.ClarifyRouteClarified)]
     [TestCase("clarified", false, SingleIssueCycleWorkflow.ClarifyRouteHandOff)]
     [TestCase("timed_out", false, SingleIssueCycleWorkflow.ClarifyRouteHandOff)]
+    [TestCase("delivery_failed", false, SingleIssueCycleWorkflow.ClarifyRouteHandOff)]
     [TestCase("failed", false, SingleIssueCycleWorkflow.ClarifyRouteFailed)]
     [TestCase("", false, SingleIssueCycleWorkflow.ClarifyRouteFailed)]
     [TestCase(null, false, SingleIssueCycleWorkflow.ClarifyRouteFailed)]
@@ -151,6 +152,14 @@ public class SingleIssueCycleClarificationGateTests
     {
         var result = status is null ? null : new Dictionary<string, object> { ["status"] = status, ["resolved"] = resolved };
         SingleIssueCycleWorkflow.RouteClarification(result).Should().Be(route);
+    }
+
+    [Test]
+    public void Each_hand_off_reason_gets_its_own_honest_comment()
+    {
+        SingleIssueCycleWorkflow.ClarificationHandOffMessage("delivery_failed").Should().Contain("could not post");
+        SingleIssueCycleWorkflow.ClarificationHandOffMessage("timed_out").Should().Contain("no answer");
+        SingleIssueCycleWorkflow.ClarificationHandOffMessage("clarified").Should().Contain("still not clear");
     }
 
     [Test]

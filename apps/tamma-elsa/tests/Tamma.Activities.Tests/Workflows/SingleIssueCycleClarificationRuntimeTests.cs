@@ -168,6 +168,48 @@ public class SingleIssueCycleClarificationRuntimeTests
     }
 
     [Test]
+    public async Task A_failed_post_of_the_questions_hands_off_at_once_instead_of_waiting_out_the_timeout()
+    {
+        Stubs.AmbiguityDecision = "clarify";
+        _api.FailQuestionPosts = true;
+        await using var host = await HostAsync();
+        await StartCycleAsync(host);
+
+        await UntilAsync(() => _api.CycleResults.Any(), "the cycle reported its outcome");
+
+        _api.CycleResults.Should().Equal(new[] { "needsHuman" });
+        var handOff = Stubs.Calls.Where(c => c.Id == "update-issue-status").Select(c => c.Input)
+            .Should().ContainSingle(i => i.ContainsKey("addLabels")
+                && ((IEnumerable<object>)i["addLabels"]).Select(x => x.ToString()).Contains("needs-human")).Subject;
+        handOff["message"].ToString().Should().Contain("could not post");
+        _api.Events("CLARIFY.QUESTIONS.DELIVERY_FAILED").Should().ContainSingle("the failed post is recorded");
+        _api.Events("CLARIFY.QUESTIONS.DELIVERED").Should().BeEmpty();
+        _api.Events(CycleEvents.ClarificationHandedOff).Single().GetRawText().Should().Contain("delivery_failed");
+        Stubs.Invoked.Should().NotContain("context-gathering");
+        Stubs.LifecycleActions.Should().Equal(new[] { "clarify-requirements" }, "no answers were incorporated");
+
+        var store = host.GetRequiredService<IBookmarkStore>();
+        (await store.FindManyAsync(new BookmarkFilter(), CancellationToken.None))
+            .Should().NotContain(b => b.Name == LifecycleBookmarks.ForIssueReply(Tenant.ToString(), Repo, Issue),
+                "no wait is armed for questions nobody can see");
+    }
+
+    [Test]
+    public async Task A_failed_post_of_the_questions_and_of_the_hand_off_fails_the_cycle_loud()
+    {
+        Stubs.AmbiguityDecision = "clarify";
+        _api.FailQuestionPosts = true;
+        Stubs.IssueUpdateSucceeds = false;
+        await using var host = await HostAsync();
+        await StartCycleAsync(host);
+
+        await UntilAsync(() => _api.CycleResults.Any(), "the cycle reported its outcome");
+        _api.CycleResults.Should().Equal(new[] { "error" });
+        _api.Events("CYCLE.STEP_FAILED").Single().GetRawText().Should().Contain("clarification-handoff");
+        Stubs.Invoked.Should().NotContain("context-gathering");
+    }
+
+    [Test]
     public async Task An_ambiguity_scoring_failure_goes_to_the_loud_sink_and_never_plans()
     {
         Stubs.AmbiguityDecision = "";
@@ -277,6 +319,8 @@ public class SingleIssueCycleClarificationRuntimeTests
         public ConcurrentQueue<string> IssueComments { get; } = new();
         public ConcurrentQueue<string> GovernancePreviews { get; } = new();
         public ConcurrentQueue<string?> GovernanceCorrelationIds { get; } = new();
+        /// <summary>Make the git mediation refuse the clarifying-questions comment.</summary>
+        public bool FailQuestionPosts { get; set; }
 
         public List<JsonElement> Events(string type)
             => _events.Where(e => e.GetProperty("eventType").GetString() == type).ToList();
@@ -310,7 +354,11 @@ public class SingleIssueCycleClarificationRuntimeTests
             {
                 using var doc = JsonDocument.Parse(body);
                 if (doc.RootElement.TryGetProperty("body", out var b) && b.ValueKind == JsonValueKind.String)
+                {
+                    if (FailQuestionPosts && b.GetString()!.Contains("Clarifying Questions", StringComparison.Ordinal))
+                        return Json(HttpStatusCode.OK, new { success = false, failureReason = "permission denied" });
                     IssueComments.Enqueue(b.GetString()!);
+                }
             }
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
                 return Json(HttpStatusCode.OK, new { success = true, platformKind = "test", capabilities = Array.Empty<string>() });

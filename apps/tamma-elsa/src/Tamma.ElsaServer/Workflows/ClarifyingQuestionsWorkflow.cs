@@ -247,6 +247,36 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
         };
         emitQuestionsDelivered.SetDisplayText("Emit Questions Delivered");
 
+        // ── Delivery gate: never wait on questions nobody can see ──────
+        // A failed post on the issue used to fall through to the wait, which then sat out the
+        // whole answer timeout (3 days by default) — a silent dead wait. Now it ends at once
+        // with status "delivery_failed" so the caller can hand off honestly. The "api"
+        // channel (no issue) still counts as delivered: answers come through the resume API.
+        var questionsDeliveredGate = new FlowDecision(ctx => IsDelivered(deliveryResult.Get(ctx)))
+        { Id = "QuestionsDeliveredGate", Name = "Questions Delivered?" };
+        questionsDeliveredGate.SetDisplayText("Questions Delivered?");
+
+        var emitQuestionsDeliveryFailed = new EmitClarifyEventActivity
+        {
+            Id = "EmitQuestionsDeliveryFailed", Name = "Emit Questions Delivery Failed",
+            EventType = new(ClarifyEvents.QuestionsDeliveryFailed),
+            SessionId = new(ctx => sessionId.Get(ctx).ToString()),
+            IssueId = new(ctx => issueId.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            Channel = new(ctx => deliveryResult.Get(ctx)?.Channel ?? "issue-comment"),
+            QuestionCount = new(ctx => questionCount.Get(ctx)),
+            Detail = new(ctx => deliveryResult.Get(ctx)?.Message ?? "the questions were not delivered"),
+        };
+        emitQuestionsDeliveryFailed.SetDisplayText("Emit Questions Delivery Failed");
+
+        var setDeliveryFailedStatus = new SetVariable
+        {
+            Id = "SetDeliveryFailedStatus", Name = "Set Delivery Failed Status",
+            Variable = outputStatus,
+            Value = new(ctx => { resolved.Set(ctx, false); return "delivery_failed"; })
+        };
+        setDeliveryFailedStatus.SetDisplayText("Set Delivery Failed Status");
+
         // ── Suspend on the generic input gate (D3) ─────────────────────
         var waitForInput = new WaitForDocumentInputActivity
         {
@@ -428,7 +458,8 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
                 readInputs, computeReEntry, readPositionStage,
                 reEntryCompleteGate, resolutionDoneGate,
                 dispatchRunA, readRunAExit, runAAcceptedGate,
-                emitQuestionsGenerated, deliverQuestions, emitQuestionsDelivered,
+                emitQuestionsGenerated, deliverQuestions, questionsDeliveredGate, emitQuestionsDelivered,
+                emitQuestionsDeliveryFailed, setDeliveryFailedStatus,
                 waitForInput, emitAnswersReceived, dispatchRunB, readRunBExit, runBAcceptedGate,
                 emitRequirementsClarified,
                 emitQuestionsFailed, emitIncorporationFailed, emitTimedOut,
@@ -454,7 +485,10 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
                 new(new FlowEndpoint(runAAcceptedGate, "False"), new FlowEndpoint(emitQuestionsFailed)),
 
                 new(emitQuestionsGenerated, deliverQuestions),
-                new(deliverQuestions, emitQuestionsDelivered),
+                new(deliverQuestions, questionsDeliveredGate),
+                new(new FlowEndpoint(questionsDeliveredGate, "True"),  new FlowEndpoint(emitQuestionsDelivered)),
+                new(new FlowEndpoint(questionsDeliveredGate, "False"), new FlowEndpoint(emitQuestionsDeliveryFailed)),
+                new(emitQuestionsDeliveryFailed, setDeliveryFailedStatus),
                 new(emitQuestionsDelivered, waitForInput),
 
                 // Received → Run B.
@@ -478,9 +512,14 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
                 new(setClarifiedStatus, exposeOutput),
                 new(setFailedStatus, exposeOutput),
                 new(setTimeoutStatus, exposeOutput),
+                new(setDeliveryFailedStatus, exposeOutput),
             }
         };
     }
+
+    /// <summary>Whether the questions reached the stakeholder: an explicit successful delivery.
+    /// Missing result → not delivered (fail closed).</summary>
+    internal static bool IsDelivered(ClarifyDeliveryResult? result) => result is { Success: true };
 
     /// <summary>
     /// Compose the context findings for the resolution (incorporate-answers) run — the

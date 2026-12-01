@@ -72,6 +72,27 @@ public class ClarifyingQuestionsWorkflowStructureTests
     }
 
     [Test]
+    public void A_failed_post_of_the_questions_never_arms_the_wait()
+    {
+        var g = new DeadEnds.FlowGraph(new ClarifyingQuestionsWorkflow());
+        g.HasEdge("DeliverClarifyingQuestions", "QuestionsDeliveredGate").Should().BeTrue();
+        g.HasEdge("QuestionsDeliveredGate", "EmitQuestionsDelivered", "True").Should().BeTrue();
+        g.HasEdge("QuestionsDeliveredGate", "EmitQuestionsDeliveryFailed", "False").Should().BeTrue();
+        g.Reachable("QuestionsDeliveredGate", "False").Should().NotContain("WaitForDocumentInput",
+            "nobody can answer questions that were never posted — waiting out the timeout is a silent dead wait");
+        g.Reachable("QuestionsDeliveredGate", "False").Should().Contain("SetDeliveryFailedStatus").And.Contain("ExposeOutput");
+    }
+
+    [Test]
+    public void Delivery_counts_only_when_the_post_succeeded()
+    {
+        ClarifyingQuestionsWorkflow.IsDelivered(new() { Success = true, Channel = "issue-comment" }).Should().BeTrue();
+        ClarifyingQuestionsWorkflow.IsDelivered(new() { Success = true, Channel = "api" }).Should().BeTrue();
+        ClarifyingQuestionsWorkflow.IsDelivered(new() { Success = false, Channel = "issue-comment" }).Should().BeFalse();
+        ClarifyingQuestionsWorkflow.IsDelivered(null).Should().BeFalse();
+    }
+
+    [Test]
     public void RunA_And_RunB_MaterializeTheirCanonicalCells()
     {
         var pairs = TaxonomyDriftBuildTests.ScanLifecycleBindingDispatches();
@@ -97,6 +118,7 @@ public class ClarifyingQuestionsWorkflowStructureTests
             {
                 "EmitQuestionsGenerated", "EmitQuestionsDelivered", "EmitAnswersReceived",
                 "EmitRequirementsClarified", "EmitQuestionsFailed", "EmitIncorporationFailed", "EmitTimedOut",
+                "EmitQuestionsDeliveryFailed",
             });
 
     [Test]

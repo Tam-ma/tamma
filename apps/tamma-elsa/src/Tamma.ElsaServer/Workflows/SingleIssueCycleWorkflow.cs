@@ -2486,16 +2486,22 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             "clarified" when resolved => ClarifyRouteClarified,
             "clarified" => ClarifyRouteHandOff,
             "timed_out" => ClarifyRouteHandOff,
+            // The questions could not be posted, so nobody could answer: hand off now.
+            "delivery_failed" => ClarifyRouteHandOff,
             _ => ClarifyRouteFailed,
         };
     }
 
     /// <summary>The needs-human comment for a clarification hand-off.</summary>
-    internal static string ClarificationHandOffMessage(string? status) => status == "timed_out"
-        ? "🙋 Tamma asked clarifying questions on this issue but no answer arrived in time, so planning has not started. "
-          + "Handing this issue to a person. Once the questions are answered, re-queue the issue to continue."
-        : "🙋 Tamma read the answers, but the requirements are still not clear enough to plan safely. "
-          + "Handing this issue to a person.";
+    internal static string ClarificationHandOffMessage(string? status) => status switch
+    {
+        "timed_out" => "🙋 Tamma asked clarifying questions on this issue but no answer arrived in time, so planning has not started. "
+            + "Handing this issue to a person. Once the questions are answered, re-queue the issue to continue.",
+        "delivery_failed" => "🙋 This request needs clarification before planning, but Tamma could not post its clarifying questions here, "
+            + "so it is not waiting for answers. Handing this issue to a person.",
+        _ => "🙋 Tamma read the answers, but the requirements are still not clear enough to plan safely. "
+            + "Handing this issue to a person.",
+    };
 
     /// <summary>Human gates this cycle always has, whatever the governance settings: the merge
     /// approval, and the production deploy approval when the operator forces it.</summary>

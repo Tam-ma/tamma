@@ -61,6 +61,10 @@ public static class ClarifyEvents
     public const string IncorporationFailed = "CLARIFY.INCORPORATION.FAILED";
     public const string AnswersTimedOut = "CLARIFY.ANSWERS.TIMED_OUT";
 
+    /// <summary>The questions could not be posted on the issue, so no wait is armed: nobody
+    /// could answer questions they never saw.</summary>
+    public const string QuestionsDeliveryFailed = "CLARIFY.QUESTIONS.DELIVERY_FAILED";
+
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow
     /// inputs. Returns <c>null</c> for empty / single-user / unparseable values
@@ -82,6 +86,7 @@ public static class ClarifyEvents
         QuestionsFailed => "error",
         IncorporationFailed => "error",
         AnswersTimedOut => "error",
+        QuestionsDeliveryFailed => "error",
         _ => "success",
     };
 }
