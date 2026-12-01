@@ -11,7 +11,7 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
 - **Controller:** Hamza Labs, {{CONTROLLER_ADDRESS}}. Privacy contact: {{PRIVACY_EMAIL}}.
 - **Your code stays on your computer.** Tamma Desktop calls AI providers directly from your machine, with your own accounts and keys. There is no Tamma AI key.
 - **Tamma AI** (optional) receives only:
-  - your request: what you type or paste (first 256 characters as the title, up to 4,000 more as the summary, plus labels). Recognisable credentials are replaced with `[REDACTED]` and your home folder's name with `~`. A scheduled Tamma AI run sends its stored request again each time it starts;
+  - your request: what you type or paste (first 256 characters as the title, up to 4,000 more as the summary, plus labels). Before sending, the app replaces recognisable credentials (such as API keys and tokens) with `[REDACTED]`, always replaces your own home folder with `~`, and removes other people's user names from home-folder paths it recognises. A scheduled Tamma AI run sends its stored request again each time it starts;
   - pass/fail results of tests, lint and review;
   - the type, SHA-256 fingerprint and size of what each step produced;
   - short step labels and reason codes from a fixed list;
@@ -20,7 +20,7 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
   - the app version;
   - the device name (`Tamma Desktop` unless renamed from the command line).
 
-  It never reads your code or files. Anything you type or paste into a request is sent with it.
+  Tamma AI never reads your code or files. It never receives your repository, files, diffs, the output of your AI tools or your computer's name. Anything you type or paste into a request, including file paths, is sent with it after the clean-up described above.
 - **Phone relay (Saqr, optional):** messages are end-to-end encrypted; the relay can't read them. It sees random routing ids (computer, devices, commands, messages), key fingerprints, message sizes, timing and type, and connection times. If abuse limits are on, it uses the IP address only as their key; it doesn't log or store it. If phone notifications are set up, it also holds an opaque wake code and a push endpoint reference. Offline messages are kept at most 24 hours; receipts up to 24 hours (expiry/refusal receipts at most 7 days); the paired-device list while you use the relay; unpaired device ids move to a revocation list (newest 256 per computer). Runs on Cloudflare.
 - **Other services the app contacts directly** (not our sub-processors):
   - GitHub Releases, for update checks and downloads (on request or from the tray menu; sees your IP address and standard request details such as the updater's version);
