@@ -29,10 +29,11 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
 | Data | Where | Kept for |
 |---|---|---|
 | Account, devices, plan | desktop.tamma.dev (Cloudflare D1) | Until the account is deleted (deletion is immediate) |
-| Sign-in links, sessions, device codes | desktop.tamma.dev | Until expiry (minutes to 30 days), then deleted by the hourly cron |
-| Deletion jobs (opaque ids only) | desktop.tamma.dev | Until the off-site clean-up (Tamma AI, Stripe) succeeds |
+| Sign-in links, sessions, device codes | desktop.tamma.dev | Until expiry (minutes to 30 days), then deleted by the hourly cron within a day. A sign-in link's row holds the email until then |
+| Deletion jobs (opaque ids only) | desktop.tamma.dev | Until the off-site clean-up (Tamma AI, Stripe) succeeds. Retried hourly, then daily after about 7 days, and logged as `ERASURE.JOB.STUCK` for an operator |
 | Database recovery copies | Cloudflare D1 Time Travel | Up to 30 days |
 | Tamma AI run data | Tamma AI Lite / cells | 48 hours |
+| Tamma AI device records (device id, public key) | Tamma AI gateway / Lite | Until the device is revoked or the account is deleted |
 | Relay messages | Relay | At most 24 hours (receipts up to 7 days) |
 | Service logs | Cloudflare, Tamma AI servers | {{LOG_RETENTION}} |
 | Billing and invoices | Stripe | {{BILLING_RETENTION}} (tax law) |
@@ -51,13 +52,14 @@ For anything you can't do yourself (access, correction, deletion, portability, o
 How we handle a request:
 
 1. **Log it** in the private request register: date received, request type and a reference. Store no copy of the person's data in the register.
-2. **Verify the person.** Usually we reply from the email on the account. Ask for nothing more than needed. For an authorised agent, ask for proof of authority.
-3. **Answer within one month** (GDPR) or **45 days** (California). If the request is complex, tell the person before the deadline that it will take up to two more months (GDPR) or 45 more days (California), and why.
-4. **Act on it:**
-   - access/portability: send the JSON export, plus anything held elsewhere (e.g. Stripe invoices on request);
-   - deletion: run "Delete my account" on the person's behalf and confirm the erasure job finished;
+2. **Acknowledge it within 10 business days** (required in California for requests to know, delete or correct). Say how we will verify them and when to expect an answer.
+3. **Verify the person.** Usually we reply from the email on the account. Ask for nothing more than needed. For an authorised agent, ask for proof of authority.
+4. **Answer within one month** (GDPR) or **45 days** (California). If the request is complex, tell the person before the deadline that it will take up to two more months (GDPR) or 45 more days (California), and why.
+5. **Act on it.** An admin (listed in `ADMIN_EMAILS` on desktop.tamma.dev) uses the operator endpoints described in that repo's `docs/DEPLOY.md`:
+   - access/portability: `POST /api/v1/admin/privacy/export` with the person's email gives the same JSON as their own "Download my data". Add anything held elsewhere, for example Stripe invoices on request;
+   - deletion: `POST /api/v1/admin/privacy/delete` with the email typed twice does the same as their own "Delete my account". Then check that no `ERASURE.JOB.STUCK` log appears for it;
    - correction: fix the record.
-5. **Close the entry** with the date and outcome. Keep the register entry for 3 years as proof of compliance, with no personal data beyond the reference.
+6. **Close the entry** with the date and outcome. We keep register entries for 3 years on purpose, longer than the 24 months California requires, as proof of compliance. They hold no personal data beyond the reference.
 
 Requests are free. If we refuse a request, say why and tell the person they can complain to a data protection authority.
 
@@ -100,5 +102,3 @@ California: if unencrypted personal information as defined in Cal. Civ. Code §1
 **Afterwards:**
 - Write a short post-mortem: cause, fix, and what changes so it doesn't happen again.
 - Update this runbook if the process didn't work.
-
-<!-- LEGAL REVIEW: confirm notification thresholds and the lead authority once the controller's establishment is fixed. -->
