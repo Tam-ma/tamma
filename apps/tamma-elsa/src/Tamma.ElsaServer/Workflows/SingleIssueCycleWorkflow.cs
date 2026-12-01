@@ -1033,15 +1033,45 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // ================================================================
         // 11a. Code review of the cycle's PR (awaited, gates the merge).
         //
-        // This used to fire-and-forget the `code-review` workflow. That is the mentorship
-        // PR-lifecycle workflow: it requires storyId/juniorId/repositoryUrl and opens its
-        // own PR, so the cycle's {repository, prNumber, branchName} payload always failed
-        // its input validation and no review ran. The cycle now runs a review agent on the
-        // PR branch through the same durable agent wait the task loop uses
-        // (task = "review"), and only an affirmative review reaches the merge gate.
+        // A read-only review agent run (task = "review") over the PR branch, driven by the
+        // tenant's senior_developer/code-review prompt. The runner skips commit/push for a
+        // review, fails a run that changed the tree, and returns a structured verdict
+        // (approve | request_changes + comments). The gate reads the verdict, never the
+        // exit status: no verdict is a failure. request_changes goes to review-fix with
+        // the reviewer's comments, then the PR is reviewed again, at most
+        // MaxReviewFixRounds times; changes still requested after that hand the issue to a
+        // human. (This replaced a fire-and-forget call to the mentorship code-review
+        // workflow, whose input contract the cycle never met.)
         // ================================================================
         var reviewAgentSuccess = builder.WithVariable<bool>("ReviewAgentSuccess", false).Persisted();
         var reviewAgentError = builder.WithVariable<string>("ReviewAgentError", "").Persisted();
+        var prReviewDecision = builder.WithVariable<string>("PrReviewDecision", "").Persisted();
+        var reviewCommentsJson = builder.WithVariable<string>("ReviewCommentsJson", "").Persisted();
+        var reviewPlanJson = builder.WithVariable<string>("ReviewPlanJson", "").Persisted();
+        var reviewPromptError = builder.WithVariable<string>("ReviewPromptError", "").Persisted();
+        var reviewRound = builder.WithVariable<int>("ReviewRound", 0).Persisted();
+
+        var resolveReviewPrompt = new ResolveReviewPromptActivity
+        {
+            Id = "ResolveReviewPrompt",
+            Name = "Resolve Review Prompt",
+            Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            WorkItemJson = new Input<string?>(ctx => workItemJson.Get(ctx)),
+            PlanJson = new Input<string?>(ctx => planJson.Get(ctx)),
+            BaseBranch = new Input<string?>(ctx => baseBranch.Get(ctx)),
+            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
+            PrUrl = new Input<string?>(ctx => prUrl.Get(ctx)),
+            Conventions = new Input<string?>(ctx => conventions.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            ReviewPlanJson = new Output<string?>(reviewPlanJson),
+            Error = new Output<string?>(reviewPromptError),
+        };
+        resolveReviewPrompt.SetDisplayText("Resolve Review Prompt");
+
+        var reviewPromptFailed = StepGate("ReviewPromptFailed", "Review Prompt Unavailable",
+            _ => false, failedStepId, failedDetail, "code-review",
+            ctx => reviewPromptError.Get(ctx));
+
         var reviewPullRequest = new WaitForAgentRunActivity
         {
             Id = "ReviewPullRequest",
@@ -1051,24 +1081,73 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx)),
             Task = new Input<string>("review"),
-            PlanJson = new Input<string>(ctx => planJson.Get(ctx)),
-            // Not a TaskSessionId: the task re-entry reader must not count the review as a task.
-            SessionId = new Input<string>(ctx => ReviewSessionId(issueNumber.Get(ctx))),
+            PlanJson = new Input<string>(ctx => reviewPlanJson.Get(ctx)),
+            // Not a TaskSessionId (task re-entry must not count it), and one per round.
+            SessionId = new Input<string>(ctx => ReviewSessionId(issueNumber.Get(ctx), reviewRound.Get(ctx))),
             AgentProvider = new Input<string>("claude-code"),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(reviewAgentSuccess),
             ErrorMessage = new Output<string?>(reviewAgentError),
+            ReviewDecision = new Output<string?>(prReviewDecision),
+            ReviewCommentsJson = new Output<string?>(reviewCommentsJson),
         };
         reviewPullRequest.SetDisplayText("Review Pull Request (agent)");
 
-        var reviewResultOk = StepGate("ReviewResultOk", "Review Passed?",
-            ctx => reviewAgentSuccess.Get(ctx),
+        var reviewResultOk = StepGate("ReviewResultOk", "Review Gave A Verdict?",
+            ctx => IsReviewVerdict(reviewAgentSuccess.Get(ctx), prReviewDecision.Get(ctx)),
             failedStepId, failedDetail, "code-review",
             ctx => string.IsNullOrWhiteSpace(reviewAgentError.Get(ctx))
-                ? "the review agent did not approve the pull request"
-                : $"the review agent did not approve the pull request: {reviewAgentError.Get(ctx)}");
+                ? "the review run gave no verdict"
+                : $"the review run gave no verdict: {reviewAgentError.Get(ctx)}");
+
+        var reviewApproved = new FlowDecision(ctx =>
+            string.Equals(prReviewDecision.Get(ctx), "approve", StringComparison.Ordinal))
+        { Id = "ReviewApproved", Name = "Review Approved?" };
+        reviewApproved.SetDisplayText("Review Approved?");
+
+        var reviewFixRoundsLeft = new FlowDecision(ctx => reviewRound.Get(ctx) < MaxReviewFixRounds)
+        { Id = "ReviewFixRoundsLeft", Name = "Review Fix Rounds Left?" };
+        reviewFixRoundsLeft.SetDisplayText("Review Fix Rounds Left?");
+
+        var incrementReviewRound = Assign(reviewRound, ctx => (object)(reviewRound.Get(ctx) + 1),
+            "IncrementReviewRound", "Next Review Round");
+
+        var dispatchReviewFix = new DispatchWorkflow
+        {
+            Id = "DispatchReviewFix",
+            Name = "Address Review Comments (review-fix)",
+            WorkflowDefinitionId = new("review-fix"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["prNumber"] = prNumber.Get(ctx),
+                ["branchName"] = branchName.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx),
+                ["reviewCommentsJson"] = reviewCommentsJson.Get(ctx) ?? "[]",
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        dispatchReviewFix.SetDisplayText("Address Review Comments (review-fix)");
+
+        var reviewFixOk = StepGate("ReviewFixOk", "Review Comments Addressed?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "review-fix",
+            _ => "review-fix did not address the review comments");
+
+        var reviewChangesStillRequested = NotifyIssue("NotifyReviewChangesRequested", repository, issueNumber,
+            "🔍 Code review still requests changes after the automatic fix rounds. Handing over to a human.",
+            new[] { "needs-human" });
+
+        var reportReviewChangesRequested = new ReportCycleResultActivity
+        {
+            Id = "ReportReviewChangesRequested", Name = "Report Review Changes Requested",
+            Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        reportReviewChangesRequested.SetDisplayText("Report Review Changes Requested");
 
         var reviewWaitEscalate = StepGate("ReviewWaitEscalate", "Review Run Timed Out / Not Dispatched",
             _ => false,
@@ -1749,7 +1828,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 tddResultOk, tddWaitEscalate,
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
-                reviewPullRequest, reviewResultOk, reviewWaitEscalate, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
+                resolveReviewPrompt, reviewPromptFailed, reviewPullRequest, reviewResultOk, reviewWaitEscalate,
+                reviewApproved, reviewFixRoundsLeft, incrementReviewRound, dispatchReviewFix, reviewFixOk,
+                reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
                 extractGateOutcome, gateOutcomeSwitch,
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
                 waitForMerged, closeIssue, closeIssueOk, deploymentPipeline, deployOk,
@@ -2005,15 +2086,30 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // DG-7 alternative step → code review + the un-draft check →
                 // the HUMAN merge-approval gate (skips the false "CI passed"
                 // milestone notification).
-                Connect(markCiSkipped, reviewPullRequest),
+                Connect(markCiSkipped, resolveReviewPrompt),
                 // CI passed → notify + dispatch code review + merge-approval gate.
                 ConnectOutcome(ciOk, "True", notifyCiPassed),
-                ConnectOutcome(ciOk, "True", reviewPullRequest),
+                ConnectOutcome(ciOk, "True", resolveReviewPrompt),
+                ConnectOutcome(resolveReviewPrompt, "Resolved", reviewPullRequest),
+                ConnectOutcome(resolveReviewPrompt, "Failed", reviewPromptFailed),
+                ConnectOutcome(reviewPromptFailed, "False", emitStepFailed),
                 // The review gates the merge: only an affirmative review reaches the
                 // un-draft check and the merge gate. A rejecting review, a timeout or a
                 // failed dispatch fails the cycle loud.
                 ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeReceived, reviewResultOk),
-                ConnectOutcome(reviewResultOk, "True", checkUndraftSupported),
+                ConnectOutcome(reviewResultOk, "True", reviewApproved),
+                ConnectOutcome(reviewApproved, "True", checkUndraftSupported),
+                // request_changes → review-fix with the reviewer's comments → review again,
+                // bounded; changes still requested after that → human handoff.
+                ConnectOutcome(reviewApproved, "False", reviewFixRoundsLeft),
+                ConnectOutcome(reviewFixRoundsLeft, "True", incrementReviewRound),
+                Connect(incrementReviewRound, dispatchReviewFix),
+                Connect(dispatchReviewFix, reviewFixOk),
+                ConnectOutcome(reviewFixOk, "True", reviewPullRequest), // back-edge: re-review
+                ConnectOutcome(reviewFixOk, "False", emitStepFailed),
+                ConnectOutcome(reviewFixRoundsLeft, "False", reviewChangesStillRequested),
+                ConnectOutcome(reviewFixRoundsLeft, "False", reportReviewChangesRequested),
+                Connect(reportReviewChangesRequested, finish),
                 ConnectOutcome(reviewResultOk, "False", emitStepFailed),
                 ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeTimeout, reviewWaitEscalate),
                 ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeFailed, reviewWaitEscalate),
@@ -2107,17 +2203,27 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             }
         };
 
-        // The review is reached from "CI passed" or from "CI skipped" — mutually
-        // exclusive branches behind an awaited CI child. An explicit WaitAny join keeps
-        // it from becoming an implicit WaitAllActive join that never fires (FlowJoins).
-        FlowJoins.WaitAny(flowchart, reviewPullRequest);
+        // Convergence points with mutually exclusive inbound branches behind awaited
+        // children, suspends or loops (the review is reached from "CI passed" or "CI
+        // skipped"; the shared failure sink and the needs-human terminal from every gate).
+        // Without explicit WaitAny joins Elsa treats them as implicit WaitAllActive joins
+        // that never fire once a loop (the re-review) is in play — the run then ends
+        // silently without its failure report (FlowJoins).
+        FlowJoins.WaitAny(flowchart, resolveReviewPrompt, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
         builder.Root = flowchart;
     }
 
     /// <summary>Agent session id for the PR review run. Deliberately not a
     /// <see cref="TaskSessionId"/>, so task re-entry never counts it as a task.</summary>
-    internal static string ReviewSessionId(int issueNumber)
-        => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"adl-{issueNumber}-review");
+    internal static string ReviewSessionId(int issueNumber, int round = 0)
+        => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"adl-{issueNumber}-review-{round}");
+
+    /// <summary>Review-fix rounds after a request_changes verdict before the issue goes to a human.</summary>
+    internal const int MaxReviewFixRounds = 2;
+
+    /// <summary>A review counts only with a clean run AND an explicit approve / request_changes verdict.</summary>
+    internal static bool IsReviewVerdict(bool runSucceeded, string? decision)
+        => runSucceeded && decision is "approve" or "request_changes";
 
     /// <summary>Adds a task id to the comma-separated deferred list, once.</summary>
     internal static string AppendDeferredTask(string? current, string? taskId)

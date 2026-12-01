@@ -520,7 +520,7 @@ public class WorkflowStructureTests
 
         // In the redesigned workflow, exit paths use ReportCycleResultActivity
         var reports = flowchart.Activities
-            .Where(a => a.Id?.StartsWith("Report") == true)
+            .Where(a => a.Id?.StartsWith("Report") == true && a is not Elsa.Workflows.Activities.Flowchart.Activities.FlowJoin)
             .Select(a => a.Id!)
             .ToList();
 
@@ -570,7 +570,7 @@ public class WorkflowStructureTests
 
         // All Report* activities should connect to the Finish node
         var reportNodes = flowchart.Activities
-            .Where(a => a.Id?.StartsWith("Report") == true)
+            .Where(a => a.Id?.StartsWith("Report") == true && a is not Elsa.Workflows.Activities.Flowchart.Activities.FlowJoin)
             .ToList();
 
         reportNodes.Should().HaveCountGreaterOrEqualTo(3,

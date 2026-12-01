@@ -185,6 +185,15 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "Agent log summary")]
     public Output<string?> AgentLogSummary { get; set; } = default!;
 
+    [Output(Description = "task=review only: approve | request_changes (null = the run gave no verdict)")]
+    public Output<string?> ReviewDecision { get; set; } = default!;
+
+    [Output(Description = "task=review only: the reviewer's summary")]
+    public Output<string?> ReviewSummary { get; set; } = default!;
+
+    [Output(Description = "task=review only: JSON array of reviewer comments {file,line,comment,severity}")]
+    public Output<string?> ReviewCommentsJson { get; set; } = default!;
+
     [Output(Description = "The agent-run bookmark name (LifecycleBookmarks.ForAgentRun)")]
     public Output<string?> BookmarkName { get; set; } = default!;
 
@@ -533,6 +542,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         DurationSeconds.Set(context, r.DurationSeconds);
         ErrorMessage.Set(context, r.ErrorMessage);
         AgentLogSummary.Set(context, r.AgentLogSummary);
+        ReviewDecision.Set(context, r.ReviewDecision);
+        ReviewSummary.Set(context, r.ReviewSummary);
+        ReviewCommentsJson.Set(context, r.ReviewCommentsJson);
         context.SetVariable("LastAgentExecutionResult", r);
     }
 }

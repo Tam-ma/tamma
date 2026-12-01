@@ -357,4 +357,30 @@ public class RunnerContractTests
                 + "re-run install-runner.sh --upgrade instead of editing the installed copy");
         }
     }
+
+    // ================================================================
+    // task=review — read-only, no commit, verdict required
+    // ================================================================
+
+    [Test]
+    public void ReviewRun_IsReadOnly_NeverCommits_AndMustReturnAVerdict()
+    {
+        var yaml = ReadRunnerFile("tamma-agent.yml");
+        yaml.Should().Contain("if: always() && steps.agent.outcome == 'success' && inputs.task != 'review'",
+            "the commit-and-push step must never run for a review");
+        yaml.Should().Contain("This is a READ-ONLY review",
+            "a review gets review instructions, not \"implement the plan slice\"");
+        yaml.Should().Contain("jq -r '.reviewPrompt // \"\"'", "the rendered code-review prompt drives the review");
+
+        var agent = ReadRunnerFile("scripts", "run-claude-code.sh");
+        agent.Should().Contain("CLAUDE_ARGS=(--permission-mode plan)",
+            "a review runs in read-only mode that TAMMA_CLAUDE_EXTRA_ARGS cannot widen");
+        agent.Should().Contain("The review run modified the working tree",
+            "a review that changed files fails instead of passing as a review");
+        agent.Should().Contain("did not end with a valid verdict");
+
+        var collect = ReadRunnerFile("scripts", "collect-results.sh");
+        collect.Should().Contain("The review run produced no verdict.",
+            "a review without a verdict is reported as a failed run, never success");
+    }
 }

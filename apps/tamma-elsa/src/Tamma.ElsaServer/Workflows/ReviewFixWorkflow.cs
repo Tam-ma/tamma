@@ -118,6 +118,9 @@ public class ReviewFixWorkflow : WorkflowBase
         var prNumberVar = builder.WithVariable<int>("PrNumber", 0).Persisted();
         var issueNumberVar = builder.WithVariable<int>("IssueNumber", 0).Persisted();
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
+        // Review comments handed over by the caller (the cycle's review verdict). When set,
+        // they are analysed instead of the PR's platform comments.
+        var reviewCommentsJsonVar = builder.WithVariable<string>("ReviewCommentsJson", "").Persisted();
 
         var hasActionableVar = builder.WithVariable<bool>("HasActionable", false).Persisted();
         var analysisJsonVar = builder.WithVariable<string>("AnalysisJson", "").Persisted();
@@ -152,6 +155,7 @@ public class ReviewFixWorkflow : WorkflowBase
                 prNumberVar.Set(ctx, ctx.GetInput<int>("prNumber"));
                 issueNumberVar.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 tenantIdVar.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                reviewCommentsJsonVar.Set(ctx, ctx.GetInput<string>("reviewCommentsJson") ?? "");
                 return (object)repo;
             })
         };
@@ -165,6 +169,8 @@ public class ReviewFixWorkflow : WorkflowBase
             Id = "AnalyzeReview", Name = "Analyze Review",
             Repository = new Input<string>(ctx => repositoryVar.Get(ctx)),
             PrNumber = new Input<int>(ctx => prNumberVar.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantIdVar.Get(ctx)),
+            CommentsJson = new Input<string?>(ctx => reviewCommentsJsonVar.Get(ctx)),
             HasActionableComments = new Output<bool>(hasActionableVar),
             AnalysisJson = new Output<string?>(analysisJsonVar)
         };

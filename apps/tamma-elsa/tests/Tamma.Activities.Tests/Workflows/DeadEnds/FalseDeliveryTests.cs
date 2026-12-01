@@ -92,21 +92,39 @@ public class FalseDeliveryTests
     }
 
     [Test]
-    public void Review_IsAnAwaitedAgentRun_ThatGatesTheMergeGate()
+    public void Review_IsAnAwaitedAgentRun_WhoseVerdictGatesTheMergeGate()
     {
         var g = Cycle();
         var review = g.Activity<WaitForAgentRunActivity>("ReviewPullRequest");
         review.Task.Expression!.Value.Should().Be("review");
 
-        g.HasEdge("CiOk", "ReviewPullRequest", "True").Should().BeTrue();
-        g.HasEdge("MarkCiSkipped", "ReviewPullRequest").Should().BeTrue();
+        g.HasEdge("CiOk", "ResolveReviewPrompt", "True").Should().BeTrue();
+        g.HasEdge("MarkCiSkipped", "ResolveReviewPrompt").Should().BeTrue();
+        g.HasEdge("ResolveReviewPrompt", "ReviewPullRequest", "Resolved").Should().BeTrue();
+        g.Reachable("ResolveReviewPrompt", "Failed").Should().Contain("EmitStepFailed").And.NotContain("ReviewPullRequest");
 
-        // The merge path is reachable only through an affirmative review.
+        // The merge path is reachable only through an approve verdict.
         g.HasEdge("CiOk", "CheckUndraftSupported", "True").Should().BeFalse();
         g.HasEdge("MarkCiSkipped", "CheckUndraftSupported").Should().BeFalse();
-        g.Sources("CheckUndraftSupported").Should().Equal("ReviewResultOk");
-        g.HasEdge("ReviewResultOk", "CheckUndraftSupported", "True").Should().BeTrue();
+        g.Sources("CheckUndraftSupported").Should().Equal("ReviewApproved");
+        g.HasEdge("ReviewResultOk", "ReviewApproved", "True").Should().BeTrue();
+        g.HasEdge("ReviewApproved", "CheckUndraftSupported", "True").Should().BeTrue();
         g.HasEdge("ReviewResultOk", "EmitStepFailed", "False").Should().BeTrue();
+
+        // request_changes → review-fix → re-review (a valid loop), bounded.
+        g.HasEdge("ReviewApproved", "ReviewFixRoundsLeft", "False").Should().BeTrue();
+        g.HasEdge("ReviewFixOk", "ReviewPullRequest", "True").Should().BeTrue();
+        g.Reachable("ReviewFixRoundsLeft", "False").Should().Contain("ReportReviewChangesRequested").And.NotContain("MergeApprovalGate");
+        var fc = g.Flowchart;
+        var back = fc.Connections.Single(c => c.Source.Activity.Id == "ReviewFixOk" && c.Source.Port == "True");
+        new Elsa.Workflows.Activities.Flowchart.Models.FlowGraph(fc.Connections, fc.Start)
+            .IsBackwardConnection(back, out var valid).Should().BeTrue();
+        valid.Should().BeTrue("Elsa faults at run time on an invalid backward connection");
+
+        SingleIssueCycleWorkflow.IsReviewVerdict(true, "approve").Should().BeTrue();
+        SingleIssueCycleWorkflow.IsReviewVerdict(true, "request_changes").Should().BeTrue();
+        SingleIssueCycleWorkflow.IsReviewVerdict(true, null).Should().BeFalse("a clean exit is not an approval");
+        SingleIssueCycleWorkflow.IsReviewVerdict(false, "approve").Should().BeFalse();
 
         g.HasEdge("ReviewPullRequest", "ReviewWaitEscalate", WaitForAgentRunActivity.OutcomeTimeout).Should().BeTrue();
         g.HasEdge("ReviewPullRequest", "ReviewWaitEscalate", WaitForAgentRunActivity.OutcomeFailed).Should().BeTrue();

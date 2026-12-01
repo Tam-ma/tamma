@@ -97,6 +97,11 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     public string? AgentProvider { get; init; }
     public string? AgentVersion { get; init; }
 
+    /// <summary>task=review only: approve | request_changes (null = no verdict).</summary>
+    public string? ReviewDecision { get; init; }
+    public string? ReviewSummary { get; init; }
+    public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.ReviewVerdictComment>? ReviewComments { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }

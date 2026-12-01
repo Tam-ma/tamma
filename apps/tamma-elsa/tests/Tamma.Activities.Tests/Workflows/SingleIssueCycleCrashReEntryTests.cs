@@ -255,6 +255,52 @@ public class SingleIssueCycleCrashReEntryTests
         _world.Events(AgentRunWaitEventTypes.TaskReentered).Should().BeEmpty();
     }
 
+    // ── The PR review gates the merge on its verdict ─────────────────────
+
+    [Test]
+    public async Task Review_requesting_changes_goes_to_review_fix_then_a_re_review_that_approves_reaches_the_merge_gate()
+    {
+        _world.ReviewVerdicts.Enqueue("request_changes");
+        _world.ReviewVerdicts.Enqueue("approve");
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host, round: 0);
+        await WaitUntilAsync(() => Stubs.Invoked.Contains("review-fix"), "request_changes went to review-fix");
+        Stubs.Invoked.Should().NotContain("merge-approval", "changes were requested");
+        await DeliverReviewAsync(host, round: 1);
+        await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "the re-review approved");
+    }
+
+    [Test]
+    public async Task Review_still_requesting_changes_after_the_fix_rounds_hands_the_issue_to_a_human()
+    {
+        for (var i = 0; i <= SingleIssueCycleWorkflow.MaxReviewFixRounds; i++) _world.ReviewVerdicts.Enqueue("request_changes");
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        for (var round = 0; round <= SingleIssueCycleWorkflow.MaxReviewFixRounds; round++) await DeliverReviewAsync(host, round);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        Stubs.Invoked.Should().NotContain("merge-approval", "an unapproved PR never reaches the merge gate");
+    }
+
+    [Test]
+    public async Task Review_run_without_a_verdict_fails_the_cycle_and_never_reaches_the_merge_gate()
+    {
+        _world.ReviewVerdicts.Enqueue(""); // the run exited cleanly but gave no verdict
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        string.Join(",", _world.Events("CYCLE.STEP_FAILED").Select(e => e.GetRawText())).Should().Contain("no verdict");
+        _world.CycleResults.Should().Equal(new[] { "error" }, "a clean exit is not an approval");
+        Stubs.Invoked.Should().NotContain("merge-approval");
+    }
+
     [Test]
     public async Task A_rejected_merge_reports_needs_human_before_the_cycle_ends()
     {
@@ -354,6 +400,8 @@ public class SingleIssueCycleCrashReEntryTests
         private readonly object _gate = new();
 
         public HashSet<string> BranchFiles { get; } = new(StringComparer.Ordinal);
+        /// <summary>Verdicts the review runs return, in order ("approve" when empty; "" = no verdict).</summary>
+        public ConcurrentQueue<string> ReviewVerdicts { get; } = new();
         public List<string> Dispatched { get; } = new();
         public List<string> LocalRuns { get; } = new();
         public Mock<IEventRepository> EventRepo { get; } = new();
@@ -451,6 +499,7 @@ public class SingleIssueCycleCrashReEntryTests
             elsa.AddWorkflow<Stubs.TddRetry>();
             elsa.AddWorkflow<Stubs.CiGate>();
             elsa.AddWorkflow<Stubs.CodeReview>();
+            elsa.AddWorkflow<Stubs.ReviewFix>();
             elsa.AddWorkflow<Stubs.MergeApproval>();
             elsa.AddWorkflow<Stubs.CreateIssues>();
             elsa.AddWorkflow<Stubs.Deployment>();
@@ -490,8 +539,8 @@ public class SingleIssueCycleCrashReEntryTests
         => DeliverSessionAsync(provider, TaskSessionId.For(Issue, taskIndex), 1000 + taskIndex);
 
     /// <summary>Deliver the PR review run (after the task loop and CI) like the webhook path.</summary>
-    private Task DeliverReviewAsync(IServiceProvider provider)
-        => DeliverSessionAsync(provider, SingleIssueCycleWorkflow.ReviewSessionId(Issue), 1999);
+    private Task DeliverReviewAsync(IServiceProvider provider, int round = 0)
+        => DeliverSessionAsync(provider, SingleIssueCycleWorkflow.ReviewSessionId(Issue, round), 1999 + round * 10);
 
     private async Task DeliverSessionAsync(IServiceProvider provider, string session, int runId)
     {
@@ -552,7 +601,7 @@ public class SingleIssueCycleCrashReEntryTests
         public Task<AgentDispatchResult> DispatchAsync(AgentExecutionRequest request, CancellationToken cancellationToken = default)
         {
             // Dispatched records task runs only; the PR review run is delivered separately.
-            if (request.SessionId != SingleIssueCycleWorkflow.ReviewSessionId(Issue))
+            if (request.Task != "review")
                 lock (world.Dispatched) world.Dispatched.Add(request.SessionId);
             return Task.FromResult(new AgentDispatchResult(true, "https://gh.test/run", null, DateTime.UtcNow));
         }
@@ -563,9 +612,17 @@ public class SingleIssueCycleCrashReEntryTests
     {
         public Task<AgentExecutionResult> CollectAsync(AgentExecutionRequest request, AgentMonitorResult monitor, CancellationToken cancellationToken = default)
         {
-            if (request.SessionId == SingleIssueCycleWorkflow.ReviewSessionId(Issue))
+            if (request.Task == "review")
+            {
+                var verdict = world.ReviewVerdicts.TryDequeue(out var v) ? v : "approve";
                 return Task.FromResult(new AgentExecutionResult(true, 7, "https://gh.test/pr/7", "sha-review",
-                    Array.Empty<string>(), 0, true, 10, 60, null, "review: approve", request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions));
+                    Array.Empty<string>(), 0, true, 10, 60, null, "review", request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions,
+                    ReviewDecision: verdict == "" ? null : verdict,
+                    ReviewSummary: "s",
+                    ReviewCommentsJson: verdict == "request_changes"
+                        ? "[{\"File\":\"src/a.cs\",\"Line\":3,\"Comment\":\"null check missing\",\"Severity\":\"major\"}]"
+                        : "[]"));
+            }
             lock (world.LocalRuns) world.LocalRuns.Add(request.SessionId);
             var file = StoredTasks[IndexOf(request.SessionId)].File;
             world.Push(file);
@@ -600,6 +657,8 @@ public class SingleIssueCycleCrashReEntryTests
                 using var doc = JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
                 world.CycleResults.Enqueue(doc.RootElement.GetProperty("exitReason").GetString() ?? "");
             }
+            if (path.Contains("/api/prompts/", StringComparison.Ordinal) && path.EndsWith("/render", StringComparison.Ordinal))
+                return Json(HttpStatusCode.OK, new { renderedTemplate = "Review this pull request.", renderedSystemPrompt = "" });
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
                 return Json(HttpStatusCode.OK, new { success = true, platformKind = "test", capabilities = Array.Empty<string>() });
             return Json(HttpStatusCode.OK, new { ok = true, success = true });
@@ -704,6 +763,7 @@ public class SingleIssueCycleCrashReEntryTests
         public class TddRetry : Stub { protected override string Id => "tdd-with-debug-retry"; }
         public class CiGate : Stub { protected override string Id => "ci-with-debug-retry"; }
         public class CodeReview : Stub { protected override string Id => "code-review"; }
+        public class ReviewFix : Stub { protected override string Id => "review-fix"; }
         public class CreateIssues : Stub { protected override string Id => "create-issues"; }
         public class Deployment : Stub { protected override string Id => "deployment-pipeline"; }
         public class UpdateIssueStatus : Stub { protected override string Id => "update-issue-status"; }

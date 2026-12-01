@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.0.0
+# tamma-runner-version: 1.1.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -57,6 +57,14 @@ claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > 
 DEFAULT_ARGS="--permission-mode bypassPermissions"
 read -r -a CLAUDE_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-$DEFAULT_ARGS}"
 
+# A review is read-only: plan mode lets the agent read but not edit or run
+# commands, and TAMMA_CLAUDE_EXTRA_ARGS cannot widen it.
+IS_REVIEW=false
+[ "${TAMMA_TASK:-implement}" = "review" ] && IS_REVIEW=true
+if [ "$IS_REVIEW" = true ]; then
+  CLAUDE_ARGS=(--permission-mode plan)
+fi
+
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
 set +e
 # The prompt arrives on stdin: INSTRUCTIONS.md carries an untrusted plan slice
@@ -87,6 +95,21 @@ printf '%s\n' "$TOKENS" > "${TAMMA_DIR}/tokens"
 if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
   if [ "$(jq -r '.is_error // false' "$OUTPUT_JSON" 2>/dev/null)" = "true" ]; then
     fail 70 "claude-code reported an error result."
+  fi
+fi
+
+# Review: extract the verdict, and prove the run changed nothing.
+if [ "$IS_REVIEW" = true ]; then
+  command -v jq >/dev/null 2>&1 || fail 70 "A review run needs jq to read the verdict."
+  [ -s "$OUTPUT_JSON" ] || fail 70 "The review produced no output, so there is no verdict."
+  jq -c '[.result // "" | match("\\{[\\s\\S]*\\}") ] | .[0].string // "" | fromjson?
+         | select(type == "object" and (.decision == "approve" or .decision == "request_changes"))
+         | {decision, summary: (.summary // ""), comments: ((.comments // []) | map({file: (.file // ""), line: (.line // null), comment: (.comment // ""), severity: (.severity // "minor")}))}' \
+     "$OUTPUT_JSON" > "${TAMMA_DIR}/review.json" 2>/dev/null || true
+  [ -s "${TAMMA_DIR}/review.json" ] || fail 70 "The review did not end with a valid verdict (decision approve or request_changes)."
+  if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
+    rm -f "${TAMMA_DIR}/review.json"
+    fail 70 "The review run modified the working tree; a review must be read-only."
   fi
 fi
 

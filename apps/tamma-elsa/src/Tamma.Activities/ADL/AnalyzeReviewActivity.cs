@@ -43,6 +43,9 @@ public class AnalyzeReviewActivity : Activity
     [Input(Description = "Tenant id (GUID string) for BYOK token resolution; empty = single-user/platform")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
+    [Input(Description = "Reviewer comments to analyse instead of the PR's platform comments (JSON array of {file,line,comment,severity}); empty = fetch from the PR")]
+    public Input<string?> CommentsJson { get; set; } = new((string?)null);
+
     [Output(Description = "Whether there are actionable review comments")]
     public Output<bool> HasActionableComments { get; set; } = default!;
 
@@ -74,6 +77,22 @@ public class AnalyzeReviewActivity : Activity
 
         try
         {
+            var supplied = CommentsJson.GetOrDefault(context);
+            if (!string.IsNullOrWhiteSpace(supplied))
+            {
+                var suppliedAnalysis = AnalyzeSuppliedComments(supplied);
+                if (suppliedAnalysis is null)
+                {
+                    _logger?.LogError("Supplied review comments for PR #{Number} are not readable", prNumber);
+                    await context.CompleteActivityWithOutcomesAsync("Error");
+                    return;
+                }
+                HasActionableComments.Set(context, suppliedAnalysis.HasActionableComments);
+                AnalysisJson.Set(context, JsonSerializer.Serialize(suppliedAnalysis));
+                await context.CompleteActivityWithOutcomesAsync("Done");
+                return;
+            }
+
             var apiClient = _apiClient ?? context.GetRequiredService<TammaApiClient>();
             var response = await apiClient
                 .GetPullRequestCommentsAsync(repository, prNumber, context.WorkflowExecutionContext.Id, tenantId, context.CancellationToken)
@@ -129,6 +148,54 @@ public class AnalyzeReviewActivity : Activity
             _logger?.LogError(ex, "Error analyzing review for PR #{Number}", prNumber);
             await context.CompleteActivityWithOutcomesAsync("Error");
         }
+    }
+
+    /// <summary>
+    /// Analyse reviewer comments handed over by the caller (the review verdict). A comment the
+    /// reviewer raised is a change request, so one the keyword heuristic would call
+    /// question / praise / unknown is classed by its severity instead (critical / major → bug,
+    /// otherwise style). Returns null when the JSON is unreadable. Pure; exposed for tests.
+    /// </summary>
+    public static ReviewAnalysisResult? AnalyzeSuppliedComments(string commentsJson)
+    {
+        List<Tamma.Activities.AgentDispatch.Models.ReviewVerdictComment>? comments;
+        try
+        {
+            comments = JsonSerializer.Deserialize<List<Tamma.Activities.AgentDispatch.Models.ReviewVerdictComment>>(
+                commentsJson, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+        if (comments is null) return null;
+
+        var fixItems = comments.Where(c => !string.IsNullOrWhiteSpace(c.Comment)).Select(c =>
+        {
+            var category = CategorizeComment(c.Comment);
+            if (!ReviewCommentCategory.IsActionable(category))
+                category = c.Severity?.Trim().ToLowerInvariant() is "critical" or "major"
+                    ? ReviewCommentCategory.Bug
+                    : ReviewCommentCategory.Style;
+            return new ReviewFixItem
+            {
+                FilePath = c.File ?? "",
+                Line = c.Line,
+                Comment = c.Comment,
+                Category = category,
+                Priority = DeterminePriority(category),
+            };
+        }).ToList();
+
+        var actionable = fixItems.Count(f => ReviewCommentCategory.IsActionable(f.Category));
+        return new ReviewAnalysisResult
+        {
+            TotalComments = fixItems.Count,
+            HasActionableComments = actionable > 0,
+            ActionableComments = actionable,
+            FixItems = fixItems,
+            Summary = BuildSummary(fixItems, actionable),
+        };
     }
 
     /// <summary>

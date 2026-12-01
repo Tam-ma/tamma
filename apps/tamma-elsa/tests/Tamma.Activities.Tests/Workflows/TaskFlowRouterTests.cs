@@ -465,6 +465,14 @@ public sealed class TaskFlowRouterTests
                     RouterStubs.ReportedReasons.Add(reason);
             }
 
+            if (path.Contains("/api/prompts/", StringComparison.Ordinal) && path.EndsWith("/render", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"renderedTemplate":"Review this pull request.","renderedSystemPrompt":""}""", System.Text.Encoding.UTF8, "application/json"),
+                };
+            }
+
             if (path.Contains("/capabilities", StringComparison.OrdinalIgnoreCase))
             {
                 return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
