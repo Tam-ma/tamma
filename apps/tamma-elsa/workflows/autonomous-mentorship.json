@@ -3,7 +3,7 @@
   "definitionId": "tamma-autonomous-mentorship",
   "name": "Tamma Autonomous Mentorship",
   "description": "Complete autonomous mentorship workflow for junior developers implementing the 20+ state machine with AI-powered guidance",
-  "version": 3,
+  "version": 4,
   "isPublished": true,
   "isLatest": true,
   "variables": [
@@ -110,6 +110,13 @@
       "value": "3",
       "typeName": "Int32",
       "id": "eddd7827f4f74336",
+      "isArray": false
+    },
+    {
+      "name": "mergeResult",
+      "value": null,
+      "typeName": "Object",
+      "id": "b185b766cd7bc03e",
       "isArray": false
     }
   ],
@@ -929,27 +936,67 @@
         },
         "then": {
           "type": "Elsa.Sequence",
-          "id": "quality-passed",
+          "id": "quality-passed-and-review",
           "activities": [
             {
-              "type": "Elsa.WriteLine",
-              "id": "quality-passed-log",
-              "text": "All quality gates passed, preparing code review"
+              "type": "Elsa.Sequence",
+              "id": "quality-passed",
+              "activities": [
+                {
+                  "type": "Elsa.WriteLine",
+                  "id": "quality-passed-log",
+                  "text": "All quality gates passed, preparing code review"
+                },
+                {
+                  "type": "Elsa.SetVariable",
+                  "id": "set-review-state",
+                  "variableName": "currentState",
+                  "value": "PREPARE_CODE_REVIEW"
+                },
+                {
+                  "type": "Tamma.AI.SuggestionGeneratorActivity",
+                  "id": "generate-quality-suggestions",
+                  "sessionId": {
+                    "typeName": "Guid",
+                    "expression": {
+                      "type": "JavaScript",
+                      "expression": "getVariable('sessionId')"
+                    }
+                  },
+                  "juniorId": {
+                    "typeName": "String",
+                    "expression": {
+                      "type": "JavaScript",
+                      "expression": "getVariable('juniorId')"
+                    }
+                  },
+                  "suggestionType": "CodeQuality",
+                  "codeContext": {
+                    "typeName": "Object",
+                    "expression": {
+                      "type": "JavaScript",
+                      "expression": "getVariable('codeContext')"
+                    }
+                  },
+                  "maxSuggestions": 3
+                }
+              ]
             },
             {
-              "type": "Elsa.SetVariable",
-              "id": "set-review-state",
-              "variableName": "currentState",
-              "value": "PREPARE_CODE_REVIEW"
-            },
-            {
-              "type": "Tamma.AI.SuggestionGeneratorActivity",
-              "id": "generate-quality-suggestions",
+              "type": "Tamma.Mentorship.CodeReviewActivity",
+              "id": "prepare-review",
               "sessionId": {
                 "typeName": "Guid",
                 "expression": {
                   "type": "JavaScript",
                   "expression": "getVariable('sessionId')"
+                }
+              },
+              "storyId": {
+                "typeName": "String",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "getVariable('storyId')"
                 }
               },
               "juniorId": {
@@ -959,15 +1006,395 @@
                   "expression": "getVariable('juniorId')"
                 }
               },
-              "suggestionType": "CodeQuality",
-              "codeContext": {
+              "action": "Prepare"
+            },
+            {
+              "type": "Elsa.SetVariable",
+              "id": "store-review-result",
+              "variableName": "reviewStatus",
+              "value": {
                 "typeName": "Object",
                 "expression": {
                   "type": "JavaScript",
-                  "expression": "getVariable('codeContext')"
+                  "expression": "getLastResult()"
+                }
+              }
+            },
+            {
+              "type": "Elsa.SetVariable",
+              "id": "store-pr-number",
+              "variableName": "pullRequestNumber",
+              "value": {
+                "typeName": "Int32",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "getVariable('reviewStatus').PullRequestNumber"
+                }
+              }
+            },
+            {
+              "type": "Elsa.WriteLine",
+              "id": "review-prep-log",
+              "text": {
+                "typeName": "String",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "`Pull request #${getVariable('pullRequestNumber')} created, monitoring review`"
+                }
+              }
+            },
+            {
+              "type": "Elsa.SetVariable",
+              "id": "set-monitor-review",
+              "variableName": "currentState",
+              "value": "MONITOR_REVIEW"
+            },
+            {
+              "type": "Elsa.SetVariable",
+              "id": "reset-retry-for-review",
+              "variableName": "retryCount",
+              "value": {
+                "typeName": "Int32",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "0"
+                }
+              }
+            },
+            {
+              "type": "Elsa.Delay",
+              "id": "review-wait",
+              "timeSpan": "00:02:00"
+            },
+            {
+              "type": "Tamma.Mentorship.CodeReviewActivity",
+              "id": "monitor-review",
+              "sessionId": {
+                "typeName": "Guid",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "getVariable('sessionId')"
                 }
               },
-              "maxSuggestions": 3
+              "storyId": {
+                "typeName": "String",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "getVariable('storyId')"
+                }
+              },
+              "juniorId": {
+                "typeName": "String",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "getVariable('juniorId')"
+                }
+              },
+              "action": "Monitor",
+              "pullRequestNumber": {
+                "typeName": "Int32",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "getVariable('pullRequestNumber')"
+                }
+              }
+            },
+            {
+              "type": "Elsa.SetVariable",
+              "id": "update-review-status",
+              "variableName": "reviewStatus",
+              "value": {
+                "typeName": "Object",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "getLastResult()"
+                }
+              }
+            },
+            {
+              "type": "Elsa.Switch",
+              "id": "review-status-switch",
+              "cases": [
+                {
+                  "name": "Approved",
+                  "condition": {
+                    "typeName": "Boolean",
+                    "expression": {
+                      "type": "JavaScript",
+                      "expression": "getVariable('reviewStatus').Status === 'Approved'"
+                    }
+                  },
+                  "activity": {
+                    "type": "Elsa.Sequence",
+                    "id": "approved-path",
+                    "activities": [
+                      {
+                        "type": "Elsa.WriteLine",
+                        "id": "approved-log",
+                        "text": "Code review approved! Proceeding to merge"
+                      },
+                      {
+                        "type": "Elsa.SetVariable",
+                        "id": "set-merge-state",
+                        "variableName": "currentState",
+                        "value": "MERGE_AND_COMPLETE"
+                      }
+                    ]
+                  }
+                },
+                {
+                  "name": "ChangesRequested",
+                  "condition": {
+                    "typeName": "Boolean",
+                    "expression": {
+                      "type": "JavaScript",
+                      "expression": "getVariable('reviewStatus').Status === 'ChangesRequested'"
+                    }
+                  },
+                  "activity": {
+                    "type": "Elsa.Sequence",
+                    "id": "changes-path",
+                    "activities": [
+                      {
+                        "type": "Elsa.WriteLine",
+                        "id": "changes-log",
+                        "text": "Review changes requested, guiding fixes"
+                      },
+                      {
+                        "type": "Elsa.SetVariable",
+                        "id": "set-guide-fixes-state",
+                        "variableName": "currentState",
+                        "value": "GUIDE_FIXES"
+                      },
+                      {
+                        "type": "Elsa.SetVariable",
+                        "id": "increment-retry-review",
+                        "variableName": "retryCount",
+                        "value": {
+                          "typeName": "Int32",
+                          "expression": {
+                            "type": "JavaScript",
+                            "expression": "getVariable('retryCount') + 1"
+                          }
+                        }
+                      },
+                      {
+                        "type": "Tamma.Mentorship.CodeReviewActivity",
+                        "id": "handle-changes",
+                        "sessionId": {
+                          "typeName": "Guid",
+                          "expression": {
+                            "type": "JavaScript",
+                            "expression": "getVariable('sessionId')"
+                          }
+                        },
+                        "storyId": {
+                          "typeName": "String",
+                          "expression": {
+                            "type": "JavaScript",
+                            "expression": "getVariable('storyId')"
+                          }
+                        },
+                        "juniorId": {
+                          "typeName": "String",
+                          "expression": {
+                            "type": "JavaScript",
+                            "expression": "getVariable('juniorId')"
+                          }
+                        },
+                        "action": "RequestChanges",
+                        "pullRequestNumber": {
+                          "typeName": "Int32",
+                          "expression": {
+                            "type": "JavaScript",
+                            "expression": "getVariable('pullRequestNumber')"
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              ],
+              "default": {
+                "type": "Elsa.Sequence",
+                "id": "review-pending",
+                "activities": [
+                  {
+                    "type": "Elsa.WriteLine",
+                    "id": "pending-log",
+                    "text": "Review still pending, continuing to monitor"
+                  },
+                  {
+                    "type": "Elsa.If",
+                    "id": "review-timeout-check",
+                    "condition": {
+                      "typeName": "Boolean",
+                      "expression": {
+                        "type": "JavaScript",
+                        "expression": "getVariable('retryCount') >= getVariable('maxRetries')"
+                      }
+                    },
+                    "then": {
+                      "type": "Elsa.WriteLine",
+                      "id": "review-timeout-log",
+                      "text": "Review monitoring exceeded max retries, escalating"
+                    },
+                    "else": {
+                      "type": "Elsa.Sequence",
+                      "id": "review-retry-path",
+                      "activities": [
+                        {
+                          "type": "Elsa.SetVariable",
+                          "id": "increment-retry-pending",
+                          "variableName": "retryCount",
+                          "value": {
+                            "typeName": "Int32",
+                            "expression": {
+                              "type": "JavaScript",
+                              "expression": "getVariable('retryCount') + 1"
+                            }
+                          }
+                        },
+                        {
+                          "type": "Elsa.Delay",
+                          "id": "review-retry-delay",
+                          "timeSpan": "00:02:00"
+                        }
+                      ]
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "type": "Elsa.If",
+              "id": "review-approved-check",
+              "condition": {
+                "typeName": "Boolean",
+                "expression": {
+                  "type": "JavaScript",
+                  "expression": "getVariable('reviewStatus') != null && getVariable('reviewStatus').Status === 'Approved'"
+                }
+              },
+              "then": {
+                "type": "Elsa.Sequence",
+                "id": "review-approved",
+                "activities": [
+                  {
+                    "type": "Tamma.Mentorship.MergeCompleteActivity",
+                    "id": "merge-and-complete",
+                    "sessionId": {
+                      "typeName": "Guid",
+                      "expression": {
+                        "type": "JavaScript",
+                        "expression": "getVariable('sessionId')"
+                      }
+                    },
+                    "storyId": {
+                      "typeName": "String",
+                      "expression": {
+                        "type": "JavaScript",
+                        "expression": "getVariable('storyId')"
+                      }
+                    },
+                    "juniorId": {
+                      "typeName": "String",
+                      "expression": {
+                        "type": "JavaScript",
+                        "expression": "getVariable('juniorId')"
+                      }
+                    },
+                    "pullRequestNumber": {
+                      "typeName": "Int32",
+                      "expression": {
+                        "type": "JavaScript",
+                        "expression": "getVariable('pullRequestNumber')"
+                      }
+                    },
+                    "autoMerge": true
+                  },
+                  {
+                    "type": "Elsa.SetVariable",
+                    "id": "store-merge-result",
+                    "variableName": "mergeResult",
+                    "value": {
+                      "typeName": "Object",
+                      "expression": {
+                        "type": "JavaScript",
+                        "expression": "getLastResult()"
+                      }
+                    }
+                  },
+                  {
+                    "type": "Elsa.If",
+                    "id": "merge-check",
+                    "condition": {
+                      "typeName": "Boolean",
+                      "expression": {
+                        "type": "JavaScript",
+                        "expression": "getVariable('mergeResult') != null && getVariable('mergeResult').Success === true && getVariable('mergeResult').MergeSuccessful === true"
+                      }
+                    },
+                    "then": {
+                      "type": "Elsa.Sequence",
+                      "id": "merge-confirmed",
+                      "activities": [
+                        {
+                          "type": "Elsa.SetVariable",
+                          "id": "set-complete-state",
+                          "variableName": "currentState",
+                          "value": "COMPLETED"
+                        },
+                        {
+                          "type": "Elsa.WriteLine",
+                          "id": "complete-log",
+                          "text": {
+                            "typeName": "String",
+                            "expression": {
+                              "type": "JavaScript",
+                              "expression": "`Tamma mentorship session ${getVariable('sessionId')} completed successfully!`"
+                            }
+                          }
+                        }
+                      ]
+                    },
+                    "else": {
+                      "type": "Elsa.Sequence",
+                      "id": "merge-not-confirmed",
+                      "activities": [
+                        {
+                          "type": "Elsa.SetVariable",
+                          "id": "set-merge-pending-state",
+                          "variableName": "currentState",
+                          "value": "MERGE_AND_COMPLETE"
+                        },
+                        {
+                          "type": "Elsa.WriteLine",
+                          "id": "merge-not-confirmed-log",
+                          "text": "The PR was not merged; the session stays open for a person to finish the merge. Not marking it completed."
+                        }
+                      ]
+                    }
+                  }
+                ]
+              },
+              "else": {
+                "type": "Elsa.Sequence",
+                "id": "review-not-approved",
+                "activities": [
+                  {
+                    "type": "Elsa.SetVariable",
+                    "id": "set-review-escalate-state",
+                    "variableName": "currentState",
+                    "value": "ESCALATE_TO_SENIOR"
+                  },
+                  {
+                    "type": "Elsa.WriteLine",
+                    "id": "review-not-approved-log",
+                    "text": "Code review is not approved; nothing is merged and the session is escalated to a senior."
+                  }
+                ]
+              }
             }
           ]
         },
@@ -1025,342 +1452,13 @@
                 }
               },
               "guidanceLevel": 2
-            }
-          ]
-        }
-      },
-      {
-        "type": "Tamma.Mentorship.CodeReviewActivity",
-        "id": "prepare-review",
-        "sessionId": {
-          "typeName": "Guid",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('sessionId')"
-          }
-        },
-        "storyId": {
-          "typeName": "String",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('storyId')"
-          }
-        },
-        "juniorId": {
-          "typeName": "String",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('juniorId')"
-          }
-        },
-        "action": "Prepare"
-      },
-      {
-        "type": "Elsa.SetVariable",
-        "id": "store-review-result",
-        "variableName": "reviewStatus",
-        "value": {
-          "typeName": "Object",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getLastResult()"
-          }
-        }
-      },
-      {
-        "type": "Elsa.SetVariable",
-        "id": "store-pr-number",
-        "variableName": "pullRequestNumber",
-        "value": {
-          "typeName": "Int32",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('reviewStatus').PullRequestNumber"
-          }
-        }
-      },
-      {
-        "type": "Elsa.WriteLine",
-        "id": "review-prep-log",
-        "text": {
-          "typeName": "String",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "`Pull request #${getVariable('pullRequestNumber')} created, monitoring review`"
-          }
-        }
-      },
-      {
-        "type": "Elsa.SetVariable",
-        "id": "set-monitor-review",
-        "variableName": "currentState",
-        "value": "MONITOR_REVIEW"
-      },
-      {
-        "type": "Elsa.SetVariable",
-        "id": "reset-retry-for-review",
-        "variableName": "retryCount",
-        "value": {
-          "typeName": "Int32",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "0"
-          }
-        }
-      },
-      {
-        "type": "Elsa.Delay",
-        "id": "review-wait",
-        "timeSpan": "00:02:00"
-      },
-      {
-        "type": "Tamma.Mentorship.CodeReviewActivity",
-        "id": "monitor-review",
-        "sessionId": {
-          "typeName": "Guid",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('sessionId')"
-          }
-        },
-        "storyId": {
-          "typeName": "String",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('storyId')"
-          }
-        },
-        "juniorId": {
-          "typeName": "String",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('juniorId')"
-          }
-        },
-        "action": "Monitor",
-        "pullRequestNumber": {
-          "typeName": "Int32",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('pullRequestNumber')"
-          }
-        }
-      },
-      {
-        "type": "Elsa.SetVariable",
-        "id": "update-review-status",
-        "variableName": "reviewStatus",
-        "value": {
-          "typeName": "Object",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getLastResult()"
-          }
-        }
-      },
-      {
-        "type": "Elsa.Switch",
-        "id": "review-status-switch",
-        "cases": [
-          {
-            "name": "Approved",
-            "condition": {
-              "typeName": "Boolean",
-              "expression": {
-                "type": "JavaScript",
-                "expression": "getVariable('reviewStatus').Status === 'Approved'"
-              }
             },
-            "activity": {
-              "type": "Elsa.Sequence",
-              "id": "approved-path",
-              "activities": [
-                {
-                  "type": "Elsa.WriteLine",
-                  "id": "approved-log",
-                  "text": "Code review approved! Proceeding to merge"
-                },
-                {
-                  "type": "Elsa.SetVariable",
-                  "id": "set-merge-state",
-                  "variableName": "currentState",
-                  "value": "MERGE_AND_COMPLETE"
-                }
-              ]
-            }
-          },
-          {
-            "name": "ChangesRequested",
-            "condition": {
-              "typeName": "Boolean",
-              "expression": {
-                "type": "JavaScript",
-                "expression": "getVariable('reviewStatus').Status === 'ChangesRequested'"
-              }
-            },
-            "activity": {
-              "type": "Elsa.Sequence",
-              "id": "changes-path",
-              "activities": [
-                {
-                  "type": "Elsa.WriteLine",
-                  "id": "changes-log",
-                  "text": "Review changes requested, guiding fixes"
-                },
-                {
-                  "type": "Elsa.SetVariable",
-                  "id": "set-guide-fixes-state",
-                  "variableName": "currentState",
-                  "value": "GUIDE_FIXES"
-                },
-                {
-                  "type": "Elsa.SetVariable",
-                  "id": "increment-retry-review",
-                  "variableName": "retryCount",
-                  "value": {
-                    "typeName": "Int32",
-                    "expression": {
-                      "type": "JavaScript",
-                      "expression": "getVariable('retryCount') + 1"
-                    }
-                  }
-                },
-                {
-                  "type": "Tamma.Mentorship.CodeReviewActivity",
-                  "id": "handle-changes",
-                  "sessionId": {
-                    "typeName": "Guid",
-                    "expression": {
-                      "type": "JavaScript",
-                      "expression": "getVariable('sessionId')"
-                    }
-                  },
-                  "storyId": {
-                    "typeName": "String",
-                    "expression": {
-                      "type": "JavaScript",
-                      "expression": "getVariable('storyId')"
-                    }
-                  },
-                  "juniorId": {
-                    "typeName": "String",
-                    "expression": {
-                      "type": "JavaScript",
-                      "expression": "getVariable('juniorId')"
-                    }
-                  },
-                  "action": "RequestChanges",
-                  "pullRequestNumber": {
-                    "typeName": "Int32",
-                    "expression": {
-                      "type": "JavaScript",
-                      "expression": "getVariable('pullRequestNumber')"
-                    }
-                  }
-                }
-              ]
-            }
-          }
-        ],
-        "default": {
-          "type": "Elsa.Sequence",
-          "id": "review-pending",
-          "activities": [
             {
               "type": "Elsa.WriteLine",
-              "id": "pending-log",
-              "text": "Review still pending, continuing to monitor"
-            },
-            {
-              "type": "Elsa.If",
-              "id": "review-timeout-check",
-              "condition": {
-                "typeName": "Boolean",
-                "expression": {
-                  "type": "JavaScript",
-                  "expression": "getVariable('retryCount') >= getVariable('maxRetries')"
-                }
-              },
-              "then": {
-                "type": "Elsa.WriteLine",
-                "id": "review-timeout-log",
-                "text": "Review monitoring exceeded max retries, escalating"
-              },
-              "else": {
-                "type": "Elsa.Sequence",
-                "id": "review-retry-path",
-                "activities": [
-                  {
-                    "type": "Elsa.SetVariable",
-                    "id": "increment-retry-pending",
-                    "variableName": "retryCount",
-                    "value": {
-                      "typeName": "Int32",
-                      "expression": {
-                        "type": "JavaScript",
-                        "expression": "getVariable('retryCount') + 1"
-                      }
-                    }
-                  },
-                  {
-                    "type": "Elsa.Delay",
-                    "id": "review-retry-delay",
-                    "timeSpan": "00:02:00"
-                  }
-                ]
-              }
+              "id": "quality-failed-stop-log",
+              "text": "Quality gate failed; the session stops here for fixes and does not continue to review or merge."
             }
           ]
-        }
-      },
-      {
-        "type": "Tamma.Mentorship.MergeCompleteActivity",
-        "id": "merge-and-complete",
-        "sessionId": {
-          "typeName": "Guid",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('sessionId')"
-          }
-        },
-        "storyId": {
-          "typeName": "String",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('storyId')"
-          }
-        },
-        "juniorId": {
-          "typeName": "String",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('juniorId')"
-          }
-        },
-        "pullRequestNumber": {
-          "typeName": "Int32",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "getVariable('pullRequestNumber')"
-          }
-        },
-        "autoMerge": true
-      },
-      {
-        "type": "Elsa.SetVariable",
-        "id": "set-complete-state",
-        "variableName": "currentState",
-        "value": "COMPLETED"
-      },
-      {
-        "type": "Elsa.WriteLine",
-        "id": "complete-log",
-        "text": {
-          "typeName": "String",
-          "expression": {
-            "type": "JavaScript",
-            "expression": "`Tamma mentorship session ${getVariable('sessionId')} completed successfully!`"
-          }
         }
       }
     ]

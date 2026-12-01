@@ -68,6 +68,16 @@ public class MentorshipWorkflow : WorkflowBase
         // DispatchWorkflow result capture for AssessmentWorkflow
         var assessmentDispatchResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
 
+        // Child results the routing nodes decide from (no random routing).
+        var planResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        var tddResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        var testingResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        var codeReviewResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        var mergeSha = builder.WithVariable<string>("MergeSha", "").Persisted();
+        // Blocker help given so far. Never reset, so the hint → guidance → assistance →
+        // senior ladder always ends.
+        var blockerInterventions = builder.WithVariable<int>("BlockerInterventions", 0).Persisted();
+
         // =====================================================================
         // 1. INITIALIZATION ACTIVITIES
         // =====================================================================
@@ -111,7 +121,11 @@ public class MentorshipWorkflow : WorkflowBase
         var assessJunior = new AssessJuniorFlowActivity
         {
             Id = "AssessJuniorCapability",
-            Name = "Assess Junior Capability"
+            Name = "Assess Junior Capability",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            StoryId = new(ctx => storyId.Get(ctx) ?? ""),
+            JuniorId = new(ctx => juniorId.Get(ctx) ?? ""),
+            AssessmentResult = new(ctx => assessmentDispatchResult.Get(ctx)),
         };
         assessJunior.SetDisplayText("Assess Junior Capability");
 
@@ -143,7 +157,10 @@ public class MentorshipWorkflow : WorkflowBase
         var reviewPlan = new ReviewPlanActivity
         {
             Id = "ReviewPlan",
-            Name = "Review Plan"
+            Name = "Review Plan",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            Iteration = new(ctx => planIteration.Get(ctx)),
+            PlanText = new(ctx => MentorshipRouting.ReadText(planResult.Get(ctx))),
         };
         reviewPlan.SetDisplayText("Review Plan");
 
@@ -168,7 +185,11 @@ public class MentorshipWorkflow : WorkflowBase
         var monitorProgress = new MonitorProgressFlowActivity
         {
             Id = "MonitorProgress",
-            Name = "Monitor Progress"
+            Name = "Monitor Progress",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            StoryId = new(ctx => storyId.Get(ctx) ?? ""),
+            JuniorId = new(ctx => juniorId.Get(ctx) ?? ""),
+            TddResult = new(ctx => tddResult.Get(ctx)),
         };
         monitorProgress.SetDisplayText("Monitor Progress");
 
@@ -186,7 +207,12 @@ public class MentorshipWorkflow : WorkflowBase
         var diagnoseBlocker = new DiagnoseBlockerFlowActivity
         {
             Id = "DiagnoseBlocker",
-            Name = "Diagnose Blocker"
+            Name = "Diagnose Blocker",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            StoryId = new(ctx => storyId.Get(ctx) ?? ""),
+            JuniorId = new(ctx => juniorId.Get(ctx) ?? ""),
+            PriorInterventions = new(ctx => blockerInterventions.Get(ctx)),
+            Interventions = new(blockerInterventions),
         };
         diagnoseBlocker.SetDisplayText("Diagnose Blocker");
 
@@ -225,7 +251,10 @@ public class MentorshipWorkflow : WorkflowBase
         var qualityGateCheck = new QualityGateFlowActivity
         {
             Id = "QualityGateCheck",
-            Name = "Quality Gate Check"
+            Name = "Quality Gate Check",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            StoryId = new(ctx => storyId.Get(ctx) ?? ""),
+            TestingResult = new(ctx => testingResult.Get(ctx)),
         };
         qualityGateCheck.SetDisplayText("Quality Gate Check");
 
@@ -257,7 +286,10 @@ public class MentorshipWorkflow : WorkflowBase
         var monitorReview = new MonitorReviewFlowActivity
         {
             Id = "MonitorReview",
-            Name = "Monitor Review Status"
+            Name = "Monitor Review Status",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            ReviewResult = new(ctx => codeReviewResult.Get(ctx)),
+            MergeSha = new(mergeSha),
         };
         monitorReview.SetDisplayText("Monitor Review Status");
 
@@ -282,7 +314,9 @@ public class MentorshipWorkflow : WorkflowBase
         var mergeAndComplete = new MergeAndCompleteFlowActivity
         {
             Id = "MergeAndComplete",
-            Name = "Merge and Complete"
+            Name = "Merge and Complete",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+            MergeSha = new(ctx => mergeSha.Get(ctx)),
         };
         mergeAndComplete.SetDisplayText("Merge and Complete");
 
@@ -339,6 +373,24 @@ public class MentorshipWorkflow : WorkflowBase
         };
         timeout.SetDisplayText("Session Timed Out");
 
+        // Session checks after long-running children: a session cancelled through the API
+        // (or timed out) while the child ran stops here instead of carrying on.
+        var checkAfterTdd = new CheckMentorshipSessionActivity
+        {
+            Id = "CheckSessionAfterTdd",
+            Name = "Session Still Active? (after TDD)",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+        };
+        checkAfterTdd.SetDisplayText("Session Still Active? (after TDD)");
+
+        var checkAfterReview = new CheckMentorshipSessionActivity
+        {
+            Id = "CheckSessionAfterReview",
+            Name = "Session Still Active? (after review)",
+            SessionId = new(ctx => sessionId.Get(ctx)),
+        };
+        checkAfterReview.SetDisplayText("Session Still Active? (after review)");
+
         // =====================================================================
         // 10. SUB-WORKFLOW INVOCATIONS (DispatchWorkflow)
         // =====================================================================
@@ -357,7 +409,8 @@ public class MentorshipWorkflow : WorkflowBase
                 ["sessionId"] = sessionId.Get(context).ToString(),
                 ["tenantId"] = tenantId.Get(context),
             }),
-            WaitForCompletion = new(true)
+            WaitForCompletion = new(true),
+            Result = new(planResult),
         };
         llmCallWorkflow.SetDisplayText("Dispatch LLM Call (7-1B)");
 
@@ -390,7 +443,8 @@ public class MentorshipWorkflow : WorkflowBase
                 ["SessionId"] = sessionId.Get(context),
                 ["SkillLevel"] = skillLevel.Get(context)
             }),
-            WaitForCompletion = new(true)
+            WaitForCompletion = new(true),
+            Result = new(testingResult),
         };
         testingWorkflow.SetDisplayText("Dispatch Testing (7-1C)");
 
@@ -404,9 +458,11 @@ public class MentorshipWorkflow : WorkflowBase
             {
                 ["SessionId"] = sessionId.Get(context).ToString(),
                 ["StoryId"] = storyId.Get(context) ?? "",
-                ["JuniorId"] = juniorId.Get(context) ?? ""
+                ["JuniorId"] = juniorId.Get(context) ?? "",
+                ["tenantId"] = tenantId.Get(context),
             }),
-            WaitForCompletion = new(true)
+            WaitForCompletion = new(true),
+            Result = new(codeReviewResult),
         };
         codeReviewWorkflow.SetDisplayText("Dispatch Code Review (7-1D)");
 
@@ -541,7 +597,8 @@ public class MentorshipWorkflow : WorkflowBase
                 ["taskDescription"] = "",
                 ["skillLevel"] = skillLevel.Get(context)
             }),
-            WaitForCompletion = new(true)
+            WaitForCompletion = new(true),
+            Result = new(tddResult),
         };
         tddWorkflow.SetDisplayText("Dispatch TDD (7-1H)");
 
@@ -697,7 +754,7 @@ public class MentorshipWorkflow : WorkflowBase
         // FLOWCHART DEFINITION
         // =====================================================================
 
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "MentorshipFlowchart",
             Name = "Mentorship Flowchart",
@@ -794,6 +851,9 @@ public class MentorshipWorkflow : WorkflowBase
                 resetReviewIteration,
                 resetBlockerLevel,
                 resetBlockerLevelForGuidance,
+                // Session checks (cancel / timeout reachability)
+                checkAfterTdd,
+                checkAfterReview,
             },
 
             // ================================================================
@@ -845,7 +905,7 @@ public class MentorshipWorkflow : WorkflowBase
                     new FlowEndpoint(debuggingWorkflow)),
 
                 // 7. Debugging sub-workflow -> QUALITY_GATE_CHECK (bug fast path exit)
-                new(debuggingWorkflow, qualityGateCheck),
+                new(debuggingWorkflow, testingWorkflow),
 
                 // 8. VALIDATE Invalid -> FAILED
                 new(new FlowEndpoint(validateStory, "Invalid"),
@@ -903,7 +963,7 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 17b. ASSESS Timeout -> DIAGNOSE_BLOCKER
                 new(new FlowEndpoint(assessJunior, "Timeout"),
-                    new FlowEndpoint(diagnoseBlocker)),
+                    new FlowEndpoint(timeout)),
 
                 // 18. CLARIFY Clarified -> ASSESS (re-assess after clarification)
                 new(new FlowEndpoint(clarifyRequirements, "Clarified"),
@@ -992,22 +1052,24 @@ public class MentorshipWorkflow : WorkflowBase
                     new FlowEndpoint(tddWorkflow)),
 
                 // 36b. TDD sub-workflow -> MONITOR_PROGRESS
-                new(tddWorkflow, monitorProgress),
+                new(tddWorkflow, checkAfterTdd),
+                new(new FlowEndpoint(checkAfterTdd, "Active"), new FlowEndpoint(monitorProgress)),
+                new(new FlowEndpoint(checkAfterTdd, "Cancelled"), new FlowEndpoint(cancelled)),
+                new(new FlowEndpoint(checkAfterTdd, "TimedOut"), new FlowEndpoint(timeout)),
 
                 // 37. START Error -> FAILED
                 new(new FlowEndpoint(startImplementation, "Error"),
                     new FlowEndpoint(failed)),
 
                 // 38. MONITOR Steady -> MONITOR (continue monitoring loop)
-                new(new FlowEndpoint(monitorProgress, "Steady"),
-                    new FlowEndpoint(monitorProgress)),
+
 
                 // 39. MONITOR Complete -> Reset Quality Retry -> QUALITY_GATE_CHECK
                 new(new FlowEndpoint(monitorProgress, "Complete"),
                     new FlowEndpoint(resetQualityRetry)),
 
                 // 40. Reset Quality Retry -> QUALITY_GATE_CHECK
-                new(resetQualityRetry, qualityGateCheck),
+                new(resetQualityRetry, testingWorkflow),
 
                 // 41. MONITOR Stalled -> Blocker Diagnosis sub-workflow -> DIAGNOSE_BLOCKER
                 new(new FlowEndpoint(monitorProgress, "Stalled"),
@@ -1127,10 +1189,10 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 66. QUALITY Passed -> Testing sub-workflow -> PREPARE_CODE_REVIEW
                 new(new FlowEndpoint(qualityGateCheck, "Passed"),
-                    new FlowEndpoint(testingWorkflow)),
+                    new FlowEndpoint(resetReviewIteration)),
 
                 // 67. Testing sub-workflow -> Reset Review Iteration -> PREPARE_CODE_REVIEW
-                new(testingWorkflow, resetReviewIteration),
+                new(testingWorkflow, qualityGateCheck),
 
                 // 68. Reset Review Iteration -> PREPARE_CODE_REVIEW
                 new(resetReviewIteration, prepareCodeReview),
@@ -1148,7 +1210,7 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 72. Guard False (max retries) -> MANUAL_FIX_REQUIRED
                 new(new FlowEndpoint(guardQualityRetries, "False"),
-                    new FlowEndpoint(manualFixRequired)),
+                    new FlowEndpoint(escalateToSenior)),
 
                 // 73. QUALITY Error -> DIAGNOSE_BLOCKER
                 new(new FlowEndpoint(qualityGateCheck, "Error"),
@@ -1156,7 +1218,7 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 74. AUTO_FIX Fixed -> QUALITY_GATE_CHECK (retry)
                 new(new FlowEndpoint(autoFixIssues, "Fixed"),
-                    new FlowEndpoint(qualityGateCheck)),
+                    new FlowEndpoint(testingWorkflow)),
 
                 // 75. AUTO_FIX ManualFixNeeded -> MANUAL_FIX_REQUIRED
                 new(new FlowEndpoint(autoFixIssues, "ManualFixNeeded"),
@@ -1168,11 +1230,11 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 77. MANUAL_FIX FixApplied -> QUALITY_GATE_CHECK (retry)
                 new(new FlowEndpoint(manualFixRequired, "FixApplied"),
-                    new FlowEndpoint(qualityGateCheck)),
+                    new FlowEndpoint(testingWorkflow)),
 
                 // 78. MANUAL_FIX NeedHelp -> PROVIDE_GUIDANCE
                 new(new FlowEndpoint(manualFixRequired, "NeedHelp"),
-                    new FlowEndpoint(provideGuidance)),
+                    new FlowEndpoint(escalateToSenior)),
 
                 // 79. MANUAL_FIX Error -> DIAGNOSE_BLOCKER
                 new(new FlowEndpoint(manualFixRequired, "Error"),
@@ -1191,7 +1253,11 @@ public class MentorshipWorkflow : WorkflowBase
                     new FlowEndpoint(codeReviewWorkflow)),
 
                 // 81. Code Review sub-workflow -> MONITOR_REVIEW
-                new(codeReviewWorkflow, monitorReview),
+                new(codeReviewWorkflow, checkAfterReview),
+                new(new FlowEndpoint(checkAfterReview, "Active"), new FlowEndpoint(monitorReview)),
+                new(new FlowEndpoint(checkAfterReview, "Cancelled"), new FlowEndpoint(cancelled)),
+                new(new FlowEndpoint(checkAfterReview, "TimedOut"), new FlowEndpoint(timeout)),
+                new(new FlowEndpoint(monitorReview, "TimedOut"), new FlowEndpoint(timeout)),
 
                 // 82. PREPARE Error -> DIAGNOSE_BLOCKER
                 new(new FlowEndpoint(prepareCodeReview, "Error"),
@@ -1214,11 +1280,10 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 87. Guard False (max iterations) -> MERGE_AND_COMPLETE (force merge)
                 new(new FlowEndpoint(guardReviewIterations, "False"),
-                    new FlowEndpoint(mergeAndComplete)),
+                    new FlowEndpoint(escalateToSenior)),
 
                 // 88. MONITOR_REVIEW Pending -> MONITOR_REVIEW (wait loop)
-                new(new FlowEndpoint(monitorReview, "Pending"),
-                    new FlowEndpoint(monitorReview)),
+
 
                 // 89. MONITOR_REVIEW Error -> ESCALATE_TO_SENIOR
                 new(new FlowEndpoint(monitorReview, "Error"),
@@ -1238,7 +1303,7 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 93. RE_REQUEST MaxRetries -> MERGE_AND_COMPLETE (force merge)
                 new(new FlowEndpoint(reRequestReview, "MaxRetries"),
-                    new FlowEndpoint(mergeAndComplete)),
+                    new FlowEndpoint(escalateToSenior)),
 
                 // 94. RE_REQUEST Error -> ESCALATE_TO_SENIOR
                 new(new FlowEndpoint(reRequestReview, "Error"),
@@ -1274,5 +1339,11 @@ public class MentorshipWorkflow : WorkflowBase
                     new FlowEndpoint(completed)),
             }
         };
+
+        // These nodes merge mutually exclusive branches, several of them behind awaited
+        // children or loops. Explicit WaitAny joins keep them from becoming implicit
+        // WaitAllActive joins that never fire (see FlowJoins).
+        FlowJoins.WaitAny(flowchart, escalateToSenior, cancelled, timeout);
+        builder.Root = flowchart;
     }
 }
