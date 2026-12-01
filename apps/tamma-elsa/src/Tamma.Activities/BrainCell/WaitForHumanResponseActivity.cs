@@ -36,6 +36,7 @@ public class WaitForHumanResponseActivity : Activity
 
     private const string ExpiresAtMsProperty = "Tamma:BrainCell:WaitExpiresAtMs";
     private const string WaitIdProperty = "Tamma:BrainCell:WaitId";
+    private const string ResolvedWaitIdProperty = "Tamma:BrainCell:ResolvedWaitId";
 
     private readonly ILogger<WaitForHumanResponseActivity>? _logger;
 
@@ -153,13 +154,19 @@ public class WaitForHumanResponseActivity : Activity
     {
         var stage = StageId.Get(context);
         var waitId = context.GetProperty<string>(WaitIdProperty) ?? WaitId.GetOrDefault(context);
+        if (!TryClaimWaitResolution(context, waitId))
+        {
+            _logger?.LogDebug("Brain human wait {WaitId} at stage {Stage}: already resolved by competing timer/respond — ignoring duplicate callback", waitId, stage);
+            return;
+        }
+
         var expiresAtMs = context.GetProperty<long>(ExpiresAtMsProperty);
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var nowMs = time.GetUtcNow().ToUnixTimeMilliseconds();
 
         if (expiresAtMs > 0 && nowMs >= expiresAtMs)
         {
-            await CompleteExpiredAsync(context, stage, waitId).ConfigureAwait(false);
+            await CompleteExpiredCoreAsync(context, stage, waitId).ConfigureAwait(false);
             return;
         }
 
@@ -188,10 +195,36 @@ public class WaitForHumanResponseActivity : Activity
     {
         var stage = StageId.Get(context);
         var waitId = context.GetProperty<string>(WaitIdProperty) ?? WaitId.GetOrDefault(context);
-        await CompleteExpiredAsync(context, stage, waitId).ConfigureAwait(false);
+        if (!TryClaimWaitResolution(context, waitId))
+        {
+            _logger?.LogDebug("Brain human wait {WaitId} at stage {Stage}: already resolved before timer callback — ignoring duplicate expiry", waitId, stage);
+            return;
+        }
+
+        await CompleteExpiredCoreAsync(context, stage, waitId).ConfigureAwait(false);
     }
 
-    private async ValueTask CompleteExpiredAsync(ActivityExecutionContext context, string stage, string? waitId)
+    /// <summary>
+    /// Atomic single-winner guard stored in persisted <c>WorkflowExecutionContext.Properties</c>:
+    /// under Elsa's distributed workflow lock, only the first of <c>OnResponseAsync</c> vs
+    /// <c>OnExpiredAsync</c> claims resolution for <paramref name="waitId"/>; any competing
+    /// callback becomes a clean no-op with zero duplicate events or lost updates.
+    /// </summary>
+    private static bool TryClaimWaitResolution(ActivityExecutionContext context, string? waitId)
+    {
+        if (string.IsNullOrWhiteSpace(waitId)) return true;
+        var props = context.WorkflowExecutionContext.Properties;
+        if (props.TryGetValue(ResolvedWaitIdProperty, out var existing)
+            && string.Equals(DesktopStepMailbox.ExtractString(existing), waitId, StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        props[ResolvedWaitIdProperty] = waitId;
+        return true;
+    }
+
+    private async ValueTask CompleteExpiredCoreAsync(ActivityExecutionContext context, string stage, string? waitId)
     {
         Choice.Set(context, (string?)null);
         Answer.Set(context, (string?)null);

@@ -93,6 +93,20 @@ if (string.IsNullOrWhiteSpace(connectionString))
 // Downstream services read the resolved name from IConfiguration too.
 builder.Configuration["ConnectionStrings:DefaultConnection"] = connectionString;
 
+// B1 — Validate per-pool Elsa Identity signing key, admin password, and optional admin API key.
+// In Production and on Brain cell hosts, startup fails closed on missing, weak, or committed/default credentials.
+var adminAuthConfig = Tamma.ElsaServer.BrainCell.CellAdminAuth.ResolveAndValidate(
+    builder.Configuration,
+    isBrainCell: brainCell.Enabled,
+    isProduction: !builder.Environment.IsDevelopment());
+builder.Services.AddSingleton(adminAuthConfig);
+
+// S2 — Cross-process PostgreSQL advisory lock provider shared by Elsa's runtime,
+// WorkflowSeeder, and BrainCellBridgeService so multiple cells per pool DB never race.
+Medallion.Threading.IDistributedLockProvider distributedLockProvider =
+    new Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider(connectionString);
+builder.Services.AddSingleton(distributedLockProvider);
+
 // Add ELSA services
 builder.Services.AddElsa(elsa =>
 {
@@ -104,23 +118,30 @@ builder.Services.AddElsa(elsa =>
             ef.RunMigrations = true;
         }));
 
-    // Workflow runtime — persists bookmarks, execution logs
+    // Workflow runtime — persists bookmarks, execution logs, and coordinates instances across
+    // multi-cell pools via PostgreSQL advisory distributed locks.
     elsa.UseWorkflowRuntime(runtime =>
+    {
         runtime.UseEntityFrameworkCore(ef =>
         {
             ef.UsePostgreSql(connectionString);
             ef.RunMigrations = true;
-        }));
+        });
+        runtime.DistributedLockProvider = _ => distributedLockProvider;
+    });
 
-    var signingKey = builder.Configuration["Elsa:Identity:SigningKey"]
-        ?? throw new InvalidOperationException("Set Elsa__Identity__SigningKey.");
-    // Identity & authentication (admin-only Studio and management API in both Desktop and SaaS pools)
+    // Identity & authentication (admin-only Studio and management API in both Desktop and SaaS pools).
+    // Replaces Elsa's hardcoded admin/password and default all-zeros API key with validated per-pool secrets.
     elsa.UseIdentity(identity =>
     {
-        identity.TokenOptions = options => options.SigningKey = signingKey;
-        identity.UseAdminUserProvider();
+        identity.TokenOptions = options => options.SigningKey = adminAuthConfig.SigningKey;
+        identity.UserProvider = sp => new Tamma.ElsaServer.BrainCell.ConfiguredAdminUserProvider(
+            sp.GetRequiredService<Tamma.ElsaServer.BrainCell.CellAdminAuthConfig>(),
+            sp.GetRequiredService<Elsa.Identity.Contracts.ISecretHasher>());
+        identity.RoleProvider = _ => new Elsa.Identity.Providers.AdminRoleProvider();
     });
-    elsa.UseDefaultAuthentication(auth => auth.UseAdminApiKey());
+    elsa.UseDefaultAuthentication(auth =>
+        auth.UseApiKeyAuthorization<Tamma.ElsaServer.BrainCell.ConfiguredAdminApiKeyProvider>());
 
     // Agents module — DB-backed agent config store with Studio UI and REST API.
     // Auto-creates AgentDefinitions, ApiKeysDefinitions, ServicesDefinitions tables.
@@ -568,11 +589,12 @@ if (ScriptedProviderPosture.AssertAllowed(builder.Configuration))
 // Health checks
 builder.Services.AddHealthChecks();
 
-// Seed workflow definitions from JSON files at startup
+// Seed workflow definitions from code / JSON at startup (serialized across pool cells via Postgres advisory lock)
 builder.Services.AddHostedService<Tamma.ElsaServer.WorkflowSeeder>();
 
-// Seed default agent definitions (prompts, settings) into ELSA Agents store
-builder.Services.AddHostedService<Tamma.ElsaServer.AgentSeeder>();
+// Seed default agent definitions (prompts, settings) into ELSA Agents store on SaaS/standalone hosts
+if (!desktopCell)
+    builder.Services.AddHostedService<Tamma.ElsaServer.AgentSeeder>();
 
 var app = builder.Build();
 

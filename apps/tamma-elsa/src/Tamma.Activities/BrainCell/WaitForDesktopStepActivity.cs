@@ -37,7 +37,7 @@ namespace Tamma.Activities.BrainCell;
     "Tamma.BrainCell",
     "Wait For Desktop Step",
     "Emit one step for a tamma-brain client, then suspend on a durable bookmark until its receipt arrives")]
-[FlowNode(OutcomeSucceeded, OutcomeNeedsRevision, OutcomeFailed, OutcomeBlocked, OutcomeNeedsApproval, OutcomeDenied)]
+[FlowNode(OutcomeSucceeded, OutcomeNeedsRevision, OutcomeFailed, OutcomeBlocked, OutcomeNeedsApproval, OutcomeDenied, OutcomeExpired)]
 public class WaitForDesktopStepActivity : Activity
 {
     public const string OutcomeSucceeded = "Succeeded";
@@ -46,6 +46,7 @@ public class WaitForDesktopStepActivity : Activity
     public const string OutcomeBlocked = "Blocked";
     public const string OutcomeNeedsApproval = "NeedsApproval";
     public const string OutcomeDenied = "Denied";
+    public const string OutcomeExpired = "Expired";
 
     public const string StepBookmarkName = "tamma-brain-step";
     public const string SpawnBookmarkName = "tamma-brain-spawn";
@@ -127,10 +128,30 @@ public class WaitForDesktopStepActivity : Activity
         await ValueTask.CompletedTask;
     }
 
-    /// <summary>The client's receipt arrived.</summary>
+    /// <summary>The client's receipt (or suspension expiry signal) arrived.</summary>
     private async ValueTask OnReceiptAsync(ActivityExecutionContext context)
     {
         var stage = StageId.Get(context);
+        if (string.Equals(
+                ReadString(context.WorkflowInput, DesktopStepMailbox.InputStepExpired),
+                "true",
+                StringComparison.OrdinalIgnoreCase))
+        {
+            Outcome.Set(context, OutcomeExpired);
+            ReceiptJson.Set(context, (string?)null);
+            ChildResultsJson.Set(context, (string?)null);
+
+            DesktopEventLedger.Append(
+                context,
+                DesktopRunEventKinds.HumanWaitExpired,
+                stageId: stage,
+                reasonCode: "suspension_expired");
+
+            _logger?.LogInformation("Brain step {Stage}: client suspension window expired; terminating workflow", stage);
+            await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
+            return;
+        }
+
         var receipt = ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt);
         var outcome = OutcomeForReceipt(receipt);
         Outcome.Set(context, outcome);

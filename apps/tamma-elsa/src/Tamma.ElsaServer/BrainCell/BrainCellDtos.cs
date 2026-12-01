@@ -220,6 +220,10 @@ public sealed class InternalCellRespondRequest
     [JsonPropertyName("resume_state")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public ResumeState? ResumeState { get; init; }
+
+    [JsonPropertyName("expired")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Expired { get; init; }
 }
 
 public sealed class InternalCellEventsRequest

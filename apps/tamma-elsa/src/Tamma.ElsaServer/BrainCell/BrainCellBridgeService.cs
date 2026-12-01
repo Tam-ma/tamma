@@ -7,6 +7,7 @@ using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
 using Elsa.Workflows.State;
+using Medallion.Threading;
 using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.Endpoints;
 using Tamma.ElsaServer.Workflows;
@@ -133,6 +134,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private readonly BrainCellOptions _options;
     private readonly BrainCellInstanceLocks _locks;
     private readonly ILogger<ElsaBrainCellBridgeService> _logger;
+    private readonly IDistributedLockProvider? _distributedLocks;
 
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
@@ -140,7 +142,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         IWorkflowInstanceStore instances,
         BrainCellOptions options,
         BrainCellInstanceLocks locks,
-        ILogger<ElsaBrainCellBridgeService> logger)
+        ILogger<ElsaBrainCellBridgeService> logger,
+        IDistributedLockProvider? distributedLocks = null)
     {
         _runtime = runtime;
         _bookmarks = bookmarks;
@@ -148,6 +151,29 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         _options = options;
         _locks = locks;
         _logger = logger;
+        _distributedLocks = distributedLocks;
+    }
+
+    private async Task<IAsyncDisposable> AcquireLockAsync(string lockKey, CancellationToken ct)
+    {
+        if (_distributedLocks is not null)
+        {
+            return await _distributedLocks
+                .AcquireLockAsync($"tamma:brain-cell:{lockKey}", TimeSpan.FromSeconds(30), ct)
+                .ConfigureAwait(false);
+        }
+
+        var local = await _locks.AcquireAsync(lockKey, ct).ConfigureAwait(false);
+        return new SyncToAsyncDisposable(local);
+    }
+
+    private sealed class SyncToAsyncDisposable(IDisposable inner) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            inner.Dispose();
+            return ValueTask.CompletedTask;
+        }
     }
 
     // ── start ───────────────────────────────────────────────────────────
@@ -164,7 +190,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         // Start is idempotent per (pool, tenant, run_id): a replayed or retried start answers
         // the run's current step instead of creating a second instance.
-        using var _ = await _locks.AcquireAsync($"start:{request.Caller.TenantId}:{request.RunId}", ct)
+        await using var _ = await AcquireLockAsync($"start:{request.Caller.TenantId}:{request.RunId}", ct)
             .ConfigureAwait(false);
         var existing = await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false);
         if (existing is not null)
@@ -228,7 +254,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (request.Receipt.ChildSummaries is { Count: > 0 })
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "raw_child_summaries_forwarded");
 
-        using var _ = await _locks.AcquireAsync(request.ElsaInstanceId, ct).ConfigureAwait(false);
+        await using var _ = await AcquireLockAsync(request.ElsaInstanceId, ct).ConfigureAwait(false);
 
         var (client, state, error) = await LoadOwnedAsync(
                 request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
@@ -293,7 +319,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
         }
 
-        using var _ = await _locks.AcquireAsync(request.ElsaInstanceId, ct).ConfigureAwait(false);
+        await using var _ = await AcquireLockAsync(request.ElsaInstanceId, ct).ConfigureAwait(false);
 
         var (client, state, error) = await LoadOwnedAsync(
                 request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
@@ -302,12 +328,44 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         var directive = DesktopStepMailbox.Read(Prop(state!, DesktopStepMailbox.DirectiveProperty));
 
-        // Client-suspended / interrupted resume (no wait id): re-emit the active Execute step
-        // with its existing bookmark token so the client can continue without losing progress.
+        // Client-suspended / interrupted resume (no wait id):
+        //  - When the gateway reports the suspension window has expired (`expired: true`),
+        //    resume the parked step bookmark with the expired signal so Elsa closes the
+        //    instance cleanly (`run.finished`, bookmark burned) instead of leaving it parked.
+        //  - Otherwise re-emit the active Execute step with its existing bookmark token.
         if (request.ResumeState is { } resumeState)
         {
             if (state!.Status == WorkflowStatus.Finished)
+            {
+                if (directive is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "wait_expired" or "run_expired" })
+                    return await RespondAsync(client!, state, ct).ConfigureAwait(false);
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+            }
+
+            if (request.Expired)
+            {
+                if (directive is null || directive.BookmarkId is null
+                    || (directive.Kind != DesktopDirectiveKinds.Execute && directive.Kind != DesktopDirectiveKinds.AwaitChildren))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_resumable");
+                if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
+
+                _logger.LogInformation(
+                    "Brain cell expiring {ResumeState} instance {InstanceId} at stage {Stage}",
+                    resumeState, state.Id, directive.StageId);
+                var expiredInput = new Dictionary<string, object>
+                {
+                    [DesktopStepMailbox.InputStepExpired] = "true",
+                };
+                var expiredResume = await ResumeAsync(client!, state, directive.BookmarkId, expiredInput, ct)
+                    .ConfigureAwait(false);
+                if (expiredResume is not null)
+                    return BrainCellResult<InternalCellDirectiveResponse>.Fail(expiredResume.Value.Status, expiredResume.Value.Code);
+
+                var finished = await client!.ExportStateAsync(ct).ConfigureAwait(false);
+                return await RespondAsync(client, finished, ct).ConfigureAwait(false);
+            }
+
             if (directive is null || directive.Kind != DesktopDirectiveKinds.Execute
                 || directive.BookmarkId is null || directive.StepJson is null)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_resumable");
@@ -700,6 +758,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
 
         // Same 404 for "missing" and "someone else's": an instance id discloses nothing.
+        // Note: pre-#588 instances did not stamp PropSeat; allow empty ownerSeat only for
+        // backward compatibility with in-flight instances started before this upgrade (all new
+        // runs stamp PropSeat at StartAsync and enforce exact seat equality).
         var ownerSeat = PropString(state, PropSeat);
         if (!string.Equals(PropString(state, PropTenant), tenantId, StringComparison.Ordinal)
             || !string.Equals(PropString(state, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)

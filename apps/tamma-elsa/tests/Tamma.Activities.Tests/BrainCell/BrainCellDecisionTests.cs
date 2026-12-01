@@ -202,7 +202,7 @@ public class BrainCellDecisionTests
     [Test]
     public void V1Protocol_NeverEmitsAwaitHuman_OrDeliveryStages()
     {
-        // v1 completes directly after review (no push / open_pr / merge).
+        // v1 completes directly after review (no push / open_pull_request / merge).
         var s = DesktopCyclePolicy.Initial("{\"title\":\"t\",\"labels\":[\"plan-approval\"]}", isChild: false, protocolVersion: "v1");
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
         s.Stage.Should().Be(DesktopCyclePolicy.Implement);
@@ -232,7 +232,7 @@ public class BrainCellDecisionTests
             Stage = DesktopCyclePolicy.Push,
         };
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeDenied, "{\"action_key\":\"push\"}");
-        s.Stage.Should().Be(DesktopCyclePolicy.Merge, "denied push skips open_pr and falls back to local merge");
+        s.Stage.Should().Be(DesktopCyclePolicy.Merge, "denied push skips open_pull_request and falls back to local merge");
 
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeDenied, "{\"action_key\":\"merge\"}");
         s.Stage.Should().Be(DesktopCyclePolicy.NotDelivered);
@@ -309,7 +309,7 @@ public class BrainCellDecisionTests
     {
         var s = DesktopCyclePolicy.Initial(
             BrainCellWire.Serialize(new IssueContext { Title = new string('t', 256), Summary = new string('s', 4_000) }), isChild: false);
-        foreach (var stage in new[] { "plan", "implement", "verify", "repair", "review", "push", "open_pr", "merge" })
+        foreach (var stage in new[] { "plan", "implement", "verify", "repair", "review", "push", "open_pull_request", "merge" })
         {
             var step = DesktopCyclePolicy.StepFor(s with { Stage = stage, IsRevision = true, LastNotes = new string('n', 2_000) });
             step.Brief.Length.Should().BeLessThanOrEqualTo(32_000);

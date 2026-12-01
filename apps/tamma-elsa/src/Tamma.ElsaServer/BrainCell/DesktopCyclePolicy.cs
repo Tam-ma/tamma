@@ -101,15 +101,16 @@ public sealed record DesktopCycleState
 /// Pure — the Elsa workflow is a serializable Flowchart of registered activities around it.
 ///
 /// <code>
-/// root : plan → implement (or fan-out of desktop-subtask children) → verify ⇄ repair → review → push → open_pr → merge → complete
-/// child: implement → verify ⇄ repair → complete
-/// Per-action receipt outcomes:
+/// root (v1): plan → implement (or fan-out) → verify ⇄ repair → review → complete
+/// root (v2): plan → implement (or fan-out) → verify ⇄ repair → review → push → open_pull_request → merge → complete
+/// child    : implement → verify ⇄ repair → complete
+/// Per-action receipt outcomes (v2):
 ///   Done (Succeeded) → advance to next stage
-///   NeedsApproval    → pause on durable Elsa bookmark (await_human) with stable choice ids
-///   Denied           → terminal Halt (policy_violation / action_denied)
-/// Escalation / Blocked (root):
+///   NeedsApproval    → pause on durable Elsa bookmark (await_human) with {id, label} options
+///   Denied           → stage fallback (push/open_pull_request → merge; merge → complete if PR opened, else not_delivered)
+/// Escalation / Blocked (v2 root):
 ///   pause on durable Elsa bookmark (await_human) so Desktop can answer auto or via user;
-///   expiry → terminal Halt (run_expired); abort → terminal Escalate.
+///   expiry → terminal Halt (wait_expired on v2, run_expired on v1); abort → terminal Escalate.
 /// </code>
 /// </summary>
 public static class DesktopCyclePolicy
@@ -123,7 +124,7 @@ public static class DesktopCyclePolicy
     public const string Repair = "repair";
     public const string Review = "review";
     public const string Push = "push";
-    public const string OpenPr = "open_pr";
+    public const string OpenPr = "open_pull_request";
     public const string Merge = "merge";
 
     public const string Complete = "@complete";
@@ -425,6 +426,12 @@ public static class DesktopCyclePolicy
                 return ApplyActionDeniedFallback(next);
             }
 
+            case WaitForDesktopStepActivity.OutcomeExpired:
+            {
+                return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired",
+                    $"Run suspension window at stage '{s.Stage}' expired.");
+            }
+
             case WaitForDesktopStepActivity.OutcomeBlocked:
             {
                 if (!s.IsV2 || s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
@@ -595,8 +602,8 @@ public static class DesktopCyclePolicy
     /// <summary>
     /// Stage fallback when a requested action is denied or skipped:
     /// <list type="bullet">
-    ///   <item><c>push</c> denied → skip <c>open_pr</c> (cannot open PR without a push) and try local <c>merge</c>.</item>
-    ///   <item><c>open_pr</c> denied → fall back to local <c>merge</c>.</item>
+    ///   <item><c>push</c> denied → skip <c>open_pull_request</c> (cannot open PR without a push) and try local <c>merge</c>.</item>
+    ///   <item><c>open_pull_request</c> denied → fall back to local <c>merge</c>.</item>
     ///   <item><c>merge</c> denied → <c>complete</c> if a PR was already opened, otherwise <c>not_delivered</c>.</item>
     ///   <item>Any other stage denied → <c>not_delivered</c> (or <c>escalate</c> in a subtask child).</item>
     /// </list>

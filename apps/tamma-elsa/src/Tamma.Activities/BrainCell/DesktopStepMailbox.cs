@@ -31,6 +31,9 @@ public static class DesktopStepMailbox
     /// <summary>Resume input: the client's step receipt, wire JSON (snake_case).</summary>
     public const string InputReceipt = "brainCellReceipt";
 
+    /// <summary>Resume input: <c>"true"</c> when a suspended step exceeded its bounded resume window.</summary>
+    public const string InputStepExpired = "brainCellStepExpired";
+
     /// <summary>Resume input at fan-in: verified children, JSON array of <see cref="DesktopChildResult"/>.</summary>
     public const string InputChildren = "brainCellChildren";
 

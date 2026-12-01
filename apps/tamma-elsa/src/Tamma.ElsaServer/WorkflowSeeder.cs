@@ -7,6 +7,7 @@ using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Management.Materializers;
 using Elsa.Workflows.Management.Models;
+using Medallion.Threading;
 using Tamma.Activities.BrainCell;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.Workflows;
@@ -15,13 +16,21 @@ namespace Tamma.ElsaServer;
 
 /// <summary>
 /// Tracks when startup workflow seeding has completed so readiness probes
-/// (<c>/internal/brain/v1/health</c>) wait until seeded definitions are published in Postgres.
+/// (<c>/internal/brain/v1/health</c>) stay 503 until seeded definitions are published in Postgres.
+/// Never marks ready if seeding failed.
 /// </summary>
 public sealed class WorkflowSeedReadiness
 {
     private volatile bool _ready;
+    private volatile bool _failed;
     public bool IsReady => _ready;
+    public bool HasFailed => _failed;
     public void MarkReady() => _ready = true;
+    public void MarkFailed()
+    {
+        _ready = false;
+        _failed = true;
+    }
 }
 
 /// <summary>
@@ -43,25 +52,29 @@ public sealed class WorkflowSeedReadiness
 public class WorkflowSeeder : BackgroundService
 {
     public const string SeedHashPropertyKey = "Tamma:SeedHash";
+    public const string SeedDistributedLockName = "tamma:workflow-seeder";
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IConfiguration _config;
     private readonly ILogger<WorkflowSeeder> _logger;
     private readonly BrainCellOptions? _brainCell;
     private readonly WorkflowSeedReadiness? _readiness;
+    private readonly IDistributedLockProvider? _distributedLocks;
 
     public WorkflowSeeder(
         IServiceScopeFactory scopeFactory,
         IConfiguration config,
         ILogger<WorkflowSeeder> logger,
         BrainCellOptions? brainCell = null,
-        WorkflowSeedReadiness? readiness = null)
+        WorkflowSeedReadiness? readiness = null,
+        IDistributedLockProvider? distributedLocks = null)
     {
         _scopeFactory = scopeFactory;
         _config = config;
         _logger = logger;
         _brainCell = brainCell;
         _readiness = readiness;
+        _distributedLocks = distributedLocks;
     }
 
     /// <summary>Code-first workflows materialized into the DB so they are editable in Elsa Studio.</summary>
@@ -78,14 +91,16 @@ public class WorkflowSeeder : BackgroundService
         typeof(DesktopSubtaskWorkflow),
     };
 
-    protected override async Task ExecuteAsync(CancellationToken ct)
+    protected override Task ExecuteAsync(CancellationToken ct)
+        => RunSeedLoopAsync(maxAttempts: 15, retryDelay: TimeSpan.FromSeconds(2), ct);
+
+    internal async Task RunSeedLoopAsync(int maxAttempts, TimeSpan retryDelay, CancellationToken ct)
     {
         var force = string.Equals(
             Environment.GetEnvironmentVariable("ELSA_SEED_FORCE") ?? _config["Elsa:Seed:Force"],
             "true",
             StringComparison.OrdinalIgnoreCase);
 
-        const int maxAttempts = 15;
         for (var attempt = 1; attempt <= maxAttempts; attempt++)
         {
             try
@@ -101,14 +116,14 @@ public class WorkflowSeeder : BackgroundService
             catch (Exception ex) when (attempt < maxAttempts)
             {
                 _logger.LogWarning(ex,
-                    "Workflow seeding attempt {Attempt}/{Max} failed; retrying in 2s",
-                    attempt, maxAttempts);
-                await Task.Delay(TimeSpan.FromSeconds(2), ct).ConfigureAwait(false);
+                    "Workflow seeding attempt {Attempt}/{Max} failed; retrying in {DelayMs}ms",
+                    attempt, maxAttempts, (int)retryDelay.TotalMilliseconds);
+                await Task.Delay(retryDelay, ct).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Workflow seeding failed after {Max} attempts", maxAttempts);
-                _readiness?.MarkReady();
+                _logger.LogError(ex, "Workflow seeding failed after {Max} attempts; cell will remain not-ready (503)", maxAttempts);
+                _readiness?.MarkFailed();
                 return;
             }
         }
@@ -117,30 +132,48 @@ public class WorkflowSeeder : BackgroundService
     /// <summary>Seeds all code-defined Desktop workflows (and JSON workflows on non-Desktop hosts).</summary>
     public async Task SeedAllAsync(bool force = false, CancellationToken ct = default)
     {
-        using var scope = _scopeFactory.CreateScope();
-        var builderFactory = scope.ServiceProvider.GetRequiredService<IWorkflowBuilderFactory>();
-        var activitySerializer = scope.ServiceProvider.GetRequiredService<IActivitySerializer>();
-        var definitionStore = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
-        var publisher = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
-        var importer = scope.ServiceProvider.GetService<IWorkflowDefinitionImporter>();
-        var apiSerializer = scope.ServiceProvider.GetService<IApiSerializer>();
-
-        foreach (var codeWorkflow in CodeSeededWorkflows())
+        // Serialize seeding across multiple cells sharing one pool Postgres database
+        // (e.g. desktop-cell-1 + desktop-cell-2 booting simultaneously).
+        IAsyncDisposable? seedLock = null;
+        if (_distributedLocks is not null)
         {
-            await SeedCodeWorkflowAsync(
-                codeWorkflow, builderFactory, activitySerializer, definitionStore, publisher, force, ct)
+            seedLock = await _distributedLocks
+                .AcquireLockAsync(SeedDistributedLockName, TimeSpan.FromSeconds(60), ct)
                 .ConfigureAwait(false);
         }
 
-        // Desktop cells host Desktop workflows only; SaaS/standalone also seed JSON files from disk.
-        var isDesktopCell = _brainCell is { Enabled: true, Pool: CellPool.Desktop };
-        if (!isDesktopCell && importer is not null && apiSerializer is not null)
+        try
         {
-            await SeedJsonDirectoryAsync(definitionStore, importer, apiSerializer, force, ct)
-                .ConfigureAwait(false);
-        }
+            using var scope = _scopeFactory.CreateScope();
+            var builderFactory = scope.ServiceProvider.GetRequiredService<IWorkflowBuilderFactory>();
+            var activitySerializer = scope.ServiceProvider.GetRequiredService<IActivitySerializer>();
+            var definitionStore = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
+            var publisher = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
+            var importer = scope.ServiceProvider.GetService<IWorkflowDefinitionImporter>();
+            var apiSerializer = scope.ServiceProvider.GetService<IApiSerializer>();
 
-        _logger.LogInformation("Workflow seeding complete (force={Force}, desktopCell={Desktop})", force, isDesktopCell);
+            foreach (var codeWorkflow in CodeSeededWorkflows())
+            {
+                await SeedCodeWorkflowAsync(
+                    codeWorkflow, builderFactory, activitySerializer, definitionStore, publisher, force, ct)
+                    .ConfigureAwait(false);
+            }
+
+            // Desktop cells host Desktop workflows only; SaaS/standalone also seed JSON files from disk.
+            var isDesktopCell = _brainCell is { Enabled: true, Pool: CellPool.Desktop };
+            if (!isDesktopCell && importer is not null && apiSerializer is not null)
+            {
+                await SeedJsonDirectoryAsync(definitionStore, importer, apiSerializer, force, ct)
+                    .ConfigureAwait(false);
+            }
+
+            _logger.LogInformation("Workflow seeding complete (force={Force}, desktopCell={Desktop})", force, isDesktopCell);
+        }
+        finally
+        {
+            if (seedLock is not null)
+                await seedLock.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     public async Task<WorkflowDefinition?> SeedCodeWorkflowAsync(
@@ -164,29 +197,46 @@ public class WorkflowSeeder : BackgroundService
 
         if (existing is not null && !force)
         {
-            var storedSeedHash = ReadCustomString(existing.CustomProperties, SeedHashPropertyKey);
-            var actualDataHash = ComputeSha256(existing.StringData ?? string.Empty);
+            var isJsonMaterialized = string.Equals(
+                existing.MaterializerName,
+                JsonWorkflowMaterializer.MaterializerName,
+                StringComparison.OrdinalIgnoreCase);
 
-            if (string.Equals(storedSeedHash, seedHash, StringComparison.Ordinal)
-                && string.Equals(actualDataHash, seedHash, StringComparison.Ordinal))
+            // Rows written by code-first CLR registration (e.g. #587's AddWorkflow<T>() with
+            // MaterializerName == "CLR" or a CLR provider name) came from code, NOT Elsa Studio.
+            // Supersede them with an editable, SeedHash-tracked JSON v+1 definition.
+            if (isJsonMaterialized)
             {
-                _logger.LogInformation(
-                    "Workflow '{Name}' ({Id}) v{Version} already matches seed hash — skipping",
-                    name, definitionId, existing.Version);
-                return existing;
+                var storedSeedHash = ReadCustomString(existing.CustomProperties, SeedHashPropertyKey);
+                var actualDataHash = ComputeSha256(existing.StringData ?? string.Empty);
+
+                if (string.Equals(storedSeedHash, seedHash, StringComparison.Ordinal)
+                    && string.Equals(actualDataHash, seedHash, StringComparison.Ordinal))
+                {
+                    _logger.LogInformation(
+                        "Workflow '{Name}' ({Id}) v{Version} already matches seed hash — skipping",
+                        name, definitionId, existing.Version);
+                    return existing;
+                }
+
+                // If an operator edited this JSON definition in Elsa Studio, its stored StringData
+                // hash diverges from Tamma:SeedHash (or was authored directly in Studio without a
+                // seed hash). Preserve Studio edits across restarts.
+                var editedInStudio = storedSeedHash is null
+                    || !string.Equals(storedSeedHash, actualDataHash, StringComparison.Ordinal);
+                if (editedInStudio)
+                {
+                    _logger.LogInformation(
+                        "Workflow '{Name}' ({Id}) v{Version} has Studio edits — preserving across restart (set ELSA_SEED_FORCE=true to supersede)",
+                        name, definitionId, existing.Version);
+                    return existing;
+                }
             }
-
-            // If an operator edited this definition in Elsa Studio, its stored StringData hash
-            // will no longer match the seeder's recorded hash (or has no seed hash at all).
-            // Preserve Studio edits across restarts.
-            var editedInStudio = storedSeedHash is null
-                || !string.Equals(storedSeedHash, actualDataHash, StringComparison.Ordinal);
-            if (editedInStudio)
+            else
             {
                 _logger.LogInformation(
-                    "Workflow '{Name}' ({Id}) v{Version} has Studio edits — preserving across restart (set ELSA_SEED_FORCE=true to supersede)",
-                    name, definitionId, existing.Version);
-                return existing;
+                    "Workflow '{Name}' ({Id}) v{Version} uses non-JSON materializer '{Materializer}' — taking over with editable JSON definition",
+                    name, definitionId, existing.Version, existing.MaterializerName ?? "(null)");
             }
         }
 
