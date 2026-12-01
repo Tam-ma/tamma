@@ -59,11 +59,17 @@ fi
 # ISM templates only apply to indices created after the policy. Attach the
 # policy to any older tamma-* index that has none, so it is deleted at 30 days
 # too. Indices that already have a policy are skipped by OpenSearch.
-HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" \
+ISM_ADD=$(curl -s -w "\n%{http_code}" \
   -X POST "${OPENSEARCH_URL}/_plugins/_ism/add/tamma-*" \
   -H "Content-Type: application/json" \
   -d '{"policy_id":"tamma-log-retention"}')
-echo "[opensearch-setup] ISM policy attached to existing tamma-* indices (HTTP ${HTTP_CODE})."
+HTTP_CODE=$(printf '%s' "$ISM_ADD" | tail -n1)
+ISM_BODY=$(printf '%s' "$ISM_ADD" | sed '$d')
+if [ "$HTTP_CODE" = "200" ] && ! printf '%s' "$ISM_BODY" | grep -q '"failures"[[:space:]]*:[[:space:]]*true'; then
+  echo "[opensearch-setup] ISM policy attached to existing tamma-* indices."
+else
+  echo "[opensearch-setup] WARNING: attaching the ISM policy to existing indices failed (HTTP ${HTTP_CODE}): ${ISM_BODY}"
+fi
 
 # ---- 3. Wait for Dashboards and import saved objects ----
 if [ -f "${SETUP_DIR}/dashboards-saved-objects.ndjson" ]; then

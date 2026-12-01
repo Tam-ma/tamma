@@ -43,8 +43,13 @@ MaxFileSec=1day
 SystemMaxUse=500M'
 if [ "$(cat "$JOURNALD_DROPIN" 2>/dev/null)" != "$JOURNALD_WANT" ]; then
   if mkdir -p "$(dirname "$JOURNALD_DROPIN")" && printf '%s\n' "$JOURNALD_WANT" > "$JOURNALD_DROPIN"; then
-    systemctl restart systemd-journald || echo "WARNING: could not restart journald"
-    echo "Installed $JOURNALD_DROPIN"
+    if systemctl restart systemd-journald; then
+      echo "Installed $JOURNALD_DROPIN"
+    else
+      # Remove it so the next run sees a difference and retries the restart.
+      rm -f "$JOURNALD_DROPIN"
+      echo "WARNING: could not restart journald; will retry on the next run"
+    fi
   else
     echo "WARNING: could not write $JOURNALD_DROPIN (run this script as root)"
   fi

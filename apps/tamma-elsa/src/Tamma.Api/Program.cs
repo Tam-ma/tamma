@@ -75,7 +75,8 @@ var logConfig = new LoggerConfiguration()
     .Enrich.WithProperty("environment", builder.Environment.EnvironmentName)
     .Enrich.WithMachineName()
     .WriteTo.Console()
-    .WriteTo.File("logs/tamma-api-.log", rollingInterval: RollingInterval.Day);
+    // Daily files, at most 29 kept: logs are kept at most 30 days (privacy policy).
+    .WriteTo.File("logs/tamma-api-.log", rollingInterval: RollingInterval.Day, retainedFileCountLimit: 29);
 
 if (opensearchEnabled)
 {
