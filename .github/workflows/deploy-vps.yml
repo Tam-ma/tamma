@@ -172,6 +172,25 @@ jobs:
             database/ \
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:${{ secrets.VPS_DEPLOY_PATH }}/database/
 
+      # docker/cleanup-cron.sh prunes on-server DB dumps (7 days) and keeps
+      # service logs within the 30-day retention limit. It needs root for journald
+      # and docker, so it goes in root's crontab. Idempotent: replaces any
+      # existing cleanup-cron.sh line instead of adding a second one.
+      - name: Install daily cleanup cron (root)
+        run: |
+          ssh -i ~/.ssh/deploy_key \
+            -p ${{ secrets.VPS_SSH_PORT || 22 }} \
+            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              set -e
+              SUDO=''
+              [ \"\$(id -u)\" = 0 ] || SUDO='sudo -n'
+              SCRIPT=${{ secrets.VPS_DEPLOY_PATH }}/docker/cleanup-cron.sh
+              \$SUDO chmod 755 \"\$SCRIPT\"
+              LINE=\"0 3 * * * \$SCRIPT >> /var/log/tamma-cleanup.log 2>&1\"
+              { \$SUDO crontab -l 2>/dev/null | grep -v 'cleanup-cron.sh' || true; echo \"\$LINE\"; } | \$SUDO crontab -
+              echo 'root crontab:' && \$SUDO crontab -l | grep -F cleanup-cron.sh
+            "
+
       - name: Create docker-compose override for GHCR images
         run: |
           IMAGE_TAG="${{ steps.tag.outputs.tag }}"
