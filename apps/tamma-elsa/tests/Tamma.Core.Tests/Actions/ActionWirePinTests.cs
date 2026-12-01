@@ -157,7 +157,9 @@ public class ActionWirePinTests
             // Story 40-3b (2026-11-07) — the agent-run wait reconciler.
             "agent-run-wait-reconciler",
             // Story 39-17 — per-tenant orchestrator agent host.
-            "orchestrator-agent-host");
+            "orchestrator-agent-host",
+            // 2026-12-01 — Desktop-pool run retention (privacy: 48h).
+            "desktop-cell-retention-service");
     }
 
     [Test]

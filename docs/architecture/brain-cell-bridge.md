@@ -19,9 +19,12 @@ and the published schemas.
 | `TAMMA_BRAIN_CELL_ENABLED` | Default: on when a key is set, off otherwise. |
 | `TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS` | Signature freshness window. Default 30. |
 | `TAMMA_BRAIN_PACK_VERSION` | Pack version stamped on new runs. Default `tamma-elsa@1.0.0`. |
+| `TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS` | Desktop pool only. Delete a run's data this many hours after its last update. Default 48. Integer 1–8760. |
+| `TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES` | Desktop pool only. Minutes between retention sweeps. Default 60. Integer 1–1440. |
 
 The same values can be set under the `BrainCell` config section (`Pool`, `CellId`, `Key`,
-`Enabled`, `MaxSkewSeconds`, `PackVersion`); env vars win. Without a key the routes are not
+`Enabled`, `MaxSkewSeconds`, `PackVersion`, `RunRetentionHours`, `RetentionSweepMinutes`);
+env vars win. Without a key the routes are not
 mapped (404) and the server boots as before. Enabled with a bad pool, id or key fails at
 startup.
 
@@ -70,6 +73,27 @@ Label an issue `fanout`, `epic` or `fanout:N` (2–8) to fan the implement stage
 `desktop-subtask` children. Each stage retries while its budget lasts, then escalates.
 `Blocked` escalates at once; more than 40 steps halts. The rules live in
 `DesktopCyclePolicy`.
+
+## Data retention (Desktop pool)
+
+The privacy policy promises that Tamma AI run data is kept for 48 hours. In a Desktop-pool
+cell, `DesktopCellRetentionService` enforces that:
+
+- Every `RetentionSweepMinutes` (default 60) it finds `desktop-issue-cycle` and
+  `desktop-subtask` instances last updated more than `RunRetentionHours` (default 48) ago.
+- A run is the root plus its fan-out children (they share the run's correlation id). A run is
+  deleted only when every instance in it is past the window, so a parent waiting at fan-in is
+  kept while a child is still moving. Running and suspended runs are included: a run that has
+  not moved for 48 hours is abandoned. (The longest human wait is 24 hours, so a live wait is
+  never cut short.)
+- Deletion uses Elsa's `IWorkflowInstanceManager.BulkDeleteAsync`. Elsa then deletes each
+  instance's bookmarks, activity execution records and workflow execution log records. The
+  issue text, tenant and seat ids, step mailbox and event ledger are instance properties, so
+  they go with the instance.
+- Work is bounded: up to 50 batches of 100 candidates per sweep. Logs carry counts only.
+  Meter `Tamma.BrainCell.Retention` counts deleted instances, sweeps and failed sweeps.
+
+SaaS-pool cells and servers without the bridge do not register the service.
 
 ## How a step waits
 

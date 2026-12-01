@@ -885,6 +885,10 @@ public static partial class ActionCatalog
         // Story 39-17 — Orchestrator Agent host (Enabled=false by default until explicitly turned on).
         Automation(BackgroundActor.OrchestratorAgentHost, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Orchestrator agent host", "Manages long-running per-tenant orchestrator agent instances (start-on-demand, idle eviction, graceful shutdown; ships Enabled=false by default — Story 39-17).",
             "Tamma.Api.Services.Orchestrator.OrchestratorAgentHost"),
+        // Destructive + irreversible: it DELETES workflow instances. Only Desktop-pool runs
+        // idle past the privacy retention window (default 48h); deletion is the point.
+        Automation(BackgroundActor.DesktopCellRetentionService, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Desktop run retention", "Deletes Desktop-pool workflow instances, bookmarks and execution logs once a run has been idle past the retention window (default 48 hours).",
+            "Tamma.ElsaServer.BrainCell.DesktopCellRetentionService", reversible: false),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 

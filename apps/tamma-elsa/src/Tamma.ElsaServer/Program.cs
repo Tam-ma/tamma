@@ -284,6 +284,14 @@ builder.Services.AddElsa(elsa =>
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
     .TryAddSingleton<TimeProvider>(builder.Services, _ => TimeProvider.System);
 
+// Desktop pool privacy: delete Tamma AI run data (Desktop workflow instances, their bookmarks
+// and execution logs) once a run has been idle for BrainCell:RunRetentionHours (default 48).
+if (Tamma.ElsaServer.BrainCell.DesktopCellRetentionService.AppliesTo(brainCell))
+{
+    builder.Services.AddSingleton<Tamma.ElsaServer.BrainCell.DesktopCellRetentionMetrics>();
+    builder.Services.AddHostedService<Tamma.ElsaServer.BrainCell.DesktopCellRetentionService>();
+}
+
 // SaaS-only autonomous schedulers and watchdogs — gated OFF in Desktop cells.
 if (cellCapabilities.AllowsAdlWatchdog)
 {
