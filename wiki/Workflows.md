@@ -2,14 +2,14 @@
 
 Tamma uses [ELSA Workflows](https://elsa-workflows.github.io/elsa-core/) (C# .NET 8) as its orchestration engine. All workflows are **code-first** (defined in C# classes extending `WorkflowBase`) and rendered as visual flowcharts in ELSA Studio.
 
-This page is the index for the 35 development-orchestration workflows in the system. Five additional platform/operations workflows (tenant provisioning, secret rotation, analytics rollup) are listed [at the end](#platform--operations-workflows) without dedicated pages — see [Multi-Tenant Provisioning](Multi-Tenant-Provisioning) for the tenant lifecycle ones.
+This page is the index for the 37 development-orchestration workflows in the system. Five additional platform/operations workflows (tenant provisioning, secret rotation, analytics rollup) are listed [at the end](#platform--operations-workflows) without dedicated pages — see [Multi-Tenant Provisioning](Multi-Tenant-Provisioning) for the tenant lifecycle ones.
 
 ## Workflow Inventory
 
 | # | Workflow | Definition ID | Description | Page |
 |---|----------|---------------|-------------|------|
 | 1 | **ADL Orchestrator** | `adl-orchestrator` | Priority-based work item selection, fire-and-forget cycle dispatch, triage integration | [Details](Workflow-ADL-Orchestrator) |
-| 2 | **Single Issue Cycle** | `single-issue-cycle` | Autonomous development cycle for one issue (receives a pre-selected work item from ADL); asks clarifying questions before planning when the request is unclear | [Details](Workflow-Single-Issue-Cycle) |
+| 2 | **Single Issue Cycle** | `single-issue-cycle` | Autonomous development cycle for one issue: plan, tasks, code, CI, security scan, code review panel, human merge gate, deploy (receives pre-selected work item from ADL) | [Details](Workflow-Single-Issue-Cycle) |
 | 3 | **Issue Triage** | `issue-triage` | Fetch untriaged items, panel review, PO decision, apply labels | [Details](Workflow-Triage) |
 | 4 | **Context Gathering** | `context-gathering` | Sequential role-based codebase scanning via LLM Call sub-workflow | [Details](Workflow-Context-Gathering) |
 | 5 | **Plan Generation** | `plan-generation` | AI plan generation with human approval loop | [Details](Workflow-Plan-Generation) |
@@ -23,9 +23,9 @@ This page is the index for the 35 development-orchestration workflows in the sys
 | 13 | **Pull Request** | `pull-request` | Create a draft PR with implementation plan `.md` files | [Details](Workflow-Pull-Request) |
 | 14 | **Testing Pipeline** | `testing-pipeline` | CI trigger, wait, evaluate, auto-fix loop | [Details](Workflow-Testing) |
 | 15 | **CI with Debug Retry** | `ci-with-debug-retry` | Testing pipeline with up to 3 debug retry iterations | [Details](Workflow-CI-With-Debug-Retry) |
-| 16 | **Code Review** | `code-review` | Full PR lifecycle: create, review, fix, merge | [Details](Workflow-Code-Review) |
+| 16 | **Code Review** | `code-review` | Mentorship PR review: create, review, fix, merge (not used by the issue cycle) | [Details](Workflow-Code-Review) |
 | 17 | **Review Fix** | `review-fix` | Analyze PR review comments and apply AI fixes | [Details](Workflow-Review-Fix) |
-| 18 | **Merge Approval** | `merge-approval` | Bookmark-based human merge/test/reject decision | [Details](Workflow-Merge-Approval) |
+| 18 | **Merge Approval** | `merge-approval` | Human merge/test/reject gate; merges only the commit that was scanned and reviewed | [Details](Workflow-Merge-Approval) |
 | 19 | **Merge Complete** | `merge-complete` | Squash-merge PR, close issue, delete branch | [Details](Workflow-Merge) |
 | 20 | **Deployment Pipeline** | `deployment-pipeline` | Post-merge deployment: QA -> UAT -> Production | [Details](Workflow-Deployment-Pipeline) |
 | 21 | **Update Issue Status** | `update-issue-status` | Fire-and-forget issue updates with tech-writer LLM summaries | [Details](Workflow-Update-Issue-Status) |
@@ -40,9 +40,11 @@ This page is the index for the 35 development-orchestration workflows in the sys
 | 30 | **Triage PO Decision** | `triage-po-decision` | PO makes final triage decision based on panel review | [Details](Workflow-Triage-PO-Decision) |
 | 31 | **Issue Decomposition** | `issue-decomposition` | Decompose a complex issue into ordered sub-tasks with dependencies via mediated LLM | [Details](Workflow-Issue-Decomposition) |
 | 32 | **Research** | `research` | Autonomous investigation: context gathering + ranked, confidence-scored research report | [Details](Workflow-Research) |
-| 33 | **Ambiguity Scoring** | `ambiguity-scoring` | Score requirement ambiguity (0..1 + itemised breakdown); the single issue cycle uses its clarify / proceed decision before planning | [Details](Workflow-Ambiguity-Scoring) |
-| 34 | **Clarifying Questions** | `clarifying-questions` | Post clarifying questions on the issue, wait for answers (API or a reply on the issue), incorporate them into a clarified requirement | [Details](Workflow-Clarifying-Questions) |
+| 33 | **Ambiguity Scoring** | `ambiguity-scoring` | Score requirement ambiguity (0..1 + itemised breakdown), threshold decides clarify vs proceed | [Details](Workflow-Ambiguity-Scoring) |
+| 34 | **Clarifying Questions** | `clarifying-questions` | LLM-generated clarifying questions, human answers via bookmark, incorporate into clarified requirement | [Details](Workflow-Clarifying-Questions) |
 | 35 | **Design Proposal** | `design-proposal` | Generate design proposal (alternatives + trade-offs), deliver to issue, human approve/reject gate | [Details](Workflow-Design-Proposal) |
+| 36 | **Security Scan** | `security-scan` | Deterministic scan of a pull request (secrets, vulnerable dependencies, static analysis); a high or critical finding blocks | [Details](Workflow-Security-Scan) |
+| 37 | **Code Review Panel** | `code-review-panel` | Read-only review of a pull request diff by several roles; every member must approve | [Details](Workflow-Code-Review-Panel) |
 
 ## Dependency Diagram
 
@@ -85,11 +87,12 @@ ADL Orchestrator (selects work items, manages concurrency)
         |     +-- Debugging
         |           +-- LLM Call
         |           +-- Testing Pipeline
-        +-- Code Review (fire & forget)
-        |     +-- LLM Call
-        |     +-- WaitForPRApproval (bookmark, blocks)
-        +-- Merge Complete (fire & forget)
-        |     +-- WaitForPRMerged (bookmark, blocks)
+        +-- CI with Debug Retry (wait)
+        +-- Security Scan (wait) — runner scan; a block stops the cycle
+        +-- Code Review Panel (wait) — one read-only runner review per role
+        +-- Merge Approval (wait) — a person decides
+        |     +-- Merge Complete (wait) — only if the branch is still at the judged commit
+        +-- WaitForPRMerged (bookmark, blocks)
         +-- Deployment Pipeline (wait)
               +-- QA stage
               +-- UAT stage

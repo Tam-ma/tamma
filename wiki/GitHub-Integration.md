@@ -2,10 +2,33 @@
 
 Tamma SaaS is coming soon. The backend uses a GitHub App to connect repositories. Coding agents run in GitHub Actions using the team’s own AI keys. See the [pull request workflow](Workflow-Pull-Request).
 
-## Issue comments
+## The Tamma agent runner
 
-When a request is unclear, the [Single Issue Cycle](Workflow-Single-Issue-Cycle) asks clarifying questions on the issue and waits. A reply on the issue resumes the wait right away only if GitHub delivers issue comment events to Tamma.
+The coding agent, the code review and the security scan run in the team's own GitHub Actions, through a workflow Tamma installs in the repository: `.github/workflows/tamma-agent.yml` and the scripts under `.github/tamma/scripts/`. Agent keys are repository secrets. They stay on the runner; Tamma never sees them.
 
-**One-time setting:** in the GitHub App's settings, under "Subscribe to events", tick **Issue comment**. This setting lives in the App's settings on GitHub, not in this repository. Without it, replies on the issue don't resume the wait. If a reply doesn't resume the wait and the wait times out, re-queueing the issue reads the replies posted since the questions, including that one.
+### Upgrading to runner 1.2.0
 
-Only the issue author, the repository owner, or someone with write access can answer. See [Who may answer](Workflow-Clarifying-Questions#who-may-answer).
+Runner 1.2.0 is needed for the [Code Review Panel](Workflow-Code-Review-Panel) and the [Security Scan](Workflow-Security-Scan). Both run the copy of the runner on the pull request's **base branch**, so that is where 1.2.0 has to be.
+
+What changed in 1.2.0:
+
+- A new task, `security-scan`, and a new script, `run-security-scan.sh`.
+- Review and scan runs take the workflow and the scripts from the base branch. The branch they judge is checked out only to be read.
+- Review and scan runs hold a read-only token and no longer comment on the issue. Tamma posts their results on the pull request.
+- The run title ends with the Tamma session id, so Tamma can match a finished run to the right pull request.
+
+How to upgrade:
+
+- With the GitHub App: `POST /api/v1/repos/{owner}/{repo}/runner/install` with the body `{"upgrade": true}`. It opens a pull request with the new files. The runner is upgraded once that pull request is merged into the base branch.
+- Without the App: run `apps/tamma-elsa/runner/github-actions/install-runner.sh --repo <path> --upgrade` from a Tamma checkout, commit the files, and merge them into the base branch.
+
+Until the base branch has 1.2.0, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.2.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
+
+Optional repository variables for the scan:
+
+| Variable | Meaning |
+|----------|---------|
+| `TAMMA_SCAN_DOTNET` | `true` turns on the .NET dependency check. It is off by default because `dotnet restore` runs code from the branch under scan |
+| `TAMMA_SCAN_NPM_REGISTRY` | The registry `npm audit` asks (default: the public npm registry) |
+| `TAMMA_GITLEAKS_VERSION` | The gitleaks release the scan downloads when the runner has none |
+| `TAMMA_SEMGREP_CONFIG` | The semgrep rules to use, when semgrep is installed |

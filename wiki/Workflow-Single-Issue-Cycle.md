@@ -6,7 +6,7 @@
 
 ## Purpose
 
-The Single Issue Cycle implements the **15-step autonomous development cycle** for one GitHub issue. It receives a pre-selected work item from the ADL Orchestrator and orchestrates the full lifecycle through plan review, task creation, TDD, code review, merge, and deployment -- dispatching specialized sub-workflows for each phase.
+The Single Issue Cycle implements the autonomous development cycle for one issue. It receives a pre-selected work item from the ADL Orchestrator and orchestrates the full lifecycle through plan review, task creation, the coding tasks, CI, a security scan, a multi-role code review, a human merge gate, and deployment -- dispatching specialized sub-workflows for each phase.
 
 Every step fires a parallel **UpdateIssueStatus** sub-workflow (fire-and-forget) so the GitHub issue is kept up to date with a tech-writer LLM summary of progress.
 
@@ -20,40 +20,6 @@ Every step fires a parallel **UpdateIssueStatus** sub-workflow (fire-and-forget)
 +----------+----------+
            |
            v
-+---------------------+
-| 1b. Pre-route       |
-| question / needs-   |
-| human / plan        |
-+----------+----------+
-           | plan
-           v
-+---------------------+
-| 1c. Score ambiguity |
-| (ambiguity-scoring) |
-| + record automation |
-|   verdict           |
-+--+---------------+--+
- clear          unclear
-   |               |
-   |               v
-   |    +---------------------+
-   |    | Ask clarifying      |
-   |    | questions on issue  |
-   |    | (clarifying-        |
-   |    |  questions), wait   |
-   |    +--+-------------+----+
-   |   answered     no answer /
-   |       |        still unclear
-   |       |            |
-   |       |            v
-   |       |     Hand off: needs-human
-   |       |     label + comment,
-   |       |     report needsHuman --> Finish
-   |       v
-   |   merge answers into the work
-   |   item, record verdict again
-   |       |
-   v       v
 +---------------------+
 | 2. Gather Context   |
 | (context-gathering) |
@@ -139,36 +105,62 @@ approved defer  split  needsHuman
 +----------+----------+
            |
            v
-+---------------------+      +---------------------+
-| 11. Dispatch Code   |----->| Wait for PR         |
-|     Review           |      | Approval (bookmark) |
-| (fire & forget)      |      +----------+----------+
-+---------------------+                  |
-                                          v
-+---------------------+      +---------------------+
-| 12. Dispatch Merge  |----->| Wait for PR         |
-| (fire & forget)      |      | Merged (bookmark)   |
-+---------------------+      +----------+----------+
-                                          |
-                                          v
-                              +---------------------+
-                              | 13. Update & Close  |
-                              |     Issue            |
-                              +----------+----------+
-                                          |
-                                          v
-                              +---------------------+
-                              | 14. Deployment       |
-                              |     Pipeline          |
-                              | (deployment-pipeline) |
-                              | QA -> UAT -> Prod     |
-                              +----------+----------+
-                                          |
-                                          v
-                              +---------------------+
-                              | 15. Report Complete  |
-                              |     --> Finish        |
-                              +---------------------+
++---------------------+
+| 11. CI gate         |  fail -> the cycle fails loudly
+| (ci-with-debug-     |  platform cannot run CI -> skipped with an audit event
+|  retry)             |
++----------+----------+
+           |
+           v
++---------------------+  blocked     -> findings on the PR, needs-human, stop
+| 11a. Security Scan  |  runner old  -> upgrade note, needs-human, stop
+| (security-scan)     |  unavailable -> recorded as not passed, continue
++----------+----------+  passed      -> continue
+           |
+           v
++---------------------+  request_changes -> findings on the PR, needs-human, stop
+| 11b. Code Review    |  unreadable      -> the cycle fails loudly
+|      Panel          |  runner old      -> upgrade note, needs-human, stop
+| (code-review-panel) |  approve / skipped (no review mode) -> continue
++----------+----------+
+           |
+           v
++---------------------+
+| 11c. Mark PR ready  |
+|      for review     |
++----------+----------+
+           |
+           v
++---------------------+  moved / unreadable -> needs-human, stop
+| 11d. Still the      |  (nothing is merged)
+|      judged commit? |
++----------+----------+
+           | current
+           v
++---------------------+  reject    -> needs-human
+| 12. Merge Approval  |  stale     -> needs-human (the branch moved; nothing merged)
+| (merge-approval,    |  escalated -> error
+|  a person decides)  |
++----------+----------+
+           | merge
+           v
++---------------------+
+| 13. Wait for PR     |  no merge confirmation in time -> needs-human
+|     Merged          |
++----------+----------+
+           |
+           v
++---------------------+
+| 14. Deployment      |
+|     Pipeline        |
+| QA -> UAT -> Prod   |
++----------+----------+
+           |
+           v
++---------------------+
+| 15. Close issue,    |
+|     report, finish  |
++---------------------+
 ```
 
 ## Steps
@@ -176,10 +168,8 @@ approved defer  split  needsHuman
 | Step | Activity / Sub-Workflow | Description |
 |------|------------------------|-------------|
 | 1 | `ValidateWorkItemActivity` | Validates the work item received from ADL (does not self-select issues) |
-| 1b | Pre-route | Reads the accepted triage decision. A question is answered and closed; a needs-human item is handed off; everything else goes on to planning |
-| 1c | `ambiguity-scoring` (sub-workflow, wait) + `clarifying-questions` (sub-workflow, wait) | Asks for requirements before planning. See [Asking for requirements before planning](#asking-for-requirements-before-planning) |
-| 2 | `context-gathering` (sub-workflow, wait) | PO LLM + vector DB gather codebase context, story metadata, patterns. Uses the clarified work item when clarification ran |
-| 3 | `plan-generation` (sub-workflow, wait) | Architect LLM generates implementation plan as a task DAG. Uses the clarified work item when clarification ran |
+| 2 | `context-gathering` (sub-workflow, wait) | PO LLM + vector DB gather codebase context, story metadata, patterns |
+| 3 | `plan-generation` (sub-workflow, wait) | Architect LLM generates implementation plan as a task DAG |
 | 4 | `plan-review` (sub-workflow, wait) | 7-role LLM panel (architect, dev, QA, security, devops, PO, orchestrator) reviews plan through iterative discussion rounds |
 | 5 | `task-creation` (sub-workflow, wait) | Senior dev LLM breaks plan into deep implementation plans per task |
 | 6 | `task-review` (sub-workflow, wait) | 4-role LLM panel (architect, senior dev, dev, QA) reviews tasks |
@@ -187,12 +177,15 @@ approved defer  split  needsHuman
 | 8 | `pull-request` | Creates a **draft** PR with implementation plan `.md` files committed (before any code) |
 | 9 | `test-case-creation` (sub-workflow, wait) | Generates test cases from task plans so the red phase has specs ready |
 | 10 | TDD loop | For each task in dependency order: red (test first) -> green (implement) -> CI -> refactor -> commit |
-| 11 | CI gate | `ci-with-debug-retry` runs once the TDD loop is done. **Only a CI pass proceeds** — a failure fails the cycle loudly and can never reach the merge gate |
-| 11a | **Mark PR ready for review** | The PR was opened as a **draft** at step 8, and GitHub refuses to merge a draft. This step flips it to ready-for-review before anyone is asked to approve a merge. A failure here fails the cycle and **never** opens the merge gate — see [The draft step](#the-draft-step-why-it-exists) |
-| 12 | Merge-approval gate + bookmark | Dispatches `merge-approval` and blocks on the human decision. The gate returns `merge` / `reject` / `escalated`; **only `merge`** proceeds to wait for the real merge webhook. `reject` and `escalated` finish at a human-handoff terminal — routing them to the merge wait would hang the cycle forever, since no merge webhook would ever fire |
-| 13 | Update & close issue | Updates the GitHub issue with final summary and closes it |
+| 11 | CI gate | `ci-with-debug-retry` runs once the task loop is done. **Only a CI pass proceeds** — a failure fails the cycle loudly and can never reach the merge gate. On a platform that cannot run CI the gate is skipped with an audit event |
+| 11a | `security-scan` (sub-workflow, wait) | The runner's deterministic scan: secrets, vulnerable dependencies, static analysis where available. **Blocked** stops the cycle and hands the issue to a person, with the findings on the pull request. **Unavailable** is recorded as not passed and the cycle continues to the human gate. See [Security Scan](Workflow-Security-Scan) |
+| 11b | `code-review-panel` (sub-workflow, wait) | One read-only review of the diff per role: senior developer, security, tester, architect. Any **request changes** hands the issue to a person, with the findings on the pull request. An unreadable result fails the cycle. Only an all-approve result continues. See [Code Review Panel](Workflow-Code-Review-Panel) |
+| 11c | **Mark PR ready for review** | The PR was opened as a **draft** at step 8, and GitHub refuses to merge a draft. This step flips it to ready-for-review before anyone is asked to approve a merge. A failure here fails the cycle and **never** opens the merge gate — see [The draft step](#the-draft-step-why-it-exists) |
+| 11d | **Still the judged commit?** | Compares the head of the PR branch with the commit the scan and the panel judged. If the branch moved, or its head cannot be read, the merge gate does not open and the issue goes to a person — see [Only the judged commit is merged](#only-the-judged-commit-is-merged) |
+| 12 | Merge-approval gate + bookmark | Dispatches `merge-approval` and blocks on the human decision. The gate returns `merge` / `reject` / `stale` / `escalated`; **only `merge`** proceeds to wait for the real merge webhook. The others finish at a hand-over or error terminal — routing them to the merge wait would hang the cycle forever, since no merge webhook would ever fire |
+| 13 | Wait for PR merged | Blocks until the platform confirms the merge. No confirmation within the time limit hands the issue to a person |
 | 14 | `deployment-pipeline` (sub-workflow, wait) | QA -> UAT -> Prod deployment pipeline after merge |
-| 15 | `ReportCycleResultActivity` | Reports result to orchestrator via engine callback API, then finishes |
+| 15 | Close issue, then `ReportCycleResultActivity` | After a successful deployment the issue is closed and the close is confirmed. Then the result is reported to the orchestrator and the cycle finishes |
 
 ## Key Design Changes (from v1)
 
@@ -210,45 +203,43 @@ approved defer  split  needsHuman
 12. **Issue updated at every step** -- tech writer LLM summarizes progress via `UpdateIssueStatus` sub-workflow (fire-and-forget)
 13. **Every exit reports to orchestrator** -- via engine callback API through `ReportCycleResultActivity`
 
-## Asking for requirements before planning
+## The two gates before the merge gate
 
-After the pre-route, and before any context gathering or planning, the cycle checks whether the request is clear enough to build.
+After CI, two awaited sub-workflows run before a person is asked to approve the merge.
 
-1. **Score the request.** The cycle runs [Ambiguity Scoring](Workflow-Ambiguity-Scoring) (product owner role). It reads only the child's decision: `proceed` or `clarify`. The threshold comes from the acceptance rules, not from the cycle. Any other result (for example, the scoring run failed) fails the cycle loudly.
-2. **Clear request.** The cycle goes straight on to context gathering.
-3. **Unclear request.** The cycle runs [Clarifying Questions](Workflow-Clarifying-Questions) and waits for it to finish. That workflow posts the questions on the issue, waits for answers (a reply on the issue counts), and turns the answers into a clarified requirement.
-   - **Answers received and the requirement is resolved:** the clarified requirement is merged into the work item (the original fields are kept, and `clarifiedRequirement` and `clarification` are added). Context gathering and plan generation use this version.
-   - **No answer before the timeout, answers that still leave it unclear, or the questions could not be posted:** the cycle hands the issue to a person (see below).
-   - **The clarification run failed:** the cycle fails loudly (`CYCLE.STEP_FAILED`, `tamma-error`).
+**1. Security scan.** What the cycle does with each result:
 
-### Hand-off to a person
+| Scan result | The cycle |
+|-------------|-----------|
+| `passed` | Goes on to the review panel |
+| `blocked` | Comments on the issue, adds `needs-human`, reports `needsHuman` and stops. The findings are on the pull request. It never reaches the review or the merge gate |
+| `unavailable` | Comments on the issue that the scan did not pass, then goes on to the review panel. The person at the merge gate decides |
+| Result could not be posted on the pull request | Fails the cycle (`error`) |
 
-A hand-off is never a silent stop and never a success:
+**2. Code review panel.** What the cycle does with each result:
 
-- The cycle posts a comment and adds the `needs-human` label (and removes `tamma-processing`). It waits for the platform to confirm both. If that post fails, the cycle fails loudly instead.
-- It records `CYCLE.CLARIFICATION.HANDED_OFF`, with the reason (`timed_out`, `delivery_failed`, or `clarified` but unresolved) in `data.status`.
-- It reports `needsHuman` to the orchestrator.
+| Panel result | The cycle |
+|--------------|-----------|
+| `approve` | Goes on to the merge gate |
+| `request_changes` | Comments on the issue, adds `needs-human`, reports `needsHuman` and stops. The findings are on the pull request. Tamma does not apply review fixes automatically |
+| `unreadable` | Fails the cycle (`error`). Three approvals and one missing review are not an approval |
+| `skipped` | The platform has no read-only review mode (GitLab). The skip is recorded as `CODE_REVIEW.PANEL.SKIPPED` and the cycle goes on to the human merge gate |
+| Result could not be posted on the pull request | Fails the cycle (`error`) |
 
-The comment says what a re-queue will do, and that is what happens:
+### When the Tamma runner is too old
 
-| Reason | What the comment says | What a re-queue does |
-|--------|----------------------|----------------------|
-| No answer in time | Answer the questions above in a reply (if you haven't already), then re-queue | Reads the replies posted since the questions (including any posted during the wait that didn't resume it) and uses them. If there are none, posts the questions again and waits |
-| Questions could not be posted | Re-queue to have Tamma post the questions again | Posts the questions again and waits. If that post fails too, hands off again |
-| Answers left it unclear | Reply below with more detail, then re-queue | Reads only the replies posted after this hand-off comment (the earlier ones were already used). If there are none, posts the questions again and waits |
+Both gates need runner 1.2.0 on the pull request's base branch. If the runner there is older, the cycle does not end in an error. It comments on the issue and the pull request — "Upgrade the Tamma runner to 1.2.0 to enable code review and security scan", with the upgrade command — adds `needs-human`, records `REVIEW_GATES.RUNNER.OUTDATED`, reports `needsHuman` and stops. See [GitHub Integration](GitHub-Integration) for the upgrade steps.
 
-Only replies from the issue author, or from someone with write access to the repository, count as answers. See [Who may answer](Workflow-Clarifying-Questions#who-may-answer).
+## Only the judged commit is merged
 
-### "Can this run fully automatic?" verdict
+The scan report and every review name the commit they ran on. Tamma checks that commit twice:
 
-The cycle records an advisory verdict as the `CYCLE.AUTOMATION_VERDICT.RECORDED` event, twice: at intake (right after scoring) and again after clarification. The orchestrator reads it from the event stream.
+1. **When the merge gate is about to open.** The cycle reads the head of the PR branch. If it is not the judged commit, if it cannot be read, or if the scan and the reviews judged different commits, the gate does not open. The cycle comments on the issue, adds `needs-human`, records `REVIEW_GATES.HEAD.MOVED`, reports `needsHuman` and stops.
+2. **Right before the merge.** The merge gate passes the judged commit along, and the Tamma API reads the head again just before it merges. If the branch moved, nothing is merged; the gate returns `stale` and the cycle hands the issue to a person the same way. See [Merge Approval](Workflow-Merge-Approval).
 
-- **Clarity:** `clear`, `clarified`, or `unclear`.
-- **Actions:** for each action the cycle will request (issue comments, branch, agent run, pull request create and undraft, merge to main, deploy to QA, UAT and production), the cycle asks the governance gate how it would answer. These are previews: they carry no correlation id, so they open no approval and spend no grant.
-- **Fixed human gates:** the merge approval always waits for a person in this cycle, and the production deploy approval does too when it is forced. So the best verdict today is `automatic-with-checkpoints`.
-- **Verdict:** `fully-automatic`, `automatic-with-checkpoints` (with the list of checkpoints), or `needs-you-first` (unclear request, or an action the gate denies). If the gate can't be reached for an action, that action counts as a checkpoint.
+Tamma does not re-run the scan and the review by itself when the branch moves. A person reviews the new commits or re-runs the cycle.
 
-The cycle never branches on the verdict, and no code compares the autonomy dial number. The governance gate already applies the dial and the action levels, and the enforcing gates still decide at each action.
+If neither gate produced a result for a commit (the scan was unavailable and the platform has no review mode), there is nothing to compare, and the person at the merge gate is the only judge.
 
 ## The draft step: why it exists
 
@@ -291,15 +282,12 @@ All exit paths converge to `ReportCycleResultActivity` which reports back to the
 
 | Exit Reason | Trigger |
 |-------------|---------|
-| `success` | Deployment pipeline completed successfully |
+| `success` | The change was merged and deployed and the issue was closed; or a question issue was answered and closed |
+| `partial` | The change was merged and deployed, but a task (for example a docs task) was left for a person. The issue stays open |
 | `deferred` | Plan review decided to defer the issue |
 | `split` | Plan review decided to split into sub-issues |
-| `needsHuman` | Plan review determined human intervention needed, the pre-route sent the issue to a person, or clarification handed off (no answer, still unclear, or the questions could not be posted) |
-| `error` | Branch creation, PR creation, or other unrecoverable failure |
-| `tddFailed` | TDD loop failed after retries |
-| `reviewRejected` | PR review rejected the changes |
-| `mergeFailed` | Merge operation failed |
-| `deployFailed` | Deployment pipeline failed |
+| `needsHuman` | A person has to take over: plan or task review said so, the security scan blocked, the review panel requested changes, the Tamma runner is too old for the two gates, the branch moved after it was scanned and reviewed, the merge was rejected, or the merge was not confirmed in time |
+| `error` | A step failed: for example branch or PR creation, a coding task, CI, an unreadable or unposted scan or review result, an escalated merge gate, or the deployment |
 
 ## Outputs
 
@@ -317,7 +305,6 @@ All exit paths converge to `ReportCycleResultActivity` which reports back to the
 | Activity | Event Type | Description |
 |----------|-----------|-------------|
 | `ValidateWorkItemActivity` | `CYCLE.WORKITEM.VALIDATE` | Validates incoming work item from ADL |
-| `RecordAutomationVerdictActivity` | `CYCLE.AUTOMATION_VERDICT.RECORDED` | Records the advisory "can this run fully automatic?" verdict at intake and after clarification |
 | `ReportCycleResultActivity` | `CYCLE.RESULT.REPORT` | Reports cycle outcome to orchestrator via engine callback API |
 | `WaitForPRApprovalActivity` | `CYCLE.PR.APPROVAL.WAIT` | Bookmark that blocks until PR is approved |
 | `WaitForPRMergedActivity` | `CYCLE.PR.MERGE.WAIT` | Bookmark that blocks until PR is merged |

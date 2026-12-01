@@ -1281,35 +1281,27 @@ public class SingleIssueCycleWorkflow : WorkflowBase
 
         // The base branch's Tamma runner is too old for the two gates. Not an error: a
         // person upgrades it. Comment with the upgrade command, record it, hand over.
-        (DispatchWorkflow Notify, EmitReviewGateEventActivity Emit, ReportCycleResultActivity Report) RunnerOutdatedHandOff(string suffix)
-        {
-            var notify = NotifyIssue("NotifyRunnerOutdated" + suffix, repository, issueNumber,
-                "🔧 " + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
-                + " Until then Tamma cannot review or scan this pull request, so a person needs to take it from here.",
-                new[] { "needs-human" });
-            var emit = new EmitReviewGateEventActivity
-            {
-                Id = "EmitRunnerOutdated" + suffix,
-                Name = "Emit REVIEW_GATES.RUNNER.OUTDATED",
-                EventType = new Input<string>(_ => ReviewGateEvents.RunnerOutdated),
-                IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
-                PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
-                Repository = new Input<string?>(ctx => repository.Get(ctx)),
-                TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
-                Outcome = new Input<string?>(_ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated),
-                Detail = new Input<string?>(_ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote),
-            };
-            emit.SetDisplayText("Emit REVIEW_GATES.RUNNER.OUTDATED");
-            var report = new ReportCycleResultActivity
-            {
-                Id = "ReportRunnerOutdated" + suffix, Name = "Report Runner Outdated",
-                Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
-            };
-            report.SetDisplayText("Report Runner Outdated");
-            return (notify, emit, report);
-        }
-        var scanOutdated = RunnerOutdatedHandOff("AtScan");
-        var panelOutdated = RunnerOutdatedHandOff("AtReview");
+        // (Each node is declared on its own line, with a literal id and name, so the
+        // wiki's workflow map can read it from this source.)
+        var notifyRunnerOutdatedAtScan = NotifyIssue("NotifyRunnerOutdatedAtScan", repository, issueNumber,
+            "🔧 The Tamma runner on the base branch is too old to scan or review this pull request. "
+            + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
+            + " Until then a person needs to take this pull request from here.",
+            new[] { "needs-human" });
+        var emitRunnerOutdatedAtScan = GateEvent("EmitRunnerOutdatedAtScan", "Emit REVIEW_GATES.RUNNER.OUTDATED",
+            ReviewGateEvents.RunnerOutdated, Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated,
+            _ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote, issueNumber, prNumber, repository, tenantId);
+        var reportRunnerOutdatedAtScan = NeedsHumanReport("ReportRunnerOutdatedAtScan", "Report Runner Outdated", issueNumber);
+
+        var notifyRunnerOutdatedAtReview = NotifyIssue("NotifyRunnerOutdatedAtReview", repository, issueNumber,
+            "🔧 The Tamma runner on the base branch is too old to scan or review this pull request. "
+            + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
+            + " Until then a person needs to take this pull request from here.",
+            new[] { "needs-human" });
+        var emitRunnerOutdatedAtReview = GateEvent("EmitRunnerOutdatedAtReview", "Emit REVIEW_GATES.RUNNER.OUTDATED",
+            ReviewGateEvents.RunnerOutdated, Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated,
+            _ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote, issueNumber, prNumber, repository, tenantId);
+        var reportRunnerOutdatedAtReview = NeedsHumanReport("ReportRunnerOutdatedAtReview", "Report Runner Outdated", issueNumber);
 
         var scanRunnerOutdatedCheck = new FlowDecision(ctx => scanRunnerOutdated.Get(ctx))
         { Id = "ScanRunnerOutdated", Name = "Runner Too Old To Scan?" };
@@ -1338,42 +1330,33 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         };
         checkJudgedHead.SetDisplayText("Still The Judged Commit?");
 
-        (DispatchWorkflow Notify, EmitReviewGateEventActivity Emit, ReportCycleResultActivity Report) StaleHandOff(string suffix, string when)
-        {
-            var notify = NotifyIssue("NotifyJudgedHeadStale" + suffix, repository, issueNumber,
-                "⏸️ The pull request branch changed after the security scan and code review ran (" + when + "), "
-                + "so nobody has scanned or reviewed the commit it is at now. Tamma did not merge it. "
-                + "A person needs to review the new commits, or re-run the cycle for this issue.",
-                new[] { "needs-human" }, new[] { "tamma-processing" });
-            var emit = new EmitReviewGateEventActivity
-            {
-                Id = "EmitJudgedHeadStale" + suffix,
-                Name = "Emit REVIEW_GATES.HEAD.MOVED",
-                EventType = new Input<string>(_ => ReviewGateEvents.HeadMoved),
-                IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
-                PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
-                Repository = new Input<string?>(ctx => repository.Get(ctx)),
-                TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
-                Outcome = new Input<string?>(_ => Tamma.Core.CodeReview.JudgedHead.Moved),
-                Detail = new Input<string?>(ctx => when + ": " + (judgedHeadDetail.Get(ctx) ?? "")),
-            };
-            emit.SetDisplayText("Emit REVIEW_GATES.HEAD.MOVED");
-            var report = new ReportCycleResultActivity
-            {
-                Id = "ReportJudgedHeadStale" + suffix, Name = "Report Stale Scan And Review",
-                Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
-            };
-            report.SetDisplayText("Report Stale Scan And Review");
-            return (notify, emit, report);
-        }
-        var staleAtGate = StaleHandOff("AtGate", "found when the merge gate was about to open");
-        var staleAtMerge = StaleHandOff("AtMerge", "found right before the merge");
+        var notifyJudgedHeadStaleAtGate = NotifyIssue("NotifyJudgedHeadStaleAtGate", repository, issueNumber,
+            "⏸️ The pull request branch changed after the security scan and code review ran (found when the merge gate was about to open), "
+            + "so nobody has scanned or reviewed the commit it is at now. Tamma did not merge it. "
+            + "A person needs to review the new commits, or re-run the cycle for this issue.",
+            new[] { "needs-human" }, new[] { "tamma-processing" });
+        var emitJudgedHeadStaleAtGate = GateEvent("EmitJudgedHeadStaleAtGate", "Emit REVIEW_GATES.HEAD.MOVED",
+            ReviewGateEvents.HeadMoved, Tamma.Core.CodeReview.JudgedHead.Moved,
+            ctx => "found when the merge gate was about to open: " + (judgedHeadDetail.Get(ctx) ?? ""),
+            issueNumber, prNumber, repository, tenantId);
+        var reportJudgedHeadStaleAtGate = NeedsHumanReport("ReportJudgedHeadStaleAtGate", "Report Stale Scan And Review", issueNumber);
+
+        var notifyJudgedHeadStaleAtMerge = NotifyIssue("NotifyJudgedHeadStaleAtMerge", repository, issueNumber,
+            "⏸️ The pull request branch changed after the security scan and code review ran (found right before the merge), "
+            + "so nobody has scanned or reviewed the commit it is at now. Tamma did not merge it. "
+            + "A person needs to review the new commits, or re-run the cycle for this issue.",
+            new[] { "needs-human" }, new[] { "tamma-processing" });
+        var emitJudgedHeadStaleAtMerge = GateEvent("EmitJudgedHeadStaleAtMerge", "Emit REVIEW_GATES.HEAD.MOVED",
+            ReviewGateEvents.HeadMoved, Tamma.Core.CodeReview.JudgedHead.Moved,
+            ctx => "found right before the merge: " + (judgedHeadDetail.Get(ctx) ?? ""),
+            issueNumber, prNumber, repository, tenantId);
+        var reportJudgedHeadStaleAtMerge = NeedsHumanReport("ReportJudgedHeadStaleAtMerge", "Report Stale Scan And Review", issueNumber);
 
         var securityScan = new DispatchWorkflow
         {
             Id = "SecurityScan",
             Name = "Security Scan",
-            WorkflowDefinitionId = new(SecurityScanWorkflow.DefinitionId),
+            WorkflowDefinitionId = new("security-scan"),
             Input = new(ctx => new Dictionary<string, object>
             {
                 ["repository"] = repository.Get(ctx),
@@ -1441,7 +1424,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         {
             Id = "ReviewPanel",
             Name = "Code Review Panel",
-            WorkflowDefinitionId = new(CodeReviewPanelWorkflow.DefinitionId),
+            WorkflowDefinitionId = new("code-review-panel"),
             Input = new(ctx => new Dictionary<string, object>
             {
                 ["repository"] = repository.Get(ctx),
@@ -2198,10 +2181,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
                 securityScan, securityScanOk, securityScanRoute, securityScanRouteUnknown, notifySecurityBlocked, reportSecurityBlocked,
-                scanRunnerOutdatedCheck, scanOutdated.Notify, scanOutdated.Emit, scanOutdated.Report,
-                panelRunnerOutdatedCheck, panelOutdated.Notify, panelOutdated.Emit, panelOutdated.Report,
-                checkJudgedHead, staleAtGate.Notify, staleAtGate.Emit, staleAtGate.Report,
-                staleAtMerge.Notify, staleAtMerge.Emit, staleAtMerge.Report,
+                scanRunnerOutdatedCheck, notifyRunnerOutdatedAtScan, emitRunnerOutdatedAtScan, reportRunnerOutdatedAtScan,
+                panelRunnerOutdatedCheck, notifyRunnerOutdatedAtReview, emitRunnerOutdatedAtReview, reportRunnerOutdatedAtReview,
+                checkJudgedHead, notifyJudgedHeadStaleAtGate, emitJudgedHeadStaleAtGate, reportJudgedHeadStaleAtGate,
+                notifyJudgedHeadStaleAtMerge, emitJudgedHeadStaleAtMerge, reportJudgedHeadStaleAtMerge,
                 notifySecurityUnavailable, codeReviewPanel, reviewPanelOk,
                 reviewApproved,
                 reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
@@ -2494,10 +2477,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(securityScanOk, "False", emitStepFailed),
                 // A runner too old to scan cannot review either: hand over with the upgrade note.
                 ConnectOutcome(securityScanOk, "True", scanRunnerOutdatedCheck),
-                ConnectOutcome(scanRunnerOutdatedCheck, "True", scanOutdated.Notify),
-                ConnectOutcome(scanRunnerOutdatedCheck, "True", scanOutdated.Emit),
-                Connect(scanOutdated.Emit, scanOutdated.Report),
-                Connect(scanOutdated.Report, finish),
+                ConnectOutcome(scanRunnerOutdatedCheck, "True", notifyRunnerOutdatedAtScan),
+                ConnectOutcome(scanRunnerOutdatedCheck, "True", emitRunnerOutdatedAtScan),
+                Connect(emitRunnerOutdatedAtScan, reportRunnerOutdatedAtScan),
+                Connect(reportRunnerOutdatedAtScan, finish),
                 ConnectOutcome(scanRunnerOutdatedCheck, "False", securityScanRoute),
                 // A block never reaches the review or the merge gate: a person takes over.
                 ConnectOutcome(securityScanRoute, "Blocked", notifySecurityBlocked),
@@ -2514,10 +2497,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(codeReviewPanel, reviewPanelOk),
                 ConnectOutcome(reviewPanelOk, "False", emitStepFailed),
                 ConnectOutcome(reviewPanelOk, "True", panelRunnerOutdatedCheck),
-                ConnectOutcome(panelRunnerOutdatedCheck, "True", panelOutdated.Notify),
-                ConnectOutcome(panelRunnerOutdatedCheck, "True", panelOutdated.Emit),
-                Connect(panelOutdated.Emit, panelOutdated.Report),
-                Connect(panelOutdated.Report, finish),
+                ConnectOutcome(panelRunnerOutdatedCheck, "True", notifyRunnerOutdatedAtReview),
+                ConnectOutcome(panelRunnerOutdatedCheck, "True", emitRunnerOutdatedAtReview),
+                Connect(emitRunnerOutdatedAtReview, reportRunnerOutdatedAtReview),
+                Connect(reportRunnerOutdatedAtReview, finish),
                 ConnectOutcome(panelRunnerOutdatedCheck, "False", reviewApproved),
                 ConnectOutcome(reviewApproved, "True", checkUndraftSupported),
                 // request_changes → a person (needsHuman). No automatic fix round: review-fix
@@ -2542,12 +2525,12 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(markDraftSkipped, checkJudgedHead),
                 // The gate opens only for the commit that was scanned and reviewed.
                 ConnectOutcome(checkJudgedHead, "Current", mergeApprovalGate),
-                ConnectOutcome(checkJudgedHead, "Moved", staleAtGate.Notify),
-                ConnectOutcome(checkJudgedHead, "Moved", staleAtGate.Emit),
-                ConnectOutcome(checkJudgedHead, "Unknown", staleAtGate.Notify),
-                ConnectOutcome(checkJudgedHead, "Unknown", staleAtGate.Emit),
-                Connect(staleAtGate.Emit, staleAtGate.Report),
-                Connect(staleAtGate.Report, finish),
+                ConnectOutcome(checkJudgedHead, "Moved", notifyJudgedHeadStaleAtGate),
+                ConnectOutcome(checkJudgedHead, "Moved", emitJudgedHeadStaleAtGate),
+                ConnectOutcome(checkJudgedHead, "Unknown", notifyJudgedHeadStaleAtGate),
+                ConnectOutcome(checkJudgedHead, "Unknown", emitJudgedHeadStaleAtGate),
+                Connect(emitJudgedHeadStaleAtGate, reportJudgedHeadStaleAtGate),
+                Connect(reportJudgedHeadStaleAtGate, finish),
 
                 // 11b-12. Merge-Approval Gate (human merge/test/reject + acts on it)
                 //         → branch on the gate `outcome`. ONLY merge → WaitForPRMerged.
@@ -2564,10 +2547,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
 
                 // reject → human-handoff terminal (loud), never waitForMerged
                 // Refused right before the merge because the branch moved: a person takes over.
-                ConnectOutcome(gateOutcomeSwitch, "Stale", staleAtMerge.Notify),
-                ConnectOutcome(gateOutcomeSwitch, "Stale", staleAtMerge.Emit),
-                Connect(staleAtMerge.Emit, staleAtMerge.Report),
-                Connect(staleAtMerge.Report, finish),
+                ConnectOutcome(gateOutcomeSwitch, "Stale", notifyJudgedHeadStaleAtMerge),
+                ConnectOutcome(gateOutcomeSwitch, "Stale", emitJudgedHeadStaleAtMerge),
+                Connect(emitJudgedHeadStaleAtMerge, reportJudgedHeadStaleAtMerge),
+                Connect(reportJudgedHeadStaleAtMerge, finish),
                 ConnectOutcome(gateOutcomeSwitch, "Reject", notifyMergeRejected),
                 ConnectOutcome(gateOutcomeSwitch, "Reject", reportMergeRejected),
                 Connect(reportMergeRejected, finish),
@@ -3076,6 +3059,40 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         { Id = id, Name = name };
         gate.SetDisplayText(name);
         return gate;
+    }
+
+    /// <summary>A <see cref="ReviewGateEvents"/> audit node for one of the cycle's gate hand-overs.</summary>
+    private static EmitReviewGateEventActivity GateEvent(
+        string id, string name, string eventType, string outcome,
+        Func<Elsa.Expressions.Models.ExpressionExecutionContext, string?> detail,
+        Variable<int> issueNumber, Variable<int> prNumber, Variable<string> repository, Variable<string> tenantId)
+    {
+        var emit = new EmitReviewGateEventActivity
+        {
+            Id = id,
+            Name = name,
+            EventType = new Input<string>(_ => eventType),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
+            Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Outcome = new Input<string?>(_ => outcome),
+            Detail = new Input<string?>(ctx => detail(ctx)),
+        };
+        emit.SetDisplayText(name);
+        return emit;
+    }
+
+    /// <summary>The terminal report of a hand-over to a person (reason <c>needsHuman</c>).</summary>
+    private static ReportCycleResultActivity NeedsHumanReport(string id, string name, Variable<int> issueNumber)
+    {
+        var report = new ReportCycleResultActivity
+        {
+            Id = id, Name = name,
+            Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        report.SetDisplayText(name);
+        return report;
     }
 
     private static FlowConnection Connect(IActivity source, IActivity target)

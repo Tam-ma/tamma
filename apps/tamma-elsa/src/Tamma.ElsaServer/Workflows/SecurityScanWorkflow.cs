@@ -49,7 +49,7 @@ public class SecurityScanWorkflow : WorkflowBase
     protected override void Build(IWorkflowBuilder builder)
     {
         builder.Name = "Security Scan";
-        builder.DefinitionId = DefinitionId;
+        builder.DefinitionId = "security-scan";
         builder.Version = WorkflowVersions.ComputedVersion;
         builder.Description = "Deterministic security scan of a pull request; a high or critical finding blocks";
 
@@ -165,10 +165,10 @@ public class SecurityScanWorkflow : WorkflowBase
         };
         post.SetDisplayText("Post Scan Result On PR");
 
-        Sequence Outputs(string id, bool reported) => new()
+        Sequence Outputs(string id, string name, bool reported) => new()
         {
             Id = id,
-            Name = reported ? "Set Outputs (reported)" : "Set Outputs (not reported)",
+            Name = name,
             Activities =
             {
                 WithLabel(new SetOutput { Id = id + "Status", OutputName = new("status"), OutputValue = new(ctx => (object)status.Get(ctx)) }, "Set Status"),
@@ -180,8 +180,8 @@ public class SecurityScanWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = id + "Error", OutputName = new("error"), OutputValue = new(ctx => (object)(reported ? "" : postError.Get(ctx) ?? "")) }, "Set Error"),
             },
         };
-        var reportedOutputs = Outputs("SecurityScanReported", reported: true);
-        var notReportedOutputs = Outputs("SecurityScanNotReported", reported: false);
+        var reportedOutputs = Outputs("SecurityScanReported", "Set Outputs (reported)", reported: true);
+        var notReportedOutputs = Outputs("SecurityScanNotReported", "Set Outputs (not reported)", reported: false);
 
         var finish = new Finish { Id = "FinishSecurityScan", Name = "Complete" };
         finish.SetDisplayText("Complete");
@@ -194,9 +194,9 @@ public class SecurityScanWorkflow : WorkflowBase
             Connections =
             {
                 Connect(init, scanRun),
-                ConnectOutcome(scanRun, WaitForAgentRunActivity.OutcomeReceived, evaluate),
-                ConnectOutcome(scanRun, WaitForAgentRunActivity.OutcomeTimeout, evaluate),
-                ConnectOutcome(scanRun, WaitForAgentRunActivity.OutcomeFailed, evaluate),
+                ConnectOutcome(scanRun, "Received", evaluate),
+                ConnectOutcome(scanRun, "Timeout", evaluate),
+                ConnectOutcome(scanRun, "Failed", evaluate),
                 Connect(evaluate, emit),
                 Connect(emit, post),
                 ConnectOutcome(post, "Posted", reportedOutputs),

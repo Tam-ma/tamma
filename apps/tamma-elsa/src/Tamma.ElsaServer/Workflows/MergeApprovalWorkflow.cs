@@ -37,7 +37,9 @@ namespace Tamma.ElsaServer.Workflows;
 ///   ReadInputs → WaitMergeApproval (bookmark)
 ///     ├─ Merge   → EmitMergeRequested → DispatchMerge → (read `success`)
 ///     │             ├─ success → EmitMerged → MergeOutputs (outcome="merge") → Finish
-///     │             └─ failure → EmitMergeFailed → [escalate terminal] (outcome="escalated")
+///     │             └─ failure → EmitMergeFailed → refused because the head moved (HEAD_MOVED)?
+///     │                           ├─ yes → StaleOutputs (outcome="stale") → Finish
+///     │                           └─ no  → [escalate terminal] (outcome="escalated")
 ///     ├─ Test    → EmitTestDecision → increment → cap check (>=3)
 ///     │             ├─ under cap → EmitTestRequested → DispatchTesting (ci-with-debug-retry) → loop back to gate
 ///     │             └─ over cap  → [escalate terminal] (outcome="escalated")

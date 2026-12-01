@@ -57,7 +57,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
     protected override void Build(IWorkflowBuilder builder)
     {
         builder.Name = "Code Review Panel";
-        builder.DefinitionId = DefinitionId;
+        builder.DefinitionId = "code-review-panel";
         builder.Version = WorkflowVersions.ComputedVersion;
         builder.Description = "Multi-role read-only review of a pull request diff; every member must approve";
 
@@ -291,12 +291,12 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                     : $"the review run timed out or could not be dispatched: {runError.Get(ctx)}");
         });
 
-        EmitReviewGateEventActivity EmitMember(string id)
+        EmitReviewGateEventActivity EmitMember(string id, string name)
         {
             var emit = new EmitReviewGateEventActivity
             {
                 Id = id,
-                Name = "Emit CODE_REVIEW.MEMBER.REVIEWED",
+                Name = name,
                 EventType = new Input<string>(_ => ReviewGateEvents.MemberReviewed),
                 IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
                 PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
@@ -306,27 +306,27 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                 Outcome = new Input<string?>(ctx => lastOutcome.Get(ctx)),
                 Detail = new Input<string?>(ctx => lastDetail.Get(ctx)),
             };
-            emit.SetDisplayText("Emit CODE_REVIEW.MEMBER.REVIEWED");
+            emit.SetDisplayText(name);
             return emit;
         }
-        var emitVerdict = EmitMember("EmitMemberVerdict");
-        var emitPromptFailed = EmitMember("EmitMemberPromptFailed");
-        var emitRunFailed = EmitMember("EmitMemberRunFailed");
+        var emitVerdict = EmitMember("EmitMemberVerdict", "Emit CODE_REVIEW.MEMBER.REVIEWED");
+        var emitPromptFailed = EmitMember("EmitMemberPromptFailed", "Emit CODE_REVIEW.MEMBER.REVIEWED (no prompt)");
+        var emitRunFailed = EmitMember("EmitMemberRunFailed", "Emit CODE_REVIEW.MEMBER.REVIEWED (no run)");
 
-        SetVariable Next(string id)
+        SetVariable Next(string id, string name)
         {
             var next = new SetVariable
             {
                 Id = id,
-                Name = "Next Reviewer",
+                Name = name,
                 Variable = memberIndex,
                 Value = new Input<object?>(ctx => (object)(memberIndex.Get(ctx) + 1)),
             };
-            next.SetDisplayText("Next Reviewer");
+            next.SetDisplayText(name);
             return next;
         }
-        var nextAfterVerdict = Next("NextReviewerAfterVerdict");
-        var nextAfterPromptFailed = Next("NextReviewerAfterPromptFailure");
+        var nextAfterVerdict = Next("NextReviewerAfterVerdict", "Next Reviewer");
+        var nextAfterPromptFailed = Next("NextReviewerAfterPromptFailure", "Next Reviewer (after a missing prompt)");
 
         var aggregate = new SetVariable
         {
@@ -390,10 +390,10 @@ public class CodeReviewPanelWorkflow : WorkflowBase
         };
         post.SetDisplayText("Post Panel Result On PR");
 
-        Sequence Outputs(string id, bool posted) => new()
+        Sequence Outputs(string id, string name, bool posted) => new()
         {
             Id = id,
-            Name = posted ? "Set Outputs (posted)" : "Set Outputs (not posted)",
+            Name = name,
             Activities =
             {
                 WithLabel(new SetOutput { Id = id + "Decision", OutputName = new("decision"), OutputValue = new(ctx => (object)decision.Get(ctx)) }, "Set Decision"),
@@ -405,8 +405,8 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = id + "Error", OutputName = new("error"), OutputValue = new(ctx => (object)(posted ? "" : postError.Get(ctx) ?? "")) }, "Set Error"),
             },
         };
-        var postedOutputs = Outputs("PanelPosted", posted: true);
-        var notPostedOutputs = Outputs("PanelNotPosted", posted: false);
+        var postedOutputs = Outputs("PanelPosted", "Set Outputs (posted)", posted: true);
+        var notPostedOutputs = Outputs("PanelNotPosted", "Set Outputs (not posted)", posted: false);
 
         var finish = new Finish { Id = "FinishCodeReviewPanel", Name = "Complete" };
         finish.SetDisplayText("Complete");
@@ -444,14 +444,14 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                 Connect(emitPromptFailed, nextAfterPromptFailed),
                 Connect(nextAfterPromptFailed, hasMore),
 
-                ConnectOutcome(reviewRun, WaitForAgentRunActivity.OutcomeReceived, recordVerdict),
+                ConnectOutcome(reviewRun, "Received", recordVerdict),
                 Connect(recordVerdict, emitVerdict),
                 Connect(emitVerdict, nextAfterVerdict),
                 Connect(nextAfterVerdict, hasMore),
 
                 // A run that timed out or was never dispatched: the next ones would too. Stop.
-                ConnectOutcome(reviewRun, WaitForAgentRunActivity.OutcomeTimeout, recordRunFailed),
-                ConnectOutcome(reviewRun, WaitForAgentRunActivity.OutcomeFailed, recordRunFailed),
+                ConnectOutcome(reviewRun, "Timeout", recordRunFailed),
+                ConnectOutcome(reviewRun, "Failed", recordRunFailed),
                 Connect(recordRunFailed, emitRunFailed),
                 Connect(emitRunFailed, aggregate),
 
