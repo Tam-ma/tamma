@@ -69,6 +69,7 @@ public class MergeWorkflow : WorkflowBase
         var branchNameVar = builder.WithVariable<string>("BranchName", "").Persisted();
         var mergeStrategyVar = builder.WithVariable<string>("MergeStrategy", MergePullRequestActivity.DefaultStrategy).Persisted();
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
+        var closeAssociatedIssueVar = builder.WithVariable<bool>("CloseAssociatedIssue", true).Persisted();
 
         var mergeShaVar = builder.WithVariable<string>("MergeSha", "").Persisted();
         var issueClosedVar = builder.WithVariable<bool>("IssueClosed", false).Persisted();
@@ -99,6 +100,7 @@ public class MergeWorkflow : WorkflowBase
                 mergeStrategyVar.Set(ctx, MergePullRequestActivity.NormalizeStrategy(strategy));
 
                 tenantIdVar.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                closeAssociatedIssueVar.Set(ctx, UpdateIssueStatusWorkflow.ReadOptionalBool(ctx.GetInput<object>("closeAssociatedIssue"), true));
                 startedAtTicksVar.Set(ctx, DateTime.UtcNow.Ticks);
                 return (object)repo;
             })
@@ -116,6 +118,7 @@ public class MergeWorkflow : WorkflowBase
             IssueNumber = new Input<int>(ctx => issueNumberVar.Get(ctx)),
             BranchName = new Input<string>(ctx => branchNameVar.Get(ctx)),
             MergeStrategy = new Input<string>(ctx => mergeStrategyVar.Get(ctx)),
+            CloseAssociatedIssue = new Input<bool>(ctx => closeAssociatedIssueVar.Get(ctx)),
             MergeSha = new Output<string?>(mergeShaVar),
             IssueClosed = new Output<bool>(issueClosedVar),
             BranchDeleted = new Output<bool>(branchDeletedVar),

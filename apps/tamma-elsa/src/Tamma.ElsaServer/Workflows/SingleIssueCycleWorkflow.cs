@@ -1247,6 +1247,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["prUrl"] = prUrl.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
+                // The merge must not close the issue: the cycle closes it after deploying.
+                ["closeAssociatedIssue"] = false,
             }),
             WaitForCompletion = new(true), // block until the human decides + the gate acts
             Result = new(subResult),       // capture the gate's outputs (incl. `outcome`)
@@ -1319,13 +1321,33 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // ================================================================
         // 14. Update & Close Issue
         // ================================================================
-        // Runs after a successful deployment (not in parallel with it), is awaited, and
-        // asks update-issue-status to close the issue. Success requires the platform to
-        // report the issue closed.
+        // The only place the cycle closes the issue: after a successful deployment (the
+        // PR body only references the issue and the merge is told not to close it). The
+        // close runs first and must be confirmed; only then is the "resolved" comment and
+        // the tamma-completed label posted, so a failed close never leaves a "resolved"
+        // issue behind.
         var closeIssue = new DispatchWorkflow
         {
             Id = "CloseIssue",
             Name = "Close Issue",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["message"] = "",
+                ["closeIssue"] = true,
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        closeIssue.SetDisplayText("Close Issue");
+
+        var postResolved = new DispatchWorkflow
+        {
+            Id = "PostResolved",
+            Name = "Post Resolved",
             WorkflowDefinitionId = new("update-issue-status"),
             Input = new(ctx => new Dictionary<string, object>
             {
@@ -1336,13 +1358,18 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["removeLabels"] = new[] { "tamma-processing" },
                 ["prNumber"] = prNumber.Get(ctx),
                 ["prUrl"] = prUrl.Get(ctx),
-                ["closeIssue"] = true,
                 ["tenantId"] = tenantId.Get(ctx),
             }),
             WaitForCompletion = new(true),
             Result = new(subResult),
         };
-        closeIssue.SetDisplayText("Close Issue");
+        postResolved.SetDisplayText("Post Resolved");
+
+        var postResolvedOk = StepGate("PostResolvedOk", "Resolved Comment Posted?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "close-issue",
+            ctx => "the issue is closed but the resolved comment / labels were not confirmed: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
 
         var closeIssueOk = StepGate("CloseIssueOk", "Issue Closed?",
             ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
@@ -1833,7 +1860,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
                 extractGateOutcome, gateOutcomeSwitch,
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
-                waitForMerged, closeIssue, closeIssueOk, deploymentPipeline, deployOk,
+                waitForMerged, closeIssue, closeIssueOk, postResolved, postResolvedOk, deploymentPipeline, deployOk,
                 hasDeferredWork, notifyPartialDelivery, partialDeliveryNoticeOk,
                 emitCycleCompleted, ackResolvedDelivered, ackPartialDelivered,
                 // Notifications (fire-and-forget)
@@ -2180,7 +2207,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(deployOk, "True", hasDeferredWork),
                 ConnectOutcome(hasDeferredWork, "False", closeIssue),
                 Connect(closeIssue, closeIssueOk),
-                ConnectOutcome(closeIssueOk, "True", ackResolvedDelivered),
+                ConnectOutcome(closeIssueOk, "True", postResolved),
+                Connect(postResolved, postResolvedOk),
+                ConnectOutcome(postResolvedOk, "True", ackResolvedDelivered),
+                ConnectOutcome(postResolvedOk, "False", emitStepFailed),
                 Connect(ackResolvedDelivered, emitCycleCompleted),
                 ConnectOutcome(closeIssueOk, "False", emitStepFailed),
                 Connect(emitCycleCompleted, reportSuccess),

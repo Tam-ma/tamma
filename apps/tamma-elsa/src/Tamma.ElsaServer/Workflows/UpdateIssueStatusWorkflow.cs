@@ -242,6 +242,17 @@ public class UpdateIssueStatusWorkflow : WorkflowBase
     /// hand back a string or a <see cref="System.Text.Json.JsonElement"/>. Anything that
     /// is not clearly <c>true</c> means "do not close".
     /// </summary>
+    /// <summary>An optional bool input; <paramref name="fallback"/> when absent or unreadable.</summary>
+    internal static bool ReadOptionalBool(object? raw, bool fallback) => raw switch
+    {
+        null => fallback,
+        bool b => b,
+        string s when bool.TryParse(s, out var parsed) => parsed,
+        System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.True } => true,
+        System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.False } => false,
+        _ => fallback,
+    };
+
     internal static bool ReadCloseIssue(object? raw) => raw switch
     {
         bool b => b,

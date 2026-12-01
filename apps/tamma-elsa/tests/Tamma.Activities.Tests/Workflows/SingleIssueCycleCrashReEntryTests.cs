@@ -301,6 +301,80 @@ public class SingleIssueCycleCrashReEntryTests
         Stubs.Invoked.Should().NotContain("merge-approval");
     }
 
+    // ── After the merge: deploy, then close (the merge never closes) ──────
+
+    private void MergeApproved()
+    {
+        Stubs.GateOutcome = "merge";
+        _world.MergeBuffer.Record(WaitForPRMergedActivity.BookmarkName(Tenant.ToString(), Repo, 7), "merge-sha");
+    }
+
+    private static bool IsClose((string Id, IDictionary<string, object> Input) c)
+        => c.Id == "update-issue-status" && c.Input.TryGetValue("closeIssue", out var v) && v is true;
+
+    [Test]
+    public async Task A_merged_and_deployed_cycle_closes_the_issue_only_after_deploying_and_acknowledges_delivery()
+    {
+        MergeApproved();
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+        await WaitUntilAsync(() => _world.CycleResults.Contains("success"), "the cycle reported success");
+
+        var calls = Stubs.Calls.ToList();
+        calls.Single(c => c.Id == "merge-approval").Input["closeAssociatedIssue"].Should().Be(false,
+            "the merge must not close the issue");
+        var deployAt = calls.FindIndex(c => c.Id == "deployment-pipeline");
+        var closeAt = calls.FindIndex(IsClose);
+        deployAt.Should().BeGreaterThanOrEqualTo(0);
+        closeAt.Should().BeGreaterThan(deployAt, "the issue is closed only after the deployment succeeded");
+        calls.FindIndex(c => c.Id == "update-issue-status" && c.Input.TryGetValue("addLabels", out var l)
+                                 && l is string[] labels && labels.Contains("tamma-completed"))
+            .Should().BeGreaterThan(closeAt, "\"resolved\" is posted only once the close is confirmed");
+
+        await WaitUntilAsync(() => _world.Events(CycleEvents.DeliveryAcknowledged).Any(), "the delivery acknowledgement");
+        _world.Events(CycleEvents.Completed).Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task A_failed_deployment_never_closes_the_issue()
+    {
+        MergeApproved();
+        Stubs.DeploymentStatus = "failed:qa";
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+        await WaitUntilAsync(() => _world.CycleResults.Contains("error"), "the cycle reported the failed deploy");
+
+        Stubs.Calls.Should().NotContain(c => IsClose(c), "an undeployed change must leave the issue open");
+        _world.Events(CycleEvents.DeliveryAcknowledged).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task A_deployed_cycle_with_a_deferred_docs_task_leaves_the_issue_open()
+    {
+        MergeApproved();
+        Stubs.TasksJson = JsonSerializer.Serialize(StoredTasks.Select(t => (object)new
+        {
+            id = t.Id, kind = "code", description = $"implement {t.Id}", files = new[] { t.File }, dependsOn = Array.Empty<string>(), testing = "unit",
+        }).Append(new
+        {
+            id = "T4", kind = "docs", description = "update the README", files = new[] { "README.md" }, dependsOn = Array.Empty<string>(), testing = "review",
+        }));
+        await using var host = await HostAsync("github_actions");
+        await StartCycleAsync(host);
+        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
+        await DeliverReviewAsync(host);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+
+        Stubs.Calls.Should().NotContain(c => IsClose(c), "deferred work keeps the issue open — and the notice says so truthfully");
+        _world.CycleResults.Should().NotContain("success");
+        Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
+                             && (m as string ?? "").Contains("T4")).Should().BeTrue("the partial-delivery notice names the deferred task");
+    }
+
     [Test]
     public async Task A_rejected_merge_reports_needs_human_before_the_cycle_ends()
     {
@@ -400,6 +474,8 @@ public class SingleIssueCycleCrashReEntryTests
         private readonly object _gate = new();
 
         public HashSet<string> BranchFiles { get; } = new(StringComparer.Ordinal);
+        /// <summary>Merged-PR notifications that arrived before the cycle waited (consumed by WaitForPRMerged).</summary>
+        public PendingPrMergeBuffer MergeBuffer { get; } = new();
         /// <summary>Verdicts the review runs return, in order ("approve" when empty; "" = no verdict).</summary>
         public ConcurrentQueue<string> ReviewVerdicts { get; } = new();
         public List<string> Dispatched { get; } = new();
@@ -479,6 +555,7 @@ public class SingleIssueCycleCrashReEntryTests
         services.AddSingleton<IAgentDispatchService>(new FakeDispatch(world));
         services.AddSingleton<IAgentResultCollectorService>(new FakeCollector(world));
         services.AddSingleton<PendingAgentRunCompletionBuffer>();
+        services.AddSingleton(world.MergeBuffer);
 
         // AC3: the REAL re-entry read, registered explicitly (not inherited from a default).
         services.AddSingleton<ITaskLoopReEntryService>(new TaskLoopReEntryService(
@@ -678,14 +755,19 @@ public class SingleIssueCycleCrashReEntryTests
     private static class Stubs
     {
         public static readonly ConcurrentBag<string> Invoked = new();
+        /// <summary>Every stub run in order, with the input it received.</summary>
+        public static readonly ConcurrentQueue<(string Id, IDictionary<string, object> Input)> Calls = new();
         public static string TasksJson = SingleIssueCycleCrashReEntryTests.TasksJson(StoredTasks);
 
         public static string GateOutcome = "reject";
+        public static string DeploymentStatus = "success";
 
         public static void Reset()
         {
             Invoked.Clear();
+            Calls.Clear();
             GateOutcome = "reject";
+            DeploymentStatus = "success";
             TasksJson = SingleIssueCycleCrashReEntryTests.TasksJson(StoredTasks);
         }
 
@@ -711,7 +793,11 @@ public class SingleIssueCycleCrashReEntryTests
         {
             private readonly string _id;
             public Record(string id) => _id = id;
-            protected override void Execute(ActivityExecutionContext context) => Invoked.Add(_id);
+            protected override void Execute(ActivityExecutionContext context)
+            {
+                Invoked.Add(_id);
+                Calls.Enqueue((_id, new Dictionary<string, object>(context.WorkflowExecutionContext.Input)));
+            }
         }
 
         public class ContextGathering : Stub
@@ -765,7 +851,11 @@ public class SingleIssueCycleCrashReEntryTests
         public class CodeReview : Stub { protected override string Id => "code-review"; }
         public class ReviewFix : Stub { protected override string Id => "review-fix"; }
         public class CreateIssues : Stub { protected override string Id => "create-issues"; }
-        public class Deployment : Stub { protected override string Id => "deployment-pipeline"; }
+        public class Deployment : Stub
+        {
+            protected override string Id => "deployment-pipeline";
+            protected override Dictionary<string, Func<object>> Outputs => new() { ["deploymentStatus"] = () => DeploymentStatus };
+        }
         public class UpdateIssueStatus : Stub { protected override string Id => "update-issue-status"; }
 
         public class MergeApproval : Stub

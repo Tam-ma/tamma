@@ -434,6 +434,16 @@ public class CreatePullRequestActivity : Activity
     /// matched inside <c>#55</c> / <c>#512</c> — otherwise the auto-close keyword
     /// would be wrongly suppressed for low issue numbers.
     /// </summary>
+    /// <summary>
+    /// Rewrites platform closing keywords aimed at <paramref name="issueNumber"/>
+    /// (close/closes/closed, fix/fixes/fixed, resolve/resolves/resolved, any case, optional
+    /// colon) to a plain <c>Refs #N</c>, so merging the PR cannot close the issue. Pure.
+    /// </summary>
+    public static string NeutralizeClosingKeywords(string body, int issueNumber)
+        => Regex.Replace(body,
+            $@"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(#{issueNumber})(?!\d)",
+            "Refs $1", RegexOptions.IgnoreCase);
+
     public static bool HasIssueReference(string? body, int issueNumber)
         => !string.IsNullOrEmpty(body)
            && Regex.IsMatch(body, $@"(?<!\d)#{issueNumber}(?!\d)");
@@ -455,14 +465,15 @@ public class CreatePullRequestActivity : Activity
 
         if (!string.IsNullOrWhiteSpace(aiBody))
         {
-            sb.Append(aiBody.Trim());
+            // The PR references the issue but must never close it: the cycle closes the
+            // issue itself, only after the deployment succeeded. A closing keyword here
+            // (or one the model wrote) would make the platform close it at merge.
+            var safeBody = NeutralizeClosingKeywords(aiBody.Trim(), issueNumber);
+            sb.Append(safeBody);
             sb.Append("\n\n");
-            // Ensure the issue-close keyword is present even if the AI omitted it.
-            // Word-boundary match so `#5` isn't considered present inside `#55`
-            // / `#512` (which would wrongly suppress the auto-close for low
-            // issue numbers).
-            if (!HasIssueReference(aiBody, issueNumber))
-                sb.Append($"Closes #{issueNumber}\n\n");
+            // Word-boundary match so `#5` isn't considered present inside `#55`.
+            if (!HasIssueReference(safeBody, issueNumber))
+                sb.Append($"Refs #{issueNumber}\n\n");
         }
         else
         {
@@ -489,7 +500,7 @@ public class CreatePullRequestActivity : Activity
     {
         var sb = new StringBuilder();
         sb.Append("## Summary\n\n");
-        sb.Append($"Closes #{issueNumber}\n\n");
+        sb.Append($"Refs #{issueNumber}\n\n");
         sb.Append("Implemented by Tamma's Autonomous Development Loop (ADL). ");
         sb.Append("An AI-generated description was unavailable, so this is a structured fallback.\n\n");
 

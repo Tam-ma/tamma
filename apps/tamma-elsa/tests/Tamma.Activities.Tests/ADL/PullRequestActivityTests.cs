@@ -93,26 +93,27 @@ public class PullRequestActivityTests
     }
 
     [Test]
-    public void BuildBody_WithAiBodyMissingCloseKeyword_AddsCloses()
+    public void BuildBody_WithAiBodyMissingTheIssue_AddsAReference_NotAClose()
     {
+        // The cycle closes the issue after deploying; the PR only references it.
         var body = CreatePullRequestActivity.BuildBody(
             55, "Some AI description without the keyword", planJson: null,
             changeSummary: null, testSummary: null);
 
-        body.Should().Contain("Closes #55");
+        body.Should().Contain("Refs #55").And.NotContain("Closes #55");
     }
 
     [Test]
-    public void BuildBody_IssueRefInsideLargerNumber_DoesNotSuppressClose()
+    public void BuildBody_IssueRefInsideLargerNumber_DoesNotSuppressTheReference()
     {
         // The AI body mentions #55 but the issue is #5 — a substring match would
-        // wrongly think #5 is present and skip the auto-close. Word-boundary
-        // match must still add "Closes #5".
+        // wrongly think #5 is present and skip the reference. Word-boundary
+        // match must still add "Refs #5".
         var body = CreatePullRequestActivity.BuildBody(
             5, "Relates to #55 and #512 but not this issue", planJson: null,
             changeSummary: null, testSummary: null);
 
-        body.Should().Contain("Closes #5");
+        body.Should().Contain("Refs #5");
     }
 
     [Test]
@@ -122,7 +123,8 @@ public class PullRequestActivityTests
             5, "Closes #5 as part of the auth work", planJson: null,
             changeSummary: null, testSummary: null);
 
-        // #5 is already referenced as a whole token → no extra "Closes #5" appended.
+        // #5 is already referenced as a whole token (its "Closes" neutralised to "Refs")
+        // → no extra reference appended.
         System.Text.RegularExpressions.Regex.Matches(body, @"(?<!\d)#5(?!\d)")
             .Count.Should().Be(1);
     }
@@ -151,7 +153,7 @@ public class PullRequestActivityTests
 
         // Never empty / plain — must carry the structured sections (FR-19e).
         body.Should().Contain("## Summary");
-        body.Should().Contain("Closes #99");
+        body.Should().Contain("Refs #99").And.NotContain("Closes #99");
         body.Should().Contain("## Changes");
         body.Should().Contain("## Testing");
         body.Should().Contain("## Breaking Changes");
