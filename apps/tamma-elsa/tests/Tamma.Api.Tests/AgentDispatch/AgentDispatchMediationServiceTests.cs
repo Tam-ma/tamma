@@ -162,6 +162,76 @@ public class AgentDispatchMediationServiceTests
     }
 
     // ===================================================================
+    // task=review needs a runner with review mode (1.1.0+)
+    // ===================================================================
+
+    private void InstalledWorkflow(string content) => _client
+        .Setup(c => c.GetFileContentAsync(It.IsAny<GetFileContentRequest>(), It.IsAny<CancellationToken>()))
+        .ReturnsAsync(PlatformResult<byte[]>.FromOk(System.Text.Encoding.UTF8.GetBytes(content)));
+
+    private static DispatchAgentRunRequest ReviewBody() => DispatchBody() with
+    {
+        Inputs = new Dictionary<string, string> { ["task"] = "review" },
+    };
+
+    [TestCase("# tamma-runner-version: 1.0.0\nname: Tamma Agent\n")]
+    [TestCase("name: Tamma Agent\n")]
+    [TestCase("# tamma-runner-version: banana\n")]
+    public async Task Trigger_Review_OnARunnerWithoutReviewMode_IsRefused_NeverDispatched(string installed)
+    {
+        Allow();
+        InstalledWorkflow(installed);
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ReviewBody());
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        result.FailureReason.Should().Contain("1.1.0");
+        _actions.DispatchCalls.Should().BeEmpty("an old runner implements and pushes instead of reviewing");
+        _events.Appended.Should().ContainSingle().Which.Type.Should().Be(AgentDispatchEventTypes.RunTriggeredFailed);
+    }
+
+    [Test]
+    public async Task Trigger_Review_WhenTheRunnerCannotBeRead_IsRefused()
+    {
+        Allow();
+        _client
+            .Setup(c => c.GetFileContentAsync(It.IsAny<GetFileContentRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<byte[]>.FromError(new PlatformError.Unknown("boom")));
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ReviewBody());
+
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [TestCase("1.1.0")]
+    [TestCase("1.2.3")]
+    [TestCase("2.0.0")]
+    public async Task Trigger_Review_OnAReviewCapableRunner_Dispatches(string version)
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {version}\nname: Tamma Agent\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ReviewBody());
+
+        result.Success.Should().BeTrue();
+        _actions.DispatchCalls.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task Trigger_Implement_OnAnOldRunner_StillDispatches()
+    {
+        Allow();
+        InstalledWorkflow("# tamma-runner-version: 1.0.0\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo,
+            DispatchBody() with { Inputs = new Dictionary<string, string> { ["task"] = "implement" } });
+
+        result.Success.Should().BeTrue();
+    }
+
+    // ===================================================================
     // Cross-tenant guard (AC2) — FIRST, fail-closed
     // ===================================================================
 

@@ -77,7 +77,10 @@ env:
   TAMMA_DIR: .tamma
 
 jobs:
+  # Two jobs, one set of steps (the YAML anchor below): GitHub sets token
+  # permissions per job, and a review must never hold write access.
   tamma-agent:
+    if: inputs.task != 'review'
     # Self-hosted runners: set the repo/org variable TAMMA_RUNNER_LABEL to your
     # label (e.g. `self-hosted`). Unset → GitHub-hosted ubuntu-latest.
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
@@ -90,16 +93,17 @@ jobs:
       pull-requests: write
       issues: write
 
-    steps:
+    steps: &tamma-steps
       # ── 1. Check out the branch Tamma already created for this issue. ──
-      # fetch-depth: 0 so collect-results.sh can diff against the branch point.
-      # persist-credentials keeps the token for the push in step 6.
+      # fetch-depth: 0 fetches every branch, so a review can diff against the
+      # base branch without credentials. Credentials are kept only for the push
+      # in step 6; a review keeps none (it has nothing to push).
       - name: Checkout branch
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.branch_name }}
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: ${{ inputs.task != 'review' }}
 
       # ── 2. Fail loud on a stale or partial install. ──
       # The scripts carry the same tamma-runner-version marker as this file; a
@@ -171,19 +175,47 @@ jobs:
           # nothing, and ends with one JSON verdict that run-claude-code.sh extracts
           # into .tamma/review.json. The commit step is skipped for reviews.
           if [ "$TASK" = "review" ]; then
-            command -v jq >/dev/null 2>&1 || { echo "::error::A review run needs jq on the runner."; exit 1; }
+            # A review that cannot see the change must not run: a missing base,
+            # a failed diff or an empty diff fails here with the reason.
+            review_fail() { printf '%s\n' "$1" > "$TAMMA_DIR/agent-error.txt"; echo "::error::$1"; exit 1; }
+            command -v jq >/dev/null 2>&1 || review_fail "A review run needs jq on the runner."
             BASE_BRANCH="$(jq -r '.baseBranch // "main"' "$TAMMA_DIR/plan.json" 2>/dev/null || echo main)"
-            git fetch --no-tags origin "$BASE_BRANCH" >/dev/null 2>&1 || true
-            git diff "origin/${BASE_BRANCH}...HEAD" 2>/dev/null | head -c 200000 > "$TAMMA_DIR/review.diff" || true
+            if ! git rev-parse --verify --quiet "origin/${BASE_BRANCH}^{commit}" >/dev/null; then
+              git fetch --no-tags origin "$BASE_BRANCH" >/dev/null 2>&1 || true
+            fi
+            git rev-parse --verify --quiet "origin/${BASE_BRANCH}^{commit}" >/dev/null \
+              || review_fail "The review cannot find the base branch origin/${BASE_BRANCH}, so it has no diff to review."
+            git diff "origin/${BASE_BRANCH}...HEAD" > "$TAMMA_DIR/review.full.diff" 2>/dev/null \
+              || review_fail "git diff against origin/${BASE_BRANCH} failed, so the review has no diff."
+            [ -s "$TAMMA_DIR/review.full.diff" ] \
+              || review_fail "The branch has no changes against origin/${BASE_BRANCH}; there is nothing to review."
+            DIFF_BYTES="$(wc -c < "$TAMMA_DIR/review.full.diff" | tr -dc '0-9')"
+            DIFF_LIMIT=200000
+            rm -f "$TAMMA_DIR/review.diff.truncated"
+            if [ "$DIFF_BYTES" -gt "$DIFF_LIMIT" ]; then
+              head -c "$DIFF_LIMIT" "$TAMMA_DIR/review.full.diff" > "$TAMMA_DIR/review.diff"
+              # run-claude-code.sh reads this marker: an APPROVE of a cut diff fails.
+              echo "$DIFF_BYTES" > "$TAMMA_DIR/review.diff.truncated"
+            else
+              cp "$TAMMA_DIR/review.full.diff" "$TAMMA_DIR/review.diff"
+            fi
             {
               echo "# Tamma code review"
               echo
               echo "You are reviewing pull request work on branch \`${BRANCH_NAME}\` for issue #${ISSUE_NUMBER}."
               echo "This is a READ-ONLY review: do not edit, create or delete any file, and do not run git commands that change state."
+              echo "You can read any file in the checkout to understand the change."
               echo
               jq -r '.reviewPrompt // ""' "$TAMMA_DIR/plan.json"
               echo
-              echo "## Diff against \`${BASE_BRANCH}\` (truncated at 200 KB)"
+              if [ -f "$TAMMA_DIR/review.diff.truncated" ]; then
+                echo "## Diff against \`${BASE_BRANCH}\` — TRUNCATED"
+                echo
+                echo "TRUNCATED: only the first ${DIFF_LIMIT} of ${DIFF_BYTES} bytes are shown below. You have NOT seen the whole change."
+                echo "You must not APPROVE a truncated diff: answer REQUEST_CHANGES and say the change is too large to review in one pass."
+              else
+                echo "## Diff against \`${BASE_BRANCH}\` (complete)"
+              fi
               echo
               echo '```diff'
               cat "$TAMMA_DIR/review.diff"
@@ -191,9 +223,9 @@ jobs:
               echo
               echo "## Verdict (required)"
               echo
-              echo "End your answer with ONE JSON object and nothing after it:"
-              echo '{"decision":"approve|request_changes","summary":"...","comments":[{"file":"path","line":0,"comment":"...","severity":"critical|major|minor|style"}]}'
-              echo "Use request_changes whenever any critical or major issue remains."
+              echo "End your answer with the JSON object the review prompt describes, and put nothing after it:"
+              echo '{"issues":[{"file":"path","line":"12","severity":"critical|major|minor|style","category":"bug|security|performance|convention|test-coverage","issue":"...","fix":"..."}],"summary":{"decision":"APPROVE|REQUEST_CHANGES","text":"...","filesReviewed":0,"issuesBySeverity":{"critical":0,"major":0,"minor":0,"style":0}}}'
+              echo "Use REQUEST_CHANGES whenever any critical or major issue remains. COMMENT is read as REQUEST_CHANGES."
             } > "$TAMMA_DIR/INSTRUCTIONS.md"
             exit 0
           fi
@@ -387,3 +419,16 @@ jobs:
             echo "::error::Agent run failed: $(jq -r '.error_message // "no error_message"' "$TAMMA_DIR/result.json" 2>/dev/null || echo 'unreadable result.json')"
             exit 1
           fi
+
+  # task=review: the same steps with read-only contents and no stored git
+  # credentials. A review cannot push; run-claude-code.sh and collect-results.sh
+  # also fail the run if HEAD, the working tree or the remote branch moved.
+  tamma-review:
+    if: inputs.task == 'review'
+    runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: ${{ fromJSON(vars.TAMMA_RUNNER_TIMEOUT_MINUTES || '30') }}
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    steps: *tamma-steps

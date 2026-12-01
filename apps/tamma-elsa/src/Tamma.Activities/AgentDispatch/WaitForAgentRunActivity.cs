@@ -272,7 +272,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
 
         if (!dispatchResult.Success)
         {
-            await FailAsync(context, request, startedAt, mode, dispatchResult.ErrorMessage ?? "Dispatch failed");
+            await FailAsync(context, request, startedAt, mode, dispatchResult.ErrorMessage ?? "Dispatch failed",
+                dispatchResult.ErrorCode);
             return;
         }
 
@@ -409,11 +410,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     }
 
     private async ValueTask FailAsync(
-        ActivityExecutionContext context, AgentExecutionRequest request, DateTime startedAt, string mode, string message)
+        ActivityExecutionContext context, AgentExecutionRequest request, DateTime startedAt, string mode, string message,
+        string? errorCode = null)
     {
-        _logger?.LogError("WaitForAgentRunActivity failed for {Repository}/{Branch}: {Error}",
-            request.Repository, request.BranchName, message);
-        SetResult(context, AgentExecutionResult.Failed(message, request.AgentProvider, mode));
+        _logger?.LogError("WaitForAgentRunActivity failed for {Repository}/{Branch}: {Error} ({Code})",
+            request.Repository, request.BranchName, message, errorCode ?? "none");
+        SetResult(context, AgentExecutionResult.Failed(message, request.AgentProvider, mode) with { ErrorCode = errorCode });
         TammaEventEmitter.EmitFailure(context, this, this, _logger, DateTime.UtcNow - startedAt, message);
         await context.CompleteActivityWithOutcomesAsync(OutcomeFailed);
     }

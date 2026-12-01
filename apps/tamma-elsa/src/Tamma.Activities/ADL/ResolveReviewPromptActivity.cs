@@ -49,7 +49,7 @@ public class ResolveReviewPromptActivity : Activity
     [Input(Description = "Tenant id (tenant prompt overrides)")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
-    [Output(Description = "Plan JSON for the review agent run: {reviewPrompt, systemPrompt, baseBranch, prNumber, prUrl, plan}")]
+    [Output(Description = "Plan JSON for the review agent run: {reviewPrompt, baseBranch, prNumber, prUrl}")]
     public Output<string?> ReviewPlanJson { get; set; } = default!;
 
     [Output(Description = "Why the prompt could not be resolved (Failed outcome)")]
@@ -71,9 +71,9 @@ public class ResolveReviewPromptActivity : Activity
         var variables = new Dictionary<string, object>
         {
             ["role"] = AgentRole.SeniorDeveloper.ToWire(),
-            ["prDescription"] = $"PR #{PrNumber.GetOrDefault(context)} {prUrl}\nWork item: {WorkItemJson.GetOrDefault(context)}",
+            ["prDescription"] = $"PR #{PrNumber.GetOrDefault(context)} {prUrl}\nWork item: {Cap(WorkItemJson.GetOrDefault(context), MaxWorkItemChars)}",
             ["diff"] = "The runner appends the branch diff below this prompt.",
-            ["conventions"] = Conventions.GetOrDefault(context) ?? "",
+            ["conventions"] = Cap(Conventions.GetOrDefault(context), MaxWorkItemChars),
         };
 
         try
@@ -98,7 +98,16 @@ public class ResolveReviewPromptActivity : Activity
         }
     }
 
-    /// <summary>The plan JSON the runner reads for a review (keys the runner workflow reads). Pure.</summary>
+    /// <summary>GitHub caps one workflow_dispatch input at 65,535 characters. The work item
+    /// in the prompt is capped so a long issue cannot push the review plan past that.</summary>
+    internal const int MaxWorkItemChars = 16_000;
+
+    private static string Cap(string? text, int max)
+        => string.IsNullOrEmpty(text) || text.Length <= max ? text ?? "" : text[..max] + "\n[work item truncated]";
+
+    /// <summary>The plan JSON the runner reads for a review: only the keys the runner
+    /// workflow reads (the full implementation plan is not sent — it does not fit the
+    /// dispatch input limit and the reviewer reads the diff and the checkout). Pure.</summary>
     public static string BuildReviewPlanJson(
         string reviewPrompt, string? systemPrompt, string? baseBranch, int prNumber, string? prUrl, string? planJson)
         => JsonSerializer.Serialize(new Dictionary<string, object?>
@@ -107,6 +116,5 @@ public class ResolveReviewPromptActivity : Activity
             ["baseBranch"] = string.IsNullOrWhiteSpace(baseBranch) ? "main" : baseBranch,
             ["prNumber"] = prNumber,
             ["prUrl"] = prUrl,
-            ["plan"] = planJson,
         });
 }

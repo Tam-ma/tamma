@@ -70,5 +70,7 @@ public class ReviewVerdictContractTests
         using var doc = System.Text.Json.JsonDocument.Parse(json);
         doc.RootElement.GetProperty("reviewPrompt").GetString().Should().Contain("Review it.").And.Contain("senior dev");
         doc.RootElement.GetProperty("baseBranch").GetString().Should().Be("develop");
+        doc.RootElement.TryGetProperty("plan", out _).Should().BeFalse(
+            "the runner does not read the plan, and a large one breaks the 65,535-character dispatch input");
     }
 }

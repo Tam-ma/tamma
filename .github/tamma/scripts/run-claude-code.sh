@@ -32,6 +32,100 @@ fail() {
   exit "$1"
 }
 
+# ── Review verdict ─────────────────────────────────────────────────────────
+# ONE contract, shared with the senior_developer/code-review prompt and the
+# review instructions in tamma-agent.yml: the answer ends with
+#   {"issues":[{file,line,severity,category,issue,fix}],
+#    "summary":{"decision":"APPROVE|REQUEST_CHANGES|COMMENT","text":"…"}}
+# The filter scans every `{` in the answer (last first), takes the balanced
+# object that starts there (string-aware, so prose such as `void f() { … }` or
+# braces inside JSON strings cannot shift it), and keeps the LAST one that
+# parses and carries summary.decision. Decisions compare without case; COMMENT
+# is not an approval and is read as request_changes. Output is the normalized
+# result.json `review` object. No match → no output → the run fails closed.
+REVIEW_VERDICT_JQ='
+# One pass: every balanced {…} pair. Quotes count only inside an object, so an
+# apostrophe or a lone quote in prose cannot hide a brace.
+def object_spans($c):
+  reduce range(0; $c | length) as $k ({st: [], s: false, e: false, p: []};
+    $c[$k] as $ch
+    | if .s then
+        (if .e then .e = false elif $ch == 92 then .e = true elif $ch == 34 then .s = false else . end)
+      elif $ch == 34 and (.st | length) > 0 then .s = true
+      elif $ch == 123 then .st += [$k]
+      elif $ch == 125 and (.st | length) > 0 then .p += [[.st[-1], $k]] | .st |= .[:-1]
+      else . end)
+  | .p | sort_by(-.[0]) | .[];
+# Fallback for prose that confuses the one-pass scan (an unclosed `{` followed by
+# an odd quote): match from each of the last 64 `{` on its own.
+def balanced_end($c; $i):
+  first(foreach range($i; $c | length) as $k ({d: 0, s: false, e: false};
+      $c[$k] as $ch
+      | if .s then
+          (if .e then .e = false elif $ch == 92 then .e = true elif $ch == 34 then .s = false else . end)
+        elif $ch == 34 then .s = true
+        elif $ch == 123 then .d += 1
+        elif $ch == 125 then .d -= 1
+        else . end;
+      if (.s | not) and .d == 0 then $k else empty end));
+def fallback_spans($c):
+  ([range(0; $c | length) | select($c[.] == 123)] | reverse | .[:64] | .[]) as $i
+  | [$i, balanced_end($c; $i)];
+def norm_decision: ascii_downcase | gsub("[\\s-]+"; "_");
+def as_line: if type == "number" then floor
+             elif type == "string" and test("^[0-9]+$") then tonumber
+             else null end;
+def verdict($text):
+  select(type == "array" and length == 2)
+  | ($text[.[0]:(.[1] + 1)] | try fromjson catch null)
+  | select(type == "object" and (.summary | type) == "object" and (.summary.decision | type) == "string")
+  | (.summary.decision | norm_decision) as $d
+  | select($d == "approve" or $d == "request_changes" or $d == "comment")
+  | {
+      decision: (if $d == "approve" then "approve" else "request_changes" end),
+      summary: ((.summary.text // "") | tostring),
+      comments: ((.issues // []) | if type == "array" then . else [] end
+        | map(select(type == "object") | {
+            file: ((.file // "") | tostring),
+            line: (.line | as_line),
+            comment: ([.issue, (if (.fix // "") != "" then "Fix: \(.fix)" else null end)]
+                      | map(select(. != null and . != "") | tostring) | join("\n")),
+            severity: ((.severity // "minor") | tostring | ascii_downcase)
+          }))
+    };
+# Only the tail matters (the verdict comes last); cap the work on huge answers.
+((.result // "") | tostring | if length > 262144 then .[-262144:] else . end) as $text
+| ($text | explode) as $c
+| first(object_spans($c) | verdict($text))
+  // first(fallback_spans($c) | verdict($text))
+  // empty'
+
+# extract_review_verdict <claude-output.json> <review.json> <diff-truncated:true|false>
+# Writes the normalized verdict, or fails with the reason (never a partial file).
+extract_review_verdict() {
+  local out="$1" verdict="$2" truncated="$3"
+  rm -f "$verdict"
+  command -v jq >/dev/null 2>&1 || fail 70 "A review run needs jq to read the verdict."
+  [ -s "$out" ] || fail 70 "The review produced no output, so there is no verdict."
+  jq -c "$REVIEW_VERDICT_JQ" "$out" > "${verdict}.tmp" 2>/dev/null || true
+  if [ ! -s "${verdict}.tmp" ]; then
+    rm -f "${verdict}.tmp"
+    fail 70 "The review did not end with a valid verdict (a JSON object with summary.decision APPROVE or REQUEST_CHANGES)."
+  fi
+  if [ "$truncated" = true ] && [ "$(jq -r '.decision' "${verdict}.tmp")" = "approve" ]; then
+    rm -f "${verdict}.tmp"
+    fail 70 "The diff was cut at the size limit and the review approved it anyway; a truncated diff cannot be approved. A person must review this change."
+  fi
+  mv "${verdict}.tmp" "$verdict"
+}
+
+# Test seam (RunnerContractTests): run only the verdict filter.
+#   run-claude-code.sh --extract-verdict <claude-output.json> <review.json> [truncated]
+if [ "${1:-}" = "--extract-verdict" ]; then
+  extract_review_verdict "$2" "$3" "${4:-false}"
+  exit 0
+fi
+
 [ -f "${TAMMA_DIR}/INSTRUCTIONS.md" ] || fail 64 "Missing ${TAMMA_DIR}/INSTRUCTIONS.md — the prepare step did not run."
 
 # D7 — fail LOUD on a missing key, never silently degrade into a no-op run that
@@ -57,12 +151,16 @@ claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > 
 DEFAULT_ARGS="--permission-mode bypassPermissions"
 read -r -a CLAUDE_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-$DEFAULT_ARGS}"
 
-# A review is read-only: plan mode lets the agent read but not edit or run
-# commands, and TAMMA_CLAUDE_EXTRA_ARGS cannot widen it.
+# A review is read-only: only the Read, Grep and Glob tools exist for it (no
+# shell, no edits, no web), and TAMMA_CLAUDE_EXTRA_ARGS cannot widen it. The
+# review job also runs with contents:read and no stored git credentials, and
+# the checks below fail the run if anything changed anyway.
 IS_REVIEW=false
 [ "${TAMMA_TASK:-implement}" = "review" ] && IS_REVIEW=true
 if [ "$IS_REVIEW" = true ]; then
-  CLAUDE_ARGS=(--permission-mode plan)
+  CLAUDE_ARGS=(--permission-mode default
+    --allowedTools "Read,Grep,Glob"
+    --disallowedTools "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task")
 fi
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
@@ -98,19 +196,17 @@ if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
   fi
 fi
 
-# Review: extract the verdict, and prove the run changed nothing.
+# Review: prove the run changed nothing, then extract the verdict.
 if [ "$IS_REVIEW" = true ]; then
-  command -v jq >/dev/null 2>&1 || fail 70 "A review run needs jq to read the verdict."
-  [ -s "$OUTPUT_JSON" ] || fail 70 "The review produced no output, so there is no verdict."
-  jq -c '[.result // "" | match("\\{[\\s\\S]*\\}") ] | .[0].string // "" | fromjson?
-         | select(type == "object" and (.decision == "approve" or .decision == "request_changes"))
-         | {decision, summary: (.summary // ""), comments: ((.comments // []) | map({file: (.file // ""), line: (.line // null), comment: (.comment // ""), severity: (.severity // "minor")}))}' \
-     "$OUTPUT_JSON" > "${TAMMA_DIR}/review.json" 2>/dev/null || true
-  [ -s "${TAMMA_DIR}/review.json" ] || fail 70 "The review did not end with a valid verdict (decision approve or request_changes)."
-  if [ -n "$(git status --porcelain 2>/dev/null)" ]; then
-    rm -f "${TAMMA_DIR}/review.json"
-    fail 70 "The review run modified the working tree; a review must be read-only."
-  fi
+  BASE_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha" 2>/dev/null || true)"
+  [ -n "$BASE_SHA" ] || fail 70 "The review cannot prove it was read-only: ${TAMMA_DIR}/base-sha is missing."
+  [ "$(git rev-parse HEAD 2>/dev/null)" = "$BASE_SHA" ] \
+    || fail 70 "The review run moved HEAD (a commit, reset or checkout); a review must be read-only."
+  [ -z "$(git status --porcelain 2>/dev/null)" ] \
+    || fail 70 "The review run modified the working tree; a review must be read-only."
+  TRUNCATED=false
+  [ -f "${TAMMA_DIR}/review.diff.truncated" ] && TRUNCATED=true
+  extract_review_verdict "$OUTPUT_JSON" "${TAMMA_DIR}/review.json" "$TRUNCATED"
 fi
 
 echo "claude-code finished successfully." >> "$LOG"

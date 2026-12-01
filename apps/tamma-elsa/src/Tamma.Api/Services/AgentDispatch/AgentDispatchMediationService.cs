@@ -199,6 +199,35 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                     "Without the GitHub App, run apps/tamma-elsa/runner/github-actions/install-runner.sh instead.",
                     404, ct)
                     .ConfigureAwait(false);
+
+            // A runner older than ReviewRunnerVersion has no review mode: it treats every
+            // task as "implement the plan slice" with write access and pushes. A review
+            // dispatch to it must never run, so an old, unmarked or unreadable runner
+            // refuses here (fail closed — an unverifiable runner is not a review runner).
+            if (IsReviewTask(body.Inputs))
+            {
+                var installed = probe is PlatformResult<byte[]>.Ok read
+                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
+                    : null;
+                if (!SupportsReview(installed))
+                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                        AgentDispatchFailureCodes.RunnerOutdated,
+                        probe is PlatformResult<byte[]>.Ok
+                            ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a review needs " +
+                              $"{ReviewRunnerVersion} or later. Older runners implement instead of reviewing, so the review was not dispatched. " +
+                              $"Upgrade it: POST /api/v1/repos/{owner}/{name}/runner/install, or install-runner.sh --upgrade."
+                            : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports review " +
+                              $"({ReviewRunnerVersion} or later), so the review was not dispatched.",
+                        null, ct)
+                        .ConfigureAwait(false);
+            }
+        }
+        else if (IsReviewTask(body.Inputs))
+        {
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.RunnerOutdated,
+                "This platform's runner has no read-only review mode, so the review was not dispatched.",
+                null, ct).ConfigureAwait(false);
         }
 
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
@@ -301,6 +330,20 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
             AgentDispatchFailureCodes.PlatformError, "Dispatch failed after retries (rate-limited)", 429, ct).ConfigureAwait(false);
     }
+
+    /// <summary>The first runner version with a read-only review mode (task=review).</summary>
+    internal const string ReviewRunnerVersion = "1.1.0";
+
+    internal static bool IsReviewTask(IReadOnlyDictionary<string, string>? inputs) =>
+        inputs is not null
+        && inputs.TryGetValue("task", out var task)
+        && string.Equals(task?.Trim(), "review", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>True only for a parseable marker at or above <see cref="ReviewRunnerVersion"/>.
+    /// A missing or malformed marker is not a review runner.</summary>
+    internal static bool SupportsReview(string? installedVersion) =>
+        Version.TryParse(installedVersion?.Trim(), out var installed)
+        && installed >= Version.Parse(ReviewRunnerVersion);
 
     private async Task<AgentDispatchRunResult> DispatchFailAsync(
         Guid? tenantId, string repo, string correlationId, DateTime dispatchedAt,

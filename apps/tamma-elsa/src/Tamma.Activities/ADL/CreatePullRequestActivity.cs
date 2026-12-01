@@ -441,7 +441,8 @@ public class CreatePullRequestActivity : Activity
     /// </summary>
     public static string NeutralizeClosingKeywords(string body, int issueNumber)
         => Regex.Replace(body,
-            $@"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+(#{issueNumber})(?!\d)",
+            // #N, owner/repo#N and https://host/owner/repo/issues/N all close on merge.
+            $@"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?)\s*:?\s+((?:https?://[^\s)\]]+/issues/|[\w.-]+/[\w.-]+#|#){issueNumber})(?!\d)",
             "Refs $1", RegexOptions.IgnoreCase);
 
     public static bool HasIssueReference(string? body, int issueNumber)

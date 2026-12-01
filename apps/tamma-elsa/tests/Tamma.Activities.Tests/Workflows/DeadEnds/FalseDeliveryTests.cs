@@ -111,15 +111,14 @@ public class FalseDeliveryTests
         g.HasEdge("ReviewApproved", "CheckUndraftSupported", "True").Should().BeTrue();
         g.HasEdge("ReviewResultOk", "EmitStepFailed", "False").Should().BeTrue();
 
-        // request_changes → review-fix → re-review (a valid loop), bounded.
-        g.HasEdge("ReviewApproved", "ReviewFixRoundsLeft", "False").Should().BeTrue();
-        g.HasEdge("ReviewFixOk", "ReviewPullRequest", "True").Should().BeTrue();
-        g.Reachable("ReviewFixRoundsLeft", "False").Should().Contain("ReportReviewChangesRequested").And.NotContain("MergeApprovalGate");
-        var fc = g.Flowchart;
-        var back = fc.Connections.Single(c => c.Source.Activity.Id == "ReviewFixOk" && c.Source.Port == "True");
-        new Elsa.Workflows.Activities.Flowchart.Models.FlowGraph(fc.Connections, fc.Start)
-            .IsBackwardConnection(back, out var valid).Should().BeTrue();
-        valid.Should().BeTrue("Elsa faults at run time on an invalid backward connection");
+        // request_changes → a person, never a fix round that changes nothing (review-fix
+        // does not commit yet) and never the merge gate.
+        g.HasEdge("ReviewApproved", "ReportReviewChangesRequested", "False").Should().BeTrue();
+        g.HasEdge("ReviewApproved", "NotifyReviewChangesRequested", "False").Should().BeTrue();
+        g.Reachable("ReviewApproved", "False").Should().NotContain("MergeApprovalGate")
+            .And.NotContain("ReviewPullRequest", "there is no re-review of an unchanged branch");
+        g.Flowchart.Activities.Select(a => a.Id).Should().NotContain("DispatchReviewFix",
+            "a fix round that cannot change the branch must not report success");
 
         SingleIssueCycleWorkflow.IsReviewVerdict(true, "approve").Should().BeTrue();
         SingleIssueCycleWorkflow.IsReviewVerdict(true, "request_changes").Should().BeTrue();

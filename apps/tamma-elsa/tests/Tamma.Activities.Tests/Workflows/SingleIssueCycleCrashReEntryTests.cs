@@ -258,32 +258,20 @@ public class SingleIssueCycleCrashReEntryTests
     // ── The PR review gates the merge on its verdict ─────────────────────
 
     [Test]
-    public async Task Review_requesting_changes_goes_to_review_fix_then_a_re_review_that_approves_reaches_the_merge_gate()
+    public async Task Review_requesting_changes_hands_the_issue_to_a_human_without_a_fix_round()
     {
         _world.ReviewVerdicts.Enqueue("request_changes");
-        _world.ReviewVerdicts.Enqueue("approve");
         await using var host = await HostAsync("github_actions");
         await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
-        await DeliverReviewAsync(host, round: 0);
-        await WaitUntilAsync(() => Stubs.Invoked.Contains("review-fix"), "request_changes went to review-fix");
-        Stubs.Invoked.Should().NotContain("merge-approval", "changes were requested");
-        await DeliverReviewAsync(host, round: 1);
-        await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "the re-review approved");
-    }
-
-    [Test]
-    public async Task Review_still_requesting_changes_after_the_fix_rounds_hands_the_issue_to_a_human()
-    {
-        for (var i = 0; i <= SingleIssueCycleWorkflow.MaxReviewFixRounds; i++) _world.ReviewVerdicts.Enqueue("request_changes");
-        await using var host = await HostAsync("github_actions");
-        await StartCycleAsync(host);
-        for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
-        for (var round = 0; round <= SingleIssueCycleWorkflow.MaxReviewFixRounds; round++) await DeliverReviewAsync(host, round);
+        await DeliverReviewAsync(host);
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        Stubs.Invoked.Should().NotContain("review-fix",
+            "review-fix does not commit, so a fix round would report fixes that are not on the branch");
         Stubs.Invoked.Should().NotContain("merge-approval", "an unapproved PR never reaches the merge gate");
+        _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty("changes requested is a hand-over, not an error");
     }
 
     [Test]

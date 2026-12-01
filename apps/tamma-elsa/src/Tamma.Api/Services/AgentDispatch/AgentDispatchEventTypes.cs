@@ -52,6 +52,11 @@ public static class AgentDispatchFailureCodes
     /// the workflow branches (fail-closed, never a call with an empty token).</summary>
     public const string ActionsNotConfigured = "ACTIONS_NOT_CONFIGURED";
 
+    /// <summary>A review was asked of a runner that has no review mode (older than
+    /// 1.1.0, unmarked, or unreadable). Never dispatched: an old runner implements and
+    /// pushes instead of reviewing.</summary>
+    public const string RunnerOutdated = "RUNNER_OUTDATED";
+
     /// <summary>Any other expected platform failure (permission, rate-limit, transient).</summary>
     public const string PlatformError = "PLATFORM_ERROR";
 

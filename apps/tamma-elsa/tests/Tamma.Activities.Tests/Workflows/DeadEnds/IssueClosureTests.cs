@@ -33,6 +33,9 @@ public class IssueClosureTests
 
         CreatePullRequestActivity.NeutralizeClosingKeywords("Fixes: #42, resolves #420, closed #42.", 42)
             .Should().Be("Refs #42, resolves #420, Refs #42.");
+        CreatePullRequestActivity.NeutralizeClosingKeywords(
+                "Closes acme/widgets#42. Fixes https://github.com/acme/widgets/issues/42 and fixes acme/widgets#420", 42)
+            .Should().Be("Refs acme/widgets#42. Refs https://github.com/acme/widgets/issues/42 and fixes acme/widgets#420");
     }
 
     [Test]

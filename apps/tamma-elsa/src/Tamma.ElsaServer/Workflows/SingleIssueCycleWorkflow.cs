@@ -1043,10 +1043,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // tenant's senior_developer/code-review prompt. The runner skips commit/push for a
         // review, fails a run that changed the tree, and returns a structured verdict
         // (approve | request_changes + comments). The gate reads the verdict, never the
-        // exit status: no verdict is a failure. request_changes goes to review-fix with
-        // the reviewer's comments, then the PR is reviewed again, at most
-        // MaxReviewFixRounds times; changes still requested after that hand the issue to a
-        // human. (This replaced a fire-and-forget call to the mentorship code-review
+        // exit status: no verdict is a failure. request_changes hands the issue to a
+        // human with an honest needsHuman outcome. There is no automatic fix round yet:
+        // review-fix does not commit or push, so a "fixed" re-review would only review the
+        // same branch again and report fixes that are not there. When review-fix commits,
+        // its round must go back through CI before the re-review. (This replaced a fire-and-forget call to the mentorship code-review
         // workflow, whose input contract the cycle never met.)
         // ================================================================
         var reviewAgentSuccess = builder.WithVariable<bool>("ReviewAgentSuccess", false).Persisted();
@@ -1055,7 +1056,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var reviewCommentsJson = builder.WithVariable<string>("ReviewCommentsJson", "").Persisted();
         var reviewPlanJson = builder.WithVariable<string>("ReviewPlanJson", "").Persisted();
         var reviewPromptError = builder.WithVariable<string>("ReviewPromptError", "").Persisted();
-        var reviewRound = builder.WithVariable<int>("ReviewRound", 0).Persisted();
 
         var resolveReviewPrompt = new ResolveReviewPromptActivity
         {
@@ -1088,8 +1088,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx)),
             Task = new Input<string>("review"),
             PlanJson = new Input<string>(ctx => reviewPlanJson.Get(ctx)),
-            // Not a TaskSessionId (task re-entry must not count it), and one per round.
-            SessionId = new Input<string>(ctx => ReviewSessionId(issueNumber.Get(ctx), reviewRound.Get(ctx))),
+            // Not a TaskSessionId (task re-entry must not count it).
+            SessionId = new Input<string>(ctx => ReviewSessionId(issueNumber.Get(ctx))),
             AgentProvider = new Input<string>("claude-code"),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
             TimeoutMinutes = new Input<int>(30),
@@ -1113,39 +1113,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         { Id = "ReviewApproved", Name = "Review Approved?" };
         reviewApproved.SetDisplayText("Review Approved?");
 
-        var reviewFixRoundsLeft = new FlowDecision(ctx => reviewRound.Get(ctx) < MaxReviewFixRounds)
-        { Id = "ReviewFixRoundsLeft", Name = "Review Fix Rounds Left?" };
-        reviewFixRoundsLeft.SetDisplayText("Review Fix Rounds Left?");
-
-        var incrementReviewRound = Assign(reviewRound, ctx => (object)(reviewRound.Get(ctx) + 1),
-            "IncrementReviewRound", "Next Review Round");
-
-        var dispatchReviewFix = new DispatchWorkflow
-        {
-            Id = "DispatchReviewFix",
-            Name = "Address Review Comments (review-fix)",
-            WorkflowDefinitionId = new("review-fix"),
-            Input = new(ctx => new Dictionary<string, object>
-            {
-                ["repository"] = repository.Get(ctx),
-                ["prNumber"] = prNumber.Get(ctx),
-                ["branchName"] = branchName.Get(ctx),
-                ["issueNumber"] = issueNumber.Get(ctx),
-                ["tenantId"] = tenantId.Get(ctx),
-                ["reviewCommentsJson"] = reviewCommentsJson.Get(ctx) ?? "[]",
-            }),
-            WaitForCompletion = new(true),
-            Result = new(subResult),
-        };
-        dispatchReviewFix.SetDisplayText("Address Review Comments (review-fix)");
-
-        var reviewFixOk = StepGate("ReviewFixOk", "Review Comments Addressed?",
-            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
-            failedStepId, failedDetail, "review-fix",
-            _ => "review-fix did not address the review comments");
-
         var reviewChangesStillRequested = NotifyIssue("NotifyReviewChangesRequested", repository, issueNumber,
-            "🔍 Code review still requests changes after the automatic fix rounds. Handing over to a human.",
+            "🔍 Code review requested changes. Tamma does not apply review fixes automatically yet, so a person needs to address the review comments on the PR.",
             new[] { "needs-human" });
 
         var reportReviewChangesRequested = new ReportCycleResultActivity
@@ -1863,7 +1832,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
                 resolveReviewPrompt, reviewPromptFailed, reviewPullRequest, reviewResultOk, reviewWaitEscalate,
-                reviewApproved, reviewFixRoundsLeft, incrementReviewRound, dispatchReviewFix, reviewFixOk,
+                reviewApproved,
                 reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
                 extractGateOutcome, gateOutcomeSwitch,
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
@@ -2133,16 +2102,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeReceived, reviewResultOk),
                 ConnectOutcome(reviewResultOk, "True", reviewApproved),
                 ConnectOutcome(reviewApproved, "True", checkUndraftSupported),
-                // request_changes → review-fix with the reviewer's comments → review again,
-                // bounded; changes still requested after that → human handoff.
-                ConnectOutcome(reviewApproved, "False", reviewFixRoundsLeft),
-                ConnectOutcome(reviewFixRoundsLeft, "True", incrementReviewRound),
-                Connect(incrementReviewRound, dispatchReviewFix),
-                Connect(dispatchReviewFix, reviewFixOk),
-                ConnectOutcome(reviewFixOk, "True", reviewPullRequest), // back-edge: re-review
-                ConnectOutcome(reviewFixOk, "False", emitStepFailed),
-                ConnectOutcome(reviewFixRoundsLeft, "False", reviewChangesStillRequested),
-                ConnectOutcome(reviewFixRoundsLeft, "False", reportReviewChangesRequested),
+                // request_changes → a person (needsHuman). No automatic fix round: review-fix
+                // does not commit yet, so a re-review would review the same branch.
+                ConnectOutcome(reviewApproved, "False", reviewChangesStillRequested),
+                ConnectOutcome(reviewApproved, "False", reportReviewChangesRequested),
                 Connect(reportReviewChangesRequested, finish),
                 ConnectOutcome(reviewResultOk, "False", emitStepFailed),
                 ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeTimeout, reviewWaitEscalate),
@@ -2254,9 +2217,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
     /// <see cref="TaskSessionId"/>, so task re-entry never counts it as a task.</summary>
     internal static string ReviewSessionId(int issueNumber, int round = 0)
         => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"adl-{issueNumber}-review-{round}");
-
-    /// <summary>Review-fix rounds after a request_changes verdict before the issue goes to a human.</summary>
-    internal const int MaxReviewFixRounds = 2;
 
     /// <summary>A review counts only with a clean run AND an explicit approve / request_changes verdict.</summary>
     internal static bool IsReviewVerdict(bool runSucceeded, string? decision)

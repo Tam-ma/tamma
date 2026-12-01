@@ -124,6 +124,24 @@ if [ "$TASK" = "review" ]; then
     SUCCESS=false
     ERROR_MESSAGE="The review run produced no verdict."
   fi
+  # Read-only also means nothing reached the remote: the branch head must still
+  # be the commit the review started from. Unverifiable → failed, never passed.
+  if [ "$SUCCESS" = true ]; then
+    REVIEW_BASE_SHA=""
+    [ -f "${TAMMA_DIR}/base-sha" ] && REVIEW_BASE_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
+    REMOTE_SHA=""
+    if [ -n "$BRANCH" ] && [ -n "${GH_REPO:-}" ] && [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
+      REMOTE_SHA="$(gh api "repos/${GH_REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha' 2>/dev/null | tr -dc '0-9a-f' || true)"
+    fi
+    if [ -z "$REVIEW_BASE_SHA" ] || [ -z "$REMOTE_SHA" ]; then
+      SUCCESS=false
+      ERROR_MESSAGE="Could not confirm that the review left ${BRANCH} unchanged on the remote, so the verdict is not used."
+    elif [ "$REMOTE_SHA" != "$REVIEW_BASE_SHA" ]; then
+      SUCCESS=false
+      ERROR_MESSAGE="${BRANCH} moved on the remote during the review (${REVIEW_BASE_SHA:0:12} → ${REMOTE_SHA:0:12}); the verdict is not used."
+    fi
+  fi
+  [ "$SUCCESS" = true ] || REVIEW_JSON="null"
 fi
 
 # ── Log summary ────────────────────────────────────────────────────────────

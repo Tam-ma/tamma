@@ -88,7 +88,8 @@ public sealed class AgentDispatchService : IAgentDispatchService
             Success: response.Success,
             WorkflowRunUrl: response.WorkflowRunUrl,
             ErrorMessage: response.Success ? null : response.FailureReason,
-            DispatchedAt: response.DispatchedAt == default ? DateTime.UtcNow : response.DispatchedAt);
+            DispatchedAt: response.DispatchedAt == default ? DateTime.UtcNow : response.DispatchedAt,
+            ErrorCode: response.Success ? null : response.FailureCode);
     }
 
     private static Dictionary<string, string> BuildDispatchInputs(AgentExecutionRequest request)
