@@ -65,7 +65,7 @@ public class FalseDeliveryTests
         g.HasEdge("AnswerQuestionOk", "ReportQuestionAnswered", "True").Should().BeFalse(
             "success must not be reported in parallel with an unconfirmed post");
         g.HasEdge("NotifyQuestionAnswered", "QuestionAnswerPostedOk").Should().BeTrue();
-        g.HasEdge("QuestionAnswerPostedOk", "ReportQuestionAnswered", "True").Should().BeTrue();
+        g.Reachable("QuestionAnswerPostedOk", "True").Should().Contain("ReportQuestionAnswered");
         g.HasEdge("QuestionAnswerPostedOk", "EmitStepFailed", "False").Should().BeTrue(
             "a failed post or close must fail the cycle loud");
     }
@@ -135,9 +135,9 @@ public class FalseDeliveryTests
         input!["closeIssue"].Should().Be(true);
 
         g.HasEdge("CloseIssue", "CloseIssueOk").Should().BeTrue();
-        g.HasEdge("CloseIssueOk", "EmitCycleCompleted", "True").Should().BeTrue();
+        g.Reachable("CloseIssueOk", "True").Should().Contain("EmitCycleCompleted");
         g.HasEdge("CloseIssueOk", "EmitStepFailed", "False").Should().BeTrue();
-        g.Sources("EmitCycleCompleted").Should().Equal("CloseIssueOk");
+        g.Reachable("CloseIssueOk", "False").Should().NotContain("EmitCycleCompleted");
     }
 
     // ── Deferred docs are accounted for ──────────────────────────────

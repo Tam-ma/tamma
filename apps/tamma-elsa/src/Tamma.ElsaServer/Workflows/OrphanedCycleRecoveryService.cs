@@ -212,6 +212,37 @@ public sealed class OrphanedCycleRecoveryService : BackgroundService
             // still be executing on the platform side; nothing here cancels it.
             ["reason"] = "host restart or crash inside the inline agent wait (no bookmark to resume from)",
         }, instance.Id, ct).ConfigureAwait(false);
+
+        if (cancelled && definitionId == CycleEndedNotificationHandler.CycleDefinitionId)
+            await EmitCancelledOutcomeAsync(scope, instance, ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The cancelled attempt's one terminal outcome. Same deterministic id the finished
+    /// notification would use, so the two writers can never produce two rows.
+    /// </summary>
+    private async Task EmitCancelledOutcomeAsync(IServiceScope scope, WorkflowInstance instance, CancellationToken ct)
+    {
+        try
+        {
+            var api = scope.ServiceProvider.GetService<TammaApiClient>();
+            var props = instance.WorkflowState?.Properties;
+            if (api is null || props is null
+                || !CycleEndedNotificationHandler.TryReadCycle(props, out var issue, out var repository, out var tenantId))
+                return;
+
+            var tenant = CycleEvents.ParseTenantId(tenantId);
+            var evt = CycleOutcome.Build(issue, repository, tenant, instance.Id, CycleOutcome.Cancelled,
+                "cancelled by the orphaned-cycle sweep");
+            evt.Timestamp = _timeProvider.GetUtcNow().UtcDateTime;
+            evt.ActivityName = nameof(OrphanedCycleRecoveryService);
+            await api.AppendEventsAsync(
+                new[] { EventPersistenceMiddleware.ToWireRecord(evt) }, tenant, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "OrphanedCycleRecovery could not persist the cancelled CYCLE.OUTCOME.RECORDED for {InstanceId}", instance.Id);
+        }
     }
 
     private async Task EmitAsync(

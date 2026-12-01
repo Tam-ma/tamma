@@ -1476,6 +1476,26 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         };
         emitCycleStarted.SetDisplayText("Emit CYCLE.STARTED");
 
+        // Delivery acknowledgements: written only after the platform confirmed the delivery,
+        // independent of how the attempt ends (CYCLE.OUTCOME.RECORDED) or the re-entry marker.
+        EmitCycleEventActivity DeliveryAck(string id, string kind)
+        {
+            var ack = new EmitCycleEventActivity
+            {
+                Id = id, Name = $"Emit CYCLE.DELIVERY.ACKNOWLEDGED ({kind})",
+                EventType = new Input<string>(_ => CycleEvents.DeliveryAcknowledged),
+                IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+                Repository = new Input<string?>(ctx => repository.Get(ctx)),
+                TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+                DeliveryKind = new Input<string?>(_ => kind),
+            };
+            ack.SetDisplayText($"Emit CYCLE.DELIVERY.ACKNOWLEDGED ({kind})");
+            return ack;
+        }
+        var ackAnswerDelivered = DeliveryAck("AckAnswerDelivered", "answer");
+        var ackResolvedDelivered = DeliveryAck("AckResolvedDelivered", "resolved");
+        var ackPartialDelivered = DeliveryAck("AckPartialDelivered", "partial");
+
         var emitCycleCompleted = new EmitCycleEventActivity
         {
             Id = "EmitCycleCompleted", Name = "Emit CYCLE.COMPLETED",
@@ -1704,7 +1724,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Story 41-29: Issue-level pre-route
                 readTriage, resolveIssuePreRoute, emitIssuePrerouted, issuePreRoute,
                 answerQuestion, extractQuestionAnswer, answerQuestionOk, notifyQuestionAnswered,
-                questionAnswerPostedOk, reportQuestionAnswered, reportPreRouteNeedsHuman,
+                questionAnswerPostedOk, ackAnswerDelivered, reportQuestionAnswered, reportPreRouteNeedsHuman,
                 emitCycleStarted,
                 gatherContext, extractContext, contextOk,
                 generatePlan, extractPlan, planOk,
@@ -1734,7 +1754,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
                 waitForMerged, closeIssue, closeIssueOk, deploymentPipeline, deployOk,
                 hasDeferredWork, notifyPartialDelivery, partialDeliveryNoticeOk,
-                emitCycleCompleted,
+                emitCycleCompleted, ackResolvedDelivered, ackPartialDelivered,
                 // Notifications (fire-and-forget)
                 notifyProcessing, notifyInvalid, notifyContextDone,
                 notifyPlanDone, notifyPlanApproved,
@@ -1769,7 +1789,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(extractQuestionAnswer, answerQuestionOk),
                 ConnectOutcome(answerQuestionOk, "True", notifyQuestionAnswered),
                 Connect(notifyQuestionAnswered, questionAnswerPostedOk),
-                ConnectOutcome(questionAnswerPostedOk, "True", reportQuestionAnswered),
+                ConnectOutcome(questionAnswerPostedOk, "True", ackAnswerDelivered),
+                Connect(ackAnswerDelivered, reportQuestionAnswered),
                 ConnectOutcome(questionAnswerPostedOk, "False", emitStepFailed),
                 Connect(reportQuestionAnswered, finish),
                 ConnectOutcome(answerQuestionOk, "False", emitStepFailed),
@@ -2063,13 +2084,15 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(deployOk, "True", hasDeferredWork),
                 ConnectOutcome(hasDeferredWork, "False", closeIssue),
                 Connect(closeIssue, closeIssueOk),
-                ConnectOutcome(closeIssueOk, "True", emitCycleCompleted),
+                ConnectOutcome(closeIssueOk, "True", ackResolvedDelivered),
+                Connect(ackResolvedDelivered, emitCycleCompleted),
                 ConnectOutcome(closeIssueOk, "False", emitStepFailed),
                 Connect(emitCycleCompleted, reportSuccess),
                 Connect(reportSuccess, finish),
                 ConnectOutcome(hasDeferredWork, "True", notifyPartialDelivery),
                 Connect(notifyPartialDelivery, partialDeliveryNoticeOk),
-                ConnectOutcome(partialDeliveryNoticeOk, "True", reportDeliveredWithDeferredWork),
+                ConnectOutcome(partialDeliveryNoticeOk, "True", ackPartialDelivered),
+                Connect(ackPartialDelivered, reportDeliveredWithDeferredWork),
                 ConnectOutcome(partialDeliveryNoticeOk, "False", emitStepFailed),
                 Connect(reportDeliveredWithDeferredWork, finish),
 

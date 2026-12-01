@@ -54,6 +54,9 @@ public class EmitCycleEventActivity : Activity
     [Input(Description = "Underlying failure detail surfaced on a loud terminal (empty otherwise; never raw secrets)")]
     public Input<string?> ErrorDetail { get; set; } = new((string?)null);
 
+    [Input(Description = "What was delivered, on a CYCLE.DELIVERY.ACKNOWLEDGED event (answer / resolved / partial)")]
+    public Input<string?> DeliveryKind { get; set; } = new((string?)null);
+
     [JsonConstructor]
     public EmitCycleEventActivity() { }
 
@@ -79,6 +82,15 @@ public class EmitCycleEventActivity : Activity
             tenantId: CycleEvents.ParseTenantId(TenantId.GetOrDefault(context)),
             stepId: StepId.GetOrDefault(context),
             errorDetail: ErrorDetail.GetOrDefault(context));
+
+        var deliveryKind = DeliveryKind.GetOrDefault(context);
+        if (!string.IsNullOrWhiteSpace(deliveryKind))
+        {
+            evt.Data["deliveryKind"] = deliveryKind;
+            evt.Data["attempt"] = context.WorkflowExecutionContext.Id;
+            evt.Tags ??= new Dictionary<string, object?>();
+            evt.Tags["deliveryKind"] = deliveryKind;
+        }
 
         TammaEventEmitter.Emit(context, this, _logger, evt);
         CycleEndedNotificationHandler.RememberCycle(

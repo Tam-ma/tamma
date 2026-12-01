@@ -265,6 +265,11 @@ public class SingleIssueCycleCrashReEntryTests
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended at the reject terminal");
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" }, "a rejected merge hands the issue to a human");
+
+        // Finished, not delivered: one outcome row for the attempt, no delivery acknowledgement.
+        await WaitUntilAsync(() => _world.Events(CycleEvents.OutcomeRecorded).Any(), "the attempt's outcome row");
+        Data(_world.Events(CycleEvents.OutcomeRecorded).Single()).GetProperty("outcome").GetString().Should().Be("needsHuman");
+        _world.Events(CycleEvents.DeliveryAcknowledged).Should().BeEmpty("a rejected merge delivered nothing");
     }
 
     [Test]

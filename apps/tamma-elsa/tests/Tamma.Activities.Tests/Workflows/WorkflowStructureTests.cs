@@ -468,8 +468,12 @@ public class WorkflowStructureTests
         // IssuePreRoute, question answer+close terminal) and the per-task FlowSwitchByKind
         // with per-kind dispatches, gates, docs deferral, unknown-kind escalation, and
         // ROUTE.* event emissions, taking it to 119.
-        flowchart.Activities.Count.Should().BeLessThan(130,
-            "SingleIssueCycleWorkflow should not exceed 130 activities");
+        // 130 → 145: the dead-end fixes add the awaited PR review (agent run, two gates and
+        // its WaitAny join), checked answer-post / issue-close gates, the deferred-work
+        // branch with its partial-delivery notice, and three delivery acknowledgements,
+        // taking it to 131.
+        flowchart.Activities.Count.Should().BeLessThan(145,
+            "SingleIssueCycleWorkflow should not exceed 145 activities");
     }
 
     [Test]

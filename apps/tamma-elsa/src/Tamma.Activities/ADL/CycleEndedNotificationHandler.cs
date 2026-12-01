@@ -24,6 +24,13 @@ namespace Tamma.Activities.ADL;
 /// drain, with the tenant the cycle stored (the variables it is normally read from are gone). If
 /// the end row is lost (no tenant, or a failed flush the drain logs), the instance merely looks
 /// crashed: the next dispatch may re-enter from its records, still checked against git. Registered by <see cref="EventPersistencePipelineExtensions.UseTammaEventPersistence"/>.</para>
+///
+/// <para><b>Terminal outcome.</b> Separately from the end marker, every finished instance —
+/// normal, faulted or cancelled — gets exactly one <see cref="CycleEvents.OutcomeRecorded"/>
+/// row (<see cref="CycleOutcome"/>: deterministic id per tenant + instance) carrying how the
+/// attempt ended. It is not a delivery claim; the cycle writes
+/// <see cref="CycleEvents.DeliveryAcknowledged"/> itself, only after the platform confirmed
+/// the delivery.</para>
 /// </summary>
 public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotificationHandler> logger)
     : INotificationHandler<WorkflowFinished>
@@ -34,8 +41,10 @@ public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotification
     public async Task HandleAsync(WorkflowFinished notification, CancellationToken cancellationToken)
     {
         var state = notification.WorkflowState;
-        if (!IsCleanEnd(notification.Workflow.Identity.DefinitionId, state.Status, state.SubStatus))
+        if (!string.Equals(notification.Workflow.Identity.DefinitionId, CycleDefinitionId, StringComparison.Ordinal)
+            || state.Status != WorkflowStatus.Finished)
             return;
+        var cleanEnd = IsCleanEnd(notification.Workflow.Identity.DefinitionId, state.Status, state.SubStatus);
 
         var context = notification.WorkflowExecutionContext;
         if (!TryReadCycle(context.Properties, out var issue, out var repository, out var tenantId))
@@ -50,22 +59,42 @@ public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotification
                 + "tenant-scoped re-entry read will not see it, so the next dispatch treats this instance as crashed",
                 repository, issue, context.Id);
 
-        var evt = EmitCycleEventActivity.BuildTammaEvent(
-            CycleEvents.Ended, issue, repository, tenant, stepId: null, errorDetail: null);
-        evt.Timestamp = DateTime.UtcNow;
-        evt.ActivityName = nameof(CycleEndedNotificationHandler);
-        evt.WorkflowInstanceId = context.Id;
-
         var props = context.TransientProperties;
         if (!props.TryGetValue(EventDrain.EventsKey, out var existing) || existing is not List<TammaEvent> list)
         {
             list = new List<TammaEvent>();
             props[EventDrain.EventsKey] = list;
         }
-        list.Add(evt);
+
+        // One terminal outcome per attempt, for every end.
+        var outcome = CycleOutcome.Classify(state.SubStatus, ReadReportedReason(state.Output));
+        var outcomeEvt = CycleOutcome.Build(issue, repository, tenant, context.Id, outcome);
+        outcomeEvt.Timestamp = DateTime.UtcNow;
+        outcomeEvt.ActivityName = nameof(CycleEndedNotificationHandler);
+        list.Add(outcomeEvt);
+
+        // The re-entry end marker: clean ends only (unchanged semantics).
+        if (cleanEnd)
+        {
+            var evt = EmitCycleEventActivity.BuildTammaEvent(
+                CycleEvents.Ended, issue, repository, tenant, stepId: null, errorDetail: null);
+            evt.Timestamp = DateTime.UtcNow;
+            evt.ActivityName = nameof(CycleEndedNotificationHandler);
+            evt.WorkflowInstanceId = context.Id;
+            list.Add(evt);
+        }
 
         await EventPersistenceMiddleware.DrainAsync(context, tenant).ConfigureAwait(false);
     }
+
+    /// <summary>The reason <see cref="ReportCycleResultActivity"/> wrote to the instance output, if any.</summary>
+    public static string? ReadReportedReason(IDictionary<string, object>? output)
+        => output is not null && output.TryGetValue("exitReason", out var v) ? v switch
+        {
+            System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } je => je.GetString(),
+            null => null,
+            _ => v.ToString(),
+        } : null;
 
     private const string IssueKey = "tamma:cycle:issueNumber";
     private const string RepositoryKey = "tamma:cycle:repository";
