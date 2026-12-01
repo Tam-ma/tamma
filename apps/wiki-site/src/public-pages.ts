@@ -7,6 +7,7 @@ export const publicPages = [
   'GitHub-Integration',
   'Multi-Git-Platform',
   'Security',
+  'Privacy',
   'Document-Lifecycle',
   'Contributing',
   'Testing',
