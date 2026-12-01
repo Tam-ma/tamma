@@ -358,6 +358,10 @@ public static class DesktopCyclePolicy
         if (next.Steps > MaxSteps)
             return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
 
+        if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
+            return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired",
+                "Client suspension window expired before resume.");
+
         if (wasFanOut)
             return outcome == WaitForDesktopStepActivity.OutcomeSucceeded
                 ? next with { Stage = Verify }

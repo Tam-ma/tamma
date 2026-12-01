@@ -411,9 +411,14 @@ jobs:
     if: startsWith(github.ref, 'refs/tags/qa-')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: production
 
     steps:
       - name: Validate required secrets
+        env:
+          TAMMA_ELSA_SIGNING_KEY: ${{ secrets.TAMMA_ELSA_SIGNING_KEY }}
+          TAMMA_ELSA_ADMIN_PASSWORD: ${{ secrets.TAMMA_ELSA_ADMIN_PASSWORD }}
+          TAMMA_ELSA_ADMIN_API_KEY: ${{ secrets.TAMMA_ELSA_ADMIN_API_KEY }}
         run: |
           missing=()
           [ -z "${{ secrets.VPS_HOST }}" ] && missing+=("VPS_HOST")
@@ -425,8 +430,23 @@ jobs:
           [ -z "${{ secrets.TAMMA_WEBHOOK_SECRET }}" ] && missing+=("TAMMA_WEBHOOK_SECRET")
           [ -z "${{ secrets.TAMMA_POSTGRES_PASSWORD }}" ] && missing+=("TAMMA_POSTGRES_PASSWORD")
           [ -z "${{ secrets.TAMMA_JWT_SECRET }}" ] && missing+=("TAMMA_JWT_SECRET")
+          [ -z "$TAMMA_ELSA_SIGNING_KEY" ] && missing+=("TAMMA_ELSA_SIGNING_KEY")
+          [ -z "$TAMMA_ELSA_ADMIN_PASSWORD" ] && missing+=("TAMMA_ELSA_ADMIN_PASSWORD")
+          [ -z "$TAMMA_ELSA_ADMIN_API_KEY" ] && missing+=("TAMMA_ELSA_ADMIN_API_KEY")
           if [ ${#missing[@]} -gt 0 ]; then
             echo "::error::Missing required secrets: ${missing[*]}"
+            exit 1
+          fi
+          if [ "${#TAMMA_ELSA_SIGNING_KEY}" -lt 32 ]; then
+            echo "::error::TAMMA_ELSA_SIGNING_KEY must be at least 32 characters."
+            exit 1
+          fi
+          if [ "$TAMMA_ELSA_ADMIN_PASSWORD" = "password" ] || [ "${#TAMMA_ELSA_ADMIN_PASSWORD}" -lt 12 ]; then
+            echo "::error::TAMMA_ELSA_ADMIN_PASSWORD must be at least 12 characters and not 'password'."
+            exit 1
+          fi
+          if [ "$TAMMA_ELSA_ADMIN_API_KEY" = "00000000-0000-0000-0000-000000000000" ] || [ "${#TAMMA_ELSA_ADMIN_API_KEY}" -lt 24 ]; then
+            echo "::error::TAMMA_ELSA_ADMIN_API_KEY must be at least 24 characters and not the all-zero GUID."
             exit 1
           fi
 
@@ -470,6 +490,9 @@ jobs:
           ENGINE_OWNER: ${{ vars.TAMMA_GITHUB_OWNER }}
           ENGINE_REPO: ${{ vars.TAMMA_GITHUB_REPO }}
           ENGINE_PROVIDER_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ELSA_SIGNING_KEY: ${{ secrets.TAMMA_ELSA_SIGNING_KEY }}
+          ELSA_ADMIN_PASSWORD: ${{ secrets.TAMMA_ELSA_ADMIN_PASSWORD }}
+          ELSA_ADMIN_API_KEY: ${{ secrets.TAMMA_ELSA_ADMIN_API_KEY }}
         run: |
           echo '${{ secrets.TAMMA_APP_PRIVATE_KEY }}' | \
             ssh -i ~/.ssh/deploy_key \
@@ -501,7 +524,9 @@ jobs:
             "GITHUB_OAUTH_CLIENT_SECRET=${{ secrets.TAMMA_OAUTH_CLIENT_SECRET }}" \
             "JWT_SECRET=${{ secrets.TAMMA_JWT_SECRET }}" \
             "OAUTH2_PROXY_COOKIE_SECRET=${{ secrets.TAMMA_OAUTH2_PROXY_COOKIE_SECRET }}" \
-            "ELSA_ADMIN_API_KEY=${{ secrets.TAMMA_ELSA_ADMIN_API_KEY }}" \
+            "ELSA_SIGNING_KEY=$ELSA_SIGNING_KEY" \
+            "ELSA_ADMIN_PASSWORD=$ELSA_ADMIN_PASSWORD" \
+            "ELSA_ADMIN_API_KEY=$ELSA_ADMIN_API_KEY" \
             "TAMMA_SERVICE_API_KEY=${{ secrets.TAMMA_SERVICE_API_KEY }}" \
             "API_BASE_URL=https://api.tamma.dev" \
             "DASHBOARD_URL=https://admin.tamma.dev" \

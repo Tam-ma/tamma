@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Data;
 using System.Security.Cryptography;
 using System.Text;
 using Medallion.Threading;
@@ -10,33 +11,63 @@ namespace Tamma.ElsaServer.BrainCell;
 /// Cross-process PostgreSQL session advisory-lock implementation of
 /// <see cref="IDistributedLockProvider"/> (zero extra NuGet dependencies — uses Npgsql).
 ///
+/// <para>Uses a dedicated small Npgsql connection pool (<c>Application Name=tamma-locks</c>,
+/// <c>MaxPoolSize &lt;= 16</c>) isolated from EF Core's connection pool so lock holders waiting
+/// on EF queries can never starve EF Core connections.</para>
+///
 /// <para>Coordinates multiple cells sharing one pool Postgres database (e.g.
 /// <c>desktop-cell-1</c> + <c>desktop-cell-2</c> against <c>elsa-desktop-db</c>) across:</para>
 /// <list type="bullet">
-///   <item>Elsa <c>WorkflowRuntimeFeature.DistributedLockProvider</c> (workflow instance execution,
-///     bookmark resumption, and <c>DelayFor</c> timer firing vs. <c>/respond</c>).</item>
+///   <item><see cref="DistributedLockingWorkflowRuntime"/> (every <c>IWorkflowClient</c>
+///     execution/resume/cancel, including Elsa's <c>DelayFor</c> timer <c>ResumeWorkflowTask</c>).</item>
+///   <item>Elsa <c>WorkflowRuntimeFeature.DistributedLockProvider</c> (<c>WorkflowResumer</c>).</item>
 ///   <item><see cref="WorkflowSeeder"/> startup seeding serialization.</item>
 ///   <item><see cref="ElsaBrainCellBridgeService"/> per-instance step/respond serialization.</item>
 /// </list>
-/// <para>Because PostgreSQL automatically releases session advisory locks when the holding
-/// connection closes or crashes, dead processes can never leave orphaned locks behind.</para>
+/// <para>PostgreSQL releases session advisory locks automatically if the underlying TCP
+/// connection drops; when a lock handle is disposed normally, <c>pg_advisory_unlock</c> runs
+/// before returning the connection to the dedicated lock pool (and Npgsql resets pooled
+/// sessions with <c>DISCARD ALL</c> on reuse).</para>
 /// </summary>
 public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockProvider
 {
-    private readonly string _connectionString;
+    public const int DefaultMaxLockPoolSize = 16;
+
+    private readonly string _lockConnectionString;
 
     public PostgresAdvisoryDistributedLockProvider(string connectionString)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
-        _connectionString = connectionString;
+        _lockConnectionString = BuildLockConnectionString(connectionString);
+    }
+
+    /// <summary>
+    /// Derives a distinct Npgsql connection string so lock sessions use a dedicated small pool
+    /// separate from EF Core's connection pool.
+    /// </summary>
+    public static string BuildLockConnectionString(string connectionString)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(connectionString)
+        {
+            Pooling = true,
+        };
+        builder.ApplicationName = string.IsNullOrWhiteSpace(builder.ApplicationName)
+            ? "tamma-locks"
+            : builder.ApplicationName.EndsWith("-locks", StringComparison.Ordinal)
+                ? builder.ApplicationName
+                : $"{builder.ApplicationName}-locks";
+        builder.MaxPoolSize = builder.MaxPoolSize > 0
+            ? Math.Min(builder.MaxPoolSize, DefaultMaxLockPoolSize)
+            : DefaultMaxLockPoolSize;
+        return builder.ConnectionString;
     }
 
     public IDistributedLock CreateLock(string name)
     {
         if (string.IsNullOrWhiteSpace(name))
             throw new ArgumentException("Lock name is required.", nameof(name));
-        return new PostgresAdvisoryLock(_connectionString, name);
+        return new PostgresAdvisoryLock(_lockConnectionString, name);
     }
 
     public static long ComputeAdvisoryKey(string name)
@@ -128,53 +159,77 @@ public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockPr
         }
     }
 
-    private sealed class PostgresAdvisoryHandle(NpgsqlConnection connection, long key) : IDistributedSynchronizationHandle
+    private sealed class PostgresAdvisoryHandle : IDistributedSynchronizationHandle
     {
+        private readonly NpgsqlConnection _connection;
+        private readonly long _key;
+        private readonly CancellationTokenSource _handleLostCts = new();
         private int _disposed;
 
-        public CancellationToken HandleLostToken => CancellationToken.None;
+        public PostgresAdvisoryHandle(NpgsqlConnection connection, long key)
+        {
+            _connection = connection;
+            _key = key;
+            _connection.StateChange += OnConnectionStateChange;
+        }
+
+        public CancellationToken HandleLostToken => _handleLostCts.Token;
+
+        private void OnConnectionStateChange(object sender, StateChangeEventArgs e)
+        {
+            if (Volatile.Read(ref _disposed) != 0) return;
+            if (e.CurrentState is ConnectionState.Broken or ConnectionState.Closed)
+            {
+                try { _handleLostCts.Cancel(); }
+                catch (ObjectDisposedException) { }
+            }
+        }
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _connection.StateChange -= OnConnectionStateChange;
             try
             {
-                if (connection.State == System.Data.ConnectionState.Open)
+                if (_connection.State == ConnectionState.Open)
                 {
-                    using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", connection);
-                    cmd.Parameters.AddWithValue("k", key);
+                    using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", _connection);
+                    cmd.Parameters.AddWithValue("k", _key);
                     cmd.ExecuteNonQuery();
                 }
             }
             catch
             {
-                // Connection close releases the session advisory lock on the Postgres server.
+                // If the connection broke, Postgres already dropped the session lock.
             }
             finally
             {
-                connection.Dispose();
+                _connection.Dispose();
+                _handleLostCts.Dispose();
             }
         }
 
         public async ValueTask DisposeAsync()
         {
             if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+            _connection.StateChange -= OnConnectionStateChange;
             try
             {
-                if (connection.State == System.Data.ConnectionState.Open)
+                if (_connection.State == ConnectionState.Open)
                 {
-                    await using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", connection);
-                    cmd.Parameters.AddWithValue("k", key);
+                    await using var cmd = new NpgsqlCommand("SELECT pg_advisory_unlock(@k)", _connection);
+                    cmd.Parameters.AddWithValue("k", _key);
                     await cmd.ExecuteNonQueryAsync(CancellationToken.None).ConfigureAwait(false);
                 }
             }
             catch
             {
-                // Connection close releases the session advisory lock on the Postgres server.
+                // If the connection broke, Postgres already dropped the session lock.
             }
             finally
             {
-                await connection.DisposeAsync().ConfigureAwait(false);
+                await _connection.DisposeAsync().ConfigureAwait(false);
+                _handleLostCts.Dispose();
             }
         }
     }

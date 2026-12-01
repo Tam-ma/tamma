@@ -60,9 +60,48 @@ public class BrainCellAdminAuthTests
 
         var shortPw = BuildConfig(
             ("Elsa:Identity:SigningKey", ValidSigningKey),
-            ("Elsa:Identity:AdminPassword", "short123"));
+            ("Elsa:Identity:AdminPassword", "short123"),
+            ("Elsa:Identity:AdminApiKey", ValidApiKey));
         FluentActions.Invoking(() => CellAdminAuth.ResolveAndValidate(shortPw, isBrainCell: false, isProduction: true))
             .Should().Throw<InvalidOperationException>().WithMessage("*12 characters*");
+    }
+
+    [Test]
+    public void ResolveAndValidate_RequiresAdminApiKey_InProductionNonCell_WhileOptionalOnBrainCell()
+    {
+        var missingApiKey = BuildConfig(
+            ("Elsa:Identity:SigningKey", ValidSigningKey),
+            ("Elsa:Identity:AdminPassword", ValidAdminPassword));
+
+        // Main SaaS Production host MUST configure Elsa__Identity__AdminApiKey.
+        FluentActions.Invoking(() => CellAdminAuth.ResolveAndValidate(missingApiKey, isBrainCell: false, isProduction: true))
+            .Should().Throw<InvalidOperationException>().WithMessage("*AdminApiKey must be configured in Production*");
+
+        // Brain cells may omit AdminApiKey (disables API-key auth completely).
+        var cellConfig = CellAdminAuth.ResolveAndValidate(missingApiKey, isBrainCell: true, isProduction: true);
+        cellConfig.AdminApiKeySha256.Should().BeNull();
+        cellConfig.AllowDevDefaultApiKey.Should().BeFalse();
+
+        // Main SaaS Production host succeeds once AdminApiKey is configured (>= 24 chars, not all-zeros).
+        var validProd = BuildConfig(
+            ("Elsa:Identity:SigningKey", ValidSigningKey),
+            ("Elsa:Identity:AdminPassword", ValidAdminPassword),
+            ("Elsa:Identity:AdminApiKey", ValidApiKey));
+        var prodConfig = CellAdminAuth.ResolveAndValidate(validProd, isBrainCell: false, isProduction: true);
+        prodConfig.AdminApiKeySha256.Should().NotBeNull();
+    }
+
+    [Test]
+    public void PostgresAdvisoryLockConnectionString_UsesDedicatedSmallPool()
+    {
+        const string efConn = "Host=elsa-desktop-db;Database=elsa;Username=elsa;Password=secret";
+        var lockConn = PostgresAdvisoryDistributedLockProvider.BuildLockConnectionString(efConn);
+
+        lockConn.Should().NotBe(efConn, "advisory locks must not share EF Core's Npgsql connection pool");
+        var parsed = new Npgsql.NpgsqlConnectionStringBuilder(lockConn);
+        parsed.ApplicationName.Should().Be("tamma-locks");
+        parsed.MaxPoolSize.Should().BeLessThanOrEqualTo(PostgresAdvisoryDistributedLockProvider.DefaultMaxLockPoolSize);
+        parsed.Pooling.Should().BeTrue();
     }
 
     [Test]

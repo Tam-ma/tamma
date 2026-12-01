@@ -101,7 +101,13 @@ public static class CellAdminAuth
 
         var apiKey = configuration["Elsa:Identity:AdminApiKey"];
         byte[]? apiKeyHash = null;
-        if (!string.IsNullOrWhiteSpace(apiKey))
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            if (isProduction && !isBrainCell)
+                throw new InvalidOperationException(
+                    "Elsa__Identity__AdminApiKey must be configured in Production (required by nginx /elsa/api and Tamma.Api resume calls).");
+        }
+        else
         {
             if (strict)
             {

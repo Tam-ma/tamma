@@ -230,6 +230,41 @@ builder.Services.AddElsa(elsa =>
     }
 }
 
+// Decorate IWorkflowRuntime so EVERY IWorkflowClient execution/resume/cancel — including
+// Elsa's DelayFor timer (ResumeWorkflowTask) — acquires the shared PostgreSQL advisory lock
+// `workflow-instance:{id}` and re-checks bookmark existence against post-lock state. This
+// serializes timer firing against /respond across multiple cells sharing one pool Postgres DB.
+{
+    var runtimeDescriptor = builder.Services.LastOrDefault(
+        d => d.ServiceType == typeof(Elsa.Workflows.Runtime.IWorkflowRuntime));
+    if (runtimeDescriptor is not null)
+    {
+        builder.Services.Remove(runtimeDescriptor);
+        builder.Services.Add(new Microsoft.Extensions.DependencyInjection.ServiceDescriptor(
+            typeof(Elsa.Workflows.Runtime.IWorkflowRuntime),
+            sp =>
+            {
+                Elsa.Workflows.Runtime.IWorkflowRuntime inner = runtimeDescriptor switch
+                {
+                    { ImplementationInstance: Elsa.Workflows.Runtime.IWorkflowRuntime i } => i,
+                    { ImplementationFactory: { } f } =>
+                        (Elsa.Workflows.Runtime.IWorkflowRuntime)f(sp),
+                    { ImplementationType: { } t } =>
+                        (Elsa.Workflows.Runtime.IWorkflowRuntime)
+                            Microsoft.Extensions.DependencyInjection.ActivatorUtilities
+                                .CreateInstance(sp, t),
+                    _ => throw new InvalidOperationException(
+                        "IWorkflowRuntime descriptor has no resolvable implementation."),
+                };
+                return new Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime(
+                    inner,
+                    sp.GetService<Medallion.Threading.IDistributedLockProvider>(),
+                    sp.GetService<Tamma.ElsaServer.BrainCell.BrainCellInstanceLocks>());
+            },
+            runtimeDescriptor.Lifetime));
+    }
+}
+
 Microsoft.Extensions.DependencyInjection.Extensions.ServiceCollectionDescriptorExtensions
     .TryAddSingleton<TimeProvider>(builder.Services, _ => TimeProvider.System);
 

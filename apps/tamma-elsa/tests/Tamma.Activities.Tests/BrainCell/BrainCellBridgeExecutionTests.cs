@@ -309,6 +309,138 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
+    public async Task FanOutParent_ExpiredResumeState_EndsAsWaitExpired_AndClosesAllChildren()
+    {
+        var start = await StartAsync("Fan-out expiry cleanup", labels: new() { "fanout:2" });
+        var spawnResponse = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
+        var children = spawnResponse.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+        children.Should().HaveCount(2);
+
+        // Complete child 0, leave child 1 still parked at implement.
+        var c0 = await NextAsync(ChildEnvelope(children[0], spawnResponse), "implement", Receipt(ReceiptStatus.Succeeded));
+        c0 = await NextAsync(c0, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        c0.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        var c1Before = await StoredStateAsync(children[1].ElsaInstanceId);
+        c1Before.Status.Should().Be(WorkflowStatus.Running);
+
+        // Parent's suspension expires while waiting at fan-in (AwaitChildren).
+        var expired = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-1",
+            Caller = Caller(),
+            ElsaInstanceId = spawnResponse.ElsaInstanceId,
+            BookmarkToken = spawnResponse.BookmarkToken,
+            ResumeState = ResumeState.Suspended,
+            Expired = true,
+        }, default));
+
+        expired.Ok.Should().BeTrue($"expired fan-out resume failed: {expired.StatusCode} {expired.Error}");
+        expired.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.WaitExpired,
+                "N4: expired fan-out parent must end as wait_expired, not escalate(child_not_completed)");
+
+        var parentAfter = await StoredStateAsync(spawnResponse.ElsaInstanceId);
+        parentAfter.Status.Should().Be(WorkflowStatus.Finished);
+        parentAfter.Bookmarks.Should().BeEmpty();
+
+        var parentEvents = await EventsAsync(spawnResponse.ElsaInstanceId);
+        parentEvents.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired && e.ReasonCode == "suspension_expired");
+        parentEvents.Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+        parentEvents.Events.Last().ReasonCode.Should().Be("wait_expired");
+
+        // Every spawned child must also be closed with no orphaned bookmarks left parked.
+        foreach (var child in children)
+        {
+            var childAfter = await StoredStateAsync(child.ElsaInstanceId);
+            childAfter.Status.Should().Be(WorkflowStatus.Finished, "N4: expired fan-out children must not stay parked");
+            childAfter.Bookmarks.Should().BeEmpty();
+        }
+    }
+
+    [Test]
+    public async Task TwoCells_TimerAndRespondRace_ProducesSingleWinnerAndNoDuplicateEvents()
+    {
+        // Simulate TWO independent cell processes sharing one backing store and one cross-process
+        // IDistributedLockProvider, both running through DistributedLockingWorkflowRuntime.
+        var sharedLockProvider = new InMemoryCrossCallerLockProvider();
+        using var scope = _provider.CreateScope();
+        var rawRuntime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+        var bookmarks = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
+        var instances = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var options = _provider.GetRequiredService<BrainCellOptions>();
+
+        var cell1Runtime = new DistributedLockingWorkflowRuntime(rawRuntime, sharedLockProvider);
+        var cell2Runtime = new DistributedLockingWorkflowRuntime(rawRuntime, sharedLockProvider);
+        var cell1Bridge = new ElsaBrainCellBridgeService(
+            cell1Runtime, bookmarks, instances, options, new BrainCellInstanceLocks(),
+            NullLogger<ElsaBrainCellBridgeService>.Instance, sharedLockProvider);
+
+        for (var i = 0; i < 8; i++)
+        {
+            var started = (await cell1Bridge.StartAsync(
+                StartRequest($"Two-cell race #{i}", labels: new() { "plan-approval", "wait-timeout:60" }), default)).Value!;
+            var paused = (await cell1Bridge.NextStepAsync(
+                NextRequest(started, "plan", Receipt(ReceiptStatus.Succeeded)), default)).Value!;
+            var wait = paused.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+            var stateBefore = await StoredStateAsync(started.ElsaInstanceId);
+            var delayBookmark = stateBefore.Bookmarks.Single(b => b.Id != paused.BookmarkToken);
+
+            // Race Cell 1's /respond against Cell 2's DelayFor ResumeWorkflowTask simultaneously!
+            using var gate = new ManualResetEventSlim(false);
+            var cell1Task = Task.Run(async () =>
+            {
+                gate.Wait();
+                return await cell1Bridge.RespondAsync(
+                    RespondRequest(paused, wait.WaitId, "approve", answeredBy: AnsweredBy.User), default);
+            });
+            var cell2TimerTask = Task.Run(async () =>
+            {
+                gate.Wait();
+                var client2 = await cell2Runtime.CreateClientAsync(started.ElsaInstanceId, default);
+                return await client2.RunInstanceAsync(
+                    new Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceRequest { BookmarkId = delayBookmark.Id }, default);
+            });
+
+            gate.Set();
+            var cell1Res = await cell1Task;
+            await cell2TimerTask;
+
+            cell1Res.Ok.Should().BeTrue($"cell-1 respond failed on iteration {i}: {cell1Res.StatusCode} {cell1Res.Error}");
+
+            var finalState = await StoredStateAsync(started.ElsaInstanceId);
+            var events = (await cell1Bridge.EventsAsync(new InternalCellEventsRequest
+            {
+                RunId = "run-1", Caller = Caller(), ElsaInstanceId = started.ElsaInstanceId, AfterSeq = 0,
+            }, default)).Value!.Events;
+
+            var resumedCount = events.Count(e => e.Kind == DesktopRunEventKinds.Resumed);
+            var expiredCount = events.Count(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
+            var finishedCount = events.Count(e => e.Kind == DesktopRunEventKinds.RunFinished);
+
+            (resumedCount + expiredCount).Should().Be(1,
+                $"iteration {i}: exactly one of respond or timer must win (resumed={resumedCount}, expired={expiredCount})");
+
+            if (resumedCount == 1)
+            {
+                // Respond won: cell 1 received Execute(implement), workflow is suspended at implement, no expiry recorded.
+                ExpectExecute(cell1Res.Value!, "implement");
+                finalState.Status.Should().Be(WorkflowStatus.Running);
+                finishedCount.Should().Be(0);
+            }
+            else
+            {
+                // Timer won: cell 1 observed Halt(WaitExpired), workflow is Finished, exactly one run.finished.
+                cell1Res.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+                    .Which.Reason.Code.Should().Be(HaltCode.WaitExpired);
+                finalState.Status.Should().Be(WorkflowStatus.Finished);
+                finishedCount.Should().Be(1);
+            }
+        }
+    }
+
+    [Test]
     public async Task WaitTimer_DelayForFiresAutonomouslyWithoutRespond()
     {
         // Stand up a real Elsa runtime with TimeProvider.System so Elsa's DelayFor scheduler
@@ -972,5 +1104,42 @@ public class BrainCellBridgeExecutionTests
         private DateTimeOffset _now = start;
         public override DateTimeOffset GetUtcNow() => _now;
         public void Advance(TimeSpan delta) => _now = _now.Add(delta);
+    }
+
+    /// <summary>
+    /// Cross-caller <see cref="Medallion.Threading.IDistributedLockProvider"/> for unit-testing
+    /// two independent cell runtimes racing on the same workflow instance id.
+    /// </summary>
+    private sealed class InMemoryCrossCallerLockProvider : Medallion.Threading.IDistributedLockProvider
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
+
+        public Medallion.Threading.IDistributedLock CreateLock(string name)
+            => new GateLock(name, _gates.GetOrAdd(name, _ => new SemaphoreSlim(1, 1)));
+
+        private sealed class GateLock(string name, SemaphoreSlim gate) : Medallion.Threading.IDistributedLock
+        {
+            public string Name => name;
+
+            public Medallion.Threading.IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+                => gate.Wait(timeout, cancellationToken) ? new Handle(gate) : null;
+
+            public Medallion.Threading.IDistributedSynchronizationHandle Acquire(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+                => TryAcquire(timeout ?? Timeout.InfiniteTimeSpan, cancellationToken) ?? throw new TimeoutException();
+
+            public async ValueTask<Medallion.Threading.IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+                => await gate.WaitAsync(timeout, cancellationToken).ConfigureAwait(false) ? new Handle(gate) : null;
+
+            public async ValueTask<Medallion.Threading.IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+                => await TryAcquireAsync(timeout ?? Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false) ?? throw new TimeoutException();
+        }
+
+        private sealed class Handle(SemaphoreSlim gate) : Medallion.Threading.IDistributedSynchronizationHandle
+        {
+            private int _disposed;
+            public CancellationToken HandleLostToken => CancellationToken.None;
+            public void Dispose() { if (Interlocked.Exchange(ref _disposed, 1) == 0) gate.Release(); }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
     }
 }

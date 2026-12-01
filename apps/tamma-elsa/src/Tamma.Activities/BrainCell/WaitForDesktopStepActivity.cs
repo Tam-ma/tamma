@@ -207,6 +207,24 @@ public class WaitForDesktopStepActivity : Activity
     /// <summary>Fan-in: the gateway-verified child outcomes arrived (the bridge checked the set).</summary>
     private async ValueTask OnFanInAsync(ActivityExecutionContext context)
     {
+        var stage = StageId.Get(context);
+        if (string.Equals(ReadString(context.WorkflowInput, DesktopStepMailbox.InputStepExpired), "true", StringComparison.OrdinalIgnoreCase))
+        {
+            Outcome.Set(context, OutcomeExpired);
+            ReceiptJson.Set(context, (string?)null);
+            ChildResultsJson.Set(context, (string?)null);
+
+            DesktopEventLedger.Append(
+                context,
+                DesktopRunEventKinds.HumanWaitExpired,
+                stageId: stage,
+                reasonCode: "suspension_expired");
+
+            _logger?.LogInformation("Brain fan-in step {Stage}: client suspension window expired; terminating workflow", stage);
+            await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
+            return;
+        }
+
         var receipt = ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt);
         var childrenJson = ReadString(context.WorkflowInput, DesktopStepMailbox.InputChildren);
         var expected = ParseStringArray(context.GetProperty<string>(ChildIdsProperty));
