@@ -167,6 +167,27 @@ public class DeploymentPipelineStagedGateExecutionTests
     // ====================================================================
 
     [Test]
+    public async Task NobodyDecides_ApprovalSlaExpires_FailsTheStage_WithoutDeploying()
+    {
+        await using var provider = await BuildHostAsync(actionKey =>
+            new GovernanceEvaluateResponse(
+                Outcome: GovernanceEvaluateResponse.OutcomeRequiresHuman,
+                Action: actionKey,
+                Enforced: true,
+                Reason: "dial below every stage"));
+
+        var instanceId = await StartPipelineAsync(provider);
+        await WaitForBookmarkAsync(provider, WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "qa"));
+
+        // The approval SLA is a durable timer; fire it instead of waiting 24h.
+        await ElsaRuntimeHarness.FireTimerAsync(provider, instanceId);
+
+        var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+        finalState.Output["deploymentStatus"].Should().Be("failed:qa");
+        DispatchedStages.Should().BeEmpty("an expired approval must never deploy");
+    }
+
+    [Test]
     public async Task QaGateDenied_HardStopsImmediately_NeverSuspendsOrDeploys()
     {
         await using var provider = await BuildHostAsync(actionKey =>

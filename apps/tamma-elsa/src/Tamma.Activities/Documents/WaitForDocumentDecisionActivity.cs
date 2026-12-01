@@ -40,6 +40,15 @@ namespace Tamma.Activities.Documents;
 /// <c>DelayFor</c> pattern (see <c>WaitForDesignApprovalActivity</c>) is the
 /// retrofit seam if that policy ever arrives.</para>
 ///
+/// <para><b>Pending is explicit.</b> The wait is indefinite on purpose, so it is made
+/// visible instead of silent: the instance output carries <c>status = "pending"</c> (plus
+/// the decision session) while suspended; <c>APPROVAL.REQUESTED</c> advertises how to act on
+/// it (resume through the document-decision endpoint; cancel by resuming with a
+/// <c>reject</c> decision, which ends the lifecycle at its rejected terminal); and a durable
+/// <c>DelayFor</c> reminder (<see cref="ReminderConfigKey"/>, default
+/// <see cref="DefaultReminderMinutes"/>) emits <c>APPROVAL.REMINDER.SENT</c> and re-arms
+/// itself. A reminder never decides anything.</para>
+///
 /// <para><b>Events (D3).</b> The gate emits both <c>APPROVAL.*</c> events itself,
 /// via <see cref="TammaEventEmitter"/> → the durable <c>EventDrain</c>:
 /// <c>APPROVAL.REQUESTED</c> at <see cref="Execute"/> (request+suspend is one
@@ -56,6 +65,18 @@ namespace Tamma.Activities.Documents;
 [FlowNode("Accept", "RequestRevision", "Reject", "Escalate")]
 public class WaitForDocumentDecisionActivity : Activity
 {
+    /// <summary>Config key: minutes between reminders for a pending decision.</summary>
+    public const string ReminderConfigKey = "Documents:DecisionReminderMinutes";
+
+    /// <summary>Default reminder interval (24h).</summary>
+    public const int DefaultReminderMinutes = 1440;
+
+    /// <summary>Instance output status while the decision is outstanding.</summary>
+    public const string StatusPending = "pending";
+
+    /// <summary>The decision kind that cancels a pending decision (ends at the rejected terminal).</summary>
+    public const string CancelDecisionKind = "reject";
+
     private readonly ILogger<WaitForDocumentDecisionActivity>? _logger;
 
     /// <summary>Decision-session id (39-6 mints it at Init) — the unguessable bookmark scope.</summary>
@@ -165,6 +186,49 @@ public class WaitForDocumentDecisionActivity : Activity
             AutoBurn = true,
             IncludeActivityInstanceId = false,
         });
+
+        MarkPending(context, sessionId);
+        ArmReminder(context);
+    }
+
+    /// <summary>Reminder interval in minutes; unset → default, floored at 1. Pure; exposed for tests.</summary>
+    public static int ResolveReminderMinutes(int? configured) => Math.Max(1, configured ?? DefaultReminderMinutes);
+
+    private static void MarkPending(ActivityExecutionContext context, Guid sessionId)
+    {
+        var output = context.WorkflowExecutionContext.Output;
+        output["status"] = StatusPending;
+        output["pendingDecisionSessionId"] = sessionId.ToString();
+    }
+
+    private void ArmReminder(ActivityExecutionContext context)
+    {
+        var configuration = context.GetService<Microsoft.Extensions.Configuration.IConfiguration>();
+        var raw = configuration?[ReminderConfigKey];
+        var minutes = ResolveReminderMinutes(int.TryParse(raw, out var m) ? m : null);
+        context.DelayFor(TimeSpan.FromMinutes(minutes), OnReminderAsync);
+    }
+
+    /// <summary>
+    /// Durable reminder: the decision is still pending. Re-announces it and re-arms the next
+    /// reminder. Does not complete the activity — only a decision does.
+    /// </summary>
+    private ValueTask OnReminderAsync(ActivityExecutionContext context)
+    {
+        var sessionId = SessionId.Get(context);
+        var tenantId = TenantId.GetOrDefault(context);
+        TammaEventEmitter.Emit(context, this, _logger, BuildReminderEvent(
+            sessionId, tenantId,
+            IssueId.GetOrDefault(context), DocumentId.GetOrDefault(context), DocumentType.GetOrDefault(context),
+            CorrelationId.GetOrDefault(context), RequestedAtUtc.Get(context)));
+
+        _logger?.LogInformation("Document decision still pending for session {SessionId}; reminder sent", sessionId);
+
+        // The decision bookmark stays armed (a timer resume does not burn it); only the
+        // next reminder needs scheduling.
+        MarkPending(context, sessionId);
+        ArmReminder(context);
+        return ValueTask.CompletedTask;
     }
 
     /// <summary>External resume path: the decision was injected. Reads it (fail-closed on
@@ -314,6 +378,10 @@ public class WaitForDocumentDecisionActivity : Activity
         {
             ["channel"] = "orchestrator",
             ["requestedAtUtc"] = requestedAtUtc,
+            // Explicit pending: the wait has no deadline, so say what can be done about it.
+            ["status"] = StatusPending,
+            ["resumeWith"] = "document-decision",
+            ["cancelWithDecisionKind"] = CancelDecisionKind,
         };
         if (!string.IsNullOrWhiteSpace(rulesReference)) data["rulesReference"] = rulesReference;
 
@@ -321,6 +389,28 @@ public class WaitForDocumentDecisionActivity : Activity
         {
             EventType = ApprovalEvents.Requested,
             Status = ApprovalEvents.StatusForEvent(ApprovalEvents.Requested),
+            Tags = tags,
+            Data = data,
+        };
+    }
+
+    public static TammaEvent BuildReminderEvent(
+        Guid sessionId, string? tenantId,
+        string? issueId, string? documentId, string? documentType,
+        string? correlationId, string requestedAtUtc)
+    {
+        var tags = BuildApprovalTags(sessionId, tenantId, issueId, documentId, documentType, correlationId);
+        var data = new Dictionary<string, object?>
+        {
+            ["status"] = StatusPending,
+            ["requestedAtUtc"] = requestedAtUtc,
+            ["resumeWith"] = "document-decision",
+            ["cancelWithDecisionKind"] = CancelDecisionKind,
+        };
+        return new TammaEvent
+        {
+            EventType = ApprovalEvents.ReminderSent,
+            Status = ApprovalEvents.StatusForEvent(ApprovalEvents.ReminderSent),
             Tags = tags,
             Data = data,
         };

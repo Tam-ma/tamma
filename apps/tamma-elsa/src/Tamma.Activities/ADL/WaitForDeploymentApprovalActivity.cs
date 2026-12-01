@@ -4,6 +4,7 @@ using Elsa.Workflows;
 using Elsa.Workflows.Activities.Flowchart.Attributes;
 using Elsa.Workflows.Attributes;
 using Elsa.Workflows.Models;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.Core;
 
@@ -36,6 +37,10 @@ namespace Tamma.Activities.ADL;
 ///     instead of silently defaulting to "approve" (no-silent-failure /
 ///     fail-closed rule); the parent routes it to the prod-failure terminal, NOT
 ///     to a deploy.</description></item>
+///   <item><description><c>TimedOut</c> — nobody decided within the approval SLA
+///     (<see cref="TimeoutConfigKey"/>, default <see cref="DefaultTimeoutMinutes"/>). Armed
+///     as a durable <c>DelayFor</c> bookmark, the <see cref="WaitForMergeApprovalActivity"/>
+///     pattern, so the gate cannot wait forever. Never a deploy.</description></item>
 /// </list></para>
 ///
 /// <para>Events: this is a <see cref="TammaOutcomeActivity"/> with
@@ -52,9 +57,18 @@ namespace Tamma.Activities.ADL;
     "Suspend the deployment pipeline and wait for a stage-scoped approve/reject decision",
     Kind = ActivityKind.Task
 )]
-[FlowNode("Approve", "Reject", "Invalid")]
+[FlowNode("Approve", "Reject", "Invalid", "TimedOut")]
 public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
 {
+    /// <summary>Config key for the approval SLA in minutes.</summary>
+    public const string TimeoutConfigKey = "Deployment:ApprovalTimeoutMinutes";
+
+    /// <summary>Default approval SLA (24h) when <see cref="TimeoutConfigKey"/> is unset.</summary>
+    public const int DefaultTimeoutMinutes = 1440;
+
+    /// <summary>The <see cref="Decision"/> token recorded when the SLA expires.</summary>
+    public const string DecisionTimedOut = "timed_out";
+
     /// <summary>Recognised decisions (case-insensitive). Anything else → <c>Invalid</c>.</summary>
     public const string DecisionApprove = "approve";
     public const string DecisionReject = "reject";
@@ -235,7 +249,31 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
                 IncludeActivityInstanceId = false,
             });
 
+        // Durable approval SLA (EF-persisted Delay bookmark, re-armed after a restart).
+        var configuration = context.GetService<IConfiguration>();
+        var slaMinutes = ResolveTimeoutMinutes(configuration?.GetValue<int?>(TimeoutConfigKey));
+        context.DelayFor(TimeSpan.FromMinutes(slaMinutes), OnTimeoutAsync);
+
         return Task.CompletedTask;
+    }
+
+    /// <summary>Approval SLA in minutes; unset → default, floored at 1. Pure; exposed for tests.</summary>
+    public static int ResolveTimeoutMinutes(int? configured) => Math.Max(1, configured ?? DefaultTimeoutMinutes);
+
+    /// <summary>
+    /// Durable timeout path: nobody approved or rejected within the SLA. Takes the
+    /// <c>TimedOut</c> edge (a loud stage failure, never a deploy); the decision bookmark
+    /// is burned on completion.
+    /// </summary>
+    private async ValueTask OnTimeoutAsync(ActivityExecutionContext context)
+    {
+        Decision.Set(context, DecisionTimedOut);
+        Feedback.Set(context, "no deploy decision was made within the approval SLA");
+        Approver.Set(context, (string?)null);
+        Logger?.LogWarning(
+            "{Stage} deploy approval SLA expired for issue #{IssueNumber} — taking the TimedOut edge",
+            ResolveCanonicalStage(context), IssueNumber.Get(context));
+        await context.CompleteActivityWithOutcomesAsync("TimedOut");
     }
 
     private async ValueTask OnDeployDecisionAsync(ActivityExecutionContext context)

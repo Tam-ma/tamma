@@ -21,6 +21,11 @@ namespace Tamma.Activities.Assessment;
 ///   Level 4-5:  5 minutes
 ///
 /// Outcomes: "Responded" when a response is received, "Timeout" on expiry.
+///
+/// <para>The expiry is armed as a durable <c>DelayFor</c> bookmark next to the response
+/// bookmark (the WaitForPRMerged / WaitForMergeApproval pattern), so the wait ends on its
+/// own even when nobody sends a timeout signal, and survives a host restart. An explicit
+/// <c>Timeout=true</c> resume is still accepted.</para>
 /// </summary>
 [Activity(
     "Tamma.Assessment",
@@ -72,7 +77,7 @@ public class WaitForResponseActivity : Activity
         var skillLevel = Math.Clamp(SkillLevel.Get(context), 1, 5);
 
         var bookmarkName = $"assessment-{sessionId}-{attemptNumber}";
-        var timeoutMinutes = GetTimeoutMinutes(skillLevel);
+        var timeoutMinutes = GetTimeoutMinutes(_configuration ?? context.GetService<IConfiguration>(), skillLevel);
 
         _logger?.LogInformation(
             "Waiting for assessment response: bookmark={BookmarkName}, timeout={TimeoutMinutes}min, skillLevel={SkillLevel}",
@@ -93,6 +98,21 @@ public class WaitForResponseActivity : Activity
                 Callback = OnResponseReceivedAsync,
                 AutoBurn = true
             });
+
+        // Durable expiry: Elsa.Scheduling re-arms this Delay bookmark after a restart.
+        context.DelayFor(TimeSpan.FromMinutes(timeoutMinutes), OnTimeoutAsync);
+    }
+
+    /// <summary>
+    /// Durable timeout path: no response arrived within the skill-level window. Takes the
+    /// Timeout outcome; the still-armed response bookmark is burned on completion.
+    /// </summary>
+    private async ValueTask OnTimeoutAsync(ActivityExecutionContext context)
+    {
+        _logger?.LogInformation("Assessment response window expired for session {SessionId}", SessionId.Get(context));
+        JuniorResponse.Set(context, string.Empty);
+        ResponseReceived.Set(context, false);
+        await context.CompleteActivityWithOutcomesAsync("Timeout");
     }
 
     /// <summary>
@@ -138,13 +158,14 @@ public class WaitForResponseActivity : Activity
     /// Get timeout duration in minutes based on skill level.
     /// Reads from configuration or uses defaults.
     /// </summary>
-    private int GetTimeoutMinutes(int skillLevel)
+    public static int GetTimeoutMinutes(IConfiguration? configuration, int skillLevel)
     {
         var configKey = $"Assessment:TimeoutMinutes:{skillLevel}";
-        var configValue = _configuration?[configKey];
+        var configValue = configuration?[configKey];
         if (int.TryParse(configValue, out var configured))
         {
-            return configured;
+            // Floored at 1: a 0 / negative value must not expire before anyone could answer.
+            return Math.Max(1, configured);
         }
 
         return skillLevel switch

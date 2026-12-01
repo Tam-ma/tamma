@@ -69,6 +69,12 @@ public static class DeployEvents
     /// </summary>
     public const string StageRejected = "DEPLOY.STAGE.REJECTED";
 
+    /// <summary>A non-prod stage (qa/uat) approval got no decision within its SLA. Loud (error-status).</summary>
+    public const string StageApprovalTimedOut = "DEPLOY.STAGE.APPROVAL_TIMED_OUT";
+
+    /// <summary>The production approval got no decision within its SLA. Loud (error-status).</summary>
+    public const string ProductionApprovalTimedOut = "DEPLOY.PRODUCTION.APPROVAL_TIMED_OUT";
+
     /// <summary>A production rollback began (revert to the previous release).</summary>
     public const string RollbackStarted = "DEPLOY.ROLLBACK.STARTED";
 
@@ -103,7 +109,8 @@ public static class DeployEvents
     /// success (no-silent-failure rule).
     /// </summary>
     public static bool IsFailureType(string type)
-        => type is StageFailed or StageRejected or PipelineFailed or ProductionRejected or RollbackFailed or ReleaseCreatedFailed;
+        => type is StageFailed or StageRejected or PipelineFailed or ProductionRejected or RollbackFailed or ReleaseCreatedFailed
+            or StageApprovalTimedOut or ProductionApprovalTimedOut;
 
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow
