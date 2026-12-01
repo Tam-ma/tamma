@@ -68,6 +68,7 @@
   "author": "meywd",
   "pnpm": {
     "overrides": {
+      "cross-spawn@<7.1.0": "^7.1.0",
       "lodash@<4.18.0": "^4.18.0",
       "lodash-es@<4.18.0": "^4.18.0",
       "undici@^6": "^6.29.1",
