@@ -40,8 +40,13 @@ var logConfig = new LoggerConfiguration()
     .Enrich.WithProperty("environment", builder.Environment.EnvironmentName)
     .Enrich.WithMachineName()
     .WriteTo.Console()
-    // Daily files, at most 29 kept: logs are kept at most 30 days (privacy policy).
-    .WriteTo.File("logs/tamma-elsa-.log", rollingInterval: RollingInterval.Day, retainedFileCountLimit: 29);
+    // Daily files deleted after 30 days (privacy policy). The age limit also
+    // covers gaps in the daily files; the count limit is a backstop.
+    .WriteTo.File(
+        "logs/tamma-elsa-.log",
+        rollingInterval: RollingInterval.Day,
+        retainedFileCountLimit: 30,
+        retainedFileTimeLimit: TimeSpan.FromDays(30));
 
 if (opensearchEnabled)
 {

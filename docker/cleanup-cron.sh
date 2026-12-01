@@ -41,13 +41,17 @@ Storage=persistent
 MaxRetentionSec=30day
 MaxFileSec=1day
 SystemMaxUse=500M'
-if [ "$(cat "$JOURNALD_DROPIN" 2>/dev/null)" != "$JOURNALD_WANT" ]; then
+# A marker records a restart still owed, so a failed restart is retried on
+# the next run without removing the drop-in (journald would otherwise fall
+# back to the distro defaults at its next start).
+JOURNALD_RESTART_PENDING=/var/lib/tamma-journald-restart-pending
+if [ "$(cat "$JOURNALD_DROPIN" 2>/dev/null)" != "$JOURNALD_WANT" ] || [ -e "$JOURNALD_RESTART_PENDING" ]; then
   if mkdir -p "$(dirname "$JOURNALD_DROPIN")" && printf '%s\n' "$JOURNALD_WANT" > "$JOURNALD_DROPIN"; then
     if systemctl restart systemd-journald; then
+      rm -f "$JOURNALD_RESTART_PENDING"
       echo "Installed $JOURNALD_DROPIN"
     else
-      # Remove it so the next run sees a difference and retries the restart.
-      rm -f "$JOURNALD_DROPIN"
+      touch "$JOURNALD_RESTART_PENDING"
       echo "WARNING: could not restart journald; will retry on the next run"
     fi
   else

@@ -65,8 +65,12 @@ ISM_ADD=$(curl -s -w "\n%{http_code}" \
   -d '{"policy_id":"tamma-log-retention"}')
 HTTP_CODE=$(printf '%s' "$ISM_ADD" | tail -n1)
 ISM_BODY=$(printf '%s' "$ISM_ADD" | sed '$d')
-if [ "$HTTP_CODE" = "200" ] && ! printf '%s' "$ISM_BODY" | grep -q '"failures"[[:space:]]*:[[:space:]]*true'; then
-  echo "[opensearch-setup] ISM policy attached to existing tamma-* indices."
+# An index that already has a policy is listed as a failure with reason
+# "This index already has a policy"; that is the expected state after the
+# first run, so only other reasons count as failures.
+ISM_REAL_FAILURES=$(printf '%s' "$ISM_BODY" | grep -o '"reason"[[:space:]]*:[[:space:]]*"[^"]*"' | grep -v 'already has a policy')
+if [ "$HTTP_CODE" = "200" ] && [ -z "$ISM_REAL_FAILURES" ]; then
+  echo "[opensearch-setup] ISM policy attached to existing tamma-* indices (or already attached)."
 else
   echo "[opensearch-setup] WARNING: attaching the ISM policy to existing indices failed (HTTP ${HTTP_CODE}): ${ISM_BODY}"
 fi
