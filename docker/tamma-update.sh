@@ -40,7 +40,7 @@ if ! docker compose exec -T postgres pg_dump -U "${POSTGRES_USER:-tamma}" "${POS
 fi
 trap - INT TERM
 
-# Delete backups older than the retention period (new location + legacy cwd)
+# Delete backups older than the retention period (new location + legacy dumps next to this script)
 echo "Deleting backups older than ${BACKUP_KEEP_DAYS} days..."
 keep_minutes=$((BACKUP_KEEP_DAYS * 1440))
 find "$BACKUP_DIR" -maxdepth 1 -type f -name 'backup-*.sql' -mmin +"$keep_minutes" -print -exec rm -f {} \;
