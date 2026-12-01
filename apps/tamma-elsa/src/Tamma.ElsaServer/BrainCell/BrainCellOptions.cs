@@ -11,7 +11,7 @@ namespace Tamma.ElsaServer.BrainCell;
 ///   <item><term><c>CELL_POOL</c></term><description><c>desktop</c> | <c>saas</c> — the one pool this cell serves.</description></item>
 ///   <item><term><c>CELL_ID</c></term><description>This cell's id (unique across both pools).</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_KEY</c></term><description>base64url HMAC-SHA256 key of this pool (≥ 32 bytes).</description></item>
-///   <item><term><c>TAMMA_BRAIN_CELL_ENABLED</c></term><description>Defaults to "key is set", so a server without a key boots exactly as before.</description></item>
+///   <item><term><c>TAMMA_BRAIN_CELL_ENABLED</c></term><description>Defaults to enabled when a key or pool is configured. A configured pool requires the bridge.</description></item>
 ///   <item><term><c>TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS</c></term><description>Signature freshness window (default 30).</description></item>
 ///   <item><term><c>TAMMA_BRAIN_PACK_VERSION</c></term><description>Pack version stamped on new runs (default <c>tamma-elsa@1.0.0</c>).</description></item>
 /// </list>
@@ -53,13 +53,23 @@ public sealed class BrainCellOptions
         }
 
         var rawKey = Pick("TAMMA_BRAIN_CELL_KEY", "Key");
+        if (string.IsNullOrWhiteSpace(rawKey) && configuration["BRAIN_SERVICE_KEY"] is { Length: > 0 } legacyKey)
+        {
+            Serilog.Log.Warning("BRAIN_SERVICE_KEY is deprecated. Configure TAMMA_BRAIN_CELL_KEY.");
+            rawKey = legacyKey;
+        }
         var rawEnabled = Pick("TAMMA_BRAIN_CELL_ENABLED", "Enabled");
         var enabled = string.IsNullOrWhiteSpace(rawEnabled)
-            ? !string.IsNullOrWhiteSpace(rawKey)
+            ? !string.IsNullOrWhiteSpace(rawKey) || !string.IsNullOrWhiteSpace(Pick("CELL_POOL", "Pool"))
             : ParseBool(rawEnabled);
 
         var options = new BrainCellOptions { Enabled = enabled };
-        if (!enabled) return options;
+        if (!enabled)
+        {
+            if (!string.IsNullOrWhiteSpace(Pick("CELL_POOL", "Pool")))
+                throw new InvalidOperationException("A configured cell pool requires the BrainCell bridge.");
+            return options;
+        }
 
         var rawPool = Pick("CELL_POOL", "Pool")?.Trim();
         if (!CellPoolNames.TryParse(rawPool, out var pool))
@@ -79,6 +89,13 @@ public sealed class BrainCellOptions
         options.Key = key;
 
         var rawSkew = Pick("TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS", "MaxSkewSeconds");
+        if (string.IsNullOrWhiteSpace(rawSkew) && configuration["BRAIN_SIG_MAX_SKEW_MS"] is { Length: > 0 } milliseconds)
+        {
+            Serilog.Log.Warning("BRAIN_SIG_MAX_SKEW_MS is deprecated. Configure TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS.");
+            if (!int.TryParse(milliseconds, out var ms) || ms % 1000 != 0)
+                throw new InvalidOperationException("BRAIN_SIG_MAX_SKEW_MS must represent whole seconds.");
+            rawSkew = (ms / 1000).ToString();
+        }
         if (!string.IsNullOrWhiteSpace(rawSkew))
         {
             if (!int.TryParse(rawSkew, out var skew) || skew < 1 || skew > 300)

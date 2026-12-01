@@ -152,7 +152,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         InternalCellStartRequest request, CancellationToken ct)
     {
         if (!RootWorkflows.TryGetValue(request.WorkflowId, out var definitionId))
-            return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_workflow");
+            return _options.Pool == CellPool.Desktop
+                ? BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "CELL.UNSUPPORTED_IN_POOL")
+                : BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_workflow");
         if (!IsValidIssue(request.Issue))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
 
