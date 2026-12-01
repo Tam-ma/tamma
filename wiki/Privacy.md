@@ -40,7 +40,8 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
 | Sign-in links, sessions, device codes | desktop.tamma.dev | Until expiry (minutes to 30 days), then deleted by the hourly cron within about 25 hours. A sign-in link's row holds the email until then |
 | Deletion jobs (opaque ids only) | desktop.tamma.dev | Until the off-site clean-up (Tamma AI, Stripe) succeeds. Retried hourly, then daily after about 7 days, and logged as `ERASURE.JOB.STUCK` for an operator |
 | Database recovery copies | Cloudflare D1 Time Travel | Up to 30 days |
-| Tamma AI run data | Tamma AI Lite / cells | Deleted within 48 hours of the run's last activity (Lite: DO alarm; cells: hourly sweep), and never more than 7 days after the run starts |
+| Encrypted nightly backups of the Hetzner stores (Elsa cell databases, gateway Redis) | R2 bucket `tamma-backups` (Tamma Cloudflare account, EU jurisdiction), age-encrypted on the server | Up to 30 days (bucket lifecycle rule; see tamma-brain `docs/BACKUPS.md`) |
+| Tamma AI run data | Tamma AI Lite / cells | Deleted within 48 hours of the run's last activity (Lite: DO alarm; cells: 30-minute sweep), and never more than 7 days after the run starts. Copies in encrypted backups expire with the backup |
 | Tamma AI account records (device ids and public keys, revoked-device records, tenant-to-cell pins) | Tamma AI gateway (Redis) / Lite | No fixed expiry by design (live account data). Erased on account deletion (`/v1/seats/erase`); revoked-device records are kept until then so a revoked key can't come back |
 | Relay messages | Relay | At most 24 hours (receipts up to 7 days) |
 | Service logs | Tamma AI servers (Hetzner) | At most 30 days (journald `MaxRetentionSec=30day`, Docker log rotation plus a daily age clean-up, old syslog/auth.log removed). desktop.tamma.dev, Tamma AI Lite, the relay and the websites keep no per-request logs (Workers invocation logs off). Cloudflare and Hetzner (including its load balancer) keep their own network and security logs under their own retention |
@@ -51,7 +52,7 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
 On [desktop.tamma.dev/account](https://desktop.tamma.dev/account):
 
 - **Download my data:** a JSON export of everything desktop.tamma.dev holds about you.
-- **Delete my account:** this immediately deletes your account, email, name, sign-in methods, sessions, devices and plan, and signs you out. It also revokes your devices on Tamma AI and erases its device records, and deletes your Stripe customer (which cancels any subscription). Tamma AI run data is deleted automatically within 48 hours. If Tamma AI or Stripe is briefly unavailable, the step is retried automatically.
+- **Delete my account:** this immediately deletes your account, email, name, sign-in methods, sessions, devices and plan, and signs you out. It also revokes your devices on Tamma AI and erases its device records, and deletes your Stripe customer (which cancels any subscription). Tamma AI run data is deleted automatically within 48 hours; copies in encrypted backups are deleted when the backups expire, within 30 days. If Tamma AI or Stripe is briefly unavailable, the step is retried automatically.
 
 ## Privacy requests
 
