@@ -44,9 +44,9 @@ trap - INT TERM
 echo "Deleting backups older than ${BACKUP_KEEP_DAYS} days..."
 keep_minutes=$((BACKUP_KEEP_DAYS * 1440))
 find "$BACKUP_DIR" -maxdepth 1 -type f -name 'backup-*.sql' -mmin +"$keep_minutes" -print -exec rm -f {} \;
-find . -maxdepth 1 -type f -name 'backup-*.sql' -mmin +"$keep_minutes" -print -exec rm -f {} \;
+find "$(dirname "$0")" -maxdepth 1 -type f -name 'backup-*.sql' -mmin +"$keep_minutes" -print -exec rm -f {} \;
 # Legacy dumps still inside the retention period: at least make them owner-only.
-find . -maxdepth 1 -type f -name 'backup-*.sql' -exec chmod 600 {} \;
+find "$(dirname "$0")" -maxdepth 1 -type f -name 'backup-*.sql' -exec chmod 600 {} \;
 
 # Pull latest images
 echo "Pulling latest images..."

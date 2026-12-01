@@ -116,9 +116,7 @@ jobs:
               docker run --rm \
                 -v docker_tamma-pg-data:/source:ro \
                 -v /opt/tamma/backups/volume-reset:/dest \
-                busybox sh -c 'umask 077 && tar -czf /dest/pg-data-${{ github.run_id }}.tar.gz -C /source .'
-              test -s /opt/tamma/backups/volume-reset/pg-data-${{ github.run_id }}.tar.gz
-              gzip -t /opt/tamma/backups/volume-reset/pg-data-${{ github.run_id }}.tar.gz
+                busybox sh -c 'umask 077 && { tar -czf /dest/pg-data-${{ github.run_id }}.tar.gz -C /source . && test -s /dest/pg-data-${{ github.run_id }}.tar.gz && gzip -t /dest/pg-data-${{ github.run_id }}.tar.gz; } || { rm -f /dest/pg-data-${{ github.run_id }}.tar.gz; echo \"ERROR: pg-data archive failed its check; deleted\" >&2; exit 1; }'
               ls -lh /opt/tamma/backups/volume-reset/pg-data-${{ github.run_id }}.tar.gz
             "
 
@@ -135,9 +133,7 @@ jobs:
               docker run --rm \
                 -v docker_tamma-chroma-data:/source:ro \
                 -v /opt/tamma/backups/volume-reset:/dest \
-                busybox sh -c 'umask 077 && tar -czf /dest/chroma-data-${{ github.run_id }}.tar.gz -C /source .'
-              test -s /opt/tamma/backups/volume-reset/chroma-data-${{ github.run_id }}.tar.gz
-              gzip -t /opt/tamma/backups/volume-reset/chroma-data-${{ github.run_id }}.tar.gz
+                busybox sh -c 'umask 077 && { tar -czf /dest/chroma-data-${{ github.run_id }}.tar.gz -C /source . && test -s /dest/chroma-data-${{ github.run_id }}.tar.gz && gzip -t /dest/chroma-data-${{ github.run_id }}.tar.gz; } || { rm -f /dest/chroma-data-${{ github.run_id }}.tar.gz; echo \"ERROR: chroma-data archive failed its check; deleted\" >&2; exit 1; }'
               ls -lh /opt/tamma/backups/volume-reset/chroma-data-${{ github.run_id }}.tar.gz
             "
 
