@@ -107,9 +107,12 @@ tools.
 - **Verdict.** The answer must end with the JSON object from the
   `senior_developer/code-review` prompt:
   `{"issues":[…],"summary":{"decision":"APPROVE|REQUEST_CHANGES","text":"…"}}`.
-  `run-claude-code.sh` keeps the last JSON object in the answer that has
+  `run-claude-code.sh` reads every JSON object in the answer that has
   `summary.decision`, ignores braces in prose, and compares the decision without
-  case. COMMENT counts as REQUEST_CHANGES. No readable verdict fails the run.
+  case. When they agree, the last one is the verdict. When they disagree (for
+  example a real REQUEST_CHANGES followed by a quoted APPROVE), the answer is
+  read as REQUEST_CHANGES, never APPROVE. COMMENT counts as REQUEST_CHANGES. No
+  readable verdict fails the run.
 - **Read-only proof.** The run fails if `HEAD` moved, the working tree changed, or
   the branch head on GitHub is no longer the commit the review started from.
 

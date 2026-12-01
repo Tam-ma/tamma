@@ -39,10 +39,13 @@ fail() {
 #    "summary":{"decision":"APPROVE|REQUEST_CHANGES|COMMENT","text":"…"}}
 # The filter scans every `{` in the answer (last first), takes the balanced
 # object that starts there (string-aware, so prose such as `void f() { … }` or
-# braces inside JSON strings cannot shift it), and keeps the LAST one that
-# parses and carries summary.decision. Decisions compare without case; COMMENT
-# is not an approval and is read as request_changes. Output is the normalized
-# result.json `review` object. No match → no output → the run fails closed.
+# braces inside JSON strings cannot shift it), and reads every one that parses
+# and carries summary.decision. When they all agree, the LAST one is the
+# verdict. When they disagree (a real REQUEST_CHANGES followed by a quoted
+# APPROVE example, or the reverse) the answer is read as request_changes, never
+# approve. Decisions compare without case; COMMENT is not an approval and is
+# read as request_changes. Output is the normalized result.json `review`
+# object. No match → no output → the run fails closed.
 # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
 REVIEW_VERDICT_JQ='
 # One pass: every balanced {…} pair. Quotes count only inside an object, so an
@@ -97,9 +100,19 @@ def verdict($text):
 # Only the tail matters (the verdict comes last); cap the work on huge answers.
 ((.result // "") | tostring | if length > 262144 then .[-262144:] else . end) as $text
 | ($text | explode) as $c
-| first(object_spans($c) | verdict($text))
-  // first(fallback_spans($c) | verdict($text))
-  // empty'
+# Every verdict object in the answer, last first, from both scans. An answer
+# should hold one. A diff, a quoted example or the model itself can add another,
+# so when they disagree the answer is never an approval: it reads as
+# request_changes, with the last request_changes object as the review.
+| [object_spans($c)] as $spans
+| ([$spans[:2000][] | verdict($text)] + [fallback_spans($c) | verdict($text)]) as $all
+| if ($all | length) == 0 then empty
+  elif ($all | map(.decision) | unique | length) > 1 then
+    (first($all[] | select(.decision == "request_changes"))
+     | .summary = ("The answer held verdicts that disagree, so it is read as request_changes. " + .summary))
+  # More objects than were checked: an approval cannot be shown to be the only verdict.
+  elif ($spans | length) > 2000 and $all[0].decision == "approve" then empty
+  else $all[0] end'
 
 # extract_review_verdict <claude-output.json> <review.json> <diff-truncated:true|false>
 # Writes the normalized verdict, or fails with the reason (never a partial file).
