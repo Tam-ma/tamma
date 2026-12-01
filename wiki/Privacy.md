@@ -43,7 +43,7 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
 On [desktop.tamma.dev/account](https://desktop.tamma.dev/account):
 
 - **Download my data:** a JSON export of everything desktop.tamma.dev holds about you.
-- **Delete my account:** this immediately deletes your account, email, name, sign-in methods, sessions, devices and plan, and signs you out. It also revokes your devices on Tamma AI, erases what Tamma AI holds for your seat, and deletes your Stripe customer (which cancels any subscription). If Tamma AI or Stripe is briefly unavailable, the step is retried automatically.
+- **Delete my account:** this immediately deletes your account, email, name, sign-in methods, sessions, devices and plan, and signs you out. It also revokes your devices on Tamma AI and erases its device records, and deletes your Stripe customer (which cancels any subscription). Tamma AI run data is deleted automatically within 48 hours. If Tamma AI or Stripe is briefly unavailable, the step is retried automatically.
 
 ## Privacy requests
 
