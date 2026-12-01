@@ -45,6 +45,9 @@ jobs:
             echo "CRANL_ENCRYPTION_KEY=$(openssl rand -base64 32)"
             echo "TAMMA_SECRET_STORE_KEK_PRIMARY=1:$(openssl rand -base64 32)"
             echo "OAUTH2_PROXY_COOKIE_SECRET=$(openssl rand -base64 32 | tr '+/' '-_')"
+            echo "ELSA_SIGNING_KEY=$(openssl rand -hex 32)"
+            echo "ELSA_ADMIN_PASSWORD=$(openssl rand -hex 16)"
+            echo "ELSA_ADMIN_API_KEY=$(openssl rand -hex 24)"
           } >> .env
 
       - name: Build all images locally

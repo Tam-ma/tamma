@@ -484,15 +484,30 @@ jobs:
              fi
              mkdir -p ${{ secrets.VPS_DEPLOY_PATH }}/{secrets,database/migrations}'
 
-      - name: Write secrets to VPS
+      - name: Render production .env (validates before touching the server)
         env:
-          ENGINE_INSTALLATION_ID: ${{ vars.TAMMA_GITHUB_INSTALLATION_ID }}
-          ENGINE_OWNER: ${{ vars.TAMMA_GITHUB_OWNER }}
-          ENGINE_REPO: ${{ vars.TAMMA_GITHUB_REPO }}
-          ENGINE_PROVIDER_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          POSTGRES_PASSWORD: ${{ secrets.TAMMA_POSTGRES_PASSWORD }}
+          GITHUB_APP_ID: ${{ secrets.TAMMA_APP_ID }}
+          GITHUB_WEBHOOK_SECRET: ${{ secrets.TAMMA_WEBHOOK_SECRET }}
+          GITHUB_OAUTH_CLIENT_ID: ${{ secrets.TAMMA_OAUTH_CLIENT_ID }}
+          GITHUB_OAUTH_CLIENT_SECRET: ${{ secrets.TAMMA_OAUTH_CLIENT_SECRET }}
+          JWT_SECRET: ${{ secrets.TAMMA_JWT_SECRET }}
+          OAUTH2_PROXY_COOKIE_SECRET: ${{ secrets.TAMMA_OAUTH2_PROXY_COOKIE_SECRET }}
           ELSA_SIGNING_KEY: ${{ secrets.TAMMA_ELSA_SIGNING_KEY }}
           ELSA_ADMIN_PASSWORD: ${{ secrets.TAMMA_ELSA_ADMIN_PASSWORD }}
           ELSA_ADMIN_API_KEY: ${{ secrets.TAMMA_ELSA_ADMIN_API_KEY }}
+          TAMMA_CONTROL_PLANE_CONNECTION_STRING: ${{ secrets.TAMMA_CONTROL_PLANE_CONNECTION_STRING }}
+          CRANL_ENCRYPTION_KEY: ${{ secrets.TAMMA_CRANL_ENCRYPTION_KEY }}
+          TAMMA_SECRET_STORE_KEK_PRIMARY: ${{ secrets.TAMMA_SECRET_STORE_KEK_PRIMARY }}
+          TAMMA_APP_DB_PASSWORD: ${{ secrets.TAMMA_APP_DB_PASSWORD }}
+          TAMMA_GITHUB_INSTALLATION_ID: ${{ vars.TAMMA_GITHUB_INSTALLATION_ID }}
+          TAMMA_GITHUB_OWNER: ${{ vars.TAMMA_GITHUB_OWNER }}
+          TAMMA_GITHUB_REPO: ${{ vars.TAMMA_GITHUB_REPO }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          TAMMA_SERVICE_API_KEY: ${{ secrets.TAMMA_SERVICE_API_KEY }}
+        run: bash scripts/deploy/render-prod-env.sh "$RUNNER_TEMP/prod.env"
+
+      - name: Write secrets to VPS
         run: |
           echo '${{ secrets.TAMMA_APP_PRIVATE_KEY }}' | \
             ssh -i ~/.ssh/deploy_key \
@@ -512,30 +527,14 @@ jobs:
               ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
               "cat > ${{ secrets.VPS_DEPLOY_PATH }}/secrets/origin-key.pem && chmod 600 ${{ secrets.VPS_DEPLOY_PATH }}/secrets/origin-key.pem"
 
-          printf '%s\n' \
-            "POSTGRES_PASSWORD=${{ secrets.TAMMA_POSTGRES_PASSWORD }}" \
-            "TAMMA_GITHUB_INSTALLATION_ID=$ENGINE_INSTALLATION_ID" \
-            "TAMMA_GITHUB_OWNER=$ENGINE_OWNER" \
-            "TAMMA_GITHUB_REPO=$ENGINE_REPO" \
-            "ANTHROPIC_API_KEY=$ENGINE_PROVIDER_KEY" \
-            "GITHUB_APP_ID=${{ secrets.TAMMA_APP_ID }}" \
-            "GITHUB_WEBHOOK_SECRET=${{ secrets.TAMMA_WEBHOOK_SECRET }}" \
-            "GITHUB_OAUTH_CLIENT_ID=${{ secrets.TAMMA_OAUTH_CLIENT_ID }}" \
-            "GITHUB_OAUTH_CLIENT_SECRET=${{ secrets.TAMMA_OAUTH_CLIENT_SECRET }}" \
-            "JWT_SECRET=${{ secrets.TAMMA_JWT_SECRET }}" \
-            "OAUTH2_PROXY_COOKIE_SECRET=${{ secrets.TAMMA_OAUTH2_PROXY_COOKIE_SECRET }}" \
-            "ELSA_SIGNING_KEY=$ELSA_SIGNING_KEY" \
-            "ELSA_ADMIN_PASSWORD=$ELSA_ADMIN_PASSWORD" \
-            "ELSA_ADMIN_API_KEY=$ELSA_ADMIN_API_KEY" \
-            "TAMMA_SERVICE_API_KEY=${{ secrets.TAMMA_SERVICE_API_KEY }}" \
-            "API_BASE_URL=https://api.tamma.dev" \
-            "DASHBOARD_URL=https://admin.tamma.dev" \
-            "CUSTOMER_DASHBOARD_URL=https://dash.tamma.dev" \
-            "DASHBOARD_ADDITIONAL_ORIGINS=https://app.tamma.dev" \
-          | ssh -i ~/.ssh/deploy_key \
+          # Upload to a temp file, then rename, so a dropped connection never
+          # leaves a half-written .env behind.
+          ssh -i ~/.ssh/deploy_key \
             -p ${{ secrets.VPS_SSH_PORT || 22 }} \
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
-            "cat > ${{ secrets.VPS_DEPLOY_PATH }}/.env && chmod 600 ${{ secrets.VPS_DEPLOY_PATH }}/.env"
+            "umask 077 && cat > ${{ secrets.VPS_DEPLOY_PATH }}/.env.new && mv ${{ secrets.VPS_DEPLOY_PATH }}/.env.new ${{ secrets.VPS_DEPLOY_PATH }}/.env" \
+            < "$RUNNER_TEMP/prod.env"
+          rm -f "$RUNNER_TEMP/prod.env"
 
       - name: Sync docker + database files
         run: |

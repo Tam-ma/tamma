@@ -1,0 +1,28 @@
+# Fails when a variable the production compose files require (`${VAR:?}`) is
+# not written by the deploy (scripts/deploy/render-prod-env.sh), or when a
+# deploy workflow does not pass one of the script's inputs. Catches the class
+# of failure where a qa-* deploy dies with "required variable X is missing"
+# after it has already overwritten the server's .env.
+name: deploy-env-check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy-env-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check deploy writes every required compose variable
+        run: bash ci/check-deploy-env.sh
+      - name: Render script rejects missing secrets
+        run: |
+          if env -i PATH="$PATH" bash scripts/deploy/render-prod-env.sh "$RUNNER_TEMP/should-not-exist.env"; then
+            echo "::error::render-prod-env.sh accepted an empty environment"; exit 1
+          fi
+          test ! -e "$RUNNER_TEMP/should-not-exist.env"
