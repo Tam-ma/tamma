@@ -182,18 +182,105 @@ public class BrainCellDecisionTests
     }
 
     [Test]
-    public void FailedOutcome_PausesForDecision_AndEscalatesAsStepFailed_OnAbort()
+    public void FailedOutcome_V2_PausesForDecision_AndEscalatesAsStepFailed_OnAbort()
     {
-        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false);
+        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: "v2");
         for (var i = 0; i <= DesktopCyclePolicy.MaxRetriesFor("plan"); i++)
             s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeFailed, null);
         s.PendingWait.Should().NotBeNull();
         s.PendingWait!.Kind.Should().Be("escalation");
+        s.PendingWait.ReasonCode.Should().Be("step_failed");
         s.PendingWait.OriginalReasonCode.Should().Be("step_failed");
+        s.PendingWait.Options.Select(o => o.Id).Should().Equal("retry", "abort");
+        s.PendingWait.Options.Should().OnlyContain(o => !string.IsNullOrWhiteSpace(o.Label));
 
         var aborted = DesktopCyclePolicy.ApplyHumanResponse(s, timedOut: false, choice: "abort", answer: null);
         aborted.Stage.Should().Be(DesktopCyclePolicy.Escalate);
         aborted.ReasonCode.Should().Be("step_failed");
+    }
+
+    [Test]
+    public void V1Protocol_NeverEmitsAwaitHuman_OrDeliveryStages()
+    {
+        // v1 completes directly after review (no push / open_pr / merge).
+        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\",\"labels\":[\"plan-approval\"]}", isChild: false, protocolVersion: "v1");
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Implement);
+        s.PendingWait.Should().BeNull("v1 never pauses on plan_decision");
+
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Verify);
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Review);
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Complete);
+
+        // v1 blocked escalates immediately instead of pausing.
+        var blocked = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: "v1");
+        blocked = DesktopCyclePolicy.Advance(blocked, WaitForDesktopStepActivity.OutcomeBlocked, null);
+        blocked.PendingWait.Should().BeNull();
+        blocked.Stage.Should().Be(DesktopCyclePolicy.Escalate);
+        blocked.ReasonCode.Should().Be("blocked");
+    }
+
+    [Test]
+    public void DeniedAction_RoutesThroughFallbackChain_ToNotDeliveredOrComplete()
+    {
+        // Denied push -> falls back to local merge -> denied merge -> NotDelivered (NOT Halt).
+        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: "v2") with
+        {
+            Stage = DesktopCyclePolicy.Push,
+        };
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeDenied, "{\"action_key\":\"push\"}");
+        s.Stage.Should().Be(DesktopCyclePolicy.Merge, "denied push skips open_pr and falls back to local merge");
+
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeDenied, "{\"action_key\":\"merge\"}");
+        s.Stage.Should().Be(DesktopCyclePolicy.NotDelivered);
+        DesktopCyclePolicy.TerminalDirective(s).Kind.Should().Be(DesktopDirectiveKinds.NotDelivered);
+        DesktopCyclePolicy.RunOutcomeOf(s).Should().Be("not_delivered");
+
+        // Denied open_pull_request -> falls back to local merge -> merge succeeds -> Complete.
+        var prDenied = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: "v2") with
+        {
+            Stage = DesktopCyclePolicy.OpenPr,
+        };
+        prDenied = DesktopCyclePolicy.Advance(prDenied, WaitForDesktopStepActivity.OutcomeDenied, "{\"action_key\":\"open_pull_request\"}");
+        prDenied.Stage.Should().Be(DesktopCyclePolicy.Merge);
+        prDenied = DesktopCyclePolicy.Advance(prDenied, WaitForDesktopStepActivity.OutcomeSucceeded, "{\"action_key\":\"merge\"}");
+        prDenied.Stage.Should().Be(DesktopCyclePolicy.Complete);
+
+        // Open PR succeeded -> merge denied -> Complete (already delivered via PR!).
+        var prDone = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: "v2") with
+        {
+            Stage = DesktopCyclePolicy.OpenPr,
+        };
+        prDone = DesktopCyclePolicy.Advance(prDone, WaitForDesktopStepActivity.OutcomeSucceeded, "{\"action_key\":\"open_pull_request\"}");
+        prDone.Stage.Should().Be(DesktopCyclePolicy.Merge);
+        prDone.DeliveredViaPr.Should().BeTrue();
+        prDone = DesktopCyclePolicy.Advance(prDone, WaitForDesktopStepActivity.OutcomeDenied, "{\"action_key\":\"merge\"}");
+        prDone.Stage.Should().Be(DesktopCyclePolicy.Complete);
+    }
+
+    [Test]
+    public void AnswerMaxLength_Is4000Chars_AndExpiryUsesWaitExpiredOnV2()
+    {
+        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: "v2") with
+        {
+            Stage = DesktopCyclePolicy.Merge,
+        };
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsApproval, "{\"action_key\":\"merge\"}");
+
+        var longAnswer = new string('x', 4_000);
+        var approved = DesktopCyclePolicy.ApplyHumanResponse(s, timedOut: false, choice: "approve", answer: longAnswer);
+        approved.LastNotes.Should().HaveLength(4_000);
+
+        var expiredV2 = DesktopCyclePolicy.ApplyHumanResponse(s, timedOut: true, choice: null, answer: null);
+        expiredV2.Stage.Should().Be(DesktopCyclePolicy.Halt);
+        expiredV2.ReasonCode.Should().Be("wait_expired");
+
+        var expiredV1 = DesktopCyclePolicy.ApplyHumanResponse(s with { ProtocolVersion = "v1" }, timedOut: true, choice: null, answer: null);
+        expiredV1.Stage.Should().Be(DesktopCyclePolicy.Halt);
+        expiredV1.ReasonCode.Should().Be("run_expired");
     }
 
     [Test]

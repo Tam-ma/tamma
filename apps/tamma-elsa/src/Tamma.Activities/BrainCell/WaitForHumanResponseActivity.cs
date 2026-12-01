@@ -48,10 +48,13 @@ public class WaitForHumanResponseActivity : Activity
     [Input(Description = "Kind of human wait: question | plan_decision | action_approval | escalation")]
     public Input<string> WaitKind { get; set; } = new("question");
 
+    [Input(Description = "Optional machine-readable reason code explaining why the run paused")]
+    public Input<string?> ReasonCode { get; set; } = new((string?)null);
+
     [Input(Description = "Prompt shown to the user")]
     public Input<string> Question { get; set; } = new(string.Empty);
 
-    [Input(Description = "JSON array of allowed choice strings (e.g. [\"approve\",\"deny\"])")]
+    [Input(Description = "JSON array of allowed choice objects ([{\"id\":\"approve\",\"label\":\"Approve\"}])")]
     public Input<string?> OptionsJson { get; set; } = new((string?)null);
 
     [Input(Description = "Optional action key when pausing for per-action approval")]
@@ -92,6 +95,7 @@ public class WaitForHumanResponseActivity : Activity
         if (string.IsNullOrWhiteSpace(question))
             question = $"Input required for stage '{stage}'.";
 
+        var reasonCode = ReasonCode.GetOrDefault(context);
         var options = ParseOptions(OptionsJson.GetOrDefault(context));
         var actionKey = ActionKey.GetOrDefault(context);
 
@@ -123,6 +127,7 @@ public class WaitForHumanResponseActivity : Activity
             BookmarkId = bookmark.Id,
             WaitId = waitId,
             WaitKind = waitKind,
+            WaitReasonCode = string.IsNullOrWhiteSpace(reasonCode) ? null : reasonCode,
             Question = question,
             Options = options,
             ActionKey = string.IsNullOrWhiteSpace(actionKey) ? null : actionKey,
@@ -203,11 +208,40 @@ public class WaitForHumanResponseActivity : Activity
         await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
     }
 
-    private static List<string> ParseOptions(string? json)
+    private static List<DesktopWaitOption> ParseOptions(string? json)
     {
         if (string.IsNullOrWhiteSpace(json)) return new();
-        try { return JsonSerializer.Deserialize<List<string>>(json) ?? new(); }
-        catch (JsonException) { return new(); }
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return new();
+            var list = new List<DesktopWaitOption>();
+            foreach (var item in doc.RootElement.EnumerateArray())
+            {
+                if (item.ValueKind == JsonValueKind.Object)
+                {
+                    var id = item.TryGetProperty("id", out var idProp) && idProp.ValueKind == JsonValueKind.String
+                        ? idProp.GetString()
+                        : null;
+                    var label = item.TryGetProperty("label", out var labelProp) && labelProp.ValueKind == JsonValueKind.String
+                        ? labelProp.GetString()
+                        : id;
+                    if (!string.IsNullOrWhiteSpace(id))
+                        list.Add(new DesktopWaitOption(id, string.IsNullOrWhiteSpace(label) ? id : label));
+                }
+                else if (item.ValueKind == JsonValueKind.String)
+                {
+                    var s = item.GetString();
+                    if (!string.IsNullOrWhiteSpace(s))
+                        list.Add(new DesktopWaitOption(s, s));
+                }
+            }
+            return list;
+        }
+        catch (JsonException)
+        {
+            return new();
+        }
     }
 
     private static string? ReadString(IDictionary<string, object>? input, string key)

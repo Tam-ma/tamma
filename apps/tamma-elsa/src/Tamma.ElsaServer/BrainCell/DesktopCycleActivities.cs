@@ -37,10 +37,13 @@ public class DesktopCycleInitActivity : CodeActivity
     protected override void Execute(ActivityExecutionContext context)
     {
         var issueJson = context.GetWorkflowInput<string>(DesktopCycleWorkflowBase.InputIssueJson);
+        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+            ? pv
+            : BrainCellWire.ProtocolVersion;
         var isChild = IsChild.GetOrDefault(context);
         var timeoutSeconds = DefaultHumanWaitTimeoutSeconds.GetOrDefault(context);
 
-        var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds);
+        var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion);
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
         DesktopEventLedger.Append(
@@ -89,10 +92,13 @@ public class DesktopCyclePrepareStepActivity : Activity
     [Output(Description = "Pending wait kind (question | plan_decision | action_approval | escalation)")]
     public Output<string?> WaitKind { get; set; } = default!;
 
+    [Output(Description = "Optional machine-readable reason code for the pending wait")]
+    public Output<string?> WaitReasonCode { get; set; } = default!;
+
     [Output(Description = "Prompt text for the pending wait")]
     public Output<string?> WaitQuestion { get; set; } = default!;
 
-    [Output(Description = "JSON array of stable choice ids for the pending wait")]
+    [Output(Description = "JSON array of choice objects ([{\"id\":\"...\",\"label\":\"...\"}]) for the pending wait")]
     public Output<string?> WaitOptionsJson { get; set; } = default!;
 
     [Output(Description = "Optional action key for the pending wait")]
@@ -123,8 +129,9 @@ public class DesktopCyclePrepareStepActivity : Activity
             FanOutJson.Set(context, (string?)null);
             WaitId.Set(context, wait.WaitId);
             WaitKind.Set(context, wait.Kind);
+            WaitReasonCode.Set(context, wait.ReasonCode);
             WaitQuestion.Set(context, wait.Question);
-            WaitOptionsJson.Set(context, JsonSerializer.Serialize(wait.Options));
+            WaitOptionsJson.Set(context, JsonSerializer.Serialize(wait.Options, DesktopStepMailbox.Json));
             WaitActionKey.Set(context, wait.ActionKey);
             WaitTimeoutSeconds.Set(context, wait.TimeoutSeconds);
             await context.CompleteActivityWithOutcomesAsync(OutcomeAwaitHuman);
@@ -254,6 +261,7 @@ public class DesktopCycleFinishActivity : CodeActivity
         var final = DesktopCyclePolicy.Deserialize(CycleStateJson.Get(context));
         var directive = DesktopCyclePolicy.TerminalDirective(final);
         var childOutcome = DesktopCyclePolicy.ChildOutcomeOf(final);
+        var runOutcome = DesktopCyclePolicy.RunOutcomeOf(final);
 
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
             DesktopStepMailbox.Serialize(directive);
@@ -263,7 +271,7 @@ public class DesktopCycleFinishActivity : CodeActivity
             context,
             DesktopRunEventKinds.RunFinished,
             stageId: directive.StageId,
-            outcome: childOutcome,
+            outcome: runOutcome,
             reasonCode: directive.ReasonCode);
     }
 }

@@ -19,8 +19,9 @@ public sealed record PendingHumanWait
     /// <summary><c>question</c> | <c>plan_decision</c> | <c>action_approval</c> | <c>escalation</c>.</summary>
     public required string Kind { get; init; }
 
+    public string? ReasonCode { get; init; }
     public required string Question { get; init; }
-    public IReadOnlyList<string> Options { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<DesktopWaitOption> Options { get; init; } = Array.Empty<DesktopWaitOption>();
     public string? ActionKey { get; init; }
     public int TimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
 
@@ -78,8 +79,17 @@ public sealed record DesktopCycleState
     /// <summary>Action key most recently approved via <c>/respond</c>, stamped onto the re-issued step brief.</summary>
     public string? ApprovedActionKey { get; init; }
 
+    /// <summary>Negotiated client protocol version (<c>v1</c> | <c>v2</c>). v1 never sees <c>await_human</c> or delivery stages.</summary>
+    public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
+
+    /// <summary>True once <c>open_pull_request</c> succeeded, so a later denied <c>merge</c> still finishes as delivered.</summary>
+    public bool DeliveredViaPr { get; init; }
+
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
+
+    [JsonIgnore]
+    public bool IsV2 => string.Equals(ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase);
 
     [JsonIgnore]
     public bool IsTerminal => DesktopCyclePolicy.IsTerminalStage(Stage);
@@ -117,6 +127,7 @@ public static class DesktopCyclePolicy
     public const string Merge = "merge";
 
     public const string Complete = "@complete";
+    public const string NotDelivered = "@not_delivered";
     public const string Escalate = "@escalate";
     public const string Halt = "@halt";
 
@@ -129,20 +140,24 @@ public static class DesktopCyclePolicy
 
     public static readonly JsonSerializerOptions StateJson = new(JsonSerializerDefaults.Web);
 
-    public static bool IsTerminalStage(string stage) => stage is Complete or Escalate or Halt;
+    public static bool IsTerminalStage(string stage) => stage is Complete or NotDelivered or Escalate or Halt;
 
     // ── Start ───────────────────────────────────────────────────────────
 
     public static DesktopCycleState Initial(
         string issueJson,
         bool isChild,
-        int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.DefaultTimeoutSeconds)
+        int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.DefaultTimeoutSeconds,
+        string? protocolVersion = null)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
             ? Math.Clamp(defaultHumanWaitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
             : WaitForHumanResponseActivity.DefaultTimeoutSeconds;
         var labelTimeout = WaitTimeoutSecondsFor(issue.Labels);
+        var normalizedProtocol = string.Equals(protocolVersion, "v2", StringComparison.OrdinalIgnoreCase)
+            ? "v2"
+            : BrainCellWire.ProtocolVersion;
 
         return new DesktopCycleState
         {
@@ -151,6 +166,7 @@ public static class DesktopCyclePolicy
             IssueJson = BrainCellWire.Serialize(issue),
             FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels),
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
+            ProtocolVersion = normalizedProtocol,
         };
     }
 
@@ -352,63 +368,79 @@ public static class DesktopCyclePolicy
             case WaitForDesktopStepActivity.OutcomeSucceeded:
             {
                 var issue = ParseIssue(s.IssueJson);
-                if (!s.IsChild && s.Stage == Plan && !s.PlanApproved && RequiresPlanDecision(issue.Labels))
+                if (s.IsV2 && !s.IsChild && s.Stage == Plan && !s.PlanApproved && RequiresPlanDecision(issue.Labels))
                 {
                     return PauseForDecision(
                         next,
                         kind: "plan_decision",
+                        reasonCode: "plan_decision_required",
                         actionKey: null,
                         question: $"Approve the plan for '{Truncate(issue.Title, 120)}'?",
-                        options: new[] { "approve", "revise", "abort" },
+                        options: new[]
+                        {
+                            new DesktopWaitOption("approve", "Approve plan"),
+                            new DesktopWaitOption("revise", "Revise plan"),
+                            new DesktopWaitOption("abort", "Abort run"),
+                        },
                         originalReason: "plan_rejected");
                 }
 
                 return next with
                 {
                     IsRevision = false,
-                    Stage = NextStageAfterSuccess(s.Stage, s.IsChild),
+                    DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
+                    Stage = NextStageAfterSuccess(s.Stage, s.IsChild, s.IsV2),
                 };
             }
 
             case WaitForDesktopStepActivity.OutcomeNeedsApproval:
             {
                 var actionKey = ActionKeyOf(receiptJson) ?? ActionKeyForStage(s.Stage) ?? s.Stage;
+                if (!s.IsV2)
+                {
+                    return Terminal(next, Escalate, "action_approval_required",
+                        $"Stage '{s.Stage}' requested approval for '{actionKey}'.");
+                }
                 if (s.IsChild)
                 {
                     return Terminal(next, Escalate, "needs_approval_in_child",
                         $"Subtask stage '{s.Stage}' requested approval for '{actionKey}'.");
                 }
 
-                var options = IsSkippableActionStage(s.Stage)
-                    ? new[] { "approve", "skip", "deny" }
-                    : new[] { "approve", "deny" };
                 return PauseForDecision(
                     next,
                     kind: "action_approval",
+                    reasonCode: "action_approval_required",
                     actionKey: actionKey,
                     question: $"Approval requested for action '{actionKey}' at stage '{s.Stage}'.",
-                    options: options,
+                    options: ActionApprovalOptionsFor(s.Stage),
                     originalReason: "action_denied");
             }
 
             case WaitForDesktopStepActivity.OutcomeDenied:
             {
-                var actionKey = ActionKeyOf(receiptJson) ?? ActionKeyForStage(s.Stage) ?? s.Stage;
-                return Terminal(next, Halt, "policy_violation",
-                    $"Action '{actionKey}' at stage '{s.Stage}' was denied.");
+                // Denied is NOT a run failure: route to the stage's fallback (e.g. denied push or
+                // open_pull_request falls back to local merge; if merge is also denied without an
+                // opened PR, finish cleanly with NotDelivered).
+                return ApplyActionDeniedFallback(next);
             }
 
             case WaitForDesktopStepActivity.OutcomeBlocked:
             {
-                if (s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
+                if (!s.IsV2 || s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
                     return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
 
                 return PauseForDecision(
                     next,
                     kind: "escalation",
+                    reasonCode: "blocked",
                     actionKey: ActionKeyForStage(s.Stage),
                     question: $"Stage '{s.Stage}' reported it is blocked. Retry with guidance or abort?",
-                    options: new[] { "retry", "abort" },
+                    options: new[]
+                    {
+                        new DesktopWaitOption("retry", "Retry stage with guidance"),
+                        new DesktopWaitOption("abort", "Abort run"),
+                    },
                     originalReason: "blocked");
             }
 
@@ -422,7 +454,7 @@ public static class DesktopCyclePolicy
                 {
                     var failed = outcome == WaitForDesktopStepActivity.OutcomeFailed;
                     var reason = failed ? "step_failed" : "retries_exhausted";
-                    if (s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
+                    if (!s.IsV2 || s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
                     {
                         return Terminal(next, Escalate, reason,
                             $"The {s.Stage} stage did not succeed after {used} attempts.");
@@ -431,9 +463,14 @@ public static class DesktopCyclePolicy
                     return PauseForDecision(
                         next,
                         kind: "escalation",
+                        reasonCode: reason,
                         actionKey: ActionKeyForStage(s.Stage),
                         question: $"Stage '{s.Stage}' did not succeed after {used} attempts. Retry with guidance or abort?",
-                        options: new[] { "retry", "abort" },
+                        options: new[]
+                        {
+                            new DesktopWaitOption("retry", "Retry stage with guidance"),
+                            new DesktopWaitOption("abort", "Abort run"),
+                        },
                         originalReason: reason);
                 }
                 return next with
@@ -468,12 +505,12 @@ public static class DesktopCyclePolicy
         var cleared = s with
         {
             PendingWait = null,
-            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer, 2_000),
+            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer, 4_000),
         };
 
         if (timedOut || wait is null)
         {
-            return Terminal(cleared, Halt, "run_expired",
+            return Terminal(cleared, Halt, s.IsV2 ? "wait_expired" : "run_expired",
                 $"Decision wait at stage '{s.Stage}' expired without a response.");
         }
 
@@ -489,14 +526,8 @@ public static class DesktopCyclePolicy
                         ApprovedActionKey = wait.ActionKey ?? ActionKeyForStage(s.Stage) ?? s.Stage,
                         IsRevision = false,
                     },
-                    "skip" when IsSkippableActionStage(s.Stage) => cleared with
-                    {
-                        IsRevision = false,
-                        ApprovedActionKey = null,
-                        Stage = NextStageAfterSuccess(s.Stage, s.IsChild),
-                    },
-                    _ => Terminal(cleared, Halt, "policy_violation",
-                        $"Action '{wait.ActionKey ?? s.Stage}' at stage '{s.Stage}' was denied."),
+                    "skip" when IsSkippableActionStage(s.Stage) => ApplyActionDeniedFallback(cleared),
+                    _ => ApplyActionDeniedFallback(cleared),
                 };
 
             case "plan_decision":
@@ -548,25 +579,85 @@ public static class DesktopCyclePolicy
         }
     }
 
-    private static string NextStageAfterSuccess(string stage, bool isChild) => stage switch
+    private static string NextStageAfterSuccess(string stage, bool isChild, bool isV2) => stage switch
     {
         Plan => Implement,
         Implement => Verify,
         Repair => Verify,
         Verify => isChild ? Complete : Review,
-        Review => Push,
+        Review => isV2 ? Push : Complete,
         Push => OpenPr,
         OpenPr => Merge,
         Merge => Complete,
         _ => Escalate,
     };
 
+    /// <summary>
+    /// Stage fallback when a requested action is denied or skipped:
+    /// <list type="bullet">
+    ///   <item><c>push</c> denied → skip <c>open_pr</c> (cannot open PR without a push) and try local <c>merge</c>.</item>
+    ///   <item><c>open_pr</c> denied → fall back to local <c>merge</c>.</item>
+    ///   <item><c>merge</c> denied → <c>complete</c> if a PR was already opened, otherwise <c>not_delivered</c>.</item>
+    ///   <item>Any other stage denied → <c>not_delivered</c> (or <c>escalate</c> in a subtask child).</item>
+    /// </list>
+    /// </summary>
+    private static DesktopCycleState ApplyActionDeniedFallback(DesktopCycleState s)
+    {
+        if (s.IsChild)
+            return Terminal(s, Escalate, "action_denied_in_child",
+                $"Subtask action at stage '{s.Stage}' was denied.");
+
+        return s.Stage switch
+        {
+            Push or OpenPr => s with
+            {
+                IsRevision = false,
+                ApprovedActionKey = null,
+                Stage = Merge,
+            },
+            Merge => s.DeliveredViaPr
+                ? Terminal(s, Complete, "delivered_via_pr",
+                    "Pull request was opened; merge was declined by policy.")
+                : Terminal(s, NotDelivered, "not_delivered",
+                    "All delivery actions were denied; verified change remains on the local branch."),
+            _ => Terminal(s, NotDelivered, "not_delivered",
+                $"Action at stage '{s.Stage}' was denied; change was not delivered."),
+        };
+    }
+
+    private static IReadOnlyList<DesktopWaitOption> ActionApprovalOptionsFor(string stage) => stage switch
+    {
+        Push => new[]
+        {
+            new DesktopWaitOption("approve", "Approve push"),
+            new DesktopWaitOption("skip", "Skip push and merge locally"),
+            new DesktopWaitOption("deny", "Deny push"),
+        },
+        OpenPr => new[]
+        {
+            new DesktopWaitOption("approve", "Approve pull request"),
+            new DesktopWaitOption("skip", "Skip pull request and merge locally"),
+            new DesktopWaitOption("deny", "Deny pull request"),
+        },
+        Merge => new[]
+        {
+            new DesktopWaitOption("approve", "Approve merge"),
+            new DesktopWaitOption("deny", "Deny merge"),
+        },
+        _ => new[]
+        {
+            new DesktopWaitOption("approve", "Approve"),
+            new DesktopWaitOption("deny", "Deny"),
+        },
+    };
+
     private static DesktopCycleState PauseForDecision(
         DesktopCycleState s,
         string kind,
+        string reasonCode,
         string? actionKey,
         string question,
-        IReadOnlyList<string> options,
+        IReadOnlyList<DesktopWaitOption> options,
         string originalReason)
     {
         var seq = s.WaitSeq + 1;
@@ -577,6 +668,7 @@ public static class DesktopCyclePolicy
             {
                 WaitId = $"wait-{s.Stage}-{seq}",
                 Kind = kind,
+                ReasonCode = reasonCode,
                 Question = question,
                 Options = options,
                 ActionKey = actionKey,
@@ -590,6 +682,13 @@ public static class DesktopCyclePolicy
     public static DesktopStepDirective TerminalDirective(DesktopCycleState s) => s.Stage switch
     {
         Complete => new DesktopStepDirective { Kind = DesktopDirectiveKinds.Complete, StageId = "done" },
+        NotDelivered => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.NotDelivered,
+            StageId = "done",
+            ReasonCode = s.ReasonCode ?? "not_delivered",
+            Message = s.Message ?? "not delivered",
+        },
         Halt => new DesktopStepDirective
         {
             Kind = DesktopDirectiveKinds.Halt, StageId = "done",
@@ -605,7 +704,16 @@ public static class DesktopCyclePolicy
     /// <summary>Wire <c>ChildOutcome</c> of a finished cycle.</summary>
     public static string ChildOutcomeOf(DesktopCycleState s) => s.Stage switch
     {
+        Complete or NotDelivered => "completed",
+        Halt => "halted",
+        _ => "escalated",
+    };
+
+    /// <summary>Event-ledger outcome code for <c>run.finished</c>.</summary>
+    public static string RunOutcomeOf(DesktopCycleState s) => s.Stage switch
+    {
         Complete => "completed",
+        NotDelivered => "not_delivered",
         Halt => "halted",
         _ => "escalated",
     };

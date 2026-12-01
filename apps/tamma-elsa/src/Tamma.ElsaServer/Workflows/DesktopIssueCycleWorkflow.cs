@@ -59,6 +59,9 @@ public abstract class DesktopCycleWorkflowBase : WorkflowBase
     /// <summary>Workflow input: the wire <c>IssueContext</c> JSON.</summary>
     public const string InputIssueJson = "issueJson";
 
+    /// <summary>Workflow input: negotiated client protocol version (<c>v1</c> | <c>v2</c>).</summary>
+    public const string InputProtocolVersion = "protocolVersion";
+
     protected abstract string DefinitionId { get; }
     protected abstract string DisplayName { get; }
     protected abstract bool IsChild { get; }
@@ -82,6 +85,7 @@ public abstract class DesktopCycleWorkflowBase : WorkflowBase
 
         var waitIdVar = builder.WithVariable<string?>("PendingWaitId", null).Persisted();
         var waitKindVar = builder.WithVariable<string?>("PendingWaitKind", null).Persisted();
+        var waitReasonCodeVar = builder.WithVariable<string?>("PendingWaitReasonCode", null).Persisted();
         var waitQuestionVar = builder.WithVariable<string?>("PendingWaitQuestion", null).Persisted();
         var waitOptionsVar = builder.WithVariable<string?>("PendingWaitOptionsJson", null).Persisted();
         var waitActionKeyVar = builder.WithVariable<string?>("PendingWaitActionKey", null).Persisted();
@@ -110,6 +114,7 @@ public abstract class DesktopCycleWorkflowBase : WorkflowBase
             FanOutJson = new Output<string?>(fanOutJsonVar),
             WaitId = new Output<string?>(waitIdVar),
             WaitKind = new Output<string?>(waitKindVar),
+            WaitReasonCode = new Output<string?>(waitReasonCodeVar),
             WaitQuestion = new Output<string?>(waitQuestionVar),
             WaitOptionsJson = new Output<string?>(waitOptionsVar),
             WaitActionKey = new Output<string?>(waitActionKeyVar),
@@ -146,6 +151,7 @@ public abstract class DesktopCycleWorkflowBase : WorkflowBase
             StageId = new Input<string>(stageVar),
             WaitId = new Input<string>(waitIdVar),
             WaitKind = new Input<string>(waitKindVar),
+            ReasonCode = new Input<string?>(waitReasonCodeVar),
             Question = new Input<string>(waitQuestionVar),
             OptionsJson = new Input<string?>(waitOptionsVar),
             ActionKey = new Input<string?>(waitActionKeyVar),

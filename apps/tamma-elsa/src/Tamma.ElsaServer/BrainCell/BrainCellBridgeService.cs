@@ -113,6 +113,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public const string PropPackVersion = "Tamma:BrainCell:PackVersion";
     public const string PropParentInstance = "Tamma:BrainCell:ParentInstanceId";
     public const string PropIssueJson = "Tamma:BrainCell:IssueJson";
+    public const string PropProtocolVersion = "Tamma:BrainCell:ProtocolVersion";
 
     /// <summary>Brain workflow id → Elsa definition id, for workflows a client may start.</summary>
     public static readonly IReadOnlyDictionary<string, string> RootWorkflows = new Dictionary<string, string>(StringComparer.Ordinal)
@@ -177,13 +178,20 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return await RespondAsync(existingClient, existingState, ct).ConfigureAwait(false);
         }
 
+        var protocolVersion = string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase)
+            ? "v2"
+            : BrainCellWire.ProtocolVersion;
         var issueJson = BrainCellWire.Serialize(request.Issue);
         var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
         await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
         {
             WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
             CorrelationId = request.RunId,
-            Input = new Dictionary<string, object> { [DesktopCycleWorkflowBase.InputIssueJson] = issueJson },
+            Input = new Dictionary<string, object>
+            {
+                [DesktopCycleWorkflowBase.InputIssueJson] = issueJson,
+                [DesktopCycleWorkflowBase.InputProtocolVersion] = protocolVersion,
+            },
             Properties = new Dictionary<string, object>
             {
                 [PropTenant] = request.Caller.TenantId,
@@ -193,6 +201,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 [PropWorkflowId] = request.WorkflowId,
                 [PropPackVersion] = _options.PackVersion,
                 [PropIssueJson] = issueJson,
+                [PropProtocolVersion] = protocolVersion,
             },
         }, ct).ConfigureAwait(false);
 
@@ -274,8 +283,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> RespondAsync(
         InternalCellRespondRequest request, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(request.WaitId) || string.IsNullOrWhiteSpace(request.Choice))
+        if (request.ResumeState is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(request.WaitId) || !string.IsNullOrWhiteSpace(request.Choice))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
+        }
+        else if (string.IsNullOrWhiteSpace(request.WaitId) || string.IsNullOrWhiteSpace(request.Choice))
+        {
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
+        }
 
         using var _ = await _locks.AcquireAsync(request.ElsaInstanceId, ct).ConfigureAwait(false);
 
@@ -286,11 +302,30 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         var directive = DesktopStepMailbox.Read(Prop(state!, DesktopStepMailbox.DirectiveProperty));
 
+        // Client-suspended / interrupted resume (no wait id): re-emit the active Execute step
+        // with its existing bookmark token so the client can continue without losing progress.
+        if (request.ResumeState is { } resumeState)
+        {
+            if (state!.Status == WorkflowStatus.Finished)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+            if (directive is null || directive.Kind != DesktopDirectiveKinds.Execute
+                || directive.BookmarkId is null || directive.StepJson is null)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_resumable");
+            if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
+
+            _logger.LogInformation(
+                "Brain cell resuming {ResumeState} instance {InstanceId} at stage {Stage}",
+                resumeState, state.Id, directive.StageId);
+            return Envelope(state, directive.BookmarkId,
+                new InternalCellDecision.Execute(BrainCellWire.Deserialize<InternalStep>(directive.StepJson)));
+        }
+
         // If Elsa's durable DelayFor timer already fired and ended the run with expiry,
         // surface that clear terminal outcome to the caller instead of an opaque 409.
         if (state!.Status == WorkflowStatus.Finished)
         {
-            if (directive is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "run_expired" })
+            if (directive is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "wait_expired" or "run_expired" })
                 return await RespondAsync(client!, state, ct).ConfigureAwait(false);
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
         }
@@ -302,14 +337,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (!string.Equals(directive.WaitId, request.WaitId, StringComparison.Ordinal))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "wait_id_mismatch");
 
-        var choice = request.Choice.Trim().ToLowerInvariant();
+        var choice = request.Choice!.Trim().ToLowerInvariant();
         if (directive.Options is { Count: > 0 }
-            && !directive.Options.Contains(choice, StringComparer.OrdinalIgnoreCase))
+            && !directive.Options.Any(o => string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_choice");
 
         var input = new Dictionary<string, object>
         {
-            [DesktopStepMailbox.InputHumanWaitId] = request.WaitId,
+            [DesktopStepMailbox.InputHumanWaitId] = request.WaitId!,
             [DesktopStepMailbox.InputHumanChoice] = choice,
             [DesktopStepMailbox.InputHumanAnsweredBy] = request.AnsweredBy == AnsweredBy.Auto ? "auto" : "user",
         };
@@ -428,6 +463,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return Envelope(state, TerminalToken(state), directive.Kind switch
             {
                 DesktopDirectiveKinds.Complete => new InternalCellDecision.Complete(),
+                DesktopDirectiveKinds.NotDelivered => new InternalCellDecision.NotDelivered(),
                 DesktopDirectiveKinds.Halt => new InternalCellDecision.Halt(new HaltReason
                 {
                     Code = ParseHaltCode(directive.ReasonCode),
@@ -461,8 +497,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     WaitId = directive.WaitId,
                     StageId = directive.StageId,
                     Kind = ParseWaitKind(directive.WaitKind),
+                    ReasonCode = directive.WaitReasonCode,
                     Question = directive.Question ?? string.Empty,
-                    Options = directive.Options?.ToList() ?? new List<string>(),
+                    Options = directive.Options?
+                        .Select(o => new WaitOption { Id = o.Id, Label = o.Label })
+                        .ToList() ?? new List<WaitOption>(),
                     ActionKey = directive.ActionKey,
                     ExpiresAtMs = directive.ExpiresAtMs ?? 0,
                 }));
@@ -485,6 +524,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     || !Enum.TryParse<BrainRole>(child.Role, ignoreCase: true, out var role))
                     throw new InvalidOperationException("fan-out names an unknown child workflow or role");
 
+                var parentProtocol = PropString(parentState, PropProtocolVersion) ?? BrainCellWire.ProtocolVersion;
                 var childClient = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
                 started.Add(childClient);
                 await childClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
@@ -492,7 +532,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
                     ParentId = parentState.Id,
                     CorrelationId = parentState.CorrelationId,
-                    Input = new Dictionary<string, object> { [DesktopCycleWorkflowBase.InputIssueJson] = child.IssueJson },
+                    Input = new Dictionary<string, object>
+                    {
+                        [DesktopCycleWorkflowBase.InputIssueJson] = child.IssueJson,
+                        [DesktopCycleWorkflowBase.InputProtocolVersion] = parentProtocol,
+                    },
                     Properties = new Dictionary<string, object>
                     {
                         [PropTenant] = PropString(parentState, PropTenant)!,
@@ -505,6 +549,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         [PropPackVersion] = PackVersionOf(parentState),
                         [PropParentInstance] = parentState.Id,
                         [PropIssueJson] = child.IssueJson,
+                        [PropProtocolVersion] = parentProtocol,
                     },
                 }, ct).ConfigureAwait(false);
 
@@ -706,6 +751,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private static HaltCode ParseHaltCode(string? code) => code switch
     {
         "run_expired" => HaltCode.RunExpired,
+        "wait_expired" => HaltCode.WaitExpired,
         "policy_violation" => HaltCode.PolicyViolation,
         _ => HaltCode.StepBudgetExhausted,
     };

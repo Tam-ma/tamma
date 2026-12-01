@@ -48,6 +48,9 @@ public enum HumanWaitKind { Question, PlanDecision, ActionApproval, Escalation }
 [JsonConverter(typeof(SnakeCaseEnumConverter<AnsweredBy>))]
 public enum AnsweredBy { Auto, User }
 
+[JsonConverter(typeof(SnakeCaseEnumConverter<ResumeState>))]
+public enum ResumeState { Suspended, Interrupted }
+
 [JsonConverter(typeof(SnakeCaseEnumConverter<DocumentKind>))]
 public enum DocumentKind { Plan, Patch, Review, TestReport, Summary, Other }
 
@@ -55,7 +58,7 @@ public enum DocumentKind { Plan, Patch, Review, TestReport, Summary, Other }
 public enum ChildOutcome { Completed, Escalated, Halted }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<HaltCode>))]
-public enum HaltCode { StepBudgetExhausted, RunExpired, PolicyViolation }
+public enum HaltCode { StepBudgetExhausted, RunExpired, PolicyViolation, WaitExpired }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<EvaluateKind>))]
 public enum EvaluateKind { Ambiguity, PlanCritique, Gate }
@@ -163,6 +166,10 @@ public sealed class InternalCellStartRequest
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
     [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
     [JsonPropertyName("issue")] public required IssueContext Issue { get; init; }
+
+    [JsonPropertyName("protocol_version")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProtocolVersion { get; init; }
 }
 
 public sealed class InternalChildResult
@@ -193,8 +200,14 @@ public sealed class InternalCellRespondRequest
     [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
     [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
     [JsonPropertyName("bookmark_token")] public required string BookmarkToken { get; init; }
-    [JsonPropertyName("wait_id")] public required string WaitId { get; init; }
-    [JsonPropertyName("choice")] public required string Choice { get; init; }
+
+    [JsonPropertyName("wait_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? WaitId { get; init; }
+
+    [JsonPropertyName("choice")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Choice { get; init; }
 
     [JsonPropertyName("answer")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -203,6 +216,10 @@ public sealed class InternalCellRespondRequest
     [JsonPropertyName("answered_by")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AnsweredBy? AnsweredBy { get; init; }
+
+    [JsonPropertyName("resume_state")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public ResumeState? ResumeState { get; init; }
 }
 
 public sealed class InternalCellEventsRequest
@@ -494,13 +511,24 @@ public sealed class SpawnSubWorkflowsBody
     [JsonPropertyName("children")] public required List<InternalChildSpawn> Children { get; init; }
 }
 
+public sealed class WaitOption
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("label")] public required string Label { get; init; }
+}
+
 public sealed class InternalAwaitHuman
 {
     [JsonPropertyName("wait_id")] public required string WaitId { get; init; }
     [JsonPropertyName("stage_id")] public required string StageId { get; init; }
     [JsonPropertyName("kind")] public required HumanWaitKind Kind { get; init; }
+
+    [JsonPropertyName("reason_code")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasonCode { get; init; }
+
     [JsonPropertyName("question")] public required string Question { get; init; }
-    [JsonPropertyName("options")] public List<string> Options { get; init; } = new();
+    [JsonPropertyName("options")] public List<WaitOption> Options { get; init; } = new();
 
     [JsonPropertyName("action_key")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -516,6 +544,7 @@ public abstract record InternalCellDecision
 {
     public const string KindExecute = "execute";
     public const string KindComplete = "complete";
+    public const string KindNotDelivered = "not_delivered";
     public const string KindEscalate = "escalate";
     public const string KindHalt = "halt";
     public const string KindSpawnSubWorkflows = "spawn_sub_workflows";
@@ -531,6 +560,11 @@ public abstract record InternalCellDecision
     public sealed record Complete : InternalCellDecision
     {
         public override string Kind => KindComplete;
+    }
+
+    public sealed record NotDelivered : InternalCellDecision
+    {
+        public override string Kind => KindNotDelivered;
     }
 
     public sealed record Escalate(EscalationDirective Directive) : InternalCellDecision
@@ -574,6 +608,7 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
         {
             InternalCellDecision.KindExecute => new InternalCellDecision.Execute(Body<InternalStep>()),
             InternalCellDecision.KindComplete => new InternalCellDecision.Complete(),
+            InternalCellDecision.KindNotDelivered => new InternalCellDecision.NotDelivered(),
             InternalCellDecision.KindEscalate => new InternalCellDecision.Escalate(Body<EscalationDirective>()),
             InternalCellDecision.KindHalt => new InternalCellDecision.Halt(Body<HaltReason>()),
             InternalCellDecision.KindSpawnSubWorkflows => new InternalCellDecision.SpawnSubWorkflows(Body<SpawnSubWorkflowsBody>()),
@@ -609,7 +644,8 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
                 JsonSerializer.Serialize(writer, w.Wait, options);
                 break;
             case InternalCellDecision.Complete:
-                break; // unit variant: {"kind":"complete"}
+            case InternalCellDecision.NotDelivered:
+                break; // unit variants: {"kind":"complete"} / {"kind":"not_delivered"}
         }
         writer.WriteEndObject();
     }

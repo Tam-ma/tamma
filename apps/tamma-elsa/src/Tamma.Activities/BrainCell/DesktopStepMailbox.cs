@@ -96,11 +96,17 @@ public static class DesktopDirectiveKinds
     public const string AwaitHuman = "await_human";
 
     public const string Complete = "complete";
+    public const string NotDelivered = "not_delivered";
     public const string Escalate = "escalate";
     public const string Halt = "halt";
 
-    public static bool IsTerminal(string? kind) => kind is Complete or Escalate or Halt;
+    public static bool IsTerminal(string? kind) => kind is Complete or NotDelivered or Escalate or Halt;
 }
+
+/// <summary>One selectable choice offered by an <c>await_human</c> wait.</summary>
+public sealed record DesktopWaitOption(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("label")] string Label);
 
 /// <summary>One mailbox entry. Only the fields of its <see cref="Kind"/> are set.</summary>
 public sealed record DesktopStepDirective
@@ -125,8 +131,9 @@ public sealed record DesktopStepDirective
     /// <summary><see cref="DesktopDirectiveKinds.AwaitHuman"/> fields.</summary>
     public string? WaitId { get; init; }
     public string? WaitKind { get; init; }
+    public string? WaitReasonCode { get; init; }
     public string? Question { get; init; }
-    public IReadOnlyList<string>? Options { get; init; }
+    public IReadOnlyList<DesktopWaitOption>? Options { get; init; }
     public string? ActionKey { get; init; }
     public long? ExpiresAtMs { get; init; }
 

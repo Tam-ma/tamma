@@ -70,7 +70,31 @@ public class BrainCellBridgeExecutionTests
     [TearDown]
     public async Task TearDown() => await _provider.DisposeAsync();
 
-    // ── the happy path with a revision loop and per-action stages ───────
+    // ── v1 backward compatibility ───────────────────────────────────────
+
+    [Test]
+    public async Task V1Client_RunsDesktopCycleUnchanged_NeverReceivesAwaitHumanOrDeliveryStages()
+    {
+        var start = await StartAsync("Ship v1 client unchanged", labels: new() { "plan-approval" }, protocolVersion: "v1");
+        ExpectExecute(start, "plan");
+
+        var r = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(r, "implement");
+        r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(r, "verify");
+        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        ExpectExecute(r, "review");
+        r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        // Blocked on v1 escalates directly, never awaits human.
+        var blockedStart = await StartAsync("Blocked v1 run", protocolVersion: "v1");
+        var blocked = await NextAsync(blockedStart, "plan", Receipt(ReceiptStatus.Blocked));
+        blocked.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+            .Which.Directive.ReasonCode.Should().Be("blocked");
+    }
+
+    // ── the happy path with a revision loop and per-action stages (v2) ──
 
     [Test]
     public async Task Cycle_PlanImplementRevisionVerifyReviewActions_Completes_OnARealSeededInstance()
@@ -153,8 +177,10 @@ public class BrainCellBridgeExecutionTests
         var pushDirective = waitPush.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         pushDirective.StageId.Should().Be("push");
         pushDirective.Kind.Should().Be(HumanWaitKind.ActionApproval);
+        pushDirective.ReasonCode.Should().Be("action_approval_required");
         pushDirective.ActionKey.Should().Be("push");
-        pushDirective.Options.Should().Equal("approve", "skip", "deny");
+        pushDirective.Options.Select(o => o.Id).Should().Equal("approve", "skip", "deny");
+        pushDirective.Options.Should().OnlyContain(o => !string.IsNullOrWhiteSpace(o.Label));
         pushDirective.ExpiresAtMs.Should().BeGreaterThan(_clock.GetUtcNow().ToUnixTimeMilliseconds());
 
         // Calling next-step while paused on a human wait is rejected with 409.
@@ -184,7 +210,7 @@ public class BrainCellBridgeExecutionTests
         var waitMerge = await NextAsync(r, "merge",
             Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.NeedsApproval, actionKey: "merge"));
         var mergeDirective = waitMerge.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
-        mergeDirective.Options.Should().Equal("approve", "deny");
+        mergeDirective.Options.Select(o => o.Id).Should().Equal("approve", "deny");
         r = await RespondAsync(waitMerge, mergeDirective.WaitId, "approve", answer: "ship it", answeredBy: AnsweredBy.User);
         ExpectExecute(r, "merge").Brief.Should().Contain("ship it");
 
@@ -201,40 +227,64 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
-    public async Task PerAction_Denied_EndsWithClearPolicyViolationHalt()
+    public async Task PerAction_Denied_FallsBackToMerge_AndFinishesAsNotDelivered()
     {
-        var r = await DriveToAsync("Migrate billing job", "merge");
+        var r = await DriveToAsync("Migrate billing job", "push");
+        // Denied push falls back directly to local merge.
+        r = await NextAsync(r, "push",
+            Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.Denied, actionKey: "push"));
+        ExpectExecute(r, "merge");
+
+        // Denied merge too -> normal terminal finish NotDelivered (not Halt).
         r = await NextAsync(r, "merge",
             Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.Denied, actionKey: "merge"));
-
-        var halt = r.Decision.Should().BeOfType<InternalCellDecision.Halt>().Subject.Reason;
-        halt.Code.Should().Be(HaltCode.PolicyViolation);
-        halt.Message.Should().Contain("merge");
+        r.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
 
         var evs = await EventsAsync(r.ElsaInstanceId);
         evs.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionOutcome == "denied");
         evs.Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
-        evs.Events.Last().Outcome.Should().Be("halted");
+        evs.Events.Last().Outcome.Should().Be("not_delivered");
     }
 
     [Test]
-    public async Task WaitExpiry_ProducesClearTerminalOutcome()
+    public async Task ClientSuspended_ResumeState_ReEmitsActiveStep()
+    {
+        var start = await StartAsync("Resume after laptop sleep");
+        var resumed = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-1",
+            Caller = Caller(),
+            ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken,
+            ResumeState = ResumeState.Suspended,
+        }, default));
+        resumed.Ok.Should().BeTrue();
+        ExpectExecute(resumed.Value!, "plan");
+        resumed.Value!.BookmarkToken.Should().Be(start.BookmarkToken);
+
+        // Client can still submit next-step normally afterwards.
+        var next = await NextAsync(resumed.Value, "plan", Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(next, "implement");
+    }
+
+    [Test]
+    public async Task WaitExpiry_ProducesWaitExpiredTerminalOutcome_OnV2()
     {
         var r = await DriveToAsync("Clean up stale sessions", "merge", labels: new() { "wait-timeout:10" });
         var waitResp = await NextAsync(r, "merge",
             Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.NeedsApproval, actionKey: "merge"));
         var wait = waitResp.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
 
-        // Advance clock past expiry and attempt to respond → clear terminal RunExpired halt.
+        // Advance clock past expiry and attempt to respond → clear terminal WaitExpired halt on v2.
         _clock.Advance(TimeSpan.FromSeconds(15));
         var expired = await RespondAsync(waitResp, wait.WaitId, "approve", answeredBy: AnsweredBy.User);
         expired.Decision.Should().BeOfType<InternalCellDecision.Halt>()
-            .Which.Reason.Code.Should().Be(HaltCode.RunExpired);
+            .Which.Reason.Code.Should().Be(HaltCode.WaitExpired);
 
         var evs = await EventsAsync(r.ElsaInstanceId);
         evs.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
         evs.Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
-        evs.Events.Last().ReasonCode.Should().Be("run_expired");
+        evs.Events.Last().ReasonCode.Should().Be("wait_expired");
     }
 
     [Test]
@@ -244,7 +294,8 @@ public class BrainCellBridgeExecutionTests
         var waitResp = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
         var wait = waitResp.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         wait.Kind.Should().Be(HumanWaitKind.PlanDecision);
-        wait.Options.Should().Equal("approve", "revise", "abort");
+        wait.ReasonCode.Should().Be("plan_decision_required");
+        wait.Options.Select(o => o.Id).Should().Equal("approve", "revise", "abort");
 
         var revise = await RespondAsync(waitResp, wait.WaitId, "revise", answer: "split middleware cleanly");
         ExpectExecute(revise, "plan").Brief.Should().Contain("split middleware cleanly");
@@ -270,8 +321,9 @@ public class BrainCellBridgeExecutionTests
 
         var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
         wait.Kind.Should().Be(HumanWaitKind.Escalation);
+        wait.ReasonCode.Should().Be("retries_exhausted");
         wait.StageId.Should().Be("plan");
-        wait.Options.Should().Equal("retry", "abort");
+        wait.Options.Select(o => o.Id).Should().Equal("retry", "abort");
 
         // Retrying resets the stage budget and resumes execution.
         var retried = await RespondAsync(r, wait.WaitId, "retry", answer: "try smaller scope");
@@ -595,9 +647,10 @@ public class BrainCellBridgeExecutionTests
         return await call(scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>());
     }
 
-    private async Task<InternalCellDirectiveResponse> StartAsync(string title, List<string>? labels = null, string? summary = null)
+    private async Task<InternalCellDirectiveResponse> StartAsync(
+        string title, List<string>? labels = null, string? summary = null, string protocolVersion = "v2")
     {
-        var result = await Bridge(b => b.StartAsync(StartRequest(title, labels, summary), default));
+        var result = await Bridge(b => b.StartAsync(StartRequest(title, labels, summary, protocolVersion: protocolVersion), default));
         result.Ok.Should().BeTrue($"start failed: {result.StatusCode} {result.Error}");
         return result.Value!;
     }
@@ -666,12 +719,14 @@ public class BrainCellBridgeExecutionTests
         => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
     private static InternalCellStartRequest StartRequest(
-        string title, List<string>? labels = null, string? summary = null, string workflowId = DesktopCyclePolicy.RootWorkflowId) => new()
+        string title, List<string>? labels = null, string? summary = null,
+        string workflowId = DesktopCyclePolicy.RootWorkflowId, string? protocolVersion = "v2") => new()
     {
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
         WorkflowId = workflowId,
         Issue = new IssueContext { Title = title, Summary = summary ?? string.Empty, Labels = labels ?? new(), Language = "csharp" },
+        ProtocolVersion = protocolVersion,
     };
 
     private static InternalCellNextStepRequest NextRequest(
