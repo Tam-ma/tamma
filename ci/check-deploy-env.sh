@@ -7,7 +7,9 @@ cd "$(dirname "$0")/.."
 
 RENDER=scripts/deploy/render-prod-env.sh
 COMPOSE_FILES=(docker/docker-compose.yml docker/docker-compose.prod.yml)
-WORKFLOWS=(.github/workflows/deploy.yml .github/workflows/docker-publish.yml)
+# The rollout lives in one reusable workflow; both entry points must call it.
+WORKFLOWS=(.github/workflows/deploy-vps.yml)
+CALLERS=(.github/workflows/deploy.yml .github/workflows/docker-publish.yml)
 
 keys=$(bash "$RENDER" --keys)
 inputs=$(bash "$RENDER" --inputs)
@@ -36,7 +38,18 @@ for wf in "${WORKFLOWS[@]}"; do
   done
 done
 
+for wf in "${CALLERS[@]}"; do
+  if ! grep -qE '^[[:space:]]+uses: \./\.github/workflows/deploy-vps\.yml[[:space:]]*$' "$wf"; then
+    echo "::error::$wf must deploy through .github/workflows/deploy-vps.yml"
+    fail=1
+  fi
+  if grep -qE 'docker compose|render-prod-env|ssh -i' "$wf"; then
+    echo "::error::$wf has its own rollout steps; move them into deploy-vps.yml"
+    fail=1
+  fi
+done
+
 if [ "$fail" -eq 0 ]; then
-  echo "OK: $(wc -w <<<"$required" | tr -d ' ') required compose variables are all written; both deploy workflows pass all $(wc -l <<<"$inputs" | tr -d ' ') inputs."
+  echo "OK: $(wc -w <<<"$required" | tr -d ' ') required compose variables are all written; deploy-vps.yml passes all $(wc -l <<<"$inputs" | tr -d ' ') inputs."
 fi
 exit "$fail"
