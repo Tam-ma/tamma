@@ -6,9 +6,11 @@
 # leaving a postgres-15 data dir that postgres-17 refuses to read).
 #
 # This workflow ALWAYS:
-#   1. Takes a backup BEFORE doing anything destructive (uploaded as a
-#      90-day-retained workflow artifact + retained per Tamma's S3 if
-#      configured).
+#   1. Takes a backup BEFORE doing anything destructive. The backup stays
+#      on the VPS (EU, Helsinki) under /opt/tamma/backups/volume-reset,
+#      readable by its owner only, and is pruned after BACKUP_KEEP_DAYS.
+#      It is NEVER uploaded to GitHub: a full dump holds every user's
+#      personal data, and GitHub artifacts are stored outside the EU.
 #   2. Pauses for manual reviewer approval via the `production-destructive`
 #      GitHub Actions environment. (Configure this in repo Settings →
 #      Environments → New environment → "production-destructive" →
@@ -68,6 +70,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      # Days an on-server backup is kept before the prune step deletes it.
+      BACKUP_KEEP_DAYS: "7"
     steps:
       - uses: actions/checkout@v4
 
@@ -85,27 +90,23 @@ jobs:
             -p ${{ secrets.VPS_SSH_PORT || 22 }} \
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
               set -e
+              umask 077
               source /opt/tamma/.env
               cd /opt/tamma/docker
+              mkdir -p /opt/tamma/backups/volume-reset
               echo 'Running pg_dumpall...'
               # pg_dumpall is the safer logical backup — restorable on any pg version.
               docker exec docker-postgres-1 pg_dumpall -U \"\$POSTGRES_USER\" --clean --if-exists \
-                | gzip > /tmp/pg-dumpall-${{ github.run_id }}.sql.gz
-              ls -lh /tmp/pg-dumpall-${{ github.run_id }}.sql.gz
+                | gzip > /opt/tamma/backups/volume-reset/pg-dumpall-${{ github.run_id }}.sql.gz
+              ls -lh /opt/tamma/backups/volume-reset/pg-dumpall-${{ github.run_id }}.sql.gz
 
               echo 'Tarring raw data dir (belt-and-suspenders, restorable only to same pg version)...'
               docker run --rm \
                 -v docker_tamma-pg-data:/source:ro \
-                -v /tmp:/dest \
-                busybox tar -czf /dest/pg-data-${{ github.run_id }}.tar.gz -C /source .
-              ls -lh /tmp/pg-data-${{ github.run_id }}.tar.gz
+                -v /opt/tamma/backups/volume-reset:/dest \
+                busybox sh -c 'umask 077 && tar -czf /dest/pg-data-${{ github.run_id }}.tar.gz -C /source .'
+              ls -lh /opt/tamma/backups/volume-reset/pg-data-${{ github.run_id }}.tar.gz
             "
-          scp -i ~/.ssh/deploy_key -P ${{ secrets.VPS_SSH_PORT || 22 }} \
-            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/tmp/pg-dumpall-${{ github.run_id }}.sql.gz \
-            ./pg-dumpall.sql.gz
-          scp -i ~/.ssh/deploy_key -P ${{ secrets.VPS_SSH_PORT || 22 }} \
-            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/tmp/pg-data-${{ github.run_id }}.tar.gz \
-            ./pg-data.tar.gz
 
       - name: Backup chromadb (tar of data volume)
         if: github.event.inputs.target == 'chromadb' || github.event.inputs.target == 'both'
@@ -113,36 +114,28 @@ jobs:
           ssh -i ~/.ssh/deploy_key \
             -p ${{ secrets.VPS_SSH_PORT || 22 }} \
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
+              set -e
+              umask 077
+              mkdir -p /opt/tamma/backups/volume-reset
               echo 'Tarring chromadb data volume...'
               docker run --rm \
                 -v docker_tamma-chroma-data:/source:ro \
-                -v /tmp:/dest \
-                busybox tar -czf /dest/chroma-data-${{ github.run_id }}.tar.gz -C /source .
-              ls -lh /tmp/chroma-data-${{ github.run_id }}.tar.gz
+                -v /opt/tamma/backups/volume-reset:/dest \
+                busybox sh -c 'umask 077 && tar -czf /dest/chroma-data-${{ github.run_id }}.tar.gz -C /source .'
+              ls -lh /opt/tamma/backups/volume-reset/chroma-data-${{ github.run_id }}.tar.gz
             "
-          scp -i ~/.ssh/deploy_key -P ${{ secrets.VPS_SSH_PORT || 22 }} \
-            ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }}:/tmp/chroma-data-${{ github.run_id }}.tar.gz \
-            ./chroma-data.tar.gz
 
-      - name: Upload backups as artifacts (90-day retention)
-        uses: actions/upload-artifact@v4
-        with:
-          name: volume-backup-${{ github.event.inputs.target }}-${{ github.run_id }}
-          path: |
-            pg-dumpall.sql.gz
-            pg-data.tar.gz
-            chroma-data.tar.gz
-          if-no-files-found: warn
-          retention-days: 90
-
-      - name: Cleanup VPS-side temp files
+      # Backups stay on the VPS (EU). They are never copied to the runner or
+      # uploaded as GitHub artifacts: a full dump holds every user's personal
+      # data. Older backups are pruned so they don't outlive their purpose.
+      - name: Prune old on-server backups
         if: always()
         run: |
           ssh -i ~/.ssh/deploy_key \
             -p ${{ secrets.VPS_SSH_PORT || 22 }} \
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} \
-            "rm -f /tmp/pg-dumpall-${{ github.run_id }}.sql.gz /tmp/pg-data-${{ github.run_id }}.tar.gz /tmp/chroma-data-${{ github.run_id }}.tar.gz" \
-            2>/dev/null || true
+            "find /opt/tamma/backups/volume-reset -type f -mtime +$BACKUP_KEEP_DAYS -delete 2>/dev/null || true; ls -lh /opt/tamma/backups/volume-reset 2>/dev/null || true" \
+            || true
           rm -f ~/.ssh/deploy_key
 
   wipe:
@@ -152,7 +145,7 @@ jobs:
     # The `production-destructive` environment must be configured in repo
     # Settings → Environments with at least one required reviewer. That
     # gates this job behind a manual GitHub-UI approval click that goes
-    # through after the backup artifact is already uploaded.
+    # through after the on-server backup has been written.
     environment:
       name: production-destructive
       url: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -173,7 +166,7 @@ jobs:
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
               cd /opt/tamma/docker
               COMPOSE='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file /opt/tamma/.env'
-              echo '::warning::Wiping postgres volume — backup artifact retained 90 days'
+              echo '::warning::Wiping postgres volume — backup kept on the VPS in /opt/tamma/backups/volume-reset (pruned after 7 days)'
               \$COMPOSE stop postgres
               \$COMPOSE rm -f postgres
               docker volume rm -f \$(docker volume ls -q | grep pg-data) 2>/dev/null || true
@@ -188,7 +181,7 @@ jobs:
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
               cd /opt/tamma/docker
               COMPOSE='docker compose -f docker-compose.yml -f docker-compose.prod.yml -f docker-compose.images.yml --env-file /opt/tamma/.env'
-              echo '::warning::Wiping chromadb volume — backup artifact retained 90 days'
+              echo '::warning::Wiping chromadb volume — backup kept on the VPS in /opt/tamma/backups/volume-reset (pruned after 7 days)'
               \$COMPOSE stop chromadb
               \$COMPOSE rm -f chromadb
               docker volume rm -f \$(docker volume ls -q | grep chroma-data) 2>/dev/null || true
