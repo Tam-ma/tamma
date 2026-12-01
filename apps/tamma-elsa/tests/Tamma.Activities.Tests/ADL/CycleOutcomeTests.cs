@@ -80,13 +80,28 @@ public class CycleOutcomeTests
     }
 
     [Test]
+    public async Task An_attempt_that_faults_before_storing_its_identity_still_records_one_outcome()
+    {
+        var api = await RunAsync<EarlyFaultCycle>(new Dictionary<string, object>
+        {
+            ["issueNumber"] = 9, ["repository"] = "acme/widgets", ["tenantId"] = Tenant,
+        });
+
+        var outcome = api.Events.Where(e => e.Type == CycleEvents.OutcomeRecorded).Should().ContainSingle().Subject;
+        outcome.Outcome.Should().Be(CycleOutcome.Faulted);
+        outcome.Id.Should().Be(CycleOutcome.EventId(Guid.Parse(Tenant), outcome.InstanceId!));
+        api.Events.Should().NotContain(e => e.Type == CycleEvents.Ended);
+    }
+
+    [Test]
     public void The_cycle_acknowledges_delivery_only_after_the_platform_confirmed_it()
     {
         var g = new FlowGraph(new SingleIssueCycleWorkflow());
         g.Sources("AckAnswerDelivered").Should().Equal("QuestionAnswerPostedOk");
         g.HasEdge("QuestionAnswerPostedOk", "AckAnswerDelivered", "True").Should().BeTrue();
-        g.Sources("AckResolvedDelivered").Should().Equal("CloseIssueOk");
-        g.HasEdge("CloseIssueOk", "AckResolvedDelivered", "True").Should().BeTrue();
+        g.Sources("AckResolvedDelivered").Should().Equal("PostResolvedOk");
+        g.HasEdge("PostResolvedOk", "AckResolvedDelivered", "True").Should().BeTrue();
+        g.Reachable("CloseIssueOk", "False").Should().NotContain("AckResolvedDelivered");
         g.Sources("AckPartialDelivered").Should().Equal("PartialDeliveryNoticeOk");
         g.HasEdge("PartialDeliveryNoticeOk", "AckPartialDelivered", "True").Should().BeTrue();
 
@@ -96,7 +111,7 @@ public class CycleOutcomeTests
 
     // ── harness: real Elsa runner + the real handler + a fake engine-events API ──
 
-    private static async Task<RecordingApi> RunAsync<TWorkflow>() where TWorkflow : IWorkflow, new()
+    private static async Task<RecordingApi> RunAsync<TWorkflow>(IDictionary<string, object>? input = null) where TWorkflow : IWorkflow, new()
     {
         var api = new RecordingApi();
         var services = new ServiceCollection();
@@ -115,7 +130,8 @@ public class CycleOutcomeTests
 
         await using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
-        await scope.ServiceProvider.GetRequiredService<IWorkflowRunner>().RunAsync<TWorkflow>();
+        await scope.ServiceProvider.GetRequiredService<IWorkflowRunner>().RunAsync<TWorkflow>(
+            new Elsa.Workflows.Options.RunWorkflowOptions { Input = input });
         return api;
     }
 
@@ -125,6 +141,15 @@ public class CycleOutcomeTests
         {
             builder.DefinitionId = CycleEndedNotificationHandler.CycleDefinitionId;
             builder.Root = new Sequence { Activities = { new SetCycleActivity() } };
+        }
+    }
+
+    private sealed class EarlyFaultCycle : WorkflowBase
+    {
+        protected override void Build(IWorkflowBuilder builder)
+        {
+            builder.DefinitionId = CycleEndedNotificationHandler.CycleDefinitionId;
+            builder.Root = new Sequence { Activities = { new BoomActivity() } };
         }
     }
 

@@ -251,6 +251,20 @@ public sealed class TaskFlowRouterTests
     }
 
     [Test]
+    public async Task Runtime_An_invalid_work_item_still_records_exactly_one_outcome()
+    {
+        // Ends at the validation terminal, before CYCLE.STARTED: it must still record its outcome.
+        RouterStubs.Reset();
+        await using var host = await BuildRuntimeHostAsync();
+        await RunCycleAsync(host, """{"title":"no number"}""");
+
+        await WaitUntilAsync(() => RouterStubs.EventTypes.Contains(CycleEvents.OutcomeRecorded), "the outcome row");
+        await Task.Delay(300);
+        RouterStubs.EventTypes.Count(t => t == CycleEvents.OutcomeRecorded).Should().Be(1);
+        RouterStubs.ReportedReasons.Should().Contain("error");
+    }
+
+    [Test]
     public async Task Runtime_Mixed_kind_plan_routes_test_investigation_design_and_defers_docs_without_TDD()
     {
         RouterStubs.Reset();
@@ -458,6 +472,13 @@ public sealed class TaskFlowRouterTests
             var path = request.RequestUri?.AbsolutePath ?? "";
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
 
+            if (path.EndsWith("/api/engine/events", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(body))
+            {
+                using var doc = JsonDocument.Parse(body);
+                foreach (var e in doc.RootElement.GetProperty("events").EnumerateArray())
+                    RouterStubs.EventTypes.Enqueue(e.GetProperty("eventType").GetString() ?? "");
+            }
+
             if (path.Contains("/cycle-result", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(body))
             {
                 using var doc = JsonDocument.Parse(body);
@@ -495,6 +516,7 @@ public sealed class TaskFlowRouterTests
         public static ConcurrentBag<string> CodingDispatches { get; } = new();
         public static ConcurrentBag<int> ClosedIssues { get; } = new();
         public static ConcurrentBag<string> ReviewDispatches { get; } = new();
+        public static ConcurrentQueue<string> EventTypes { get; } = new();
         public static string TasksJson { get; set; } = "[]";
         public static bool IssueUpdateSucceeds { get; set; } = true;
 
@@ -502,6 +524,7 @@ public sealed class TaskFlowRouterTests
         {
             Invoked.Clear();
             ReviewDispatches.Clear();
+            EventTypes.Clear();
             IssueUpdateSucceeds = true;
             ReportedReasons.Clear();
             CodingDispatches.Clear();

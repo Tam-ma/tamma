@@ -128,6 +128,12 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Value = new Input<object?>(ctx =>
             {
                 var repo = ctx.GetInput<string>("repository") ?? "";
+                // Remember the cycle's identity first (before tenant validation can throw), so
+                // every end — an invalid work item, a pre-route handoff, an early fault —
+                // records its one CYCLE.OUTCOME.RECORDED.
+                CycleEndedNotificationHandler.RememberCycle(
+                    ctx.GetWorkflowExecutionContext().Properties,
+                    ctx.GetInput<int>("issueNumber"), repo, ctx.GetInput<string>("tenantId"));
                 workItemJson.Set(ctx, ctx.GetInput<string>("workItemJson") ?? "");
                 botAssignee.Set(ctx, ctx.GetInput<string>("botAssignee") ?? "tamma-bot");
                 baseBranch.Set(ctx, ctx.GetInput<string>("baseBranch") ?? "main");

@@ -47,8 +47,14 @@ public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotification
         var cleanEnd = IsCleanEnd(notification.Workflow.Identity.DefinitionId, state.Status, state.SubStatus);
 
         var context = notification.WorkflowExecutionContext;
-        if (!TryReadCycle(context.Properties, out var issue, out var repository, out var tenantId))
-            return; // the cycle never reached a CYCLE.* emit: nothing ran that re-entry could read
+        var remembered = TryReadCycle(context.Properties, out var issue, out var repository, out var tenantId);
+        if (!remembered)
+        {
+            // Ended before the cycle stored its identity (a fault while reading its inputs).
+            // The outcome is still recorded, from the inputs it was started with; the re-entry
+            // end marker is not (nothing ran that re-entry could read).
+            ReadIdentityFromInput(context.Input, out issue, out repository, out tenantId);
+        }
 
         // The tenant comes from what the cycle stored, never from the (now out-of-scope) workflow
         // variables: the end row must land in the same tenant scope the re-entry read queries.
@@ -75,8 +81,8 @@ public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotification
         outcomeEvt.ActivityName = nameof(CycleEndedNotificationHandler);
         list.Add(outcomeEvt);
 
-        // The re-entry end marker: clean ends only (unchanged semantics).
-        if (cleanEnd)
+        // The re-entry end marker: clean ends of a cycle that stored its identity (unchanged semantics).
+        if (cleanEnd && remembered)
         {
             var evt = EmitCycleEventActivity.BuildTammaEvent(
                 CycleEvents.Ended, issue, repository, tenant, stepId: null, errorDetail: null);
@@ -87,6 +93,19 @@ public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotification
         }
 
         await EventPersistenceMiddleware.DrainAsync(context, tenant).ConfigureAwait(false);
+    }
+
+    /// <summary>The cycle's identity from the inputs it was started with (fallback when none was stored).</summary>
+    public static void ReadIdentityFromInput(IDictionary<string, object>? input, out int issueNumber, out string? repository, out string? tenantId)
+    {
+        issueNumber = 0;
+        repository = null;
+        tenantId = null;
+        if (input is null) return;
+        repository = Read(input, "repository");
+        tenantId = Read(input, "tenantId");
+        int.TryParse(Read(input, "issueNumber"), System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out issueNumber);
     }
 
     /// <summary>The reason <see cref="ReportCycleResultActivity"/> wrote to the instance output, if any.</summary>
