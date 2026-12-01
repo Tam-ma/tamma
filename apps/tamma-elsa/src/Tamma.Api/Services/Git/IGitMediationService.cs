@@ -26,11 +26,13 @@ public interface IGitMediationService
 
     /// <summary>
     /// Whether <paramref name="commenterLogin"/> may answer Tamma's clarifying questions on
-    /// <paramref name="repo"/>: not Tamma's own identity, and the issue author, a trusted
-    /// GitHub association (OWNER/MEMBER/COLLABORATOR), or write access and up. Fails closed
-    /// (false) when the repo is not authorized for the tenant or the lookup fails.
+    /// <paramref name="repo"/>: never a bot or Tamma's own identity; the repo OWNER, the issue
+    /// author, or anyone the permission lookup shows with write access or more (GitHub
+    /// MEMBER / COLLABORATOR included — they can be read-only). A failed lookup is reported as
+    /// <see cref="AnswererCheck.LookupFailed"/>, not as a refusal; callers must still ignore
+    /// the comment (fail closed).
     /// </summary>
-    Task<bool> IsAllowedToAnswerAsync(Guid? tenantId, string repo, string commenterLogin, string? authorAssociation, bool authoredIssue, CancellationToken ct = default);
+    Task<AnswererCheck> CheckAnswererAsync(Guid? tenantId, string repo, string commenterLogin, string? authorAssociation, bool authoredIssue, CancellationToken ct = default);
 
     /// <summary>
     /// Story 43-12 — read a PR's details (its base/target branch) so the merge gate
@@ -88,4 +90,17 @@ public interface IGitMediationService
 
     /// <summary>Toggle the PR's draft state (GraphQL-backed on GitHub). Write op.</summary>
     Task<GitMediationResult> SetPullRequestDraftAsync(Guid? tenantId, string repo, int prNumber, PrDraftRequest body, CancellationToken ct = default);
+}
+
+/// <summary>The answer to "may this commenter answer Tamma's clarifying questions?".</summary>
+public enum AnswererCheck
+{
+    /// <summary>The commenter may answer.</summary>
+    Allowed,
+
+    /// <summary>The commenter may not answer (not the author, no write access, a bot, or Tamma).</summary>
+    NotAllowed,
+
+    /// <summary>The check could not be completed (permission read failed). Fail closed.</summary>
+    LookupFailed,
 }

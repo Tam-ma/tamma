@@ -427,6 +427,25 @@ public class GitMediationServiceTests
     }
 
     [Test]
+    public async Task ClarificationAnswers_across_a_page_boundary_use_only_the_newest_round()
+    {
+        // Page 1 (100 comments): an old round followed by 99 replies the old round already used.
+        // Page 2: the newest round and one new answer. Only the new answer counts.
+        Allow();
+        ResolveDriver(GitCredentialSources.Byok);
+        var comments = new List<IssueComment> { C("1", TammaRound("old round"), "tamma") };
+        comments.AddRange(Enumerable.Range(2, 99).Select(i => C(i.ToString(), $"An older reply number {i}", "alice", "OWNER")));
+        comments.Add(C("101", TammaRound("newest round"), "tamma"));
+        comments.Add(C("102", "It is a web app using OAuth2.", "alice", "OWNER"));
+        _client.Setup(c => c.ListIssueCommentsAsync("acme", "widgets", "8", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok<IReadOnlyList<IssueComment>>(comments));
+
+        var result = await _sut.ListClarificationAnswersAsync(_tenant, Repo, 8, "corr-a");
+
+        result.Comments!.Select(c => c.Id).Should().Equal(new long[] { 102 });
+    }
+
+    [Test]
     public async Task ClarificationAnswers_without_a_round_on_the_issue_are_empty()
     {
         Allow();
@@ -460,8 +479,8 @@ public class GitMediationServiceTests
         _client.Setup(c => c.GetRepoPermissionAsync("acme", "widgets", "bob", It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok(permission));
 
-        (await _sut.IsAllowedToAnswerAsync(_tenant, Repo, "bob", authorAssociation: null, authoredIssue: false))
-            .Should().Be(allowed);
+        (await _sut.CheckAnswererAsync(_tenant, Repo, "bob", authorAssociation: null, authoredIssue: false))
+            .Should().Be(allowed ? AnswererCheck.Allowed : AnswererCheck.NotAllowed);
     }
 
     [Test]
@@ -473,7 +492,7 @@ public class GitMediationServiceTests
         _client.Setup(c => c.GetRepoPermissionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok(RepoPermission.Admin));
 
-        (await _sut.IsAllowedToAnswerAsync(_tenant, Repo, "Tamma-PAT-User", "OWNER", authoredIssue: true)).Should().BeFalse();
+        (await _sut.CheckAnswererAsync(_tenant, Repo, "Tamma-PAT-User", "OWNER", authoredIssue: true)).Should().Be(AnswererCheck.NotAllowed);
     }
 
     [Test]
@@ -484,9 +503,49 @@ public class GitMediationServiceTests
         _client.Setup(c => c.GetRepoPermissionAsync("acme", "widgets", "bob", It.IsAny<CancellationToken>()))
             .ReturnsAsync(Fail<RepoPermission>(new PlatformError.ServiceUnavailable()));
 
-        (await _sut.IsAllowedToAnswerAsync(_tenant, Repo, "bob", null, authoredIssue: false)).Should().BeFalse();
-        (await _sut.IsAllowedToAnswerAsync(_tenant, Repo, "bob", null, authoredIssue: true)).Should().BeTrue(
+        (await _sut.CheckAnswererAsync(_tenant, Repo, "bob", null, authoredIssue: false)).Should().Be(AnswererCheck.LookupFailed,
+            "a failed lookup is reported as such, not as a refusal");
+        (await _sut.CheckAnswererAsync(_tenant, Repo, "bob", null, authoredIssue: true)).Should().Be(AnswererCheck.Allowed,
             "the issue author may answer without a permission lookup");
+    }
+
+    [TestCase("COLLABORATOR")]
+    [TestCase("MEMBER")]
+    public async Task A_github_collaborator_or_org_member_without_write_access_may_not_answer(string association)
+    {
+        Allow();
+        ResolveDriver(GitCredentialSources.Byok);
+        _client.Setup(c => c.GetRepoPermissionAsync("acme", "widgets", "reader", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(RepoPermission.Read));
+
+        (await _sut.CheckAnswererAsync(_tenant, Repo, "reader", association, authoredIssue: false))
+            .Should().Be(AnswererCheck.NotAllowed, $"{association} can be read-only; the lookup decides");
+        _client.Verify(c => c.GetRepoPermissionAsync("acme", "widgets", "reader", It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [TestCase("COLLABORATOR")]
+    [TestCase("MEMBER")]
+    public async Task A_github_collaborator_or_org_member_with_write_access_may_answer(string association)
+    {
+        Allow();
+        ResolveDriver(GitCredentialSources.Byok);
+        _client.Setup(c => c.GetRepoPermissionAsync("acme", "widgets", "writer", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(RepoPermission.Write));
+
+        (await _sut.CheckAnswererAsync(_tenant, Repo, "writer", association, authoredIssue: false))
+            .Should().Be(AnswererCheck.Allowed);
+    }
+
+    [Test]
+    public async Task The_repo_owner_needs_no_lookup_and_a_bot_never_answers()
+    {
+        Allow();
+        ResolveDriver(GitCredentialSources.Byok);
+
+        (await _sut.CheckAnswererAsync(_tenant, Repo, "acme", "OWNER", authoredIssue: false)).Should().Be(AnswererCheck.Allowed);
+        (await _sut.CheckAnswererAsync(_tenant, Repo, "tamma-app[bot]", "OWNER", authoredIssue: true)).Should().Be(AnswererCheck.NotAllowed,
+            "a GitHub App's own {slug}[bot] account is never a person answering");
+        _client.Verify(c => c.GetRepoPermissionAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Test]

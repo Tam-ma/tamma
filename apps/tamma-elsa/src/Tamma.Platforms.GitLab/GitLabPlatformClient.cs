@@ -930,27 +930,36 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
         var pid = EncodeProjectRef(owner, repoName);
+        const int perPage = 100;
+        var all = new List<IssueComment>();
         try
         {
-            var (resp, notes) = await _http.GetJsonAsync<List<GitLabNote>>(
-                $"projects/{pid}/issues/{Uri.EscapeDataString(issueNumber)}/notes?sort=asc&order_by=created_at&per_page=100", ct)
-                .ConfigureAwait(false);
-            using (resp)
+            for (var page = 1; page <= IGitPlatformClient.MaxIssueCommentPages; page++)
             {
-                if (!resp.Response.IsSuccessStatusCode)
-                    return PlatformResult<IReadOnlyList<IssueComment>>.FromError(
-                        GitLabErrorMapper.Map(resp.Response.StatusCode, resp.Body, resp.RetryAfter));
-                IReadOnlyList<IssueComment> list = (notes ?? new List<GitLabNote>())
-                    .Where(n => !n.System)
-                    .Select(n => new IssueComment(
-                        Id: n.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                        Body: n.Body ?? string.Empty,
-                        AuthorLogin: n.Author?.Username ?? string.Empty,
-                        CreatedAt: n.CreatedAt,
-                        AuthorIsBot: n.Author?.Bot ?? false))
-                    .ToList();
-                return PlatformResult<IReadOnlyList<IssueComment>>.FromOk(list);
+                var (resp, notes) = await _http.GetJsonAsync<List<GitLabNote>>(
+                    $"projects/{pid}/issues/{Uri.EscapeDataString(issueNumber)}/notes?sort=asc&order_by=created_at&per_page={perPage}&page={page}", ct)
+                    .ConfigureAwait(false);
+                using (resp)
+                {
+                    if (!resp.Response.IsSuccessStatusCode)
+                        return PlatformResult<IReadOnlyList<IssueComment>>.FromError(
+                            GitLabErrorMapper.Map(resp.Response.StatusCode, resp.Body, resp.RetryAfter));
+                    var pageNotes = notes ?? new List<GitLabNote>();
+                    all.AddRange(pageNotes
+                        .Where(n => !n.System)
+                        .Select(n => new IssueComment(
+                            Id: n.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                            Body: n.Body ?? string.Empty,
+                            AuthorLogin: n.Author?.Username ?? string.Empty,
+                            CreatedAt: n.CreatedAt,
+                            AuthorIsBot: n.Author?.Bot ?? false)));
+                    // Page size is counted before the system-note filter.
+                    if (pageNotes.Count < perPage)
+                        return PlatformResult<IReadOnlyList<IssueComment>>.FromOk(all);
+                }
             }
+            return PlatformResult<IReadOnlyList<IssueComment>>.FromError(new PlatformError.InvalidRequest(
+                "too_many_comments", $"the issue has more than {IGitPlatformClient.MaxIssueCommentPages * perPage} notes"));
         }
         catch (HttpRequestException)
         {

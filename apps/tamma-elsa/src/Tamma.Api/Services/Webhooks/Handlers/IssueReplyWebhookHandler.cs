@@ -26,7 +26,7 @@ namespace Tamma.Api.Services.Webhooks.Handlers;
 /// pull / merge requests, edits and deletions, trivial comments ("+1", emoji, fewer than
 /// <see cref="IssueReplyPolicy.MinimumAnswerCharacters"/> letters or digits), comments from
 /// anyone who is not the issue author or a collaborator with write access
-/// (<see cref="IGitMediationService.IsAllowedToAnswerAsync"/>), and any delivery the receiver
+/// (<see cref="IGitMediationService.CheckAnswererAsync"/>), and any delivery the receiver
 /// could not resolve to a tenant. An answer drives planning and code, so a drive-by comment on
 /// a public repo must neither inject requirements nor burn the wait.</para>
 ///
@@ -86,18 +86,26 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
         if (!TryExtractReply(evt, out var reply)) return;
 
         // Who may answer: the issue author, or write access and up — never Tamma itself.
-        bool allowed;
+        AnswererCheck check;
         using (var scope = _scopeFactory.CreateScope())
         {
             var git = scope.ServiceProvider.GetRequiredService<IGitMediationService>();
-            allowed = await git.IsAllowedToAnswerAsync(
+            check = await git.CheckAnswererAsync(
                 evt.TenantId, evt.RepoFullName, reply.Author ?? "", reply.AuthorAssociation, reply.AuthoredIssue, ct)
                 .ConfigureAwait(false);
         }
-        if (!allowed)
+        if (check == AnswererCheck.LookupFailed)
+        {
+            _logger.LogWarning(
+                "Ignored a comment on {Repo}#{Issue}: the permission lookup for the commenter failed, so it could not be "
+                + "confirmed they may answer. A re-queue reads the reply again.",
+                LogSanitizer.Clean(evt.RepoFullName), reply.IssueNumber);
+            return;
+        }
+        if (check != AnswererCheck.Allowed)
         {
             _logger.LogInformation(
-                "Ignored a comment on {Repo}#{Issue}: the commenter is not the issue author or a collaborator with write access",
+                "Ignored a comment on {Repo}#{Issue}: the commenter is not the issue author or someone with write access",
                 LogSanitizer.Clean(evt.RepoFullName), reply.IssueNumber);
             return;
         }

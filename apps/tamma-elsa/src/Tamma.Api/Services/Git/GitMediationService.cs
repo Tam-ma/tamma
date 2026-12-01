@@ -92,21 +92,21 @@ public sealed class GitMediationService : IGitMediationService
         => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.ClarificationAnswersReadOperation, GitEventTypes.ClarificationAnswersReadFailed, correlationId, ct,
             () => ListClarificationAnswersCoreAsync(tenantId, repo, issueNumber, correlationId, ct));
 
-    public async Task<bool> IsAllowedToAnswerAsync(Guid? tenantId, string repo, string commenterLogin, string? authorAssociation, bool authoredIssue, CancellationToken ct = default)
+    public async Task<AnswererCheck> CheckAnswererAsync(Guid? tenantId, string repo, string commenterLogin, string? authorAssociation, bool authoredIssue, CancellationToken ct = default)
     {
         try
         {
-            if (!(await _authorizer.AuthorizeAsync(tenantId, repo, ct).ConfigureAwait(false)).Allowed) return false;
+            if (!(await _authorizer.AuthorizeAsync(tenantId, repo, ct).ConfigureAwait(false)).Allowed) return AnswererCheck.NotAllowed;
             var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
-            if (cred is null) return false;
+            if (cred is null) return AnswererCheck.LookupFailed;
             var (owner, repoName) = GitRepoName.Split(repo);
             var screen = new AnswerScreen(cred.Client, owner, repoName);
-            return await screen.IsAllowedAsync(commenterLogin, authorAssociation, authoredIssue, ct).ConfigureAwait(false);
+            return await screen.CheckAsync(commenterLogin, authorAssociation, authoredIssue, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "Could not check whether a commenter may answer on {Repo}; ignoring the comment", LogSanitizer.Clean(repo));
-            return false;
+            _logger.LogWarning(ex, "The answerer check failed on {Repo}", LogSanitizer.Clean(repo));
+            return AnswererCheck.LookupFailed;
         }
     }
 
@@ -692,9 +692,12 @@ public sealed class GitMediationService : IGitMediationService
 
         var screen = new AnswerScreen(cred.Client, owner, repoName, issueText);
         var answers = new List<PrCommentDto>();
+        var lookupFailures = 0;
         foreach (var c in AnswerScreen.SinceLatestRound(resOk.Value))
         {
-            if (!await screen.IsAllowedAsync(c.AuthorLogin, c.AuthorAssociation, authoredIssue: null, ct).ConfigureAwait(false))
+            var check = await screen.CheckAsync(c.AuthorLogin, c.AuthorAssociation, authoredIssue: null, ct).ConfigureAwait(false);
+            if (check == AnswererCheck.LookupFailed) lookupFailures++;
+            if (check != AnswererCheck.Allowed)
                 continue;
             answers.Add(new PrCommentDto
             {
@@ -706,7 +709,7 @@ public sealed class GitMediationService : IGitMediationService
         }
 
         await EmitAsync(GitEventTypes.ClarificationAnswersReadSuccess, op, tenantId, repo, correlationId, cred.Source, null,
-            new { issueNumber, answerCount = answers.Count }, ct).ConfigureAwait(false);
+            new { issueNumber, answerCount = answers.Count, lookupFailures }, ct).ConfigureAwait(false);
         return new GitMediationResult
         {
             Success = true,
@@ -729,7 +732,7 @@ public sealed class GitMediationService : IGitMediationService
         private readonly string _owner;
         private readonly string _repo;
         private readonly string? _issueNumber;
-        private readonly Dictionary<string, bool> _cache = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, AnswererCheck> _cache = new(StringComparer.OrdinalIgnoreCase);
         private string? _ownLogin;
         private bool _ownLoaded;
         private string? _issueAuthor;
@@ -764,17 +767,21 @@ public sealed class GitMediationService : IGitMediationService
         }
 
         /// <param name="authoredIssue">Known from a webhook payload; null → look it up.</param>
-        public async Task<bool> IsAllowedAsync(string? login, string? association, bool? authoredIssue, CancellationToken ct)
+        public async Task<AnswererCheck> CheckAsync(string? login, string? association, bool? authoredIssue, CancellationToken ct)
         {
-            if (string.IsNullOrWhiteSpace(login)) return false;
+            if (string.IsNullOrWhiteSpace(login)) return AnswererCheck.NotAllowed;
             if (_cache.TryGetValue(login, out var cached)) return cached;
-            var allowed = await DecideAsync(login, association, authoredIssue, ct).ConfigureAwait(false);
-            _cache[login] = allowed;
-            return allowed;
+            var result = await DecideAsync(login, association, authoredIssue, ct).ConfigureAwait(false);
+            _cache[login] = result;
+            return result;
         }
 
-        private async Task<bool> DecideAsync(string login, string? association, bool? authoredIssue, CancellationToken ct)
+        private async Task<AnswererCheck> DecideAsync(string login, string? association, bool? authoredIssue, CancellationToken ct)
         {
+            // Any App bot — including a GitHub App installation's own {slug}[bot] account — is
+            // never a person answering. (App drivers don't call /user; this rule covers them.)
+            if (login.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase)) return AnswererCheck.NotAllowed;
+
             // Tamma's own identity (a PAT user on platforms that don't flag bots).
             if (!_ownLoaded)
             {
@@ -783,9 +790,10 @@ public sealed class GitMediationService : IGitMediationService
                     _ownLogin = me.Value;
             }
             if (!string.IsNullOrWhiteSpace(_ownLogin) && string.Equals(_ownLogin, login, StringComparison.OrdinalIgnoreCase))
-                return false;
+                return AnswererCheck.NotAllowed;
 
-            if (IssueReplyPolicy.IsTrustedAssociation(association)) return true;
+            // Only the repo owner is trusted outright; MEMBER / COLLABORATOR can be read-only.
+            if (IssueReplyPolicy.IsOwnerAssociation(association)) return AnswererCheck.Allowed;
 
             var isAuthor = authoredIssue;
             if (isAuthor is null && _issueNumber is not null)
@@ -798,14 +806,21 @@ public sealed class GitMediationService : IGitMediationService
                 }
                 isAuthor = IssueReplyPolicy.IsIssueAuthor(login, _issueAuthor);
             }
-            if (isAuthor == true) return true;
+            if (isAuthor == true) return AnswererCheck.Allowed;
 
-            // GitHub reports the association authoritatively; anything but the trusted three
-            // means "not a collaborator" — no permission round-trip needed.
-            if (association is not null) return false;
+            // GitHub reports the association authoritatively: CONTRIBUTOR / NONE / … are not
+            // collaborators, so no permission round-trip is needed.
+            if (!IssueReplyPolicy.MayHaveRepoAccess(association)) return AnswererCheck.NotAllowed;
 
-            return await _client.GetRepoPermissionAsync(_owner, _repo, login, ct).ConfigureAwait(false)
-                is PlatformResult<PModels.RepoPermission>.Ok { Value: >= PModels.RepoPermission.Write };
+            var permission = await _client.GetRepoPermissionAsync(_owner, _repo, login, ct).ConfigureAwait(false);
+            return permission switch
+            {
+                PlatformResult<PModels.RepoPermission>.Ok { Value: >= PModels.RepoPermission.Write } => AnswererCheck.Allowed,
+                PlatformResult<PModels.RepoPermission>.Ok => AnswererCheck.NotAllowed,
+                // A 404 on the permission read means "not a collaborator".
+                PlatformResult<PModels.RepoPermission>.Failed { Error: PlatformError.NotFound } => AnswererCheck.NotAllowed,
+                _ => AnswererCheck.LookupFailed,
+            };
         }
     }
 

@@ -301,9 +301,11 @@ public interface IGitPlatformClient
         CancellationToken ct = default);
 
     /// <summary>
-    /// List the top-level comments on an ISSUE, oldest first (up to the platform's
-    /// first page of 100). Used to read clarification answers posted while no wait was
-    /// listening. Drivers without it answer <c>capability_unsupported</c>.
+    /// List the top-level comments on an ISSUE, oldest first, across ALL pages (bounded by
+    /// <see cref="MaxIssueCommentPages"/>). Used to read clarification answers posted while no
+    /// wait was listening — a first page alone could hold an old round and hide the newest, so
+    /// stale comments would read as answers. Drivers without it answer
+    /// <c>capability_unsupported</c>.
     /// </summary>
     Task<PlatformResult<IReadOnlyList<IssueComment>>> ListIssueCommentsAsync(
         string owner, string repoName, string issueNumber, CancellationToken ct = default)
@@ -326,6 +328,11 @@ public interface IGitPlatformClient
     /// not flag them as a bot. Drivers without it answer <c>capability_unsupported</c>.</summary>
     Task<PlatformResult<string>> GetAuthenticatedLoginAsync(CancellationToken ct = default)
         => Task.FromResult(PlatformResult<string>.FromError(Unsupported("authenticated user lookup")));
+
+    /// <summary>Upper bound on comment pages a driver reads for one issue (100 per page on
+    /// GitHub/GitLab, 50 on Gitea). A thread longer than that fails loudly rather than being
+    /// read partially.</summary>
+    public const int MaxIssueCommentPages = 50;
 
     private static PlatformError Unsupported(string capability)
         => new PlatformError.InvalidRequest("capability_unsupported",

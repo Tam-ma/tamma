@@ -997,10 +997,21 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         ArgumentException.ThrowIfNullOrWhiteSpace(owner);
         ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
         ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
-        var result = await _http
-            .GetJsonAsync<List<GitHubCommentDto>>($"{IssuePath(owner, repoName, issueNumber)}/comments?per_page=100", ct)
-            .ConfigureAwait(false);
-        return result.Map(list => (IReadOnlyList<IssueComment>)list.Select(MapIssueComment).ToList());
+        const int perPage = 100;
+        var all = new List<IssueComment>();
+        for (var page = 1; page <= IGitPlatformClient.MaxIssueCommentPages; page++)
+        {
+            var result = await _http
+                .GetJsonAsync<List<GitHubCommentDto>>(
+                    $"{IssuePath(owner, repoName, issueNumber)}/comments?per_page={perPage}&page={page}", ct)
+                .ConfigureAwait(false);
+            if (result is not PlatformResult<List<GitHubCommentDto>>.Ok ok)
+                return result.Map(_ => (IReadOnlyList<IssueComment>)all);
+            all.AddRange(ok.Value.Select(MapIssueComment));
+            if (ok.Value.Count < perPage) return PlatformResult<IReadOnlyList<IssueComment>>.FromOk(all);
+        }
+        return PlatformResult<IReadOnlyList<IssueComment>>.FromError(new PlatformError.InvalidRequest(
+            "too_many_comments", $"the issue has more than {IGitPlatformClient.MaxIssueCommentPages * perPage} comments"));
     }
 
     /// <inheritdoc />
@@ -1019,6 +1030,11 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     /// failure and the caller relies on the <c>[bot]</c> login check instead.</remarks>
     public async Task<PlatformResult<string>> GetAuthenticatedLoginAsync(CancellationToken ct = default)
     {
+        // A GitHub App posts as its own {slug}[bot] account, and its installation token cannot
+        // read /user. Callers exclude every [bot] login, which covers the App; no request.
+        if (_appMode)
+            return PlatformResult<string>.FromError(new PlatformError.InvalidRequest(
+                "app_installation", "a GitHub App acts as its {slug}[bot] account; excluded by the [bot] rule"));
         var result = await _http.GetJsonAsync<GitHubOwnerDto>("/user", ct).ConfigureAwait(false);
         return result.Map(u => u.Login ?? string.Empty);
     }

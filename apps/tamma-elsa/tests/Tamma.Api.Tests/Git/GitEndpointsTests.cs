@@ -312,8 +312,8 @@ public class GitEndpointsTests
             return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done", Comments = new List<PrCommentDto>() });
         }
 
-        public Task<bool> IsAllowedToAnswerAsync(Guid? tenantId, string repo, string commenterLogin, string? authorAssociation, bool authoredIssue, CancellationToken ct = default)
-            => Task.FromResult(false);
+        public Task<AnswererCheck> CheckAnswererAsync(Guid? tenantId, string repo, string commenterLogin, string? authorAssociation, bool authoredIssue, CancellationToken ct = default)
+            => Task.FromResult(AnswererCheck.NotAllowed);
 
         // Story 43-12 — the PR-details read used by the merge-target key selector.
         public Task<GitMediationResult> GetPullRequestAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default)

@@ -30,15 +30,25 @@ public class IssueReplyPolicyTests
         => IssueReplyPolicy.IsSubstantive("+1 " + TammaCommentMarker.Value).Should().BeFalse();
 
     [TestCase("OWNER", true)]
+    [TestCase("owner", true)]
+    [TestCase("MEMBER", false)]
+    [TestCase("COLLABORATOR", false)]
+    [TestCase("CONTRIBUTOR", false)]
+    [TestCase("NONE", false)]
+    [TestCase(null, false)]
+    public void Only_the_repo_owner_is_trusted_without_a_permission_lookup(string? association, bool trusted)
+        => IssueReplyPolicy.IsOwnerAssociation(association).Should().Be(trusted,
+            "a MEMBER or COLLABORATOR may have read-only access; only a lookup can tell");
+
     [TestCase("MEMBER", true)]
     [TestCase("COLLABORATOR", true)]
-    [TestCase("owner", true)]
+    [TestCase("OWNER", true)]
+    [TestCase(null, true)]
     [TestCase("CONTRIBUTOR", false)]
     [TestCase("FIRST_TIME_CONTRIBUTOR", false)]
     [TestCase("NONE", false)]
-    [TestCase(null, false)]
-    public void Only_owners_members_and_collaborators_are_trusted_by_association(string? association, bool trusted)
-        => IssueReplyPolicy.IsTrustedAssociation(association).Should().Be(trusted);
+    public void Outsiders_by_association_never_need_a_lookup(string? association, bool mayHaveAccess)
+        => IssueReplyPolicy.MayHaveRepoAccess(association).Should().Be(mayHaveAccess);
 
     [Test]
     public void The_issue_author_may_answer_case_insensitively()
