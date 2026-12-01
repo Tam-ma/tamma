@@ -110,6 +110,20 @@ public static class WebhookServiceCollectionExtensions
         services.AddSingleton<IWebhookHandler>(sp => BuildPrMergedHandler(
             sp, PlatformKind.GitLab, "merge_request.merge"));
 
+        // (d) Issue reply → resume the clarification wait. When the cycle asks clarifying
+        //     questions it posts them on the issue; a person's reply there resumes the wait.
+        //     GitHub/Gitea/Forgejo fire issue_comment action=created; GitLab a Note Hook
+        //     (the handler keeps only notes on issues). Tamma's own comments and bots are
+        //     ignored by the handler.
+        services.AddSingleton<IWebhookHandler>(sp => BuildIssueReplyHandler(
+            sp, PlatformKind.GitHub, "issue_comment.created"));
+        services.AddSingleton<IWebhookHandler>(sp => BuildIssueReplyHandler(
+            sp, PlatformKind.Gitea, "issue_comment.created"));
+        services.AddSingleton<IWebhookHandler>(sp => BuildIssueReplyHandler(
+            sp, PlatformKind.Forgejo, "issue_comment.created"));
+        services.AddSingleton<IWebhookHandler>(sp => BuildIssueReplyHandler(
+            sp, PlatformKind.GitLab, "note"));
+
         // ── Dispatcher + handler registry ──
         // Built as a factory so every registered IWebhookHandler lands in the
         // dispatcher's registry at first resolve — no hosted service needed
@@ -157,6 +171,14 @@ public static class WebhookServiceCollectionExtensions
             kind,
             pattern,
             sp.GetRequiredService<ILogger<CiRunCompletionWebhookHandler>>());
+
+    private static IssueReplyWebhookHandler BuildIssueReplyHandler(
+        IServiceProvider sp, PlatformKind kind, string pattern) =>
+        new(
+            sp.GetRequiredService<IHttpClientFactory>(),
+            kind,
+            pattern,
+            sp.GetRequiredService<ILogger<IssueReplyWebhookHandler>>());
 
     private static PrMergedWebhookHandler BuildPrMergedHandler(
         IServiceProvider sp, PlatformKind kind, string pattern) =>

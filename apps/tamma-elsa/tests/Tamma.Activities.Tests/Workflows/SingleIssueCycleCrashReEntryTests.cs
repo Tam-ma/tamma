@@ -553,6 +553,7 @@ public class SingleIssueCycleCrashReEntryTests
         {
             elsa.AddActivitiesFrom<WaitForAgentRunActivity>();
             elsa.AddWorkflow<SingleIssueCycleWorkflow>();
+            elsa.AddWorkflow<Stubs.AmbiguityScoring>();
             elsa.AddWorkflow<Stubs.ContextGathering>();
             elsa.AddWorkflow<Stubs.PlanGeneration>();
             elsa.AddWorkflow<Stubs.PlanReview>();
@@ -786,6 +787,13 @@ public class SingleIssueCycleCrashReEntryTests
                 Invoked.Add(_id);
                 Calls.Enqueue((_id, new Dictionary<string, object>(context.WorkflowExecutionContext.Input)));
             }
+        }
+
+        /// <summary>A clear request: the cycle goes straight on to context gathering.</summary>
+        public class AmbiguityScoring : Stub
+        {
+            protected override string Id => "ambiguity-scoring";
+            protected override Dictionary<string, Func<object>> Outputs => new() { ["status"] = () => "scored", ["decision"] = () => "proceed" };
         }
 
         public class ContextGathering : Stub

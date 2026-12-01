@@ -63,6 +63,15 @@ public class ClarifyingQuestionsWorkflowStructureTests
     }
 
     [Test]
+    public void InputGate_IsResumableByAReplyOnTheIssue()
+    {
+        var gate = AllActivities().OfType<WaitForDocumentInputActivity>().Single();
+        gate.ReplyRepository.Expression!.Type.Should().Be("Delegate",
+            "the issue the questions are posted on must reach the wait, so a reply there resumes it");
+        gate.ReplyIssueNumber.Expression!.Type.Should().Be("Delegate");
+    }
+
+    [Test]
     public void RunA_And_RunB_MaterializeTheirCanonicalCells()
     {
         var pairs = TaxonomyDriftBuildTests.ScanLifecycleBindingDispatches();

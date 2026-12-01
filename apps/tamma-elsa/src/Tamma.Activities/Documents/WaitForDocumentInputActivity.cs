@@ -66,6 +66,16 @@ public class WaitForDocumentInputActivity : Activity
     [Input(Description = "Optional config key for the SLA when TimeoutMinutes <= 0")]
     public Input<string?> TimeoutConfigKey { get; set; } = new((string?)null);
 
+    /// <summary>Repository (<c>owner/repo</c>) of the issue the questions were posted on.
+    /// With <see cref="ReplyIssueNumber"/> it arms a second resume path so a reply on the issue
+    /// resumes this wait. Empty → no issue path.</summary>
+    [Input(Description = "Repository of the issue whose replies may answer this wait (empty = no issue path)")]
+    public Input<string?> ReplyRepository { get; set; } = new((string?)null);
+
+    /// <summary>Issue number for the issue-reply resume path; ≤ 0 → no issue path.</summary>
+    [Input(Description = "Issue number whose replies may answer this wait (<= 0 = no issue path)")]
+    public Input<int> ReplyIssueNumber { get; set; } = new(0);
+
     /// <summary>The injected domain input text (set on bookmark resume).</summary>
     [Output(Description = "Injected domain input text")]
     public Output<string?> InputJson { get; set; } = default!;
@@ -98,6 +108,13 @@ public class WaitForDocumentInputActivity : Activity
     public static string InputBookmarkName(string? tenantId, Guid sessionId)
         => LifecycleBookmarks.ForDocumentInput(tenantId, sessionId);
 
+    /// <summary>
+    /// The issue-reply bookmark name (<c>issue-reply-{tenant}-{repo}-{issue}</c>), shared with
+    /// <c>IssueReplyResumeEndpoint</c> — delegates to <see cref="LifecycleBookmarks.ForIssueReply"/>.
+    /// </summary>
+    public static string IssueReplyBookmarkName(string? tenantId, string? repository, int issueNumber)
+        => LifecycleBookmarks.ForIssueReply(tenantId, repository, issueNumber);
+
     protected override void Execute(ActivityExecutionContext context)
     {
         var sessionId = SessionId.Get(context);
@@ -116,6 +133,26 @@ public class WaitForDocumentInputActivity : Activity
             AutoBurn = true,
             IncludeActivityInstanceId = false,
         });
+
+        // 1b) Issue-reply bookmark — when the questions were posted on an issue, a person's reply
+        //     there (forwarded by the issue-comment webhook) resumes the same Received edge.
+        //     Tenant-scoped: the name folds in the tenant, and the webhook forwards the tenant the
+        //     receiver resolved, never one from the payload.
+        var replyRepo = ReplyRepository.GetOrDefault(context);
+        var replyIssue = ReplyIssueNumber.GetOrDefault(context);
+        if (!string.IsNullOrWhiteSpace(replyRepo) && replyIssue > 0)
+        {
+            var replyName = IssueReplyBookmarkName(tenantId, replyRepo, replyIssue);
+            context.CreateBookmark(new CreateBookmarkArgs
+            {
+                BookmarkName = replyName,
+                Callback = OnInputReceivedAsync,
+                AutoBurn = true,
+                IncludeActivityInstanceId = false,
+            });
+            _logger?.LogInformation(
+                "Document-input wait also resumable by an issue reply: bookmark={BookmarkName}", replyName);
+        }
 
         // 2) Durable SLA — a DelayFor (Delay) bookmark re-armed by Elsa.Scheduling on
         //    rehydration. A never-answered input terminates as a real Timeout even across a

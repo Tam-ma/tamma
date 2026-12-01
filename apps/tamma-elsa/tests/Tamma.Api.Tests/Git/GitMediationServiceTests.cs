@@ -358,7 +358,7 @@ public class GitMediationServiceTests
     {
         Allow();
         ResolveDriver(GitCredentialSources.Byok);
-        _client.Setup(c => c.CreateIssueCommentAsync("acme", "widgets", "8", "status", It.IsAny<CancellationToken>()))
+        _client.Setup(c => c.CreateIssueCommentAsync("acme", "widgets", "8", Tamma.Core.Requirements.TammaCommentMarker.Append("status"), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok(new IssueComment("1", "status", "bot", DateTimeOffset.UtcNow)));
         _client.Setup(c => c.AddIssueLabelsAsync(It.IsAny<AddIssueLabelsRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok<IReadOnlyList<string>>(new[] { "in-progress" }));
@@ -373,11 +373,28 @@ public class GitMediationServiceTests
     }
 
     [Test]
+    public async Task UpdateIssue_MarksTheComment_SoTheIssueReplyWebhookIgnoresIt()
+    {
+        Allow();
+        ResolveDriver(GitCredentialSources.Byok);
+        string? posted = null;
+        _client.Setup(c => c.CreateIssueCommentAsync("acme", "widgets", "8", It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback<string, string, string, string, CancellationToken>((_, _, _, b, _) => posted = b)
+            .ReturnsAsync(Ok(new IssueComment("1", "status", "bot", DateTimeOffset.UtcNow)));
+
+        await _sut.UpdateIssueAsync(_tenant, Repo, 8, new UpdateIssueRequest { Body = "status", CorrelationId = "corr-m" });
+
+        posted.Should().StartWith("status");
+        Tamma.Core.Requirements.TammaCommentMarker.IsMarked(posted).Should().BeTrue(
+            "Tamma's own comment must never be read back as a person's answer");
+    }
+
+    [Test]
     public async Task UpdateIssue_CommentFails_LoudFailure_PreservesStatus()
     {
         Allow();
         ResolveDriver(GitCredentialSources.Byok);
-        _client.Setup(c => c.CreateIssueCommentAsync("acme", "widgets", "8", "status", It.IsAny<CancellationToken>()))
+        _client.Setup(c => c.CreateIssueCommentAsync("acme", "widgets", "8", Tamma.Core.Requirements.TammaCommentMarker.Append("status"), It.IsAny<CancellationToken>()))
             .ReturnsAsync(Fail<IssueComment>(new PlatformError.PermissionDenied()));
 
         var body = new UpdateIssueRequest { Body = "status", CorrelationId = "corr-i" };

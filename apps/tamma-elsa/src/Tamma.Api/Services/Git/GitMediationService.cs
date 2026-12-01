@@ -490,7 +490,10 @@ public sealed class GitMediationService : IGitMediationService
         // surfaces a loud typed failure (no partial false success).
         if (!string.IsNullOrWhiteSpace(body.Body))
         {
-            var comment = await cred.Client.CreateIssueCommentAsync(owner, repoName, issueText, body.Body!, ct).ConfigureAwait(false);
+            // Every comment Tamma posts carries a hidden marker, so the issue-comment webhook
+            // never reads Tamma's own comment back as a person's answer (IssueReplyWebhookHandler).
+            var comment = await cred.Client.CreateIssueCommentAsync(
+                owner, repoName, issueText, Tamma.Core.Requirements.TammaCommentMarker.Append(body.Body), ct).ConfigureAwait(false);
             if (comment is not PlatformResult<PModels.IssueComment>.Ok)
                 return await IssueFailAsync(tenantId, repo, issueNumber, body.CorrelationId, cred.Source, Describe(comment), ct).ConfigureAwait(false);
         }

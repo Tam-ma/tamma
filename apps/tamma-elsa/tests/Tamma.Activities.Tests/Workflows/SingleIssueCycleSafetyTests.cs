@@ -302,10 +302,11 @@ public class SingleIssueCycleSafetyTests
         emits.Should().Contain("EmitCycleCompleted", "the cycle must emit CYCLE.COMPLETED on success");
         emits.Should().Contain("EmitStepFailed", "the cycle must emit CYCLE.STEP_FAILED at the failure sink");
 
-        // STARTED sits on the validated plan path (after ValidateWorkItem → IssuePreRoute("Plan"), before GatherContext).
+        // STARTED sits on the validated plan path (after ValidateWorkItem → IssuePreRoute("Plan"),
+        // before the clarity check that precedes GatherContext).
         ReachableFromPort("ValidateWorkItem", "Valid").Should().Contain("EmitCycleStarted");
         HasEdge("IssuePreRoute", "EmitCycleStarted", "Plan").Should().BeTrue();
-        HasEdge("EmitCycleStarted", "GatherContext").Should().BeTrue();
+        HasEdge("EmitCycleStarted", "ScoreAmbiguity").Should().BeTrue();
     }
 
     // ── #386 mode/tenant threading into the deployment pipeline preserved ──

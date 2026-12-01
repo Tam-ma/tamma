@@ -54,6 +54,19 @@ public static class CycleEvents
     public const string Ended = "CYCLE.ENDED";
 
     /// <summary>
+    /// The advisory "can this run fully automatic?" verdict, recorded at intake and again after
+    /// clarification (<see cref="RecordAutomationVerdictActivity"/>). The workflow never branches
+    /// on it; the orchestrator reads it from the event stream.
+    /// </summary>
+    public const string AutomationVerdictRecorded = "CYCLE.AUTOMATION_VERDICT.RECORDED";
+
+    /// <summary>
+    /// The clarifying questions were not answered in time (or the answers did not resolve the
+    /// ambiguity), so the cycle handed the issue to a person instead of planning.
+    /// </summary>
+    public const string ClarificationHandedOff = "CYCLE.CLARIFICATION.HANDED_OFF";
+
+    /// <summary>
     /// The one terminal outcome of a cycle attempt (one workflow instance), written for every
     /// end: a normal finish (its reported reason), a fault, or a cancellation. Its id is derived
     /// from tenant + instance, so the idempotent append keeps exactly one row per attempt.

@@ -88,6 +88,20 @@ public static class LifecycleBookmarks
     }
 
     /// <summary>
+    /// The issue-reply name (<c>issue-reply-{tenant}-{repo}-{issue}</c>): a second resume path
+    /// on <c>WaitForDocumentInputActivity</c>, armed when the wait is tied to an issue. The
+    /// issue-comment webhook knows only the tenant, repo and issue — not the session id — so it
+    /// resumes the wait by this name. Every segment goes through <see cref="Compose"/>, so
+    /// another tenant can never compute it.
+    /// </summary>
+    public static string ForIssueReply(string? tenantId, string? repository, int issueNumber)
+        => Compose(IssueReplyGate, tenantId, repository ?? "",
+            issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture));
+
+    /// <summary>The gate prefix of <see cref="ForIssueReply"/>.</summary>
+    public const string IssueReplyGate = "issue-reply";
+
+    /// <summary>
     /// Story 40-2 (AC2, D2) — the agent-run wait name
     /// (<c>agent-run-{tenant}-{repo}-{branch}-{session}</c>) used by
     /// <c>WaitForAgentRunActivity</c> on suspend and by the 40-3 resume side. Every

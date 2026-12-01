@@ -254,6 +254,10 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
             SessionId = new(ctx => sessionId.Get(ctx)),
             TenantId = new(ctx => tenantId.Get(ctx)),
             TimeoutConfigKey = new("Clarify:AnswerTimeoutMinutes"),
+            // The questions are posted on this issue, so a reply there resumes the wait too
+            // (issue-comment webhook → IssueReplyResumeEndpoint). No issue → API answers only.
+            ReplyRepository = new(ctx => repository.Get(ctx)),
+            ReplyIssueNumber = new(ctx => issueNumber.Get(ctx)),
             InputJson = new(answers),
             Received = new(inputReceived),
             TimedOut = new(inputTimedOut),
