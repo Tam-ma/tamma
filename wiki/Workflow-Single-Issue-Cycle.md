@@ -20,7 +20,13 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
  1b. Pre-route from the accepted triage decision
        |-- question    -> research -> post the answer, close the issue -> success
        |-- needs human -> label needs-human -> needsHuman
-       '-- plan        -> continue
+'       '-- plan        -> continue
+ 1c. Score ambiguity      (ambiguity-scoring) and record the automation verdict
+       |-- clear   -> continue
+       '-- unclear -> ask clarifying questions on the issue (clarifying-questions) and wait
+             |-- answered and resolved -> merge the answers into the work item, record the verdict again, continue
+             |-- no answer / still unclear / questions not posted -> label needs-human, comment -> needsHuman
+             '-- the clarification run failed -> error
  2. Gather context        (context-gathering)
  3. Generate plan         (plan-generation; the plan's review panel runs inside it)
  4. Review plan           (plan-review: reads the accepted plan)
@@ -58,8 +64,9 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 0 | `ReadRepoConventionsActivity` | Reads the repository's conventions from `.tamma/config.json` |
 | 1 | `ValidateWorkItemActivity` | Validates the work item received from ADL (the cycle does not select its own issue) |
 | 1b | Pre-route | Reads the accepted triage decision. A question goes to [Research](Workflow-Research) and is answered on the issue; an item triage marked for a person is handed over; everything else continues to planning |
-| 2 | `context-gathering` (sub-workflow, wait) | Gathers context for the issue. See [Context Gathering](Workflow-Context-Gathering) |
-| 3 | `plan-generation` (sub-workflow, wait) | The architect role produces the plan through the [Document Lifecycle](Workflow-Document-Lifecycle). The plan's review panel and its acceptance decision happen inside this step. See [Plan Generation](Workflow-Plan-Generation) |
+| 1c | `ambiguity-scoring` (sub-workflow, wait) + `clarifying-questions` (sub-workflow, wait) | Asks for requirements before planning. See [Asking for requirements before planning](#asking-for-requirements-before-planning) |
+| 2 | `context-gathering` (sub-workflow, wait) | Gathers context for the issue, using the clarified work item when clarification ran. See [Context Gathering](Workflow-Context-Gathering) |
+| 3 | `plan-generation` (sub-workflow, wait) | The architect role produces the plan through the [Document Lifecycle](Workflow-Document-Lifecycle). The plan's review panel and its acceptance decision happen inside this step. See [Plan Generation](Workflow-Plan-Generation) It uses the clarified work item when clarification ran |
 | 4 | `plan-review` (sub-workflow, wait) | Reads the store for an accepted plan. It runs no model. See [Plan review decisions](#plan-review-decisions) |
 | 5 | `task-creation` (sub-workflow, wait) | The senior developer role breaks the plan into tasks. See [Task Creation](Workflow-Task-Creation) |
 | 6 | `task-review` (sub-workflow, wait) | Architect, senior developer, developer and tester review the tasks. See [Task Review](Workflow-Task-Review) |
@@ -76,6 +83,46 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 13 | Wait for PR merged | Blocks until the platform confirms the merge. No confirmation within the time limit hands the issue to a person |
 | 14 | `deployment-pipeline` (sub-workflow, wait) | QA -> UAT -> Prod deployment pipeline after merge |
 | 15 | Close issue, then `ReportCycleResultActivity` | After a successful deployment the issue is closed and the close is confirmed. Then the result is reported to the orchestrator and the cycle finishes |
+
+## Asking for requirements before planning
+
+After the pre-route, and before any context gathering or planning, the cycle checks whether the request is clear enough to build.
+
+1. **Score the request.** The cycle runs [Ambiguity Scoring](Workflow-Ambiguity-Scoring) (product owner role). It reads only the child's decision: `proceed` or `clarify`. The threshold comes from the acceptance rules, not from the cycle. Any other result (for example, the scoring run failed) fails the cycle loudly.
+2. **Clear request.** The cycle goes straight on to context gathering.
+3. **Unclear request.** The cycle runs [Clarifying Questions](Workflow-Clarifying-Questions) and waits for it to finish. That workflow posts the questions on the issue, waits for answers (a reply on the issue counts), and turns the answers into a clarified requirement.
+   - **Answers received and the requirement is resolved:** the clarified requirement is merged into the work item (the original fields are kept, and `clarifiedRequirement` and `clarification` are added). Context gathering and plan generation use this version.
+   - **No answer before the timeout, answers that still leave it unclear, or the questions could not be posted:** the cycle hands the issue to a person (see below).
+   - **The clarification run failed:** the cycle fails loudly (`CYCLE.STEP_FAILED`, `tamma-error`).
+
+### Hand-off to a person
+
+A hand-off is never a silent stop and never a success:
+
+- The cycle posts a comment and adds the `needs-human` label (and removes `tamma-processing`). It waits for the platform to confirm both. If that post fails, the cycle fails loudly instead.
+- It records `CYCLE.CLARIFICATION.HANDED_OFF`, with the reason (`timed_out`, `delivery_failed`, or `clarified` but unresolved) in `data.status`.
+- It reports `needsHuman` to the orchestrator.
+
+The comment says what a re-queue will do, and that is what happens:
+
+| Reason | What the comment says | What a re-queue does |
+|--------|----------------------|----------------------|
+| No answer in time | Answer the questions above in a reply (if you haven't already), then re-queue | Reads the replies posted since the questions (including any posted during the wait that didn't resume it) and uses them. If there are none, posts the questions again and waits |
+| Questions could not be posted | Re-queue to have Tamma post the questions again | Posts the questions again and waits. If that post fails too, hands off again |
+| Answers left it unclear | Reply below with more detail, then re-queue | Reads only the replies posted after this hand-off comment (the earlier ones were already used). If there are none, posts the questions again and waits |
+
+Only replies from the issue author, or from someone with write access to the repository, count as answers. See [Who may answer](Workflow-Clarifying-Questions#who-may-answer).
+
+### "Can this run fully automatic?" verdict
+
+The cycle records an advisory verdict as the `CYCLE.AUTOMATION_VERDICT.RECORDED` event, twice: at intake (right after scoring) and again after clarification. The orchestrator reads it from the event stream.
+
+- **Clarity:** `clear`, `clarified`, or `unclear`.
+- **Actions:** for each action the cycle will request (issue comments, branch, agent run, pull request create and undraft, merge to main, deploy to QA, UAT and production), the cycle asks the governance gate how it would answer. These are previews: they carry no correlation id, so they open no approval and spend no grant.
+- **Fixed human gates:** the merge approval always waits for a person in this cycle, and the production deploy approval does too when it is forced. So the best verdict today is `automatic-with-checkpoints`.
+- **Verdict:** `fully-automatic`, `automatic-with-checkpoints` (with the list of checkpoints), or `needs-you-first` (unclear request, or an action the gate denies). If the gate can't be reached for an action, that action counts as a checkpoint.
+
+The cycle never branches on the verdict, and no code compares the autonomy dial number. The governance gate already applies the dial and the action levels, and the enforcing gates still decide at each action.
 
 ## The two gates before the merge gate
 
@@ -178,7 +225,7 @@ All exit paths converge to `ReportCycleResultActivity` which reports back to the
 | `partial` | The change was merged and deployed, but a task (for example a docs task) was left for a person. The issue stays open |
 | `deferred` | Plan review decided to defer the issue |
 | `split` | Plan review decided to split into sub-issues |
-| `needsHuman` | A person has to take over: plan or task review said so, the security scan blocked, the review panel requested changes, the Tamma runner is too old for the two gates, the branch moved after it was scanned and reviewed, the merge was rejected, or the merge was not confirmed in time |
+| `needsHuman` | A person has to take over: the pre-route sent the issue to a person, clarification handed off (no answer, still unclear, or the questions could not be posted), plan or task review said so, the security scan blocked, the review panel requested changes, the Tamma runner is too old for the two gates, the branch moved after it was scanned and reviewed, the merge was rejected, or the merge was not confirmed in time |
 | `error` | A step failed: for example branch or PR creation, a coding task, CI, an unreadable or unposted scan or review result, an escalated merge gate, or the deployment |
 
 ## What the cycle reports
