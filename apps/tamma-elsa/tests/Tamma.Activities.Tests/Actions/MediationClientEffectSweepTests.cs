@@ -375,6 +375,8 @@ public class MediationClientEffectSweepTests
                 "RESERVED (Story 43-12): no staging stage exists in DeploymentPipelineWorkflow (QA -> UAT -> Prod only)"),
             [ExternalEffect.GitChecksBypass] = new(SiteKind.Reserved, null,
                 "RESERVED (Story 43-12): nothing in the tree bypasses required checks yet"),
+            [ExternalEffect.SecurityScanOverride] = new(SiteKind.Reserved, null,
+                "RESERVED: nothing in the tree overrides a security scan block — the issue cycle stops there and a person takes over"),
             // Epic 31 P4 M3 (2026-08-08) — RESERVED → LIVE, as machinery: the first
             // caller of IGitPlatformClient.RegisterWebhookAsync is the server-initiated
             // WebhookRegistrationService (platform connect + single-user startup

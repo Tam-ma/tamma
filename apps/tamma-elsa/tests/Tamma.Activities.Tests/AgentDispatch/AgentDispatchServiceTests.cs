@@ -67,6 +67,27 @@ public class AgentDispatchServiceTests
     }
 
     [Test]
+    public async Task DispatchAsync_AReviewRunsTheBaseBranchsWorkflow_AndGetsTheWorkBranchOnlyAsData()
+    {
+        var api = new FakeTammaApiClient
+        {
+            OnDispatch = (_, _, _) => new AgentDispatchRunApiResponse { Success = true, DispatchedAt = DateTime.UtcNow }
+        };
+        var request = MakeRequest() with { Task = "review", WorkflowRef = "main" };
+
+        await new AgentDispatchService(api).DispatchAsync(request);
+
+        var call = api.DispatchCalls.Single();
+        call.Request.Ref.Should().Be("main", "the workflow file that runs is the base branch's, not the reviewed branch's");
+        call.Request.Inputs.Should().ContainKey("branch_name").WhoseValue.Should().Be("tamma/issue-42",
+            "the branch under review is checked out as data");
+
+        request.RunRef.Should().Be("main");
+        MakeRequest().RunRef.Should().Be("tamma/issue-42", "an implement run still runs on its own branch");
+        (MakeRequest() with { WorkflowRef = "  " }).RunRef.Should().Be("tamma/issue-42");
+    }
+
+    [Test]
     public async Task DispatchAsync_Forwards_TheSuspendFields_ForTheDurableRow()
     {
         // Story 40-3 (AC1) — the API needs the bookmark + instance to write agent_run_waits.

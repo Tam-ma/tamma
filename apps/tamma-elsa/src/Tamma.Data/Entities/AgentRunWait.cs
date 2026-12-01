@@ -29,7 +29,7 @@ public class AgentRunWait
     /// <summary><c>owner/name</c>, as dispatched.</summary>
     public string Repository { get; set; } = null!;
 
-    /// <summary>The dispatched ref (the agent's working branch).</summary>
+    /// <summary>The dispatched ref: the agent's working branch, or, for a review or a security scan, the pull request's base branch (whose runner judges the working branch).</summary>
     public string BranchName { get; set; } = null!;
 
     /// <summary>The Tamma session id (the dispatch correlation id).</summary>

@@ -37,7 +37,9 @@ namespace Tamma.ElsaServer.Workflows;
 ///   ReadInputs → WaitMergeApproval (bookmark)
 ///     ├─ Merge   → EmitMergeRequested → DispatchMerge → (read `success`)
 ///     │             ├─ success → EmitMerged → MergeOutputs (outcome="merge") → Finish
-///     │             └─ failure → EmitMergeFailed → [escalate terminal] (outcome="escalated")
+///     │             └─ failure → EmitMergeFailed → refused because the head moved (HEAD_MOVED)?
+///     │                           ├─ yes → StaleOutputs (outcome="stale") → Finish
+///     │                           └─ no  → [escalate terminal] (outcome="escalated")
 ///     ├─ Test    → EmitTestDecision → increment → cap check (>=3)
 ///     │             ├─ under cap → EmitTestRequested → DispatchTesting (ci-with-debug-retry) → loop back to gate
 ///     │             └─ over cap  → [escalate terminal] (outcome="escalated")
@@ -86,6 +88,8 @@ public class MergeApprovalWorkflow : WorkflowBase
         var prNumberVar = builder.WithVariable<int>("PrNumber", 0).Persisted();
         var prUrlVar = builder.WithVariable<string>("PrUrl", "").Persisted();
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
+        var expectedHeadShaVar = builder.WithVariable<string>("ExpectedHeadSha", "").Persisted();
+        var mergeFailureCodeVar = builder.WithVariable<string>("MergeFailureCode", "").Persisted();
         var breakingChangeVar = builder.WithVariable<bool>("BreakingChange", false).Persisted();
         var closeAssociatedIssueVar = builder.WithVariable<bool>("CloseAssociatedIssue", true).Persisted();
 
@@ -137,6 +141,7 @@ public class MergeApprovalWorkflow : WorkflowBase
                 prNumberVar.Set(ctx, ctx.GetInput<int>("prNumber"));
                 prUrlVar.Set(ctx, ctx.GetInput<string>("prUrl") ?? "");
                 tenantIdVar.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                expectedHeadShaVar.Set(ctx, ctx.GetInput<string>("expectedHeadSha") ?? "");
                 breakingChangeVar.Set(ctx, ctx.GetInput<bool>("breakingChange"));
                 closeAssociatedIssueVar.Set(ctx, UpdateIssueStatusWorkflow.ReadOptionalBool(ctx.GetInput<object>("closeAssociatedIssue"), true));
                 return (object)repo;
@@ -185,6 +190,9 @@ public class MergeApprovalWorkflow : WorkflowBase
                 ["tenantId"] = tenantIdVar.Get(ctx),
                 // The single-issue cycle passes false: it closes the issue itself, after deploy.
                 ["closeAssociatedIssue"] = closeAssociatedIssueVar.Get(ctx),
+                // The commit the scan and review judged. The merge happens only if the
+                // branch is still at it (checked by the API right before the merge).
+                ["expectedHeadSha"] = expectedHeadShaVar.Get(ctx) ?? "",
             }),
             WaitForCompletion = new(true),
             Result = new(subResult), // CRITICAL-2 — read the merge `success` output
@@ -199,6 +207,8 @@ public class MergeApprovalWorkflow : WorkflowBase
         var extractMergeSuccess = Assign(mergeSuccessVar, ctx =>
         {
             var result = subResult.Get(ctx);
+            mergeFailureCodeVar.Set(ctx,
+                result != null && result.TryGetValue("failureCode", out var fc) ? fc?.ToString() ?? "" : "");
             if (result != null && result.TryGetValue("success", out var s))
             {
                 // Tolerant read (#15 sibling) — boxed bool / string / JsonElement, fail-closed.
@@ -230,6 +240,19 @@ public class MergeApprovalWorkflow : WorkflowBase
 
         var mergeOutputs = OutputsSequence(
             "MergeOutputs", "Merge Outputs", "merge", decisionVar, feedbackVar, approverVar);
+
+        // The merge was refused because the branch is no longer at the commit that was
+        // scanned and reviewed. That is not a broken merge: nothing was merged, and the
+        // scan and review are stale. The caller hands the issue to a person (outcome="stale").
+        var mergeRefusedStale = new FlowDecision(ctx => IsHeadMoved(mergeFailureCodeVar.Get(ctx)))
+        {
+            Id = "MergeRefusedStale",
+            Name = "Refused: Head Moved?",
+        };
+        mergeRefusedStale.SetDisplayText("Refused: Head Moved?");
+
+        var staleOutputs = OutputsSequence(
+            "StaleOutputs", "Stale Outputs", StaleOutcome, decisionVar, feedbackVar, approverVar);
 
         // ================================================================
         // 3b. Test path — emit DECISION.TEST → cap check → TEST_REQUESTED →
@@ -345,7 +368,7 @@ public class MergeApprovalWorkflow : WorkflowBase
                 defaultOutcome, readInputs, waitMerge,
                 emitMergeRequested, dispatchMerge,
                 extractMergeSuccess, mergeSucceededCheck,
-                emitMerged, mergeOutputs, emitMergeFailed,
+                emitMerged, mergeOutputs, emitMergeFailed, mergeRefusedStale, staleOutputs,
                 emitTestDecision, incrementTestIteration, testMaxIterationsCheck,
                 emitTestRequested, dispatchTesting,
                 emitRejected, notifyRejected, rejectOutputs,
@@ -369,7 +392,10 @@ public class MergeApprovalWorkflow : WorkflowBase
                 Connect(emitMerged, mergeOutputs),
                 Connect(mergeOutputs, finish),
                 ConnectOutcome(mergeSucceededCheck, "False", emitMergeFailed),
-                Connect(emitMergeFailed, emitEscalated), // funnel into the loud escalate terminal
+                Connect(emitMergeFailed, mergeRefusedStale),
+                ConnectOutcome(mergeRefusedStale, "True", staleOutputs),
+                Connect(staleOutputs, finish),
+                ConnectOutcome(mergeRefusedStale, "False", emitEscalated), // funnel into the loud escalate terminal
 
                 // ── Test → emit DECISION.TEST → increment → CAP CHECK ──
                 // CRITICAL-3: bounded loop. Under the cap → TEST_REQUESTED → re-run
@@ -512,6 +538,13 @@ public class MergeApprovalWorkflow : WorkflowBase
 
     private static FlowConnection Connect(IActivity source, IActivity target)
         => new(new FlowEndpoint(source), new FlowEndpoint(target));
+
+    /// <summary>The gate's outcome when the merge was refused because the branch moved after it was scanned and reviewed.</summary>
+    public const string StaleOutcome = "stale";
+
+    /// <summary>True for the merge failure code that means "the branch is not at the judged commit".</summary>
+    public static bool IsHeadMoved(string? mergeFailureCode)
+        => string.Equals(mergeFailureCode?.Trim(), Tamma.Core.CodeReview.JudgedHead.HeadMovedCode, StringComparison.OrdinalIgnoreCase);
 
     private static FlowConnection ConnectOutcome(IActivity source, string outcome, IActivity target)
         => new(new FlowEndpoint(source, outcome), new FlowEndpoint(target));

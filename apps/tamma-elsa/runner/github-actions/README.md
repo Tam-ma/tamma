@@ -9,12 +9,13 @@ workflow that runs on Tamma's own CI (Tamma's own copy under
 |---|---|---|
 | `tamma-agent.yml` | `.github/workflows/tamma-agent.yml` | The `workflow_dispatch` runner Tamma triggers |
 | `scripts/run-claude-code.sh` | `.github/tamma/scripts/run-claude-code.sh` | claude-code provider: install → run |
+| `scripts/run-security-scan.sh` | `.github/tamma/scripts/run-security-scan.sh` | The deterministic security scan (`task=security-scan`) |
 | `scripts/collect-results.sh` | `.github/tamma/scripts/collect-results.sh` | Assembles `.tamma/result.json` |
 | `result.schema.json` | *(not installed)* | The result contract, pinned to Tamma's parser |
 | `result.example.json` | *(not installed)* | Golden fixture used by `RunnerContractTests` |
-| `install-runner.sh` | *(not installed)* | Installs the three files above into a repo |
+| `install-runner.sh` | *(not installed)* | Installs the four files above into a repo |
 
-All four installable/contract files carry a `# tamma-runner-version:` marker. The
+All five installable/contract files carry a `# tamma-runner-version:` marker. The
 workflow refuses to run if the scripts' marker differs from its own — a
 half-upgraded install fails loud instead of running a mismatched contract.
 
@@ -27,7 +28,7 @@ GET  /api/v1/repos/{owner}/{repo}/runner           # state: absent | current | d
 POST /api/v1/repos/{owner}/{repo}/runner/install   # body: { "upgrade"?: bool, "force"?: bool }
 ```
 
-The install never pushes to your default branch. It commits the three files as
+The install never pushes to your default branch. It commits the four files as
 one commit on a `tamma/runner-<version>` branch and opens a pull request; the
 runner is live once you merge it (`workflow_dispatch` only sees workflows on the
 default branch). The same no-clobber rule as the script applies: `drifted` needs
@@ -64,6 +65,10 @@ dead end this template removes.
 | `TAMMA_AGENT_TIMEOUT_MINUTES` | variable | no | Agent-step budget (default `25`; keep it below the job budget so collect still runs) |
 | `TAMMA_CLAUDE_CODE_VERSION` | variable | no | Pin the agent CLI (default `latest`; pinning is recommended for reproducible runs) |
 | `TAMMA_CLAUDE_EXTRA_ARGS` | variable | no | Replaces the default `claude` flags entirely |
+| `TAMMA_GITLEAKS_VERSION` | variable | no | gitleaks release the scan downloads when the runner has none (default `8.30.1`, checksum pinned) |
+| `TAMMA_SEMGREP_CONFIG` | variable | no | semgrep rules for the scan, used only when semgrep is installed (default `p/security-audit`) |
+| `TAMMA_SCAN_DOTNET` | variable | no | `true` turns on `dotnet restore` / `dotnet list package --vulnerable` in the scan. Off by default: `dotnet restore` runs code from the branch under scan. A repository with a `.csproj`, this left off and no GitHub dependency graph always gets `unavailable` from the scan |
+| `TAMMA_SCAN_NPM_REGISTRY` | variable | no | Registry `npm audit` asks in the scan (default `https://registry.npmjs.org/`). The branch's `.npmrc` is never used |
 
 A missing `ANTHROPIC_API_KEY` is a **loud** failure: the run still uploads a
 `result.json` with `success:false` and that reason, so Tamma reports it instead of
@@ -88,13 +93,49 @@ Without `gh` the issue comment is skipped (never fatal).
 5. Commits and pushes to `branch_name`. **It does not open a pull request**: in a
    Tamma cycle the PR already exists, so a per-task run only adds commits.
 6. Always writes `.tamma/result.json`, uploads it as the `tamma-result` artifact
-   (1-day retention), comments on the issue, and fails the run if the agent failed.
+   (1-day retention), comments on the issue (not for a review or a scan), and fails
+   the run if the agent failed.
 
-## Review runs (`task=review`, runner 1.1.0+)
+## Review runs (`task=review`, runner 1.2.0+)
 
 A review is a separate job, `tamma-review`, with `contents: read`, no stored git
 credentials, and no commit step. The agent gets only the Read, Grep and Glob
-tools.
+tools, and they read only the checkout.
+
+- **The branch under review is data only.** Tamma dispatches a review (and a
+  security scan) on the pull request's **base branch**, so the workflow file is
+  the base branch's copy. The job checks out the branch under review, then takes
+  the runner scripts from the dispatched commit into a directory outside the
+  checkout and runs those. A branch cannot change the workflow or the scripts
+  that judge it. Tamma refuses to dispatch a review on the branch it reviews, and
+  the job refuses to run if it is.
+- **The scripts must be the pinned ones.** `tamma-agent.yml` pins the SHA-256
+  of the three scripts. A review or scan job compares the base branch's scripts
+  with those hashes before it runs anything. On a mismatch nothing runs: the
+  review is unreadable and the scan is unavailable. If you change a script on
+  purpose, put its new hash in `tamma-agent.yml` in the same commit.
+- **Protect the base branch.** The implement job's token can write to the
+  repository. It cannot change workflow files, so it cannot change the pinned
+  hashes, but on an unprotected base branch it can push other files. Add a
+  branch protection rule or ruleset on every branch pull requests target, so
+  that `github-actions[bot]` cannot push to it and changes arrive by pull
+  request only. The hash check stops a changed script from running; branch
+  protection stops the push in the first place.
+- **Reads stay inside the checkout.** The reviewed branch is text an attacker
+  can write, and it can ask the model to read the agent key from outside the
+  checkout. The review turns on claude-code's
+  `blockReadsOutsideWorkingDirectories` (claude-code 2.1.257 or newer; an older
+  CLI fails the review), gives no blanket read approval, and denies `/proc`,
+  the home directory's dot-directories and the runner temp directory by rule.
+- **Secrets are removed from the result.** Before `result.json` is uploaded,
+  `collect-results.sh` removes the value of every environment variable whose
+  name contains KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL (8
+  characters or longer; also its base64 form) from the verdict, the scan
+  report, the log tail and the error text. A review in which a secret was found
+  becomes REQUEST_CHANGES and says the secret should be rotated.
+- **Run title.** The run's title ends with `[<tamma_session_id>]`. Tamma reads it
+  to match a finished run to the right wait, because the reviews and scans of
+  several issues run on the same base branch.
 
 - **Diff.** The branch is diffed against `origin/<baseBranch>`. A missing base, a
   failed diff or an empty diff fails the run. A diff over 200 KB is cut, the
@@ -102,17 +143,100 @@ tools.
 - **Verdict.** The answer must end with the JSON object from the
   `senior_developer/code-review` prompt:
   `{"issues":[…],"summary":{"decision":"APPROVE|REQUEST_CHANGES","text":"…"}}`.
-  `run-claude-code.sh` keeps the last JSON object in the answer that has
+  `run-claude-code.sh` reads every JSON object in the answer that has
   `summary.decision`, ignores braces in prose, and compares the decision without
-  case. COMMENT counts as REQUEST_CHANGES. No readable verdict fails the run.
+  case. When they agree, the last one is the verdict. When they disagree (for
+  example a real REQUEST_CHANGES followed by a quoted APPROVE), the answer is
+  read as REQUEST_CHANGES, never APPROVE. COMMENT counts as REQUEST_CHANGES. No
+  readable verdict fails the run.
 - **Read-only proof.** The run fails if `HEAD` moved, the working tree changed, or
   the branch head on GitHub is no longer the commit the review started from.
 
-**Upgrade before reviews run.** Tamma refuses to dispatch a review to a runner
-older than 1.1.0 (`RUNNER_OUTDATED`): a 1.0.0 runner treats every task as
-"implement" and pushes. Upgrade with
+**Upgrade before reviews run.** Tamma refuses to dispatch a review to a base
+branch whose runner is older than 1.2.0 (`RUNNER_OUTDATED`): a 1.0.0 runner
+treats every task as "implement" and pushes, and a 1.1.0 runner runs the scripts
+of the branch under review. Upgrade with
 `POST /api/v1/repos/{owner}/{repo}/runner/install` (`upgrade: true`) or
 `install-runner.sh --upgrade`.
+
+## Review panel
+
+Tamma's cycle runs one review run per panel member, one after the other:
+`senior_developer` (code-review), `security` (code-review-security), `tester`
+(code-review-coverage) and `architect` (code-review-architecture) by default. Each
+is an ordinary `task=review` run with that role's prompt. Tamma posts the result
+on the pull request; the runner does not comment for a review.
+
+## Security scan runs (`task=security-scan`, runner 1.2.0+)
+
+A scan runs in the same read-only job as a review. No agent runs and no agent key
+is in the scan step's environment. `run-security-scan.sh` scans what the branch
+adds on top of `origin/<baseBranch>`:
+
+| Kind | Scanner | Runs when |
+|---|---|---|
+| secrets | `gitleaks` over the branch's commits | always; downloaded (checksum checked) on Linux when missing |
+| dependencies | the platform's dependency review | the repository has the dependency graph |
+| dependencies | `npm audit --package-lock-only` | a `package-lock.json` is tracked and `npm` is installed |
+| dependencies | `dotnet list package --vulnerable` | a solution or project is tracked, the .NET SDK is installed, and `TAMMA_SCAN_DOTNET` is `true` |
+| sast | `semgrep` over the changed files | `semgrep` is installed on the runner |
+
+Each scanner reports `ran`, `unavailable` (with the reason) or `not_applicable`.
+A scanner that could not run is never reported as clean.
+
+Tamma, not the runner, decides the result:
+
+- **blocked**: the branch adds a finding of severity high or critical. Tamma posts
+  the findings on the pull request and hands the issue to a person. It never
+  reaches the merge gate.
+- **unavailable**: the secrets scanner did not run, or the dependencies were not
+  covered (the dependency review did not run and a local scanner could not).
+  This counts as not passed; the person at the merge gate decides.
+- **passed**: everything else. A missing semgrep is named but does not change it.
+
+npm, dotnet and semgrep findings that the base branch already has **in the same
+file** are listed with `preexisting: true` and do not block. A vulnerable
+dependency in a new lockfile is new, and blocks.
+
+The branch is untrusted, and nothing it carries configures the scan:
+
+- **Scripts and workflow** come from the base branch (see Review runs above).
+- **gitleaks** takes its rules and ignore file from the base branch and ignores
+  `gitleaks:allow` comments.
+- **npm audit** runs on copies of the lockfiles in an empty directory, against
+  the public registry (or `TAMMA_SCAN_NPM_REGISTRY`). The branch's `.npmrc` is
+  never read, so it cannot point the audit at another server.
+- **semgrep** scans copies of the changed files with the base branch's
+  `.semgrepignore` (or none) and ignores `nosemgrep` comments.
+- **dotnet is off by default.** `dotnet restore` runs code from the branch's
+  project files. When you turn it on, it runs without the token and without the
+  Actions command files, but still as the job's user: a hostile project file
+  could tamper with the scan itself. Turn it on only where you trust who writes
+  the branch. While it is off, .NET dependencies are covered only by the
+  platform's dependency review; without that, the scan is unavailable.
+
+A scanner that had to cut its input (more lockfiles, projects or changed files
+than it checks) reports `unavailable`, not a partial result.
+
+The report carries the rule, file and line of a secret, never the secret. It
+also names the commit that was scanned. The runner and Tamma both check that the
+branch is still at that commit; a report for another commit is not used, and the
+scan is unavailable.
+
+**When the base branch's runner is older than 1.2.0** Tamma cannot scan or
+review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
+runner to 1.2.0 to enable code review and security scan" with the upgrade
+command on the issue and the pull request, records the outcome, and hands the
+issue to a person.
+
+## The merge is for the commit that was judged
+
+The scan report and every review name the commit they ran on. Tamma compares
+them with the branch head when the merge gate is about to open, and the API
+compares again right before it merges (on GitHub the merge call itself carries
+the commit, so the platform refuses a branch that moved). If the branch moved,
+or its head cannot be read, nothing is merged and the issue goes to a person: a
+head nobody scanned or reviewed is never merged on an older result.
 
 ## Verify the install without spending tokens
 
@@ -147,12 +271,16 @@ byte-identical to the files here. Changing one side alone fails Tamma's build.
 ## Security posture
 
 - Agent keys are repo secrets: they never leave the runner, and Tamma never sees them.
+  `collect-results.sh` removes secret values from the result before upload.
+- Review and scan jobs run the base branch's scripts only when they match the
+  hashes pinned in `tamma-agent.yml`. Protect the base branch from pushes by
+  `github-actions[bot]` as well.
 - The artifact is **metadata only** — paths, counts, a log tail. Never source.
 - Tamma's inputs (`plan_json` above all) are attacker-shaped text and are passed to
   every `run:` block through `env:`, never interpolated into a shell body.
 - Job permissions are `contents: write`, `pull-requests: write`, `issues: write` —
-  nothing else. A review job gets `contents: read`, `pull-requests: read`,
-  `issues: write`.
+  nothing else. A review or scan job gets `contents: read` and
+  `pull-requests: read` only.
 
 ## History
 

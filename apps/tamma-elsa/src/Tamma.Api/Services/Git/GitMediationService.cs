@@ -434,7 +434,7 @@ public sealed class GitMediationService : IGitMediationService
 
         var outcome = await MergePullRequestActivity.ExecuteCoreAsync(
             cred.Client, repo, prNumber, body.IssueNumber, body.BranchName ?? string.Empty, strategy,
-            body.AutoDeleteBranch, body.CloseAssociatedIssue, _logger).ConfigureAwait(false);
+            body.AutoDeleteBranch, body.CloseAssociatedIssue, _logger, body.ExpectedHeadSha).ConfigureAwait(false);
 
         if (outcome.MergeSucceeded)
         {
@@ -1513,6 +1513,7 @@ public sealed class GitMediationService : IGitMediationService
     {
         "merge_conflict" => GitFailureCodes.GitConflict,
         "not_mergeable" => GitFailureCodes.NotMergeable,
+        MergePullRequestActivity.HeadMovedFailure => GitFailureCodes.HeadMoved,
         _ => GitFailureCodes.PlatformError,
     };
 

@@ -81,13 +81,23 @@ public static class AgentResultArtifactParser
                 DurationSeconds: ReadInt(root, "duration_seconds") ?? 0,
                 AgentProvider: Clamp(ReadString(root, "agent_provider"), MaxShortStringChars) ?? "claude-code",
                 AgentVersion: Clamp(ReadString(root, "agent_version"), MaxShortStringChars),
-                Review: ReadReview(root));
+                Review: ReadReview(root),
+                SecurityScan: ReadSecurityScan(root));
         }
         catch (JsonException)
         {
             return null;
         }
     }
+
+    /// <summary>
+    /// The <c>security_scan</c> object, or null when absent or not a report. Clamped by
+    /// <see cref="Tamma.Core.Security.SecurityScanReport.Read"/>.
+    /// </summary>
+    internal static Tamma.Core.Security.SecurityScanReport? ReadSecurityScan(JsonElement root)
+        => root.TryGetProperty("security_scan", out var s)
+            ? Tamma.Core.Security.SecurityScanReport.Read(s)
+            : null;
 
     public const int MaxReviewComments = 200;
     public const int MaxReviewTextChars = 4 * 1024;

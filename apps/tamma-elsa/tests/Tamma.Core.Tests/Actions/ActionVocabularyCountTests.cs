@@ -51,7 +51,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_63_members()
+    public void ExternalEffect_has_95_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -109,7 +109,8 @@ public class ActionVocabularyCountTests
         // 74 -> 85 (Story 39-20: + effect:access.{team,repo}.* — the eleven new tenant-admin team & repo-access routes, all born .Governs-bound as machinery).
         // 85 -> 87 (Story 39-17: + effect:orchestrator.config.{set,delete} — principal orchestrator config upsert/delete routes, born .Governs-bound as machinery).
         // 87 -> 88 (Story 34-10: + effect:pricing.backfill.run — admin pricing backfill re-run trigger, born .Governs-bound as machinery).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(94);
+        // 94 -> 95 (+ effect:security.scan.override — reserved, level 100: the issue cycle stops at a blocked security scan and nothing performs the override).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(95);
     }
 
     [Test]
@@ -173,7 +174,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_272()
+    public void TotalCatalogMembers_is_273()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -221,8 +222,9 @@ public class ActionVocabularyCountTests
         // 262 → 264 — platform-task 8 → 10 (+billing.meter_flush, +billing.usage_reconcile) (Story 35-3).
         // 264 → 265 — platform-task 10 → 11 (+billing.dunning.advance) (Story 35-8).
         // 265 → 266 — effect 87 → 88 (+pricing.backfill.run) (Story 34-10).
-        // 271 → 272 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
-        ActionCatalog.All.Should().HaveCount(272);
-        ActionCatalog.ByKey.Should().HaveCount(272);
+        // 271 → 272 — effect 94 → 95 (+security.scan.override, reserved).
+        // 272 → 273 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
+        ActionCatalog.All.Should().HaveCount(273);
+        ActionCatalog.ByKey.Should().HaveCount(273);
     }
 }

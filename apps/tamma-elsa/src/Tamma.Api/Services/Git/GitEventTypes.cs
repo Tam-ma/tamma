@@ -142,6 +142,9 @@ public static class GitFailureCodes
     /// <summary>The PR is not in a mergeable state.</summary>
     public const string NotMergeable = "NOT_MERGEABLE";
 
+    /// <summary>The merge was refused: the branch is not at the commit that was scanned and reviewed.</summary>
+    public const string HeadMoved = Tamma.Core.CodeReview.JudgedHead.HeadMovedCode;
+
     /// <summary>The referenced branch / PR / issue was not found.</summary>
     public const string NotFound = "NOT_FOUND";
 

@@ -4,6 +4,8 @@
 **Class:** `CodeReviewWorkflow`
 **Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/CodeReviewWorkflow.cs`
 
+> **The issue cycle does not use this workflow.** The [Single Issue Cycle](Workflow-Single-Issue-Cycle) reviews its pull request with the [Code Review Panel](Workflow-Code-Review-Panel), after the [Security Scan](Workflow-Security-Scan). This page describes the mentorship review, which the [Mentorship](Workflow-Mentorship) workflow uses.
+
 ## Purpose
 
 The Code Review workflow manages the **full PR lifecycle** from creation through review, fix guidance, and merge. It uses bookmark-based waiting for external events (PR reviews, fix submissions) and supports up to 5 fix iterations before escalating to a senior developer.

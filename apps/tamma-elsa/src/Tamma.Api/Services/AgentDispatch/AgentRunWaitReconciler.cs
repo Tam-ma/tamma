@@ -288,7 +288,7 @@ public sealed class AgentRunWaitReconciler : BackgroundService
                     run.CreatedAt ?? DateTime.MinValue, run.UpdatedAt ?? _now(),
                     AgentRunWaitEventTypes.WakePaths.Poll,
                     // The run's own identity; the resumer refuses when either is missing.
-                    WorkflowPath: run.WorkflowPath, Event: run.Event), ct).ConfigureAwait(false);
+                    WorkflowPath: run.WorkflowPath, Event: run.Event, Title: run.Title), ct).ConfigureAwait(false);
                 result.Resumed.Add((wait.Id, outcome));
                 _logger.LogInformation("Agent-run wait {WaitId} ({Repo}@{Branch}) recovered by poll: {Outcome}",
                     wait.Id, LogSanitizer.Clean(wait.Repository), LogSanitizer.Clean(wait.BranchName), outcome);

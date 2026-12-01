@@ -98,6 +98,13 @@ public enum ExternalEffect
     /// before anything does, so the first caller cannot ship ungoverned.</summary>
     [Wire("git.checks.bypass")] GitChecksBypass,
 
+    /// <summary>RESERVED — override a security scan block on a pull request (zone
+    /// level 100, the top of the dial). NO action in the tree performs it: the issue
+    /// cycle stops at a blocked scan and hands the issue to a person, who overrides by
+    /// merging the pull request themselves. The key is in the matrix so the first
+    /// automated override cannot ship ungoverned.</summary>
+    [Wire("security.scan.override")] SecurityScanOverride,
+
     /// <summary>RESERVED (Story 43-12) — register a repo webhook, minting a durable
     /// ingress path (zone level 85, "create infrastructure"). Drivers implement
     /// <c>IGitPlatformClient.RegisterWebhookAsync</c> but NO caller exists;

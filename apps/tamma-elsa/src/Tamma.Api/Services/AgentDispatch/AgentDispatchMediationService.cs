@@ -179,6 +179,17 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
 
         var workflowFile = string.IsNullOrWhiteSpace(body.WorkflowFileName) ? DefaultWorkflowFile : body.WorkflowFileName;
 
+        // A review or a security scan judges a branch, so that branch must not supply the
+        // workflow that does the judging. The run is dispatched on another ref (the PR's
+        // base branch) and gets the branch only as the `branch_name` input. The runner
+        // version below is then read from that trusted ref too. Fail closed otherwise.
+        if (RequiredRunnerVersion(body.Inputs) is not null && IsDispatchedOnTheBranchItJudges(body))
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                $"A {ReadOnlyTaskName(body.Inputs)} must run the base branch's copy of the Tamma runner, not the copy on " +
+                $"'{body.Ref}', the branch it judges. It was not dispatched.",
+                null, ct).ConfigureAwait(false);
+
         // AC-8 — workflow-file pre-check, expressed through the abstraction:
         // for platforms that dispatch BY FILE (everything but GitLab's
         // pipeline-per-ref model) probe the file on the dispatched ref. Only a
@@ -200,33 +211,37 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                     404, ct)
                     .ConfigureAwait(false);
 
-            // A runner older than ReviewRunnerVersion has no review mode: it treats every
-            // task as "implement the plan slice" with write access and pushes. A review
-            // dispatch to it must never run, so an old, unmarked or unreadable runner
-            // refuses here (fail closed — an unverifiable runner is not a review runner).
-            if (IsReviewTask(body.Inputs))
+            // A runner older than the version that added a read-only task treats that task
+            // as "implement the plan slice" with write access and pushes. A review or a
+            // security scan dispatched to it must never run, so an old, unmarked or
+            // unreadable runner refuses here (fail closed — an unverifiable runner is not
+            // a review runner).
+            if (RequiredRunnerVersion(body.Inputs) is { } required)
             {
+                var what = ReadOnlyTaskName(body.Inputs);
                 var installed = probe is PlatformResult<byte[]>.Ok read
                     ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
                     : null;
-                if (!SupportsReview(installed))
+                if (!RunnerSupports(installed, required))
                     return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                         AgentDispatchFailureCodes.RunnerOutdated,
                         probe is PlatformResult<byte[]>.Ok
-                            ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a review needs " +
-                              $"{ReviewRunnerVersion} or later. Older runners implement instead of reviewing, so the review was not dispatched. " +
+                            ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a {what} needs " +
+                              $"{required} or later. Older runners implement instead, so the {what} was not dispatched. " +
                               $"Upgrade it: POST /api/v1/repos/{owner}/{name}/runner/install, or install-runner.sh --upgrade."
-                            : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports review " +
-                              $"({ReviewRunnerVersion} or later), so the review was not dispatched.",
+                            : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports a {what} " +
+                              $"({required} or later), so the {what} was not dispatched.",
                         null, ct)
                         .ConfigureAwait(false);
             }
         }
-        else if (IsReviewTask(body.Inputs))
+        else if (RequiredRunnerVersion(body.Inputs) is not null)
         {
+            // Not RUNNER_OUTDATED: there is no runner to upgrade on this platform, and the
+            // engine tells people to upgrade when it sees that code.
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
-                AgentDispatchFailureCodes.RunnerOutdated,
-                "This platform's runner has no read-only review mode, so the review was not dispatched.",
+                AgentDispatchFailureCodes.CapabilityUnsupported,
+                $"This platform's runner has no read-only {ReadOnlyTaskName(body.Inputs)} mode, so the {ReadOnlyTaskName(body.Inputs)} was not dispatched.",
                 null, ct).ConfigureAwait(false);
         }
 
@@ -331,19 +346,74 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             AgentDispatchFailureCodes.PlatformError, "Dispatch failed after retries (rate-limited)", 429, ct).ConfigureAwait(false);
     }
 
-    /// <summary>The first runner version with a read-only review mode (task=review).</summary>
-    internal const string ReviewRunnerVersion = "1.1.0";
+    /// <summary>Runs listed per discovery. Reviews and scans share the base branch with other
+    /// issues' runs, so the page is wider than the single run a work branch has.</summary>
+    internal const int DiscoverPageSize = 30;
+
+    /// <summary>
+    /// The run a wait is looking for, from a newest-first listing. A run that names this
+    /// session in its title wins. A run that names another session is never taken. A run
+    /// with no session in its title (an older runner) is taken by dispatch time, as before.
+    /// </summary>
+    internal static PModels.WorkflowRun? PickDiscoveredRun(
+        IReadOnlyList<PModels.WorkflowRun> newestFirst, DateTime floorUtc, string sessionId)
+    {
+        var inWindow = newestFirst.Where(r => r.StartedAt.UtcDateTime >= floorUtc).ToList();
+        var named = inWindow.FirstOrDefault(r =>
+            string.Equals(AgentRunTitle.SessionOf(r.DisplayTitle), sessionId, StringComparison.Ordinal));
+        return named ?? inWindow.FirstOrDefault(r => AgentRunTitle.SessionOf(r.DisplayTitle) is null);
+    }
+
+    /// <summary>
+    /// The runner version a review needs. 1.1.0 added the read-only review mode, but it runs
+    /// the scripts of the branch under review. 1.2.0 is the first that takes them from the
+    /// ref the run was dispatched on, so that is the floor.
+    /// </summary>
+    internal const string ReviewRunnerVersion = "1.2.0";
+
+    /// <summary>The first runner version with the security scan (task=security-scan).</summary>
+    internal const string SecurityScanRunnerVersion = "1.2.0";
+
+    internal const string ReviewTask = "review";
+    internal const string SecurityScanTask = "security-scan";
+
+    private static string? TaskOf(IReadOnlyDictionary<string, string>? inputs) =>
+        inputs is not null && inputs.TryGetValue("task", out var task) ? task?.Trim() : null;
 
     internal static bool IsReviewTask(IReadOnlyDictionary<string, string>? inputs) =>
-        inputs is not null
-        && inputs.TryGetValue("task", out var task)
-        && string.Equals(task?.Trim(), "review", StringComparison.OrdinalIgnoreCase);
+        string.Equals(TaskOf(inputs), ReviewTask, StringComparison.OrdinalIgnoreCase);
+
+    internal static bool IsSecurityScanTask(IReadOnlyDictionary<string, string>? inputs) =>
+        string.Equals(TaskOf(inputs), SecurityScanTask, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The runner version a read-only task needs, or null for a task every runner runs.</summary>
+    internal static string? RequiredRunnerVersion(IReadOnlyDictionary<string, string>? inputs) =>
+        IsReviewTask(inputs) ? ReviewRunnerVersion
+        : IsSecurityScanTask(inputs) ? SecurityScanRunnerVersion
+        : null;
+
+    /// <summary>True when the dispatch ref is the work branch named in the inputs (or there is none to compare).</summary>
+    internal static bool IsDispatchedOnTheBranchItJudges(DispatchAgentRunRequest body)
+    {
+        var workBranch = body.Inputs is not null && body.Inputs.TryGetValue("branch_name", out var b) ? b?.Trim() : null;
+        return string.IsNullOrWhiteSpace(workBranch)
+            || string.IsNullOrWhiteSpace(body.Ref)
+            || string.Equals(workBranch, body.Ref.Trim(), StringComparison.Ordinal);
+    }
+
+    private static string ReadOnlyTaskName(IReadOnlyDictionary<string, string>? inputs) =>
+        IsSecurityScanTask(inputs) ? "security scan" : "review";
+
+    /// <summary>True only for a parseable marker at or above <paramref name="requiredVersion"/>.
+    /// A missing or malformed marker supports nothing.</summary>
+    internal static bool RunnerSupports(string? installedVersion, string requiredVersion) =>
+        Version.TryParse(installedVersion?.Trim(), out var installed)
+        && installed >= Version.Parse(requiredVersion);
 
     /// <summary>True only for a parseable marker at or above <see cref="ReviewRunnerVersion"/>.
     /// A missing or malformed marker is not a review runner.</summary>
     internal static bool SupportsReview(string? installedVersion) =>
-        Version.TryParse(installedVersion?.Trim(), out var installed)
-        && installed >= Version.Parse(ReviewRunnerVersion);
+        RunnerSupports(installedVersion, ReviewRunnerVersion);
 
     private async Task<AgentDispatchRunResult> DispatchFailAsync(
         Guid? tenantId, string repo, string correlationId, DateTime dispatchedAt,
@@ -410,7 +480,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         // branch (e.g. triggered by the agent's push) is never a candidate.
         var runsRes = await driver.Actions.ListRunsAsync(
             owner, name,
-            new PModels.ListWorkflowRunsRequest(branch, PerPage: 5, WorkflowFileName: workflowFile, Event: WorkflowDispatchEvent),
+            new PModels.ListWorkflowRunsRequest(branch, PerPage: DiscoverPageSize, WorkflowFileName: workflowFile, Event: WorkflowDispatchEvent),
             ct).ConfigureAwait(false);
         if (runsRes is PlatformResult<IReadOnlyList<PModels.WorkflowRun>>.Failed { Error: var listError }
             && PlatformErrorText.IsCapabilityUnsupported(listError))
@@ -441,7 +511,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         // window (60s clock-skew allowance, mirroring the driver's own
         // dispatch correlation).
         var floor = createdAfter.ToUniversalTime().AddSeconds(-60);
-        var run = runsOk.Value.FirstOrDefault(r => r.StartedAt.UtcDateTime >= floor);
+        var run = PickDiscoveredRun(runsOk.Value, floor, correlationId);
         return await PollResultAsync(tenantId, repo, op, correlationId, run, branch, ct).ConfigureAwait(false);
     }
 
@@ -517,6 +587,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             ArtifactsUrl = null, // platform-neutral runs carry no artifacts URL; collect lists artifacts directly.
             WorkflowPath = run.WorkflowPath,
             Event = run.Event,
+            Title = run.DisplayTitle,
             CorrelationId = correlationId,
         };
 

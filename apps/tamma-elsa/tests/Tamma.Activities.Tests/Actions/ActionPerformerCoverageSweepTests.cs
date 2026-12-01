@@ -101,6 +101,9 @@ public class ActionPerformerCoverageSweepTests
             ["effect:git.checks.bypass"] = new(
                 "No code path in the tree bypasses required PR checks yet.",
                 "43-12"),
+            ["effect:security.scan.override"] = new(
+                "No code path overrides a security scan block: SingleIssueCycleWorkflow stops at a blocked scan and hands the issue to a person.",
+                "security-scan-gate"),
             ["effect:mcp.tool.invoke"] = new(
                 "Story 42-6 Part A retired the ungoverned POST /api/kb/mcp/tools/invoke proxy; governed MCP tool invocation awaits Story 42-6 Part B.",
                 "42-6"),

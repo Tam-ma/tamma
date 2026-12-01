@@ -29,7 +29,11 @@ public sealed record MergePullRequestRequest(
     string RepoName,
     string PrNumber,
     MergeMethod Method,
-    string? CommitMessage = null);
+    string? CommitMessage = null,
+    // The commit the PR head must still be at for the merge to happen (GitHub: the merge
+    // call's `sha`). Null = no condition. A driver that cannot make the merge conditional
+    // ignores it; the mediation layer checks the head itself just before calling.
+    string? ExpectedHeadSha = null);
 
 public enum MergeMethod
 {

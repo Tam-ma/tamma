@@ -35,4 +35,8 @@ public sealed record WorkflowRun(
     DateTimeOffset? CompletedAt,
     string? RawMetadata,
     string? WorkflowPath = null,
-    string? Event = null);
+    string? Event = null,
+    // The run's display title (GitHub: `display_title`, the workflow's run-name). The Tamma
+    // runner puts its session id in it, which tells runs on a shared ref apart. Null when
+    // the platform reports none.
+    string? DisplayTitle = null);

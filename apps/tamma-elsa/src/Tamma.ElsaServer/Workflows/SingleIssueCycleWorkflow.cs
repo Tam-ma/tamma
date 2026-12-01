@@ -35,7 +35,7 @@ namespace Tamma.ElsaServer.Workflows;
 ///   Gather Context → Generate Plan → Review Plan
 ///     ├─ approved → Create Tasks → Review Tasks → Create Branch
 ///     │    → TDD Cycle (per task) → Create PR → CI Check
-///     │    → Code Review → Merge → Report Complete
+///     │    → Security Scan → Code Review Panel → Merge → Report Complete
 ///     ├─ defer → Create Deferred Issues → Report (deferred)
 ///     ├─ split → Create Sub-Issues → Report (split)
 ///     └─ needsHuman → Report (needsHuman)
@@ -1251,84 +1251,218 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             "IncrementTask", "Next Task");
 
         // ================================================================
-        // 11a. Code review of the cycle's PR (awaited, gates the merge).
+        // 11a. The two pull-request gates before the human merge gate.
         //
-        // A read-only review agent run (task = "review") over the PR branch, driven by the
-        // tenant's senior_developer/code-review prompt. The runner skips commit/push for a
-        // review, fails a run that changed the tree, and returns a structured verdict
-        // (approve | request_changes + comments). The gate reads the verdict, never the
-        // exit status: no verdict is a failure. request_changes hands the issue to a
-        // human with an honest needsHuman outcome. There is no automatic fix round yet:
-        // review-fix does not commit or push, so a "fixed" re-review would only review the
-        // same branch again and report fixes that are not there. When review-fix commits,
-        // its round must go back through CI before the re-review. (This replaced a fire-and-forget call to the mentorship code-review
-        // workflow, whose input contract the cycle never met.)
+        // (1) Security scan (security-scan, awaited): the runner's deterministic scan.
+        //     blocked     → a person (needsHuman) with the findings on the PR. Never the
+        //                   merge gate. Overriding a block is the catalogued action
+        //                   effect:security.scan.override; no path here performs it.
+        //     unavailable → recorded (SECURITY.SCAN.UNAVAILABLE + a PR comment) and treated
+        //                   as not passed: the human merge gate decides.
+        //     passed      → on to the review.
+        // (2) Code review panel (code-review-panel, awaited): one read-only review run of
+        //     the PR diff per panel role. Any request_changes → a person (needsHuman), with
+        //     the findings posted on the PR. An unreadable result fails the cycle. Only an
+        //     all-approve result reaches the merge gate. A platform with no read-only
+        //     review mode skips the panel with an audit event and goes to the merge gate.
+        //
+        // There is no automatic fix round: review-fix does not commit or push, so a
+        // "fixed" re-review would review the same branch again.
         // ================================================================
-        var reviewAgentSuccess = builder.WithVariable<bool>("ReviewAgentSuccess", false).Persisted();
-        var reviewAgentError = builder.WithVariable<string>("ReviewAgentError", "").Persisted();
+        var scanStatus = builder.WithVariable<string>("SecurityScanStatus", "").Persisted();
         var prReviewDecision = builder.WithVariable<string>("PrReviewDecision", "").Persisted();
-        var reviewCommentsJson = builder.WithVariable<string>("ReviewCommentsJson", "").Persisted();
-        var reviewPlanJson = builder.WithVariable<string>("ReviewPlanJson", "").Persisted();
-        var reviewPromptError = builder.WithVariable<string>("ReviewPromptError", "").Persisted();
+        // The commit each gate judged. Checked against the branch head when the merge gate
+        // opens, and by the API right before the merge.
+        var scannedSha = builder.WithVariable<string>("ScannedSha", "").Persisted();
+        var reviewedSha = builder.WithVariable<string>("ReviewedSha", "").Persisted();
+        var judgedSha = builder.WithVariable<string>("JudgedSha", "").Persisted();
+        var judgedHeadDetail = builder.WithVariable<string>("JudgedHeadDetail", "").Persisted();
+        var scanRunnerOutdated = builder.WithVariable<bool>("ScanRunnerOutdated", false).Persisted();
 
-        var resolveReviewPrompt = new ResolveReviewPromptActivity
+        // The base branch's Tamma runner is too old for the two gates. Not an error: a
+        // person upgrades it. Comment with the upgrade command, record it, hand over.
+        // (Each node is declared on its own line, with a literal id and name, so the
+        // wiki's workflow map can read it from this source.)
+        var notifyRunnerOutdatedAtScan = NotifyIssue("NotifyRunnerOutdatedAtScan", repository, issueNumber,
+            "🔧 The Tamma runner on the base branch is too old to scan or review this pull request. "
+            + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
+            + " Until then a person needs to take this pull request from here.",
+            new[] { "needs-human" });
+        var emitRunnerOutdatedAtScan = GateEvent("EmitRunnerOutdatedAtScan", "Emit REVIEW_GATES.RUNNER.OUTDATED",
+            ReviewGateEvents.RunnerOutdated, Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated,
+            _ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote, issueNumber, prNumber, repository, tenantId);
+        var reportRunnerOutdatedAtScan = NeedsHumanReport("ReportRunnerOutdatedAtScan", "Report Runner Outdated", issueNumber);
+
+        var notifyRunnerOutdatedAtReview = NotifyIssue("NotifyRunnerOutdatedAtReview", repository, issueNumber,
+            "🔧 The Tamma runner on the base branch is too old to scan or review this pull request. "
+            + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
+            + " Until then a person needs to take this pull request from here.",
+            new[] { "needs-human" });
+        var emitRunnerOutdatedAtReview = GateEvent("EmitRunnerOutdatedAtReview", "Emit REVIEW_GATES.RUNNER.OUTDATED",
+            ReviewGateEvents.RunnerOutdated, Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated,
+            _ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote, issueNumber, prNumber, repository, tenantId);
+        var reportRunnerOutdatedAtReview = NeedsHumanReport("ReportRunnerOutdatedAtReview", "Report Runner Outdated", issueNumber);
+
+        var scanRunnerOutdatedCheck = new FlowDecision(ctx => scanRunnerOutdated.Get(ctx))
+        { Id = "ScanRunnerOutdated", Name = "Runner Too Old To Scan?" };
+        scanRunnerOutdatedCheck.SetDisplayText("Runner Too Old To Scan?");
+
+        var panelRunnerOutdatedCheck = new FlowDecision(ctx =>
+            prReviewDecision.Get(ctx) == Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated)
+        { Id = "PanelRunnerOutdated", Name = "Runner Too Old To Review?" };
+        panelRunnerOutdatedCheck.SetDisplayText("Runner Too Old To Review?");
+
+        // The merge gate opens only for the commit that was judged. If the branch moved
+        // since the scan and the review (or its head cannot be read), their results are
+        // stale: a person takes over. Tamma never asks for approval to merge a head
+        // nobody scanned.
+        var checkJudgedHead = new CheckJudgedHeadActivity
         {
-            Id = "ResolveReviewPrompt",
-            Name = "Resolve Review Prompt",
-            Repository = new Input<string?>(ctx => repository.Get(ctx)),
-            WorkItemJson = new Input<string?>(ctx => workItemJson.Get(ctx)),
-            PlanJson = new Input<string?>(ctx => planJson.Get(ctx)),
-            BaseBranch = new Input<string?>(ctx => baseBranch.Get(ctx)),
-            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
-            PrUrl = new Input<string?>(ctx => prUrl.Get(ctx)),
-            Conventions = new Input<string?>(ctx => conventions.Get(ctx)),
-            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
-            ReviewPlanJson = new Output<string?>(reviewPlanJson),
-            Error = new Output<string?>(reviewPromptError),
-        };
-        resolveReviewPrompt.SetDisplayText("Resolve Review Prompt");
-
-        var reviewPromptFailed = StepGate("ReviewPromptFailed", "Review Prompt Unavailable",
-            _ => false, failedStepId, failedDetail, "code-review",
-            ctx => reviewPromptError.Get(ctx));
-
-        var reviewPullRequest = new WaitForAgentRunActivity
-        {
-            Id = "ReviewPullRequest",
-            Name = "Review Pull Request (agent)",
+            Id = "CheckJudgedHead",
+            Name = "Still The Judged Commit?",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
             BranchName = new Input<string>(ctx => branchName.Get(ctx)),
+            ScannedSha = new Input<string?>(ctx => scannedSha.Get(ctx)),
+            ReviewedSha = new Input<string?>(ctx => reviewedSha.Get(ctx)),
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
-            IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx)),
-            Task = new Input<string>("review"),
-            PlanJson = new Input<string>(ctx => reviewPlanJson.Get(ctx)),
-            // Not a TaskSessionId (task re-entry must not count it).
-            SessionId = new Input<string>(ctx => ReviewSessionId(issueNumber.Get(ctx))),
-            AgentProvider = new Input<string>("claude-code"),
-            AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
-            TimeoutMinutes = new Input<int>(30),
+            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
-            Success = new Output<bool>(reviewAgentSuccess),
-            ErrorMessage = new Output<string?>(reviewAgentError),
-            ReviewDecision = new Output<string?>(prReviewDecision),
-            ReviewCommentsJson = new Output<string?>(reviewCommentsJson),
+            JudgedSha = new Output<string?>(judgedSha),
+            Detail = new Output<string?>(judgedHeadDetail),
         };
-        reviewPullRequest.SetDisplayText("Review Pull Request (agent)");
+        checkJudgedHead.SetDisplayText("Still The Judged Commit?");
 
-        var reviewResultOk = StepGate("ReviewResultOk", "Review Gave A Verdict?",
-            ctx => IsReviewVerdict(reviewAgentSuccess.Get(ctx), prReviewDecision.Get(ctx)),
+        var notifyJudgedHeadStaleAtGate = NotifyIssue("NotifyJudgedHeadStaleAtGate", repository, issueNumber,
+            "⏸️ The pull request branch changed after the security scan and code review ran (found when the merge gate was about to open), "
+            + "so nobody has scanned or reviewed the commit it is at now. Tamma did not merge it. "
+            + "A person needs to review the new commits, or re-run the cycle for this issue.",
+            new[] { "needs-human" }, new[] { "tamma-processing" });
+        var emitJudgedHeadStaleAtGate = GateEvent("EmitJudgedHeadStaleAtGate", "Emit REVIEW_GATES.HEAD.MOVED",
+            ReviewGateEvents.HeadMoved, Tamma.Core.CodeReview.JudgedHead.Moved,
+            ctx => "found when the merge gate was about to open: " + (judgedHeadDetail.Get(ctx) ?? ""),
+            issueNumber, prNumber, repository, tenantId);
+        var reportJudgedHeadStaleAtGate = NeedsHumanReport("ReportJudgedHeadStaleAtGate", "Report Stale Scan And Review", issueNumber);
+
+        var notifyJudgedHeadStaleAtMerge = NotifyIssue("NotifyJudgedHeadStaleAtMerge", repository, issueNumber,
+            "⏸️ The pull request branch changed after the security scan and code review ran (found right before the merge), "
+            + "so nobody has scanned or reviewed the commit it is at now. Tamma did not merge it. "
+            + "A person needs to review the new commits, or re-run the cycle for this issue.",
+            new[] { "needs-human" }, new[] { "tamma-processing" });
+        var emitJudgedHeadStaleAtMerge = GateEvent("EmitJudgedHeadStaleAtMerge", "Emit REVIEW_GATES.HEAD.MOVED",
+            ReviewGateEvents.HeadMoved, Tamma.Core.CodeReview.JudgedHead.Moved,
+            ctx => "found right before the merge: " + (judgedHeadDetail.Get(ctx) ?? ""),
+            issueNumber, prNumber, repository, tenantId);
+        var reportJudgedHeadStaleAtMerge = NeedsHumanReport("ReportJudgedHeadStaleAtMerge", "Report Stale Scan And Review", issueNumber);
+
+        var securityScan = new DispatchWorkflow
+        {
+            Id = "SecurityScan",
+            Name = "Security Scan",
+            WorkflowDefinitionId = new("security-scan"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["branchName"] = branchName.Get(ctx),
+                ["baseBranch"] = baseBranch.Get(ctx) ?? "",
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["prNumber"] = prNumber.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        securityScan.SetDisplayText("Security Scan");
+
+        // The child's result is checked: a status the gate knows, and proof that the
+        // result was posted on the PR. Anything else fails the cycle loud.
+        var securityScanOk = StepGate("SecurityScanOk", "Security Scan Reported?",
+            ctx =>
+            {
+                var result = subResult.Get(ctx);
+                scanStatus.Set(ctx, ReadString(result, "status"));
+                scannedSha.Set(ctx, ReadString(result, "headSha"));
+                scanRunnerOutdated.Set(ctx, ReadFlag(result, "runnerOutdated"));
+                return IsSecurityScanResult(result);
+            },
+            failedStepId, failedDetail, "security-scan",
+            ctx => DescribeSecurityScanFailure(subResult.Get(ctx)));
+
+        var securityScanRoute = new FlowSwitch
+        {
+            Id = "SecurityScanRoute",
+            Name = "Security Scan Result",
+            Cases =
+            {
+                new FlowSwitchCase("Blocked", ctx => scanStatus.Get(ctx) == Tamma.Core.Security.SecurityScanGate.Blocked),
+                new FlowSwitchCase("Passed", ctx => scanStatus.Get(ctx) == Tamma.Core.Security.SecurityScanGate.Passed),
+                // unavailable: not passed, and not a block either. The human gate decides.
+                new FlowSwitchCase("Unavailable", ctx => scanStatus.Get(ctx) == Tamma.Core.Security.SecurityScanGate.Unavailable),
+            },
+        };
+        securityScanRoute.SetDisplayText("Security Scan Result");
+
+        // The gate above only lets known statuses through, so no case can be missed today.
+        // If one ever is, the switch's Default edge fails the cycle loud instead of ending
+        // the run silently with nothing reported.
+        var securityScanRouteUnknown = StepGate("SecurityScanRouteUnknown", "Security Scan Result Unknown",
+            _ => false, failedStepId, failedDetail, "security-scan",
+            ctx => $"the security scan returned a status the cycle cannot route: '{scanStatus.Get(ctx)}'");
+
+        var notifySecurityBlocked = NotifyIssue("NotifySecurityScanBlocked", repository, issueNumber,
+            "🛑 The security scan found a high or critical finding. The findings are on the pull request. Tamma will not take it to the merge gate: a person must fix the findings or decide to override the block.",
+            new[] { "needs-human" });
+
+        var reportSecurityBlocked = new ReportCycleResultActivity
+        {
+            Id = "ReportSecurityScanBlocked", Name = "Report Security Scan Blocked",
+            Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        reportSecurityBlocked.SetDisplayText("Report Security Scan Blocked");
+
+        var notifySecurityUnavailable = NotifyIssue("NotifySecurityScanUnavailable", repository, issueNumber,
+            "⚠️ The security scan could not run, so it did not pass. The reason is on the pull request. The person at the merge gate decides.");
+
+        var codeReviewPanel = new DispatchWorkflow
+        {
+            Id = "ReviewPanel",
+            Name = "Code Review Panel",
+            WorkflowDefinitionId = new("code-review-panel"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["branchName"] = branchName.Get(ctx),
+                ["baseBranch"] = baseBranch.Get(ctx) ?? "",
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["prNumber"] = prNumber.Get(ctx),
+                ["prUrl"] = prUrl.Get(ctx) ?? "",
+                ["workItemJson"] = workItemJson.Get(ctx) ?? "",
+                ["conventions"] = conventions.Get(ctx) ?? "",
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        codeReviewPanel.SetDisplayText("Code Review Panel");
+
+        var reviewPanelOk = StepGate("ReviewPanelOk", "Review Panel Gave A Result?",
+            ctx =>
+            {
+                var result = subResult.Get(ctx);
+                prReviewDecision.Set(ctx, ReadString(result, "decision"));
+                reviewedSha.Set(ctx, ReadString(result, "headSha"));
+                return IsReviewPanelResult(result);
+            },
             failedStepId, failedDetail, "code-review",
-            ctx => string.IsNullOrWhiteSpace(reviewAgentError.Get(ctx))
-                ? "the review run gave no verdict"
-                : $"the review run gave no verdict: {reviewAgentError.Get(ctx)}");
+            ctx => DescribeReviewPanelFailure(subResult.Get(ctx)));
 
-        var reviewApproved = new FlowDecision(ctx =>
-            string.Equals(prReviewDecision.Get(ctx), "approve", StringComparison.Ordinal))
+        // True: every panel member approved, or the platform cannot run the panel (skipped
+        // with an audit event). Both go on to the HUMAN merge gate. False: changes requested.
+        var reviewApproved = new FlowDecision(ctx => ReviewPanelAllowsMergeGate(prReviewDecision.Get(ctx)))
         { Id = "ReviewApproved", Name = "Review Approved?" };
         reviewApproved.SetDisplayText("Review Approved?");
 
         var reviewChangesStillRequested = NotifyIssue("NotifyReviewChangesRequested", repository, issueNumber,
-            "🔍 Code review requested changes. Tamma does not apply review fixes automatically yet, so a person needs to address the review comments on the PR.",
+            "🔍 The code review panel requested changes. The findings are posted on the pull request. Tamma does not apply review fixes automatically yet, so a person needs to address them.",
             new[] { "needs-human" });
 
         var reportReviewChangesRequested = new ReportCycleResultActivity
@@ -1337,13 +1471,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
         };
         reportReviewChangesRequested.SetDisplayText("Report Review Changes Requested");
-
-        var reviewWaitEscalate = StepGate("ReviewWaitEscalate", "Review Run Timed Out / Not Dispatched",
-            _ => false,
-            failedStepId, failedDetail, "code-review",
-            ctx => string.IsNullOrWhiteSpace(reviewAgentError.Get(ctx))
-                ? "the review agent run timed out or could not be dispatched"
-                : $"the review agent run timed out or could not be dispatched: {reviewAgentError.Get(ctx)}");
 
         // ================================================================
         // 11b-12. Merge-Approval Gate (sub-workflow — the human APPROVAL_GATE)
@@ -1436,6 +1563,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["prUrl"] = prUrl.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
+                // The commit the scan and review judged: the merge happens only if the
+                // branch is still at it. Empty when nothing was judged for a commit.
+                ["expectedHeadSha"] = judgedSha.Get(ctx) ?? "",
                 // The merge must not close the issue: the cycle closes it after deploying.
                 ["closeAssociatedIssue"] = false,
             }),
@@ -1470,6 +1600,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             {
                 new FlowSwitchCase("Merge", ctx => gateOutcome.Get(ctx) == "merge"),
                 new FlowSwitchCase("Reject", ctx => gateOutcome.Get(ctx) == "reject"),
+                // The merge was refused: the branch moved after it was scanned and reviewed.
+                new FlowSwitchCase("Stale", ctx => gateOutcome.Get(ctx) == MergeApprovalWorkflow.StaleOutcome),
                 new FlowSwitchCase("Escalated", ctx => true), // escalated + any unknown
             },
         };
@@ -1750,7 +1882,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var notifyTddDone = NotifyIssue("NotifyTddDone", repository, issueNumber,
             "✅ TDD complete. Creating PR...");
         var notifyCiPassed = NotifyIssue("NotifyCiPassed", repository, issueNumber,
-            "✅ CI passed. Starting code review...");
+            "✅ CI passed. Starting the security scan and the code review panel...");
         var notifyError = NotifyIssue("NotifyError", repository, issueNumber,
             "❌ Error encountered.", new[] { "tamma-error" }, new[] { "tamma-processing" });
 
@@ -2050,7 +2182,12 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 tddResultOk, tddWaitEscalate,
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
-                resolveReviewPrompt, reviewPromptFailed, reviewPullRequest, reviewResultOk, reviewWaitEscalate,
+                securityScan, securityScanOk, securityScanRoute, securityScanRouteUnknown, notifySecurityBlocked, reportSecurityBlocked,
+                scanRunnerOutdatedCheck, notifyRunnerOutdatedAtScan, emitRunnerOutdatedAtScan, reportRunnerOutdatedAtScan,
+                panelRunnerOutdatedCheck, notifyRunnerOutdatedAtReview, emitRunnerOutdatedAtReview, reportRunnerOutdatedAtReview,
+                checkJudgedHead, notifyJudgedHeadStaleAtGate, emitJudgedHeadStaleAtGate, reportJudgedHeadStaleAtGate,
+                notifyJudgedHeadStaleAtMerge, emitJudgedHeadStaleAtMerge, reportJudgedHeadStaleAtMerge,
+                notifySecurityUnavailable, codeReviewPanel, reviewPanelOk,
                 reviewApproved,
                 reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
                 extractGateOutcome, gateOutcomeSwitch,
@@ -2334,28 +2471,45 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // DG-7 alternative step → code review + the un-draft check →
                 // the HUMAN merge-approval gate (skips the false "CI passed"
                 // milestone notification).
-                Connect(markCiSkipped, resolveReviewPrompt),
-                // CI passed → notify + dispatch code review + merge-approval gate.
+                Connect(markCiSkipped, securityScan),
+                // CI passed → notify + security scan + code review panel + merge-approval gate.
                 ConnectOutcome(ciOk, "True", notifyCiPassed),
-                ConnectOutcome(ciOk, "True", resolveReviewPrompt),
-                ConnectOutcome(resolveReviewPrompt, "Resolved", reviewPullRequest),
-                ConnectOutcome(resolveReviewPrompt, "Failed", reviewPromptFailed),
-                ConnectOutcome(reviewPromptFailed, "False", emitStepFailed),
-                // The review gates the merge: only an affirmative review reaches the
-                // un-draft check and the merge gate. A rejecting review, a timeout or a
-                // failed dispatch fails the cycle loud.
-                ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeReceived, reviewResultOk),
-                ConnectOutcome(reviewResultOk, "True", reviewApproved),
+                ConnectOutcome(ciOk, "True", securityScan),
+                Connect(securityScan, securityScanOk),
+                ConnectOutcome(securityScanOk, "False", emitStepFailed),
+                // A runner too old to scan cannot review either: hand over with the upgrade note.
+                ConnectOutcome(securityScanOk, "True", scanRunnerOutdatedCheck),
+                ConnectOutcome(scanRunnerOutdatedCheck, "True", notifyRunnerOutdatedAtScan),
+                ConnectOutcome(scanRunnerOutdatedCheck, "True", emitRunnerOutdatedAtScan),
+                Connect(emitRunnerOutdatedAtScan, reportRunnerOutdatedAtScan),
+                Connect(reportRunnerOutdatedAtScan, finish),
+                ConnectOutcome(scanRunnerOutdatedCheck, "False", securityScanRoute),
+                // A block never reaches the review or the merge gate: a person takes over.
+                ConnectOutcome(securityScanRoute, "Blocked", notifySecurityBlocked),
+                ConnectOutcome(securityScanRoute, "Blocked", reportSecurityBlocked),
+                Connect(reportSecurityBlocked, finish),
+                ConnectOutcome(securityScanRoute, "Default", securityScanRouteUnknown),
+                ConnectOutcome(securityScanRouteUnknown, "False", emitStepFailed),
+                ConnectOutcome(securityScanRoute, "Passed", codeReviewPanel),
+                // Unavailable is not passed: say so on the issue, then let the human gate decide.
+                ConnectOutcome(securityScanRoute, "Unavailable", notifySecurityUnavailable),
+                ConnectOutcome(securityScanRoute, "Unavailable", codeReviewPanel),
+                // The panel gates the merge: only an all-approve result (or a platform that
+                // cannot run the panel) reaches the un-draft check and the merge gate.
+                Connect(codeReviewPanel, reviewPanelOk),
+                ConnectOutcome(reviewPanelOk, "False", emitStepFailed),
+                ConnectOutcome(reviewPanelOk, "True", panelRunnerOutdatedCheck),
+                ConnectOutcome(panelRunnerOutdatedCheck, "True", notifyRunnerOutdatedAtReview),
+                ConnectOutcome(panelRunnerOutdatedCheck, "True", emitRunnerOutdatedAtReview),
+                Connect(emitRunnerOutdatedAtReview, reportRunnerOutdatedAtReview),
+                Connect(reportRunnerOutdatedAtReview, finish),
+                ConnectOutcome(panelRunnerOutdatedCheck, "False", reviewApproved),
                 ConnectOutcome(reviewApproved, "True", checkUndraftSupported),
                 // request_changes → a person (needsHuman). No automatic fix round: review-fix
                 // does not commit yet, so a re-review would review the same branch.
                 ConnectOutcome(reviewApproved, "False", reviewChangesStillRequested),
                 ConnectOutcome(reviewApproved, "False", reportReviewChangesRequested),
                 Connect(reportReviewChangesRequested, finish),
-                ConnectOutcome(reviewResultOk, "False", emitStepFailed),
-                ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeTimeout, reviewWaitEscalate),
-                ConnectOutcome(reviewPullRequest, WaitForAgentRunActivity.OutcomeFailed, reviewWaitEscalate),
-                ConnectOutcome(reviewWaitEscalate, "False", emitStepFailed),
                 // CI passed → §4 CHECK STEP → mark the PR ready (it was opened as a
                 // draft, and GitHub cannot merge a draft) and only THEN open the
                 // merge gate. A failed un-draft fails the cycle loud rather than
@@ -2367,10 +2521,18 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // §4.3 safety net onto the SAME alternative step.
                 ConnectOutcome(checkUndraftSupported, "Supported", markPrReady),
                 ConnectOutcome(checkUndraftSupported, "Unsupported", markDraftSkipped),
-                ConnectOutcome(markPrReady, "DraftSet", mergeApprovalGate),
+                ConnectOutcome(markPrReady, "DraftSet", checkJudgedHead),
                 ConnectOutcome(markPrReady, "Error", emitStepFailed),
                 ConnectOutcome(markPrReady, "Unsupported", markDraftSkipped),
-                Connect(markDraftSkipped, mergeApprovalGate),
+                Connect(markDraftSkipped, checkJudgedHead),
+                // The gate opens only for the commit that was scanned and reviewed.
+                ConnectOutcome(checkJudgedHead, "Current", mergeApprovalGate),
+                ConnectOutcome(checkJudgedHead, "Moved", notifyJudgedHeadStaleAtGate),
+                ConnectOutcome(checkJudgedHead, "Moved", emitJudgedHeadStaleAtGate),
+                ConnectOutcome(checkJudgedHead, "Unknown", notifyJudgedHeadStaleAtGate),
+                ConnectOutcome(checkJudgedHead, "Unknown", emitJudgedHeadStaleAtGate),
+                Connect(emitJudgedHeadStaleAtGate, reportJudgedHeadStaleAtGate),
+                Connect(reportJudgedHeadStaleAtGate, finish),
 
                 // 11b-12. Merge-Approval Gate (human merge/test/reject + acts on it)
                 //         → branch on the gate `outcome`. ONLY merge → WaitForPRMerged.
@@ -2386,6 +2548,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(gateOutcomeSwitch, "Merge", waitForMerged),
 
                 // reject → human-handoff terminal (loud), never waitForMerged
+                // Refused right before the merge because the branch moved: a person takes over.
+                ConnectOutcome(gateOutcomeSwitch, "Stale", notifyJudgedHeadStaleAtMerge),
+                ConnectOutcome(gateOutcomeSwitch, "Stale", emitJudgedHeadStaleAtMerge),
+                Connect(emitJudgedHeadStaleAtMerge, reportJudgedHeadStaleAtMerge),
+                Connect(reportJudgedHeadStaleAtMerge, finish),
                 ConnectOutcome(gateOutcomeSwitch, "Reject", notifyMergeRejected),
                 ConnectOutcome(gateOutcomeSwitch, "Reject", reportMergeRejected),
                 Connect(reportMergeRejected, finish),
@@ -2456,7 +2623,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // silently without its failure report (FlowJoins).
         // gatherContext is reached either straight from a clear request or after clarification.
         FlowJoins.WaitAny(flowchart, gatherContext);
-        FlowJoins.WaitAny(flowchart, resolveReviewPrompt, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
+        FlowJoins.WaitAny(flowchart, securityScan, codeReviewPanel, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
         builder.Root = flowchart;
     }
 
@@ -2588,14 +2755,59 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         };
     }
 
-    /// <summary>Agent session id for the PR review run. Deliberately not a
-    /// <see cref="TaskSessionId"/>, so task re-entry never counts it as a task.</summary>
-    internal static string ReviewSessionId(int issueNumber, int round = 0)
-        => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"adl-{issueNumber}-review-{round}");
+    private static bool ReadFlag(IDictionary<string, object>? result, string key)
+        => result != null && result.TryGetValue(key, out var v) && v switch
+        {
+            bool b => b,
+            JsonElement { ValueKind: JsonValueKind.True } => true,
+            _ => string.Equals(v?.ToString(), "true", StringComparison.OrdinalIgnoreCase),
+        };
 
-    /// <summary>A review counts only with a clean run AND an explicit approve / request_changes verdict.</summary>
-    internal static bool IsReviewVerdict(bool runSucceeded, string? decision)
-        => runSucceeded && decision is "approve" or "request_changes";
+    /// <summary>
+    /// A security-scan child result the cycle can route on: a status the gate knows AND the
+    /// result posted on the pull request. A missing result is not "passed".
+    /// </summary>
+    internal static bool IsSecurityScanResult(IDictionary<string, object>? result)
+        => (ReadString(result, "status") is Tamma.Core.Security.SecurityScanGate.Passed
+               or Tamma.Core.Security.SecurityScanGate.Blocked
+               or Tamma.Core.Security.SecurityScanGate.Unavailable)
+           && ReadFlag(result, "reported");
+
+    internal static string DescribeSecurityScanFailure(IDictionary<string, object>? result)
+    {
+        if (result == null || result.Count == 0) return "the security scan gave no result";
+        var status = ReadString(result, "status");
+        if (!ReadFlag(result, "reported"))
+            return $"the security scan result ({(status == "" ? "unknown" : status)}) could not be posted on the pull request: {ReadString(result, "error")}";
+        return $"the security scan returned an unknown status '{status}'";
+    }
+
+    /// <summary>
+    /// A code-review-panel child result the cycle can route on: approve, request_changes or
+    /// skipped, with the result posted on the pull request. Unreadable is a failure.
+    /// </summary>
+    internal static bool IsReviewPanelResult(IDictionary<string, object>? result)
+        => (ReadString(result, "decision") is Tamma.Core.CodeReview.CodeReviewPanel.Approve
+               or Tamma.Core.CodeReview.CodeReviewPanel.RequestChanges
+               or Tamma.Core.CodeReview.CodeReviewPanel.Skipped
+               or Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated)
+           && ReadFlag(result, "findingsPosted");
+
+    /// <summary>Only an all-approve panel, or a panel the platform cannot run, goes to the merge gate.</summary>
+    internal static bool ReviewPanelAllowsMergeGate(string? decision)
+        => decision is Tamma.Core.CodeReview.CodeReviewPanel.Approve or Tamma.Core.CodeReview.CodeReviewPanel.Skipped;
+
+    internal static string DescribeReviewPanelFailure(IDictionary<string, object>? result)
+    {
+        if (result == null || result.Count == 0) return "the code review panel gave no result";
+        var decision = ReadString(result, "decision");
+        var detail = ReadString(result, "detail");
+        if (decision == Tamma.Core.CodeReview.CodeReviewPanel.Unreadable)
+            return $"the code review panel gave no usable result: {detail}";
+        if (!ReadFlag(result, "findingsPosted"))
+            return $"the code review panel result ({(decision == "" ? "unknown" : decision)}) could not be posted on the pull request: {ReadString(result, "error")}";
+        return $"the code review panel returned an unknown decision '{decision}'";
+    }
 
     /// <summary>Adds a task id to the comma-separated deferred list, once.</summary>
     internal static string AppendDeferredTask(string? current, string? taskId)
@@ -2849,6 +3061,40 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         { Id = id, Name = name };
         gate.SetDisplayText(name);
         return gate;
+    }
+
+    /// <summary>A <see cref="ReviewGateEvents"/> audit node for one of the cycle's gate hand-overs.</summary>
+    private static EmitReviewGateEventActivity GateEvent(
+        string id, string name, string eventType, string outcome,
+        Func<Elsa.Expressions.Models.ExpressionExecutionContext, string?> detail,
+        Variable<int> issueNumber, Variable<int> prNumber, Variable<string> repository, Variable<string> tenantId)
+    {
+        var emit = new EmitReviewGateEventActivity
+        {
+            Id = id,
+            Name = name,
+            EventType = new Input<string>(_ => eventType),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
+            Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Outcome = new Input<string?>(_ => outcome),
+            Detail = new Input<string?>(ctx => detail(ctx)),
+        };
+        emit.SetDisplayText(name);
+        return emit;
+    }
+
+    /// <summary>The terminal report of a hand-over to a person (reason <c>needsHuman</c>).</summary>
+    private static ReportCycleResultActivity NeedsHumanReport(string id, string name, Variable<int> issueNumber)
+    {
+        var report = new ReportCycleResultActivity
+        {
+            Id = id, Name = name,
+            Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        report.SetDisplayText(name);
+        return report;
     }
 
     private static FlowConnection Connect(IActivity source, IActivity target)
