@@ -7,6 +7,28 @@ using Tamma.Activities.BrainCell;
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
+/// Pending approval / decision wait tracked inside <see cref="DesktopCycleState"/>.
+/// The workflow never decides approvals itself — it pauses with this typed request,
+/// lets the Desktop answer via <c>/respond</c> (either automatically within the user's
+/// automation level or after asking the user), and accepts either answer identically.
+/// </summary>
+public sealed record PendingHumanWait
+{
+    public required string WaitId { get; init; }
+
+    /// <summary><c>question</c> | <c>plan_decision</c> | <c>action_approval</c> | <c>escalation</c>.</summary>
+    public required string Kind { get; init; }
+
+    public required string Question { get; init; }
+    public IReadOnlyList<string> Options { get; init; } = Array.Empty<string>();
+    public string? ActionKey { get; init; }
+    public int TimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+
+    /// <summary>Reason code to use if the user chooses <c>abort</c>.</summary>
+    public string? OriginalReasonCode { get; init; }
+}
+
+/// <summary>
 /// The cycle state a desktop workflow carries in one persisted variable between steps.
 /// Immutable: every transition returns a new value.
 /// </summary>
@@ -29,7 +51,7 @@ public sealed record DesktopCycleState
     /// <summary>The fan-out already ran once; a review revision re-implements in this instance.</summary>
     public bool FannedOut { get; init; }
 
-    /// <summary>Notes of the previous receipt, quoted into a revision brief.</summary>
+    /// <summary>Notes of the previous receipt or user answer, quoted into a revision brief.</summary>
     public string? LastNotes { get; init; }
 
     /// <summary>The current step re-does work the previous receipt did not get accepted.</summary>
@@ -37,6 +59,24 @@ public sealed record DesktopCycleState
 
     /// <summary>The last real stage before a terminal marker (the escalation's stage_id).</summary>
     public string? LastStage { get; init; }
+
+    /// <summary>Non-null when the next activity must suspend on <see cref="WaitForHumanResponseActivity"/>.</summary>
+    public PendingHumanWait? PendingWait { get; init; }
+
+    /// <summary>Monotonic wait sequence for generating unique wait ids within this run.</summary>
+    public int WaitSeq { get; init; }
+
+    /// <summary>How many escalation waits have already been offered on this run (bounded to prevent infinite loops).</summary>
+    public int HumanEscalations { get; init; }
+
+    /// <summary>Default wait timeout in seconds (configurable on the activity in Studio or via wait-timeout:N label).</summary>
+    public int HumanWaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+
+    /// <summary>True once a plan decision wait has been approved.</summary>
+    public bool PlanApproved { get; init; }
+
+    /// <summary>Action key most recently approved via <c>/respond</c>, stamped onto the re-issued step brief.</summary>
+    public string? ApprovedActionKey { get; init; }
 
     public string? ReasonCode { get; init; }
     public string? Message { get; init; }
@@ -47,17 +87,19 @@ public sealed record DesktopCycleState
 
 /// <summary>
 /// The deterministic rules of the desktop issue cycle (and its <c>desktop-subtask</c> child):
-/// which step each stage hands out, and where each receipt outcome leads. Pure — the
-/// workflow is a thin Elsa shell around it, so every branch is unit-testable without Elsa.
+/// which step each stage hands out, and where each receipt or approval response leads.
+/// Pure — the Elsa workflow is a serializable Flowchart of registered activities around it.
 ///
 /// <code>
-/// root : plan → implement (or fan-out of desktop-subtask children) → verify ⇄ repair → review → complete
+/// root : plan → implement (or fan-out of desktop-subtask children) → verify ⇄ repair → review → push → open_pr → merge → complete
 /// child: implement → verify ⇄ repair → complete
-/// NeedsRevision / Failed → retry the stage while its budget lasts, else escalate (retries_exhausted / step_failed)
-/// review NeedsRevision   → implement again (in this instance)
-/// Blocked                → escalate (blocked)
-/// fan-in with a child that did not complete → escalate (child_not_completed)
-/// more than <see cref="MaxSteps"/> receipts → halt (step_budget_exhausted)
+/// Per-action receipt outcomes:
+///   Done (Succeeded) → advance to next stage
+///   NeedsApproval    → pause on durable Elsa bookmark (await_human) with stable choice ids
+///   Denied           → terminal Halt (policy_violation / action_denied)
+/// Escalation / Blocked (root):
+///   pause on durable Elsa bookmark (await_human) so Desktop can answer auto or via user;
+///   expiry → terminal Halt (run_expired); abort → terminal Escalate.
 /// </code>
 /// </summary>
 public static class DesktopCyclePolicy
@@ -70,6 +112,9 @@ public static class DesktopCyclePolicy
     public const string Verify = "verify";
     public const string Repair = "repair";
     public const string Review = "review";
+    public const string Push = "push";
+    public const string OpenPr = "open_pr";
+    public const string Merge = "merge";
 
     public const string Complete = "@complete";
     public const string Escalate = "@escalate";
@@ -77,6 +122,7 @@ public static class DesktopCyclePolicy
 
     /// <summary>Hard ceiling on receipts per instance (well under the gateway's own budget).</summary>
     public const int MaxSteps = 40;
+    public const int MaxHumanEscalations = 2;
 
     public const int DefaultFanOutWidth = 2;
     public const int MaxFanOutWidth = 8; // tamma-brain MAX_PENDING_CHILDREN
@@ -87,15 +133,24 @@ public static class DesktopCyclePolicy
 
     // ── Start ───────────────────────────────────────────────────────────
 
-    public static DesktopCycleState Initial(string issueJson, bool isChild)
+    public static DesktopCycleState Initial(
+        string issueJson,
+        bool isChild,
+        int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.DefaultTimeoutSeconds)
     {
         var issue = ParseIssue(issueJson);
+        var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
+            ? Math.Clamp(defaultHumanWaitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
+            : WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+        var labelTimeout = WaitTimeoutSecondsFor(issue.Labels);
+
         return new DesktopCycleState
         {
             Stage = isChild ? Implement : Plan,
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
             FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels),
+            HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
         };
     }
 
@@ -118,11 +173,41 @@ public static class DesktopCyclePolicy
         return width;
     }
 
+    /// <summary>Optional per-issue wait timeout override via <c>wait-timeout:N</c> label (1..86400s).</summary>
+    public static int? WaitTimeoutSecondsFor(IEnumerable<string> labels)
+    {
+        foreach (var raw in labels)
+        {
+            var label = raw.Trim().ToLowerInvariant();
+            if (label.StartsWith("wait-timeout:", StringComparison.Ordinal)
+                && int.TryParse(label["wait-timeout:".Length..], NumberStyles.None, CultureInfo.InvariantCulture, out var seconds)
+                && seconds >= 1)
+                return Math.Clamp(seconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds);
+        }
+        return null;
+    }
+
+    public static bool RequiresPlanDecision(IEnumerable<string> labels)
+        => labels.Any(raw => raw.Trim().ToLowerInvariant() is "plan-approval" or "require-plan-approval" or "plan-decision");
+
+    /// <summary>Default action key requested by a stage (null when a stage has no git/delivery action).</summary>
+    public static string? ActionKeyForStage(string stage) => stage switch
+    {
+        Implement or Repair => "commit",
+        Push => "push",
+        OpenPr => "open_pull_request",
+        Merge => "merge",
+        _ => null,
+    };
+
+    /// <summary>Stages whose action may be skipped by the caller/user (e.g. skipping remote PR to merge locally).</summary>
+    public static bool IsSkippableActionStage(string stage) => stage is Push or OpenPr;
+
     // ── What the current stage hands out ────────────────────────────────
 
     /// <summary>True when the current stage is the fan-out (root implement, first pass, opted in).</summary>
     public static bool IsFanOutStage(DesktopCycleState s)
-        => !s.IsChild && s.Stage == Implement && s.FanOutWidth > 0 && !s.FannedOut;
+        => !s.IsChild && s.Stage == Implement && s.FanOutWidth > 0 && !s.FannedOut && s.PendingWait is null;
 
     /// <summary>The child requests of a fan-out stage, as the mailbox JSON (null otherwise).</summary>
     public static string? FanOutJsonFor(DesktopCycleState s)
@@ -146,9 +231,9 @@ public static class DesktopCyclePolicy
         return JsonSerializer.Serialize(requests, DesktopStepMailbox.Json);
     }
 
-    /// <summary>The wire <c>InternalStep</c> JSON for the current stage (null for fan-out / terminal).</summary>
+    /// <summary>The wire <c>InternalStep</c> JSON for the current stage (null for fan-out / wait / terminal).</summary>
     public static string? StepJsonFor(DesktopCycleState s)
-        => s.IsTerminal || IsFanOutStage(s) ? null : BrainCellWire.Serialize(StepFor(s));
+        => s.IsTerminal || s.PendingWait is not null || IsFanOutStage(s) ? null : BrainCellWire.Serialize(StepFor(s));
 
     public static InternalStep StepFor(DesktopCycleState s)
     {
@@ -196,6 +281,18 @@ public static class DesktopCyclePolicy
                 {
                     new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "grep", "glob" }, 24),
                 }),
+            Push => (BrainRole.Orchestrator, ModelTier.Fast, (byte)1,
+                "Push the branch according to the user's automation level, and report done, needs_approval, or denied.",
+                new List<string> { "action outcome reported (done | needs_approval | denied)" },
+                new List<ExactCall> { new ExactCall.GitAction("push") }),
+            OpenPr => (BrainRole.Orchestrator, ModelTier.Fast, (byte)1,
+                "Open a pull request according to the user's automation level, and report done, needs_approval, or denied.",
+                new List<string> { "action outcome reported (done | needs_approval | denied)" },
+                new List<ExactCall> { new ExactCall.GitAction("open_pull_request") }),
+            Merge => (BrainRole.Orchestrator, ModelTier.Fast, (byte)1,
+                "Merge the verified change according to the user's automation level, and report done, needs_approval, or denied.",
+                new List<string> { "action outcome reported (done | needs_approval | denied)" },
+                new List<ExactCall> { new ExactCall.GitAction("merge") }),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
 
@@ -204,7 +301,7 @@ public static class DesktopCyclePolicy
             StageId = s.Stage,
             Role = role,
             RecommendedTier = tier,
-            Brief = Brief(s.Stage, issue, goal, attempt, s.LastNotes),
+            Brief = Brief(s.Stage, issue, goal, attempt, s.LastNotes, s.ApprovedActionKey),
             AcceptanceChecks = checks,
             ExactCalls = calls,
             MaxRetries = maxRetries,
@@ -217,10 +314,11 @@ public static class DesktopCyclePolicy
         Implement => 3,
         Verify or Repair => 3,
         Review => 2,
+        Push or OpenPr or Merge => 1,
         _ => 0,
     };
 
-    // ── Where an outcome leads ──────────────────────────────────────────
+    // ── Where a step receipt leads ──────────────────────────────────────
 
     /// <summary>
     /// Advances the cycle by one receipt. <paramref name="outcome"/> is a
@@ -230,11 +328,14 @@ public static class DesktopCyclePolicy
     {
         if (s.IsTerminal) return s;
         var wasFanOut = IsFanOutStage(s);
+        var notes = NotesOf(receiptJson);
         var next = s with
         {
             Steps = s.Steps + 1,
-            LastNotes = NotesOf(receiptJson),
+            LastNotes = notes,
             FannedOut = s.FannedOut || wasFanOut,
+            ApprovedActionKey = null,
+            PendingWait = null,
         };
 
         if (next.Steps > MaxSteps)
@@ -249,22 +350,67 @@ public static class DesktopCyclePolicy
         switch (outcome)
         {
             case WaitForDesktopStepActivity.OutcomeSucceeded:
+            {
+                var issue = ParseIssue(s.IssueJson);
+                if (!s.IsChild && s.Stage == Plan && !s.PlanApproved && RequiresPlanDecision(issue.Labels))
+                {
+                    return PauseForDecision(
+                        next,
+                        kind: "plan_decision",
+                        actionKey: null,
+                        question: $"Approve the plan for '{Truncate(issue.Title, 120)}'?",
+                        options: new[] { "approve", "revise", "abort" },
+                        originalReason: "plan_rejected");
+                }
+
                 return next with
                 {
                     IsRevision = false,
-                    Stage = s.Stage switch
-                    {
-                        Plan => Implement,
-                        Implement => Verify,
-                        Repair => Verify,
-                        Verify => s.IsChild ? Complete : Review,
-                        Review => Complete,
-                        _ => Escalate,
-                    },
+                    Stage = NextStageAfterSuccess(s.Stage, s.IsChild),
                 };
+            }
+
+            case WaitForDesktopStepActivity.OutcomeNeedsApproval:
+            {
+                var actionKey = ActionKeyOf(receiptJson) ?? ActionKeyForStage(s.Stage) ?? s.Stage;
+                if (s.IsChild)
+                {
+                    return Terminal(next, Escalate, "needs_approval_in_child",
+                        $"Subtask stage '{s.Stage}' requested approval for '{actionKey}'.");
+                }
+
+                var options = IsSkippableActionStage(s.Stage)
+                    ? new[] { "approve", "skip", "deny" }
+                    : new[] { "approve", "deny" };
+                return PauseForDecision(
+                    next,
+                    kind: "action_approval",
+                    actionKey: actionKey,
+                    question: $"Approval requested for action '{actionKey}' at stage '{s.Stage}'.",
+                    options: options,
+                    originalReason: "action_denied");
+            }
+
+            case WaitForDesktopStepActivity.OutcomeDenied:
+            {
+                var actionKey = ActionKeyOf(receiptJson) ?? ActionKeyForStage(s.Stage) ?? s.Stage;
+                return Terminal(next, Halt, "policy_violation",
+                    $"Action '{actionKey}' at stage '{s.Stage}' was denied.");
+            }
 
             case WaitForDesktopStepActivity.OutcomeBlocked:
-                return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
+            {
+                if (s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
+                    return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
+
+                return PauseForDecision(
+                    next,
+                    kind: "escalation",
+                    actionKey: ActionKeyForStage(s.Stage),
+                    question: $"Stage '{s.Stage}' reported it is blocked. Retry with guidance or abort?",
+                    options: new[] { "retry", "abort" },
+                    originalReason: "blocked");
+            }
 
             default: // NeedsRevision, Failed (and anything unknown, fail-closed)
             {
@@ -275,9 +421,20 @@ public static class DesktopCyclePolicy
                 if (used > MaxRetriesFor(s.Stage))
                 {
                     var failed = outcome == WaitForDesktopStepActivity.OutcomeFailed;
-                    return Terminal(next, Escalate,
-                        failed ? "step_failed" : "retries_exhausted",
-                        $"The {s.Stage} stage did not succeed after {used} attempts.");
+                    var reason = failed ? "step_failed" : "retries_exhausted";
+                    if (s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
+                    {
+                        return Terminal(next, Escalate, reason,
+                            $"The {s.Stage} stage did not succeed after {used} attempts.");
+                    }
+
+                    return PauseForDecision(
+                        next,
+                        kind: "escalation",
+                        actionKey: ActionKeyForStage(s.Stage),
+                        question: $"Stage '{s.Stage}' did not succeed after {used} attempts. Retry with guidance or abort?",
+                        options: new[] { "retry", "abort" },
+                        originalReason: reason);
                 }
                 return next with
                 {
@@ -291,6 +448,142 @@ public static class DesktopCyclePolicy
                 };
             }
         }
+    }
+
+    // ── Where a human/auto response (or expiry) leads ───────────────────
+
+    /// <summary>
+    /// Applies the answer delivered to <see cref="WaitForHumanResponseActivity"/> (whether
+    /// answered automatically by Desktop's orchestrator or by the user — accepted identically)
+    /// or transitions to a clear terminal outcome on expiry.
+    /// </summary>
+    public static DesktopCycleState ApplyHumanResponse(
+        DesktopCycleState s,
+        bool timedOut,
+        string? choice,
+        string? answer)
+    {
+        if (s.IsTerminal) return s;
+        var wait = s.PendingWait;
+        var cleared = s with
+        {
+            PendingWait = null,
+            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer, 2_000),
+        };
+
+        if (timedOut || wait is null)
+        {
+            return Terminal(cleared, Halt, "run_expired",
+                $"Decision wait at stage '{s.Stage}' expired without a response.");
+        }
+
+        var normalized = (choice ?? string.Empty).Trim().ToLowerInvariant();
+
+        switch (wait.Kind)
+        {
+            case "action_approval":
+                return normalized switch
+                {
+                    "approve" => cleared with
+                    {
+                        ApprovedActionKey = wait.ActionKey ?? ActionKeyForStage(s.Stage) ?? s.Stage,
+                        IsRevision = false,
+                    },
+                    "skip" when IsSkippableActionStage(s.Stage) => cleared with
+                    {
+                        IsRevision = false,
+                        ApprovedActionKey = null,
+                        Stage = NextStageAfterSuccess(s.Stage, s.IsChild),
+                    },
+                    _ => Terminal(cleared, Halt, "policy_violation",
+                        $"Action '{wait.ActionKey ?? s.Stage}' at stage '{s.Stage}' was denied."),
+                };
+
+            case "plan_decision":
+                return normalized switch
+                {
+                    "approve" => cleared with
+                    {
+                        PlanApproved = true,
+                        IsRevision = false,
+                        Stage = Implement,
+                    },
+                    "revise" => cleared with
+                    {
+                        PlanApproved = false,
+                        IsRevision = true,
+                        Stage = Plan,
+                    },
+                    _ => Terminal(cleared, Escalate, wait.OriginalReasonCode ?? "user_aborted",
+                        "Run stopped at plan decision."),
+                };
+
+            case "question":
+                return normalized switch
+                {
+                    "abort" => Terminal(cleared, Escalate, wait.OriginalReasonCode ?? "user_aborted",
+                        $"Run stopped at stage '{s.Stage}'."),
+                    _ => cleared with { IsRevision = true },
+                };
+
+            case "escalation":
+                if (normalized == "retry")
+                {
+                    var key = BudgetKey(s.Stage);
+                    var attempts = new Dictionary<string, int>(s.Attempts) { [key] = 0 };
+                    return cleared with
+                    {
+                        Attempts = attempts,
+                        HumanEscalations = s.HumanEscalations + 1,
+                        IsRevision = true,
+                        Stage = s.Stage == Verify ? Repair : s.Stage,
+                    };
+                }
+                return Terminal(cleared, Escalate, wait.OriginalReasonCode ?? "user_aborted",
+                    $"Escalation at stage '{s.Stage}' ended with choice '{normalized}'.");
+
+            default:
+                return Terminal(cleared, Escalate, "unknown_wait_kind",
+                    $"Unsupported wait kind '{wait.Kind}' at stage '{s.Stage}'.");
+        }
+    }
+
+    private static string NextStageAfterSuccess(string stage, bool isChild) => stage switch
+    {
+        Plan => Implement,
+        Implement => Verify,
+        Repair => Verify,
+        Verify => isChild ? Complete : Review,
+        Review => Push,
+        Push => OpenPr,
+        OpenPr => Merge,
+        Merge => Complete,
+        _ => Escalate,
+    };
+
+    private static DesktopCycleState PauseForDecision(
+        DesktopCycleState s,
+        string kind,
+        string? actionKey,
+        string question,
+        IReadOnlyList<string> options,
+        string originalReason)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            WaitSeq = seq,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{s.Stage}-{seq}",
+                Kind = kind,
+                Question = question,
+                Options = options,
+                ActionKey = actionKey,
+                TimeoutSeconds = s.HumanWaitTimeoutSeconds,
+                OriginalReasonCode = originalReason,
+            },
+        };
     }
 
     /// <summary>The terminal mailbox directive for a finished cycle.</summary>
@@ -336,7 +629,7 @@ public static class DesktopCyclePolicy
     }
 
     private static DesktopCycleState Terminal(DesktopCycleState s, string stage, string reason, string message)
-        => s with { Stage = stage, ReasonCode = reason, Message = message, LastStage = s.Stage };
+        => s with { Stage = stage, ReasonCode = reason, Message = message, LastStage = s.Stage, PendingWait = null };
 
     private static string LastRealStage(DesktopCycleState s) => s.LastStage ?? "done";
 
@@ -354,11 +647,28 @@ public static class DesktopCyclePolicy
         catch (JsonException) { return null; }
     }
 
-    private static string Brief(string stage, IssueContext issue, string goal, int attempt, string? lastNotes)
+    private static string? ActionKeyOf(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("action_key", out var k) && k.ValueKind == JsonValueKind.String
+                ? Truncate(k.GetString()!, 64)
+                : null;
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static string Brief(
+        string stage, IssueContext issue, string goal, int attempt, string? lastNotes, string? approvedActionKey)
     {
         var sb = new StringBuilder();
         sb.Append("# ").Append(char.ToUpperInvariant(stage[0])).Append(stage[1..]).Append("\n\n");
         sb.Append(goal).Append("\n\n");
+        if (!string.IsNullOrWhiteSpace(approvedActionKey))
+            sb.Append("Approval granted for action `").Append(approvedActionKey).Append("`. Proceed with execution.\n\n");
         sb.Append("## Issue\n\n**").Append(Truncate(issue.Title, 256)).Append("**\n\n");
         if (!string.IsNullOrWhiteSpace(issue.Summary)) sb.Append(Truncate(issue.Summary, 4_000)).Append("\n\n");
         if (issue.Labels.Count > 0) sb.Append("Labels: ").Append(string.Join(", ", issue.Labels.Take(16))).Append('\n');
@@ -368,6 +678,10 @@ public static class DesktopCyclePolicy
             sb.Append("\n## Revision ").Append(attempt.ToString(CultureInfo.InvariantCulture)).Append("\n\n");
             sb.Append("The previous attempt was not accepted. Address the findings before anything else.\n");
             if (!string.IsNullOrWhiteSpace(lastNotes)) sb.Append("\nPrevious notes:\n\n> ").Append(lastNotes.Replace("\n", "\n> ")).Append('\n');
+        }
+        else if (!string.IsNullOrWhiteSpace(lastNotes) && !string.IsNullOrWhiteSpace(approvedActionKey))
+        {
+            sb.Append("\nDecision notes:\n\n> ").Append(lastNotes.Replace("\n", "\n> ")).Append('\n');
         }
         return sb.ToString();
     }

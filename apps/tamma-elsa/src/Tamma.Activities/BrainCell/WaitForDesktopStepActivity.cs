@@ -37,13 +37,15 @@ namespace Tamma.Activities.BrainCell;
     "Tamma.BrainCell",
     "Wait For Desktop Step",
     "Emit one step for a tamma-brain client, then suspend on a durable bookmark until its receipt arrives")]
-[FlowNode(OutcomeSucceeded, OutcomeNeedsRevision, OutcomeFailed, OutcomeBlocked)]
+[FlowNode(OutcomeSucceeded, OutcomeNeedsRevision, OutcomeFailed, OutcomeBlocked, OutcomeNeedsApproval, OutcomeDenied)]
 public class WaitForDesktopStepActivity : Activity
 {
     public const string OutcomeSucceeded = "Succeeded";
     public const string OutcomeNeedsRevision = "NeedsRevision";
     public const string OutcomeFailed = "Failed";
     public const string OutcomeBlocked = "Blocked";
+    public const string OutcomeNeedsApproval = "NeedsApproval";
+    public const string OutcomeDenied = "Denied";
 
     public const string StepBookmarkName = "tamma-brain-step";
     public const string SpawnBookmarkName = "tamma-brain-spawn";
@@ -128,12 +130,25 @@ public class WaitForDesktopStepActivity : Activity
     /// <summary>The client's receipt arrived.</summary>
     private async ValueTask OnReceiptAsync(ActivityExecutionContext context)
     {
+        var stage = StageId.Get(context);
         var receipt = ReadString(context.WorkflowInput, DesktopStepMailbox.InputReceipt);
         var outcome = OutcomeForReceipt(receipt);
         Outcome.Set(context, outcome);
         ReceiptJson.Set(context, receipt);
         ChildResultsJson.Set(context, (string?)null);
-        _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", StageId.Get(context), outcome);
+
+        var (actionKey, actionOutcome) = ExtractActionFields(receipt, outcome);
+        if (actionKey is not null || actionOutcome is not null)
+        {
+            DesktopEventLedger.Append(
+                context,
+                DesktopRunEventKinds.ActionOutcome,
+                stageId: stage,
+                actionKey: actionKey,
+                actionOutcome: actionOutcome);
+        }
+
+        _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
     }
 
@@ -192,8 +207,23 @@ public class WaitForDesktopStepActivity : Activity
         {
             using var doc = JsonDocument.Parse(receiptJson);
             var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object
-                || !root.TryGetProperty("status", out var status)
+            if (root.ValueKind != JsonValueKind.Object)
+                return OutcomeFailed;
+
+            // Per-action autonomy dial outcome takes precedence when reported.
+            if (root.TryGetProperty("action_outcome", out var actionOutcome)
+                && actionOutcome.ValueKind == JsonValueKind.String)
+            {
+                switch (actionOutcome.GetString())
+                {
+                    case "needs_approval": return OutcomeNeedsApproval;
+                    case "denied": return OutcomeDenied;
+                    case "done": break; // fall through to standard status & gate checks
+                    default: return OutcomeFailed;
+                }
+            }
+
+            if (!root.TryGetProperty("status", out var status)
                 || status.ValueKind != JsonValueKind.String)
                 return OutcomeFailed;
 
@@ -235,6 +265,33 @@ public class WaitForDesktopStepActivity : Activity
 
     private static bool FlagIsFalse(JsonElement root, string name)
         => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.False;
+
+    private static (string? ActionKey, string? ActionOutcome) ExtractActionFields(string? receiptJson, string routedOutcome)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return (null, null);
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return (null, null);
+            var key = root.TryGetProperty("action_key", out var k) && k.ValueKind == JsonValueKind.String
+                ? k.GetString()
+                : null;
+            var rawOutcome = root.TryGetProperty("action_outcome", out var ao) && ao.ValueKind == JsonValueKind.String
+                ? ao.GetString()
+                : routedOutcome switch
+                {
+                    OutcomeNeedsApproval => "needs_approval",
+                    OutcomeDenied => "denied",
+                    _ => null,
+                };
+            return (key, rawOutcome);
+        }
+        catch (JsonException)
+        {
+            return (null, null);
+        }
+    }
 
     private static void WriteDirective(ActivityExecutionContext context, DesktopStepDirective directive)
         => context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =

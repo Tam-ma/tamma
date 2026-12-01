@@ -126,6 +126,40 @@ public class BrainCellWireFormatTests
         {
             Code = HaltCode.StepBudgetExhausted, Message = "m",
         })).Should().Be("{\"kind\":\"halt\",\"body\":{\"code\":\"step_budget_exhausted\",\"message\":\"m\"}}");
+
+        BrainCellWire.Serialize<InternalCellDecision>(new InternalCellDecision.AwaitHuman(new InternalAwaitHuman
+        {
+            WaitId = "w1", StageId = "merge", Kind = HumanWaitKind.ActionApproval,
+            Question = "Approve?", Options = new() { "approve", "deny" }, ActionKey = "merge", ExpiresAtMs = 999,
+        })).Should().Be("{\"kind\":\"await_human\",\"body\":{\"wait_id\":\"w1\",\"stage_id\":\"merge\",\"kind\":\"action_approval\",\"question\":\"Approve?\",\"options\":[\"approve\",\"deny\"],\"action_key\":\"merge\",\"expires_at_ms\":999}}");
+    }
+
+    [Test]
+    public void RespondAndEventsRequests_ValidateAgainstGatewaySchemas()
+    {
+        var respondJson = BrainCellWire.Serialize(new InternalCellRespondRequest
+        {
+            RunId = "run-1",
+            Caller = new InternalCaller { TenantId = "t1", SeatId = "s1", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop },
+            ElsaInstanceId = "inst-1",
+            BookmarkToken = "bm-1",
+            WaitId = "wait-merge-1",
+            Choice = "approve",
+            Answer = "looks good",
+            AnsweredBy = AnsweredBy.Auto,
+        });
+        MiniJsonSchema.Errors(Schema("internal_cell_respond_request"), JsonDocument.Parse(respondJson).RootElement)
+            .Should().BeEmpty();
+
+        var eventsJson = BrainCellWire.Serialize(new InternalCellEventsRequest
+        {
+            RunId = "run-1",
+            Caller = new InternalCaller { TenantId = "t1", SeatId = "s1", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop },
+            ElsaInstanceId = "inst-1",
+            AfterSeq = 2,
+        });
+        MiniJsonSchema.Errors(Schema("internal_cell_events_request"), JsonDocument.Parse(eventsJson).RootElement)
+            .Should().BeEmpty();
     }
 
     [Test]
@@ -169,9 +203,14 @@ public class BrainCellWireFormatTests
     private static IEnumerable<InternalCellDecision> SampleDecisions()
     {
         var state = DesktopCyclePolicy.Initial("{\"title\":\"Add a widget\",\"labels\":[\"fanout\"]}", isChild: false);
-        foreach (var stage in new[] { DesktopCyclePolicy.Plan, DesktopCyclePolicy.Verify, DesktopCyclePolicy.Repair, DesktopCyclePolicy.Review })
+        foreach (var stage in new[] { DesktopCyclePolicy.Plan, DesktopCyclePolicy.Verify, DesktopCyclePolicy.Repair, DesktopCyclePolicy.Review, DesktopCyclePolicy.Push, DesktopCyclePolicy.OpenPr, DesktopCyclePolicy.Merge })
             yield return new InternalCellDecision.Execute(DesktopCyclePolicy.StepFor(state with { Stage = stage }));
         yield return new InternalCellDecision.Execute(DesktopCyclePolicy.StepFor(state with { Stage = DesktopCyclePolicy.Implement, FannedOut = true }));
+        yield return new InternalCellDecision.AwaitHuman(new InternalAwaitHuman
+        {
+            WaitId = "wait-merge-1", StageId = "merge", Kind = HumanWaitKind.ActionApproval,
+            Question = "Approve merge?", Options = new() { "approve", "deny" }, ActionKey = "merge", ExpiresAtMs = 1_700_000_000_000,
+        });
         yield return new InternalCellDecision.Complete();
         yield return new InternalCellDecision.Escalate(new EscalationDirective { StageId = "review", ReasonCode = "retries_exhausted", Message = "m" });
         yield return new InternalCellDecision.Halt(new HaltReason { Code = HaltCode.RunExpired, Message = "m" });

@@ -182,12 +182,18 @@ public class BrainCellDecisionTests
     }
 
     [Test]
-    public void FailedOutcome_EscalatesAsStepFailed_OnExhaustion()
+    public void FailedOutcome_PausesForDecision_AndEscalatesAsStepFailed_OnAbort()
     {
         var s = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false);
         for (var i = 0; i <= DesktopCyclePolicy.MaxRetriesFor("plan"); i++)
             s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeFailed, null);
-        s.ReasonCode.Should().Be("step_failed");
+        s.PendingWait.Should().NotBeNull();
+        s.PendingWait!.Kind.Should().Be("escalation");
+        s.PendingWait.OriginalReasonCode.Should().Be("step_failed");
+
+        var aborted = DesktopCyclePolicy.ApplyHumanResponse(s, timedOut: false, choice: "abort", answer: null);
+        aborted.Stage.Should().Be(DesktopCyclePolicy.Escalate);
+        aborted.ReasonCode.Should().Be("step_failed");
     }
 
     [Test]
@@ -216,7 +222,7 @@ public class BrainCellDecisionTests
     {
         var s = DesktopCyclePolicy.Initial(
             BrainCellWire.Serialize(new IssueContext { Title = new string('t', 256), Summary = new string('s', 4_000) }), isChild: false);
-        foreach (var stage in new[] { "plan", "implement", "verify", "repair", "review" })
+        foreach (var stage in new[] { "plan", "implement", "verify", "repair", "review", "push", "open_pr", "merge" })
         {
             var step = DesktopCyclePolicy.StepFor(s with { Stage = stage, IsRevision = true, LastNotes = new string('n', 2_000) });
             step.Brief.Length.Should().BeLessThanOrEqualTo(32_000);
@@ -237,6 +243,9 @@ public class BrainCellDecisionTests
     [TestCase("{\"status\":\"needs_revision\"}", "NeedsRevision")]
     [TestCase("{\"status\":\"failed\"}", "Failed")]
     [TestCase("{\"status\":\"blocked\"}", "Blocked")]
+    [TestCase("{\"status\":\"succeeded\",\"action_outcome\":\"done\",\"action_key\":\"push\"}", "Succeeded")]
+    [TestCase("{\"status\":\"blocked\",\"action_outcome\":\"needs_approval\",\"action_key\":\"merge\"}", "NeedsApproval")]
+    [TestCase("{\"status\":\"blocked\",\"action_outcome\":\"denied\",\"action_key\":\"merge\"}", "Denied")]
     [TestCase("{\"status\":\"weird\"}", "Failed")]
     [TestCase("not json", "Failed")]
     [TestCase("", "Failed")]

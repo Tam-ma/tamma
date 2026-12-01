@@ -21,11 +21,13 @@ public sealed record BrainCellResult<T>(T? Value, int StatusCode, string? Error)
     public static BrainCellResult<T> Fail(int status, string error) => new(default, status, error);
 }
 
-/// <summary>The four operations a tamma-brain cell serves (<c>/internal/brain/v1/*</c>).</summary>
+/// <summary>The operations a tamma-brain cell serves (<c>/internal/brain/v1/*</c>).</summary>
 public interface IBrainCellBridgeService
 {
     Task<BrainCellResult<InternalCellDirectiveResponse>> StartAsync(InternalCellStartRequest request, CancellationToken ct);
     Task<BrainCellResult<InternalCellDirectiveResponse>> NextStepAsync(InternalCellNextStepRequest request, CancellationToken ct);
+    Task<BrainCellResult<InternalCellDirectiveResponse>> RespondAsync(InternalCellRespondRequest request, CancellationToken ct);
+    Task<BrainCellResult<RunEventsResponse>> EventsAsync(InternalCellEventsRequest request, CancellationToken ct);
     Task<BrainCellResult<EvaluateResponse>> EvaluateAsync(InternalCellEvaluateRequest request, CancellationToken ct);
     Task<BrainCellResult<OrcDecideResponse>> OrcDecideAsync(InternalCellOrcRequest request, CancellationToken ct);
 }
@@ -103,6 +105,7 @@ public sealed class BrainCellInstanceLocks
 public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 {
     public const string PropTenant = "Tamma:BrainCell:TenantId";
+    public const string PropSeat = "Tamma:BrainCell:SeatId";
     public const string PropPool = "Tamma:BrainCell:Pool";
     public const string PropRunId = "Tamma:BrainCell:RunId";
     public const string PropWorkflowId = "Tamma:BrainCell:WorkflowId";
@@ -178,12 +181,13 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
         await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
         {
-            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId),
+            WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
             CorrelationId = request.RunId,
             Input = new Dictionary<string, object> { [DesktopCycleWorkflowBase.InputIssueJson] = issueJson },
             Properties = new Dictionary<string, object>
             {
                 [PropTenant] = request.Caller.TenantId,
+                [PropSeat] = request.Caller.SeatId,
                 [PropPool] = _options.Pool.ToWire(),
                 [PropRunId] = request.RunId,
                 [PropWorkflowId] = request.WorkflowId,
@@ -217,7 +221,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
         using var _ = await _locks.AcquireAsync(request.ElsaInstanceId, ct).ConfigureAwait(false);
 
-        var (client, state, error) = await LoadOwnedAsync(request.ElsaInstanceId, request.Caller.TenantId, ct)
+        var (client, state, error) = await LoadOwnedAsync(
+                request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
             .ConfigureAwait(false);
         if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
 
@@ -227,6 +232,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
         if (directive?.BookmarkId is null)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "no_pending_step");
+        if (directive.Kind == DesktopDirectiveKinds.AwaitHuman)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "awaiting_human");
         if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
         if (!string.Equals(directive.StageId, request.StageId, StringComparison.Ordinal))
@@ -262,6 +269,98 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         return await RespondAsync(client, next, ct).ConfigureAwait(false);
     }
 
+    // ── respond (human / orchestrator decision wait) ────────────────────
+
+    public async Task<BrainCellResult<InternalCellDirectiveResponse>> RespondAsync(
+        InternalCellRespondRequest request, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(request.WaitId) || string.IsNullOrWhiteSpace(request.Choice))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_response");
+
+        using var _ = await _locks.AcquireAsync(request.ElsaInstanceId, ct).ConfigureAwait(false);
+
+        var (client, state, error) = await LoadOwnedAsync(
+                request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
+            .ConfigureAwait(false);
+        if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
+
+        var directive = DesktopStepMailbox.Read(Prop(state!, DesktopStepMailbox.DirectiveProperty));
+
+        // If Elsa's durable DelayFor timer already fired and ended the run with expiry,
+        // surface that clear terminal outcome to the caller instead of an opaque 409.
+        if (state!.Status == WorkflowStatus.Finished)
+        {
+            if (directive is { Kind: DesktopDirectiveKinds.Halt, ReasonCode: "run_expired" })
+                return await RespondAsync(client!, state, ct).ConfigureAwait(false);
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+        }
+
+        if (directive is null || directive.Kind != DesktopDirectiveKinds.AwaitHuman || directive.BookmarkId is null)
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_awaiting_human");
+        if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
+        if (!string.Equals(directive.WaitId, request.WaitId, StringComparison.Ordinal))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "wait_id_mismatch");
+
+        var choice = request.Choice.Trim().ToLowerInvariant();
+        if (directive.Options is { Count: > 0 }
+            && !directive.Options.Contains(choice, StringComparer.OrdinalIgnoreCase))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_choice");
+
+        var input = new Dictionary<string, object>
+        {
+            [DesktopStepMailbox.InputHumanWaitId] = request.WaitId,
+            [DesktopStepMailbox.InputHumanChoice] = choice,
+            [DesktopStepMailbox.InputHumanAnsweredBy] = request.AnsweredBy == AnsweredBy.Auto ? "auto" : "user",
+        };
+        if (request.Answer is not null)
+            input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
+
+        var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
+        if (resumed is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(resumed.Value.Status, resumed.Value.Code);
+
+        var next = await client!.ExportStateAsync(ct).ConfigureAwait(false);
+        return await RespondAsync(client, next, ct).ConfigureAwait(false);
+    }
+
+    // ── run / stage events (owning seat only) ───────────────────────────
+
+    public async Task<BrainCellResult<RunEventsResponse>> EventsAsync(
+        InternalCellEventsRequest request, CancellationToken ct)
+    {
+        var (_, state, error) = await LoadOwnedAsync(
+                request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
+            .ConfigureAwait(false);
+        if (error is not null) return BrainCellResult<RunEventsResponse>.Fail(error.Value.Status, error.Value.Code);
+
+        var events = DesktopEventLedger.ReadEvents(state!, request.AfterSeq)
+            .Select(e => new RunEventDto
+            {
+                Seq = e.Seq,
+                AtMs = e.AtMs,
+                Kind = e.Kind,
+                StageId = e.StageId,
+                FromStage = e.FromStage,
+                ToStage = e.ToStage,
+                ActionKey = e.ActionKey,
+                ActionOutcome = e.ActionOutcome,
+                WaitId = e.WaitId,
+                Choice = e.Choice,
+                AnsweredBy = ParseAnsweredBy(e.AnsweredBy),
+                Outcome = e.Outcome,
+                ReasonCode = e.ReasonCode,
+            })
+            .ToList();
+
+        return BrainCellResult<RunEventsResponse>.Success(new RunEventsResponse
+        {
+            ProtocolVersion = BrainCellWire.ProtocolVersion,
+            RunId = request.RunId,
+            WorkflowVersion = WorkflowVersionOf(state!),
+            Events = events,
+        });
+    }
+
     // ── evaluate / orc ──────────────────────────────────────────────────
 
     public async Task<BrainCellResult<EvaluateResponse>> EvaluateAsync(
@@ -272,7 +371,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (request.Issue is not null && !IsValidIssue(request.Issue))
             return BrainCellResult<EvaluateResponse>.Fail(400, "invalid_issue");
 
-        var (_, state, error) = await LoadOwnedAsync(request.ElsaInstanceId, request.Caller.TenantId, ct).ConfigureAwait(false);
+        var (_, state, error) = await LoadOwnedAsync(
+            request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct).ConfigureAwait(false);
         if (error is not null) return BrainCellResult<EvaluateResponse>.Fail(error.Value.Status, error.Value.Code);
         if (!TokenMatches(state!, request.BookmarkToken))
             return BrainCellResult<EvaluateResponse>.Fail(409, "stale_bookmark");
@@ -285,7 +385,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public async Task<BrainCellResult<OrcDecideResponse>> OrcDecideAsync(
         InternalCellOrcRequest request, CancellationToken ct)
     {
-        var (_, state, error) = await LoadOwnedAsync(request.ElsaInstanceId, request.Caller.TenantId, ct).ConfigureAwait(false);
+        var (_, state, error) = await LoadOwnedAsync(
+            request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct).ConfigureAwait(false);
         if (error is not null) return BrainCellResult<OrcDecideResponse>.Fail(error.Value.Status, error.Value.Code);
         if (state!.Status == WorkflowStatus.Finished)
             return BrainCellResult<OrcDecideResponse>.Fail(409, "instance_finished");
@@ -354,6 +455,18 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             case DesktopDirectiveKinds.SpawnRequest when directive.ChildRequests is { Count: > 0 }:
                 return await SpawnAsync(client, state, directive, ct).ConfigureAwait(false);
 
+            case DesktopDirectiveKinds.AwaitHuman when directive.WaitId is not null:
+                return Envelope(state, directive.BookmarkId, new InternalCellDecision.AwaitHuman(new InternalAwaitHuman
+                {
+                    WaitId = directive.WaitId,
+                    StageId = directive.StageId,
+                    Kind = ParseWaitKind(directive.WaitKind),
+                    Question = directive.Question ?? string.Empty,
+                    Options = directive.Options?.ToList() ?? new List<string>(),
+                    ActionKey = directive.ActionKey,
+                    ExpiresAtMs = directive.ExpiresAtMs ?? 0,
+                }));
+
             default:
                 return Faulted(state);
         }
@@ -376,13 +489,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 started.Add(childClient);
                 await childClient.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
                 {
-                    WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId),
+                    WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
                     ParentId = parentState.Id,
                     CorrelationId = parentState.CorrelationId,
                     Input = new Dictionary<string, object> { [DesktopCycleWorkflowBase.InputIssueJson] = child.IssueJson },
                     Properties = new Dictionary<string, object>
                     {
                         [PropTenant] = PropString(parentState, PropTenant)!,
+                        [PropSeat] = PropString(parentState, PropSeat) ?? string.Empty,
                         [PropPool] = PropString(parentState, PropPool)!,
                         [PropRunId] = PropString(parentState, PropRunId) ?? string.Empty,
                         [PropWorkflowId] = child.WorkflowId,
@@ -460,7 +574,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var results = new List<DesktopChildResult>();
         foreach (var child in reported)
         {
-            var (_, childState, error) = await LoadOwnedAsync(child.ElsaInstanceId, request.Caller.TenantId, ct)
+            var (_, childState, error) = await LoadOwnedAsync(
+                    child.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                 .ConfigureAwait(false);
             if (error is not null
                 || !string.Equals(PropString(childState!, PropParentInstance), parent.Id, StringComparison.Ordinal))
@@ -522,7 +637,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     private async Task<(IWorkflowClient? Client, WorkflowState? State, (int Status, string Code)? Error)> LoadOwnedAsync(
-        string instanceId, string tenantId, CancellationToken ct)
+        string instanceId, string tenantId, string seatId, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(instanceId) || instanceId.Length > 128)
             return (null, null, (404, "unknown_instance"));
@@ -540,8 +655,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         }
 
         // Same 404 for "missing" and "someone else's": an instance id discloses nothing.
+        var ownerSeat = PropString(state, PropSeat);
         if (!string.Equals(PropString(state, PropTenant), tenantId, StringComparison.Ordinal)
-            || !string.Equals(PropString(state, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal))
+            || !string.Equals(PropString(state, PropPool), _options.Pool.ToWire(), StringComparison.Ordinal)
+            || (!string.IsNullOrEmpty(ownerSeat) && !string.Equals(ownerSeat, seatId, StringComparison.Ordinal)))
             return (null, null, (404, "unknown_instance"));
 
         return (client, state, null);
@@ -591,6 +708,21 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         "run_expired" => HaltCode.RunExpired,
         "policy_violation" => HaltCode.PolicyViolation,
         _ => HaltCode.StepBudgetExhausted,
+    };
+
+    private static HumanWaitKind ParseWaitKind(string? kind) => kind switch
+    {
+        "plan_decision" => HumanWaitKind.PlanDecision,
+        "action_approval" => HumanWaitKind.ActionApproval,
+        "escalation" => HumanWaitKind.Escalation,
+        _ => HumanWaitKind.Question,
+    };
+
+    private static AnsweredBy? ParseAnsweredBy(string? raw) => raw switch
+    {
+        "auto" => AnsweredBy.Auto,
+        "user" => AnsweredBy.User,
+        _ => null,
     };
 
     private static (BrainRole, ModelTier) StepRoleTier(string stepJson)

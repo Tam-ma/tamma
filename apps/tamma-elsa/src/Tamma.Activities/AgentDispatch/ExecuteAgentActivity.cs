@@ -158,6 +158,23 @@ public class ExecuteAgentActivity : Activity, ITammaActivity
         var startedAt = DateTime.UtcNow;
         TammaEventEmitter.EmitStart(context, this, this, _logger);
 
+        var capabilities = context.GetService<Tamma.Activities.BrainCell.ICellCapabilityPolicy>();
+        if (capabilities is { AllowsGitHubActionsDispatch: false })
+        {
+            var unsupported = AgentExecutionResult.UnsupportedInPoolResult(
+                AgentProvider.Get(context), capabilities.Pool, "github_actions");
+            _logger?.LogWarning(
+                "ExecuteAgentActivity refused in pool '{Pool}': {Error}",
+                capabilities.Pool, unsupported.ErrorMessage);
+            SetOutputs(context, unsupported);
+            context.SetVariable("LastAgentExecutionResult", unsupported);
+            TammaEventEmitter.EmitFailure(
+                context, this, this, _logger, DateTime.UtcNow - startedAt,
+                unsupported.ErrorMessage ?? Tamma.Activities.BrainCell.CellCapabilityPolicy.UnsupportedInPoolCode);
+            await context.CompleteActivityWithOutcomesAsync("Failed");
+            return;
+        }
+
         // 2026-08-13 (engine-driven E2E run 38): store-rehydrated activities are
         // built by the [JsonConstructor] with NULL ctor-injected members — the
         // ctor-or-GetService idiom, or EVERY agent execution in a real engine

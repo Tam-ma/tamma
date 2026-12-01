@@ -1,29 +1,32 @@
 using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities;
+using Elsa.Workflows.Activities.Flowchart.Activities;
+using Elsa.Workflows.Models;
 using Tamma.Activities.BrainCell;
 using Tamma.Core.Documents.Resume;
 using Tamma.ElsaServer.BrainCell;
+using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
+using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 
 namespace Tamma.ElsaServer.Workflows;
 
 /// <summary>
-/// Wave 15A — the tamma-brain <b>cell</b> issue cycle (<c>DefinitionId = "desktop-issue-cycle"</c>)
-/// driven step by step by a Desktop or SaaS client through the gateway's
-/// <c>/internal/brain/v1/*</c> hop.
+/// The tamma-brain <b>cell</b> issue cycle (<c>DefinitionId = "desktop-issue-cycle"</c>)
+/// driven step by step through the gateway's <c>/internal/brain/v1/*</c> hop.
 ///
-/// <para>Shape: <c>plan → implement → verify ⇄ repair → review → complete</c>. An issue
-/// labelled <c>fanout</c> / <c>epic</c> / <c>fanout:N</c> fans the implement stage out to N
-/// <see cref="DesktopSubtaskWorkflow"/> children and fans back in before verify. Revisions retry
-/// a stage while its budget lasts; exhaustion escalates. The rules are
-/// <see cref="DesktopCyclePolicy"/>; this class is the Elsa shell around them: a persisted
-/// state variable, a <see cref="While"/> loop over ONE <see cref="WaitForDesktopStepActivity"/>
-/// (the only suspend point), and a finish step that writes the terminal directive.</para>
+/// <para>Built entirely from JSON-serializable Elsa <c>[Activity]</c> nodes and
+/// <see cref="Flowchart"/> connections (zero <c>Inline</c> delegates or C# lambdas), so
+/// <see cref="WorkflowSeeder"/> seeds it into Postgres as an editable, versioned definition
+/// that platform engineers can inspect and modify live in Elsa Studio.</para>
 ///
-/// <para>Started by <c>ElsaBrainCellBridgeService</c> with input <c>issueJson</c> (the wire
-/// <c>IssueContext</c>) and the run's tenant / pool / versions as instance properties.</para>
+/// <para>Shape: <c>plan → implement (optional fan-out) → verify ⇄ repair → review → push → open_pr → merge → complete</c>,
+/// with durable <see cref="WaitForHumanResponseActivity"/> pause/resume bookmarks for decisions,
+/// per-action approvals and escalations.</para>
 /// </summary>
-[ResumeBehavior(ResumeMode.BookmarkSuspend, SuspendActivities = new[] { typeof(WaitForDesktopStepActivity) })]
+[ResumeBehavior(
+    ResumeMode.BookmarkSuspend,
+    SuspendActivities = new[] { typeof(WaitForDesktopStepActivity), typeof(WaitForHumanResponseActivity) })]
 public class DesktopIssueCycleWorkflow : DesktopCycleWorkflowBase
 {
     public const string WorkflowDefinitionId = DesktopCyclePolicy.RootWorkflowId;
@@ -34,13 +37,13 @@ public class DesktopIssueCycleWorkflow : DesktopCycleWorkflowBase
 }
 
 /// <summary>
-/// Wave 15A — one fanned-out part of a <see cref="DesktopIssueCycleWorkflow"/>
+/// One fanned-out part of a <see cref="DesktopIssueCycleWorkflow"/>
 /// (<c>DefinitionId = "desktop-subtask"</c>): <c>implement → verify ⇄ repair → complete</c>.
-/// Child-only: the bridge starts it at fan-out and refuses it as a root workflow. Its
-/// <c>brainOutcome</c> output (<c>completed</c> / <c>escalated</c> / <c>halted</c>) is what the
-/// parent's fan-in is checked against.
+/// Child-only: the bridge starts it at fan-out and refuses it as a root workflow.
 /// </summary>
-[ResumeBehavior(ResumeMode.BookmarkSuspend, SuspendActivities = new[] { typeof(WaitForDesktopStepActivity) })]
+[ResumeBehavior(
+    ResumeMode.BookmarkSuspend,
+    SuspendActivities = new[] { typeof(WaitForDesktopStepActivity), typeof(WaitForHumanResponseActivity) })]
 public class DesktopSubtaskWorkflow : DesktopCycleWorkflowBase
 {
     public const string WorkflowDefinitionId = DesktopCyclePolicy.ChildWorkflowId;
@@ -50,7 +53,7 @@ public class DesktopSubtaskWorkflow : DesktopCycleWorkflowBase
     protected override bool IsChild => true;
 }
 
-/// <summary>The shared Elsa shell of the desktop cycle workflows.</summary>
+/// <summary>The shared, Studio-editable Flowchart shell of the desktop cycle workflows.</summary>
 public abstract class DesktopCycleWorkflowBase : WorkflowBase
 {
     /// <summary>Workflow input: the wire <c>IssueContext</c> JSON.</summary>
@@ -67,76 +70,152 @@ public abstract class DesktopCycleWorkflowBase : WorkflowBase
         builder.Version = WorkflowVersions.ComputedVersion;
         builder.Description = IsChild
             ? "tamma-brain cell sub-workflow: implement → verify ⇄ repair → complete, one client step at a time"
-            : "tamma-brain cell issue cycle: plan → implement (optional fan-out) → verify ⇄ repair → review → complete, one client step at a time";
+            : "tamma-brain cell issue cycle: plan → implement → verify ⇄ repair → review → push → open_pr → merge → complete, with durable pause/resume waits";
 
-        var cycle = builder.WithVariable<string>("CycleStateJson", string.Empty).Persisted();
-        var outcome = builder.WithVariable<string>("LastOutcome", string.Empty).Persisted();
-        var receipt = builder.WithVariable<string>("LastReceiptJson", string.Empty).Persisted();
-        var childResults = builder.WithVariable<string>("LastChildResultsJson", string.Empty).Persisted();
-        var isChild = IsChild;
+        var cycleVar = builder.WithVariable<string>("CycleStateJson", string.Empty).Persisted();
+        var stageVar = builder.WithVariable<string>("CurrentStageId", string.Empty).Persisted();
+        var stepJsonVar = builder.WithVariable<string?>("CurrentStepJson", null).Persisted();
+        var fanOutJsonVar = builder.WithVariable<string?>("CurrentFanOutJson", null).Persisted();
+        var outcomeVar = builder.WithVariable<string>("LastOutcome", string.Empty).Persisted();
+        var receiptVar = builder.WithVariable<string?>("LastReceiptJson", null).Persisted();
+        var childResultsVar = builder.WithVariable<string?>("LastChildResultsJson", null).Persisted();
 
-        var init = new Inline(ctx =>
-        {
-            var issueJson = ctx.GetWorkflowInput<string>(InputIssueJson);
-            cycle.Set(ctx, DesktopCyclePolicy.Serialize(DesktopCyclePolicy.Initial(issueJson, isChild)));
-        })
+        var waitIdVar = builder.WithVariable<string?>("PendingWaitId", null).Persisted();
+        var waitKindVar = builder.WithVariable<string?>("PendingWaitKind", null).Persisted();
+        var waitQuestionVar = builder.WithVariable<string?>("PendingWaitQuestion", null).Persisted();
+        var waitOptionsVar = builder.WithVariable<string?>("PendingWaitOptionsJson", null).Persisted();
+        var waitActionKeyVar = builder.WithVariable<string?>("PendingWaitActionKey", null).Persisted();
+        var waitTimeoutVar = builder.WithVariable<int>(
+            "PendingWaitTimeoutSeconds", WaitForHumanResponseActivity.DefaultTimeoutSeconds).Persisted();
+        var humanChoiceVar = builder.WithVariable<string?>("LastHumanChoice", null).Persisted();
+        var humanAnswerVar = builder.WithVariable<string?>("LastHumanAnswer", null).Persisted();
+        var humanTimedOutVar = builder.WithVariable<bool>("LastHumanTimedOut", false).Persisted();
+
+        var init = new DesktopCycleInitActivity
         {
             Id = "InitCycle",
             Name = "Init Cycle",
+            IsChild = new Input<bool>(IsChild),
+            DefaultHumanWaitTimeoutSeconds = new Input<int>(WaitForHumanResponseActivity.DefaultTimeoutSeconds),
+            CycleStateJson = new Output<string>(cycleVar),
         };
 
-        var wait = new WaitForDesktopStepActivity
+        var prepare = new DesktopCyclePrepareStepActivity
+        {
+            Id = "PrepareStep",
+            Name = "Prepare Step",
+            CycleStateJson = new Input<string>(cycleVar),
+            StageId = new Output<string>(stageVar),
+            StepJson = new Output<string?>(stepJsonVar),
+            FanOutJson = new Output<string?>(fanOutJsonVar),
+            WaitId = new Output<string?>(waitIdVar),
+            WaitKind = new Output<string?>(waitKindVar),
+            WaitQuestion = new Output<string?>(waitQuestionVar),
+            WaitOptionsJson = new Output<string?>(waitOptionsVar),
+            WaitActionKey = new Output<string?>(waitActionKeyVar),
+            WaitTimeoutSeconds = new Output<int>(waitTimeoutVar),
+        };
+
+        var waitStep = new WaitForDesktopStepActivity
         {
             Id = "WaitForDesktopStep",
             Name = "Wait For Desktop Step",
-            StageId = new(ctx => State(cycle.Get(ctx)).Stage),
-            StepJson = new(ctx => DesktopCyclePolicy.StepJsonFor(State(cycle.Get(ctx)))),
-            FanOutJson = new(ctx => DesktopCyclePolicy.FanOutJsonFor(State(cycle.Get(ctx)))),
-            AwaitAll = new(true),
-            Outcome = new(outcome),
-            ReceiptJson = new(receipt),
-            ChildResultsJson = new(childResults),
+            StageId = new Input<string>(stageVar),
+            StepJson = new Input<string?>(stepJsonVar),
+            FanOutJson = new Input<string?>(fanOutJsonVar),
+            AwaitAll = new Input<bool>(true),
+            Outcome = new Output<string>(outcomeVar),
+            ReceiptJson = new Output<string?>(receiptVar),
+            ChildResultsJson = new Output<string?>(childResultsVar),
         };
 
-        var advance = new Inline(ctx =>
-        {
-            var next = DesktopCyclePolicy.Advance(
-                State(cycle.Get(ctx)), outcome.Get(ctx) ?? string.Empty, receipt.Get(ctx));
-            cycle.Set(ctx, DesktopCyclePolicy.Serialize(next));
-        })
+        var advance = new DesktopCycleAdvanceActivity
         {
             Id = "AdvanceCycle",
             Name = "Advance Cycle",
+            CycleStateJson = new Input<string>(cycleVar),
+            Outcome = new Input<string>(outcomeVar),
+            ReceiptJson = new Input<string?>(receiptVar),
+            NextCycleStateJson = new Output<string>(cycleVar),
         };
 
-        var loop = new While(ctx => !State(cycle.Get(ctx)).IsTerminal,
-            new Sequence { Id = "StepLoopBody", Activities = { wait, advance } })
+        var waitHuman = new WaitForHumanResponseActivity
         {
-            Id = "StepLoop",
-            Name = "Step Loop",
+            Id = "WaitForHumanResponse",
+            Name = "Wait For Human Response",
+            StageId = new Input<string>(stageVar),
+            WaitId = new Input<string>(waitIdVar),
+            WaitKind = new Input<string>(waitKindVar),
+            Question = new Input<string>(waitQuestionVar),
+            OptionsJson = new Input<string?>(waitOptionsVar),
+            ActionKey = new Input<string?>(waitActionKeyVar),
+            TimeoutSeconds = new Input<int>(waitTimeoutVar),
+            Choice = new Output<string?>(humanChoiceVar),
+            Answer = new Output<string?>(humanAnswerVar),
+            TimedOut = new Output<bool>(humanTimedOutVar),
         };
 
-        var finish = new Inline(ctx =>
+        var applyHuman = new DesktopCycleApplyHumanResponseActivity
         {
-            var final = State(cycle.Get(ctx));
-            ctx.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
-                DesktopStepMailbox.Serialize(DesktopCyclePolicy.TerminalDirective(final));
-            ctx.WorkflowExecutionContext.Output[DesktopStepMailbox.OutcomeOutput] = DesktopCyclePolicy.ChildOutcomeOf(final);
-        })
+            Id = "ApplyHumanResponse",
+            Name = "Apply Human Response",
+            CycleStateJson = new Input<string>(cycleVar),
+            TimedOut = new Input<bool>(humanTimedOutVar),
+            Choice = new Input<string?>(humanChoiceVar),
+            Answer = new Input<string?>(humanAnswerVar),
+            NextCycleStateJson = new Output<string>(cycleVar),
+        };
+
+        var finishCycle = new DesktopCycleFinishActivity
         {
             Id = "FinishCycle",
             Name = "Finish Cycle",
+            CycleStateJson = new Input<string>(cycleVar),
         };
 
-        builder.Root = new Sequence
+        var finish = new Finish
         {
-            Id = "DesktopCycleSequence",
-            Activities = { init, loop, finish },
+            Id = "Done",
+            Name = "Done",
+        };
+
+        builder.Root = new Flowchart
+        {
+            Id = "DesktopCycleFlowchart",
+            Name = DisplayName,
+            Start = init,
+            Activities =
+            {
+                init,
+                prepare,
+                waitStep,
+                advance,
+                waitHuman,
+                applyHuman,
+                finishCycle,
+                finish,
+            },
+            Connections =
+            {
+                new FlowConnection(init, prepare),
+                new FlowConnection(new FlowEndpoint(prepare, DesktopCyclePrepareStepActivity.OutcomeExecuteStep), new FlowEndpoint(waitStep)),
+                new FlowConnection(new FlowEndpoint(prepare, DesktopCyclePrepareStepActivity.OutcomeAwaitHuman), new FlowEndpoint(waitHuman)),
+                new FlowConnection(new FlowEndpoint(prepare, DesktopCyclePrepareStepActivity.OutcomeTerminal), new FlowEndpoint(finishCycle)),
+
+                new FlowConnection(new FlowEndpoint(waitStep, WaitForDesktopStepActivity.OutcomeSucceeded), new FlowEndpoint(advance)),
+                new FlowConnection(new FlowEndpoint(waitStep, WaitForDesktopStepActivity.OutcomeNeedsRevision), new FlowEndpoint(advance)),
+                new FlowConnection(new FlowEndpoint(waitStep, WaitForDesktopStepActivity.OutcomeFailed), new FlowEndpoint(advance)),
+                new FlowConnection(new FlowEndpoint(waitStep, WaitForDesktopStepActivity.OutcomeBlocked), new FlowEndpoint(advance)),
+                new FlowConnection(new FlowEndpoint(waitStep, WaitForDesktopStepActivity.OutcomeNeedsApproval), new FlowEndpoint(advance)),
+                new FlowConnection(new FlowEndpoint(waitStep, WaitForDesktopStepActivity.OutcomeDenied), new FlowEndpoint(advance)),
+                new FlowConnection(advance, prepare),
+
+                new FlowConnection(new FlowEndpoint(waitHuman, WaitForHumanResponseActivity.OutcomeResponded), new FlowEndpoint(applyHuman)),
+                new FlowConnection(new FlowEndpoint(waitHuman, WaitForHumanResponseActivity.OutcomeExpired), new FlowEndpoint(applyHuman)),
+                new FlowConnection(applyHuman, prepare),
+
+                new FlowConnection(finishCycle, finish),
+            },
         };
     }
-
-    private static DesktopCycleState State(string? json)
-        => string.IsNullOrWhiteSpace(json)
-            ? throw new InvalidOperationException("Desktop cycle state is not initialised.")
-            : DesktopCyclePolicy.Deserialize(json);
 }

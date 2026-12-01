@@ -1,5 +1,6 @@
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.AgentDispatch.Models;
+using Tamma.Activities.BrainCell;
 
 namespace Tamma.Activities.AgentDispatch;
 
@@ -24,25 +25,37 @@ public sealed class GitHubActionsExecutor : IAgentExecutor
     private readonly IAgentResultCollectorService _collector;
     private readonly ILogger<GitHubActionsExecutor>? _logger;
     private readonly AgentMonitorOptions _monitorOptions;
+    private readonly ICellCapabilityPolicy? _capabilities;
 
     public GitHubActionsExecutor(
         IAgentDispatchService dispatch,
         IAgentMonitorService monitor,
         IAgentResultCollectorService collector,
         AgentMonitorOptions? monitorOptions = null,
-        ILogger<GitHubActionsExecutor>? logger = null)
+        ILogger<GitHubActionsExecutor>? logger = null,
+        ICellCapabilityPolicy? capabilities = null)
     {
         _dispatch = dispatch;
         _monitor = monitor;
         _collector = collector;
         _monitorOptions = monitorOptions ?? AgentMonitorOptions.Default;
         _logger = logger;
+        _capabilities = capabilities;
     }
 
     public async Task<AgentExecutionResult> ExecuteAsync(
         AgentExecutionRequest request,
         CancellationToken cancellationToken = default)
     {
+        if (_capabilities is { AllowsGitHubActionsDispatch: false })
+        {
+            _logger?.LogWarning(
+                "GitHubActionsExecutor refused in pool '{Pool}' ({Code})",
+                _capabilities.Pool, CellCapabilityPolicy.UnsupportedInPoolCode);
+            return AgentExecutionResult.UnsupportedInPoolResult(
+                request.AgentProvider, _capabilities.Pool, "github_actions");
+        }
+
         // 1. Dispatch.
         var dispatchResult = await _dispatch.DispatchAsync(request, cancellationToken).ConfigureAwait(false);
         if (!dispatchResult.Success)
@@ -50,6 +63,11 @@ public sealed class GitHubActionsExecutor : IAgentExecutor
             _logger?.LogWarning(
                 "GitHubActionsExecutor dispatch failed for {Repository}/{Branch}: {Error}",
                 request.Repository, request.BranchName, dispatchResult.ErrorMessage);
+            if (dispatchResult.UnsupportedInPool)
+            {
+                return AgentExecutionResult.UnsupportedInPoolResult(
+                    request.AgentProvider, _capabilities?.Pool ?? "desktop", "workflow_dispatch");
+            }
             return AgentExecutionResult.Failed(
                 dispatchResult.ErrorMessage ?? "Dispatch failed",
                 request.AgentProvider,
