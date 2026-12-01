@@ -135,6 +135,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private readonly BrainCellInstanceLocks _locks;
     private readonly ILogger<ElsaBrainCellBridgeService> _logger;
     private readonly IDistributedLockProvider? _distributedLocks;
+    private readonly TimeSpan _lockTimeout;
 
     public ElsaBrainCellBridgeService(
         IWorkflowRuntime runtime,
@@ -143,25 +144,35 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         BrainCellOptions options,
         BrainCellInstanceLocks locks,
         ILogger<ElsaBrainCellBridgeService> logger,
-        IDistributedLockProvider? distributedLocks = null)
+        IDistributedLockProvider? distributedLocks = null,
+        Microsoft.Extensions.Options.IOptions<Elsa.Common.DistributedHosting.DistributedLockingOptions>? lockingOptions = null)
     {
-        _runtime = runtime;
+        // Unwrap DistributedLockingWorkflowRuntime: the bridge explicitly acquires
+        // `workflow-instance:{id}` around every mutating operation and executes against the raw
+        // runtime directly, so no ambient/AsyncLocal re-entrancy state is ever needed or leaked
+        // into DelayFor timers scheduled during a run.
+        _runtime = runtime is DistributedLockingWorkflowRuntime wrapped ? wrapped.Inner : runtime;
         _bookmarks = bookmarks;
         _instances = instances;
         _options = options;
         _locks = locks;
         _logger = logger;
         _distributedLocks = distributedLocks;
+        _lockTimeout = lockingOptions?.Value.LockAcquisitionTimeout is { } t && t > TimeSpan.Zero
+            ? t
+            : runtime is DistributedLockingWorkflowRuntime w
+                ? w.LockTimeout
+                : WorkflowInstanceLock.DefaultTimeout;
     }
 
     private Task<T> WithLockAsync<T>(string lockName, CancellationToken ct, Func<Task<T>> action)
-        => WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, lockName, WorkflowInstanceLock.DefaultTimeout, ct, action);
+        => WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, lockName, _lockTimeout, ct, action);
 
     private Task<T> WithInstanceLockAsync<T>(string instanceId, CancellationToken ct, Func<Task<T>> action)
         => WithLockAsync(WorkflowInstanceLock.KeyForInstance(instanceId), ct, action);
 
     private Task WithInstanceLockAsync(string instanceId, CancellationToken ct, Func<Task> action)
-        => WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, WorkflowInstanceLock.KeyForInstance(instanceId), WorkflowInstanceLock.DefaultTimeout, ct, action);
+        => WorkflowInstanceLock.RunAsync(_distributedLocks, _locks, WorkflowInstanceLock.KeyForInstance(instanceId), _lockTimeout, ct, action);
 
     // ── start ───────────────────────────────────────────────────────────
 

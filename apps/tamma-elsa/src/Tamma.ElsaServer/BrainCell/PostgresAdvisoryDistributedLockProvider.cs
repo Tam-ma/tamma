@@ -2,7 +2,9 @@ using System.Buffers.Binary;
 using System.Data;
 using System.Security.Cryptography;
 using System.Text;
+using Elsa.Common.DistributedHosting;
 using Medallion.Threading;
+using Microsoft.Extensions.Configuration;
 using Npgsql;
 
 namespace Tamma.ElsaServer.BrainCell;
@@ -11,9 +13,10 @@ namespace Tamma.ElsaServer.BrainCell;
 /// Cross-process PostgreSQL session advisory-lock implementation of
 /// <see cref="IDistributedLockProvider"/> (zero extra NuGet dependencies — uses Npgsql).
 ///
-/// <para>Uses a dedicated small Npgsql connection pool (<c>Application Name=tamma-locks</c>,
-/// <c>MaxPoolSize &lt;= 16</c>) isolated from EF Core's connection pool so lock holders waiting
-/// on EF queries can never starve EF Core connections.</para>
+/// <para>Uses a dedicated Npgsql connection pool (<c>Application Name=tamma-locks</c>,
+/// configurable <c>MaxPoolSize</c> defaulting to <see cref="DefaultMaxLockPoolSize"/>) isolated
+/// from EF Core's connection pool so lock holders waiting on EF queries can never starve EF Core
+/// connections.</para>
 ///
 /// <para>Coordinates multiple cells sharing one pool Postgres database (e.g.
 /// <c>desktop-cell-1</c> + <c>desktop-cell-2</c> against <c>elsa-desktop-db</c>) across:</para>
@@ -31,35 +34,80 @@ namespace Tamma.ElsaServer.BrainCell;
 /// </summary>
 public sealed class PostgresAdvisoryDistributedLockProvider : IDistributedLockProvider
 {
-    public const int DefaultMaxLockPoolSize = 16;
+    public const int DefaultMaxLockPoolSize = 50;
+    public const int MinLockPoolSize = 4;
+    public const int MaxAllowedLockPoolSize = 200;
 
     private readonly string _lockConnectionString;
 
-    public PostgresAdvisoryDistributedLockProvider(string connectionString)
+    public PostgresAdvisoryDistributedLockProvider(string connectionString, int? maxPoolSize = null)
     {
         if (string.IsNullOrWhiteSpace(connectionString))
             throw new ArgumentException("Connection string is required.", nameof(connectionString));
-        _lockConnectionString = BuildLockConnectionString(connectionString);
+        _lockConnectionString = BuildLockConnectionString(connectionString, maxPoolSize);
     }
 
     /// <summary>
-    /// Derives a distinct Npgsql connection string so lock sessions use a dedicated small pool
+    /// Resolves the dedicated lock pool size from configuration
+    /// (<c>Elsa:DistributedLocking:MaxPoolSize</c> or <c>TAMMA_LOCK_MAX_POOL_SIZE</c>),
+    /// defaulting to <see cref="DefaultMaxLockPoolSize"/>.
+    /// </summary>
+    public static int ResolveMaxPoolSize(IConfiguration? configuration)
+    {
+        var raw = configuration?["Elsa:DistributedLocking:MaxPoolSize"]
+            ?? configuration?["TAMMA_LOCK_MAX_POOL_SIZE"]
+            ?? Environment.GetEnvironmentVariable("TAMMA_LOCK_MAX_POOL_SIZE");
+
+        if (int.TryParse(raw, out var configured) && configured > 0)
+            return Math.Clamp(configured, MinLockPoolSize, MaxAllowedLockPoolSize);
+
+        return DefaultMaxLockPoolSize;
+    }
+
+    /// <summary>
+    /// Resolves the workflow-instance lock acquisition timeout from configuration
+    /// (<c>Elsa:DistributedLocking:LockAcquisitionTimeout</c>), falling back to Elsa's
+    /// <see cref="DistributedLockingOptions.LockAcquisitionTimeout"/> (default 10 minutes).
+    /// </summary>
+    public static TimeSpan ResolveLockAcquisitionTimeout(
+        IConfiguration? configuration,
+        DistributedLockingOptions? elsaOptions = null)
+    {
+        var raw = configuration?["Elsa:DistributedLocking:LockAcquisitionTimeout"];
+        if (!string.IsNullOrWhiteSpace(raw))
+        {
+            if (TimeSpan.TryParse(raw, out var parsed) && parsed > TimeSpan.Zero)
+                return parsed;
+            if (int.TryParse(raw, out var seconds) && seconds > 0)
+                return TimeSpan.FromSeconds(seconds);
+        }
+
+        if (elsaOptions is not null && elsaOptions.LockAcquisitionTimeout > TimeSpan.Zero)
+            return elsaOptions.LockAcquisitionTimeout;
+
+        return WorkflowInstanceLock.DefaultTimeout;
+    }
+
+    /// <summary>
+    /// Derives a distinct Npgsql connection string so lock sessions use a dedicated pool
     /// separate from EF Core's connection pool.
     /// </summary>
-    public static string BuildLockConnectionString(string connectionString)
+    public static string BuildLockConnectionString(string connectionString, int? maxPoolSize = null)
     {
+        var targetPoolSize = maxPoolSize is > 0
+            ? Math.Clamp(maxPoolSize.Value, MinLockPoolSize, MaxAllowedLockPoolSize)
+            : DefaultMaxLockPoolSize;
+
         var builder = new NpgsqlConnectionStringBuilder(connectionString)
         {
             Pooling = true,
+            MaxPoolSize = targetPoolSize,
         };
         builder.ApplicationName = string.IsNullOrWhiteSpace(builder.ApplicationName)
             ? "tamma-locks"
             : builder.ApplicationName.EndsWith("-locks", StringComparison.Ordinal)
                 ? builder.ApplicationName
                 : $"{builder.ApplicationName}-locks";
-        builder.MaxPoolSize = builder.MaxPoolSize > 0
-            ? Math.Min(builder.MaxPoolSize, DefaultMaxLockPoolSize)
-            : DefaultMaxLockPoolSize;
         return builder.ConnectionString;
     }
 

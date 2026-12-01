@@ -1,4 +1,4 @@
-using System.Collections.Immutable;
+using Elsa.Scheduling;
 using Elsa.Workflows;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Entities;
@@ -12,32 +12,36 @@ using Elsa.Workflows.Runtime.Requests;
 using Elsa.Workflows.Runtime.Results;
 using Elsa.Workflows.State;
 using Medallion.Threading;
+using Microsoft.Extensions.Logging;
 
 namespace Tamma.ElsaServer.BrainCell;
 
 /// <summary>
-/// Re-entrancy-aware workflow instance locking helper shared across:
+/// Non-reentrant workflow instance locking helper shared across:
 /// <list type="bullet">
 ///   <item><see cref="DistributedLockingWorkflowRuntime"/> / <see cref="DistributedLockingWorkflowClient"/>
-///     (every <see cref="IWorkflowClient"/> resume/cancel, including Elsa's <c>DelayFor</c> timer
-///     <c>ResumeWorkflowTask</c>).</item>
-///   <item><see cref="ElsaBrainCellBridgeService"/> (load → validate → resume → export).</item>
-///   <item>Elsa's built-in <c>WorkflowResumer</c> (which uses the same <c>workflow-instance:{id}</c> lock key).</item>
+///     (every <see cref="IWorkflowClient"/> execution/resume/cancel, including Elsa's <c>DelayFor</c>
+///     timer <c>ResumeWorkflowTask</c>).</item>
+///   <item><see cref="ElsaBrainCellBridgeService"/> (load → validate → resume → export, which
+///     acquires <c>workflow-instance:{id}</c> once and calls <see cref="DistributedLockingWorkflowRuntime.Inner"/>
+///     directly).</item>
 /// </list>
 ///
-/// <para>Uses <see cref="RunAsync{T}"/> so the <see cref="AsyncLocal{T}"/> re-entrancy set flows
-/// downward into nested calls (e.g. <see cref="ElsaBrainCellBridgeService"/> calling
-/// <see cref="IWorkflowClient.RunInstanceAsync"/>) without losing <see cref="ExecutionContext"/>
-/// across an <c>async</c> return, while any competing request, firing timer, or peer cell blocks
-/// on the shared distributed lock.</para>
+/// <para>Intentionally stores NO ambient / <c>AsyncLocal</c> held-lock state. Elsa schedules
+/// <c>DelayFor</c> timers (<c>System.Timers.Timer</c>) inside a running workflow's execution
+/// context; avoiding ambient re-entrancy guarantees timers created under a lock ALWAYS acquire
+/// the distributed lock when they fire later. Note: Elsa's built-in <c>WorkflowResumer</c>
+/// locks <c>workflow-resumer:{filter}</c> (a distinct key space).</para>
 /// </summary>
 public static class WorkflowInstanceLock
 {
-    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromSeconds(30);
+    /// <summary>Matches Elsa's <c>DistributedLockingOptions.LockAcquisitionTimeout</c> default (10 minutes).</summary>
+    public static readonly TimeSpan DefaultTimeout = TimeSpan.FromMinutes(10);
 
-    private static readonly AsyncLocal<ImmutableHashSet<string>?> HeldLocks = new();
+    /// <summary>Default reschedule delay when a bookmark/timer resume hits a lock acquisition timeout.</summary>
+    public static readonly TimeSpan DefaultTimeoutRescheduleDelay = TimeSpan.FromSeconds(5);
 
-    /// <summary>Canonical lock name matching Elsa's <c>WorkflowResumer</c> convention.</summary>
+    /// <summary>Canonical per-instance lock name shared by the runtime decorator and the bridge.</summary>
     public static string KeyForInstance(string workflowInstanceId) => $"workflow-instance:{workflowInstanceId}";
 
     public static async Task<T> RunAsync<T>(
@@ -48,10 +52,6 @@ public static class WorkflowInstanceLock
         CancellationToken ct,
         Func<Task<T>> action)
     {
-        var current = HeldLocks.Value ?? ImmutableHashSet<string>.Empty;
-        if (current.Contains(lockKey))
-            return await action().ConfigureAwait(false);
-
         IAsyncDisposable? handle = null;
         if (distributedLocks is not null)
         {
@@ -63,15 +63,12 @@ public static class WorkflowInstanceLock
             handle = new SyncToAsyncDisposable(local);
         }
 
-        var previous = HeldLocks.Value;
-        HeldLocks.Value = current.Add(lockKey);
         try
         {
             return await action().ConfigureAwait(false);
         }
         finally
         {
-            HeldLocks.Value = previous;
             if (handle is not null)
                 await handle.DisposeAsync().ConfigureAwait(false);
         }
@@ -108,7 +105,9 @@ public static class WorkflowInstanceLock
 ///
 /// <para>This closes the cross-cell race between a <c>DelayFor</c> timer firing on one cell and
 /// a <c>/respond</c> (or duplicate timer after restart) running on another cell sharing the same
-/// pool Postgres database.</para>
+/// pool Postgres database. If a bookmark/timer resume hits a lock acquisition timeout (for example
+/// while waiting behind a long-running SaaS workflow or a saturated lock pool), it reschedules the
+/// bookmark via <see cref="IWorkflowScheduler"/> rather than dropping the timer until restart.</para>
 /// </summary>
 #pragma warning disable CS0618 // Forwarding obsolete IWorkflowRuntime members to inner runtime
 public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
@@ -117,18 +116,39 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
     private readonly IDistributedLockProvider? _distributedLocks;
     private readonly BrainCellInstanceLocks? _localLocks;
     private readonly TimeSpan _lockTimeout;
+    private readonly IWorkflowScheduler? _workflowScheduler;
+    private readonly TimeSpan _timeoutRescheduleDelay;
+    private readonly ILogger<DistributedLockingWorkflowRuntime>? _logger;
 
     public DistributedLockingWorkflowRuntime(
         IWorkflowRuntime inner,
         IDistributedLockProvider? distributedLocks,
         BrainCellInstanceLocks? localLocks = null,
-        TimeSpan? lockTimeout = null)
+        TimeSpan? lockTimeout = null,
+        IWorkflowScheduler? workflowScheduler = null,
+        TimeSpan? timeoutRescheduleDelay = null,
+        ILogger<DistributedLockingWorkflowRuntime>? logger = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
         _localLocks = localLocks;
-        _lockTimeout = lockTimeout ?? WorkflowInstanceLock.DefaultTimeout;
+        _lockTimeout = lockTimeout is { } t && t > TimeSpan.Zero ? t : WorkflowInstanceLock.DefaultTimeout;
+        _workflowScheduler = workflowScheduler;
+        _timeoutRescheduleDelay = timeoutRescheduleDelay is { } d && d > TimeSpan.Zero
+            ? d
+            : WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
+        _logger = logger;
     }
+
+    /// <summary>
+    /// The underlying undecorated <see cref="IWorkflowRuntime"/>. Callers that already hold
+    /// <see cref="WorkflowInstanceLock.KeyForInstance"/> (specifically <see cref="ElsaBrainCellBridgeService"/>)
+    /// execute against <see cref="Inner"/> so no ambient re-entrancy state is ever needed.
+    /// </summary>
+    public IWorkflowRuntime Inner => _inner;
+
+    /// <summary>Configured lock acquisition timeout applied to every decorated runtime call.</summary>
+    public TimeSpan LockTimeout => _lockTimeout;
 
     public async ValueTask<IWorkflowClient> CreateClientAsync(CancellationToken cancellationToken = default)
         => Wrap(await _inner.CreateClientAsync(cancellationToken).ConfigureAwait(false));
@@ -137,7 +157,9 @@ public sealed class DistributedLockingWorkflowRuntime : IWorkflowRuntime
         => Wrap(await _inner.CreateClientAsync(workflowInstanceId, cancellationToken).ConfigureAwait(false));
 
     private IWorkflowClient Wrap(IWorkflowClient inner)
-        => new DistributedLockingWorkflowClient(inner, _distributedLocks, _localLocks, _lockTimeout);
+        => new DistributedLockingWorkflowClient(
+            inner, _distributedLocks, _localLocks, _lockTimeout,
+            _workflowScheduler, _timeoutRescheduleDelay, _logger);
 
     public Task<CanStartWorkflowResult> CanStartWorkflowAsync(string definitionId, StartWorkflowRuntimeParams? options = null)
         => _inner.CanStartWorkflowAsync(definitionId, options);
@@ -198,17 +220,26 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
     private readonly IDistributedLockProvider? _distributedLocks;
     private readonly BrainCellInstanceLocks? _localLocks;
     private readonly TimeSpan _lockTimeout;
+    private readonly IWorkflowScheduler? _workflowScheduler;
+    private readonly TimeSpan _timeoutRescheduleDelay;
+    private readonly ILogger? _logger;
 
     public DistributedLockingWorkflowClient(
         IWorkflowClient inner,
         IDistributedLockProvider? distributedLocks,
         BrainCellInstanceLocks? localLocks,
-        TimeSpan lockTimeout)
+        TimeSpan lockTimeout,
+        IWorkflowScheduler? workflowScheduler = null,
+        TimeSpan? timeoutRescheduleDelay = null,
+        ILogger? logger = null)
     {
         _inner = inner;
         _distributedLocks = distributedLocks;
         _localLocks = localLocks;
         _lockTimeout = lockTimeout;
+        _workflowScheduler = workflowScheduler;
+        _timeoutRescheduleDelay = timeoutRescheduleDelay ?? WorkflowInstanceLock.DefaultTimeoutRescheduleDelay;
+        _logger = logger;
     }
 
     public string WorkflowInstanceId => _inner.WorkflowInstanceId;
@@ -218,47 +249,84 @@ internal sealed class DistributedLockingWorkflowClient : IWorkflowClient
         CancellationToken cancellationToken = default)
         => _inner.CreateInstanceAsync(request, cancellationToken);
 
-    public Task<RunWorkflowInstanceResponse> RunInstanceAsync(
+    public async Task<RunWorkflowInstanceResponse> RunInstanceAsync(
         RunWorkflowInstanceRequest request,
         CancellationToken cancellationToken = default)
-        => WorkflowInstanceLock.RunAsync(
-            _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
-            async () =>
-            {
-                // When resuming a specific bookmark (e.g. a DelayFor timer firing via
-                // ResumeWorkflowTask or a bridge resume), re-verify against the post-lock
-                // persisted WorkflowState that the instance is still running and the bookmark
-                // still exists. If a competing cell already resolved the wait or finished the
-                // instance while we waited for the lock, skip cleanly so we never double-execute
-                // or overwrite newer state.
-                if (!string.IsNullOrEmpty(request?.BookmarkId))
+    {
+        try
+        {
+            return await WorkflowInstanceLock.RunAsync(
+                _distributedLocks, _localLocks, WorkflowInstanceLock.KeyForInstance(WorkflowInstanceId), _lockTimeout, cancellationToken,
+                async () =>
                 {
-                    WorkflowState? fresh;
-                    try
+                    // When resuming a specific bookmark (e.g. a DelayFor timer firing via
+                    // ResumeWorkflowTask), re-verify against the post-lock persisted WorkflowState
+                    // that the instance is still running and the bookmark still exists. If a
+                    // competing cell already resolved the wait or finished the instance while we
+                    // waited for the lock, skip cleanly so we never double-execute or overwrite
+                    // newer state.
+                    if (!string.IsNullOrEmpty(request?.BookmarkId))
                     {
-                        fresh = await _inner.ExportStateAsync(cancellationToken).ConfigureAwait(false);
-                    }
-                    catch (Exception ex) when (ex is not OperationCanceledException)
-                    {
-                        fresh = null;
-                    }
-
-                    if (fresh is not null
-                        && (fresh.Status == WorkflowStatus.Finished
-                            || !fresh.Bookmarks.Any(b => string.Equals(b.Id, request.BookmarkId, StringComparison.Ordinal))))
-                    {
-                        return new RunWorkflowInstanceResponse
+                        WorkflowState? fresh;
+                        try
                         {
-                            WorkflowInstanceId = WorkflowInstanceId,
-                            Status = fresh.Status,
-                            SubStatus = fresh.SubStatus,
-                            Incidents = fresh.Incidents,
-                        };
-                    }
-                }
+                            fresh = await _inner.ExportStateAsync(cancellationToken).ConfigureAwait(false);
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            fresh = null;
+                        }
 
-                return await _inner.RunInstanceAsync(request!, cancellationToken).ConfigureAwait(false);
-            });
+                        if (fresh is not null
+                            && (fresh.Status == WorkflowStatus.Finished
+                                || !fresh.Bookmarks.Any(b => string.Equals(b.Id, request.BookmarkId, StringComparison.Ordinal))))
+                        {
+                            return new RunWorkflowInstanceResponse
+                            {
+                                WorkflowInstanceId = WorkflowInstanceId,
+                                Status = fresh.Status,
+                                SubStatus = fresh.SubStatus,
+                                Incidents = fresh.Incidents,
+                            };
+                        }
+                    }
+
+                    return await _inner.RunInstanceAsync(request!, cancellationToken).ConfigureAwait(false);
+                }).ConfigureAwait(false);
+        }
+        catch (TimeoutException ex) when (!string.IsNullOrEmpty(request?.BookmarkId) && _workflowScheduler is not null)
+        {
+            // Rather than losing a scheduled timer until the next host restart when lock
+            // acquisition times out (e.g. behind a long-running workflow or saturated lock pool),
+            // reschedule the bookmark resume shortly into the future.
+            var retryAt = DateTimeOffset.UtcNow + _timeoutRescheduleDelay;
+            var taskName = $"tamma-lock-retry:{WorkflowInstanceId}:{request.BookmarkId}";
+            _logger?.LogWarning(
+                ex,
+                "Timed out acquiring lock for workflow {WorkflowInstanceId} bookmark {BookmarkId} after {Timeout}; rescheduling resume for {RetryAt}",
+                WorkflowInstanceId, request.BookmarkId, _lockTimeout, retryAt);
+
+            await _workflowScheduler.ScheduleAtAsync(
+                taskName,
+                new ScheduleExistingWorkflowInstanceRequest
+                {
+                    WorkflowInstanceId = WorkflowInstanceId,
+                    BookmarkId = request.BookmarkId,
+                    ActivityHandle = request.ActivityHandle,
+                    Input = request.Input,
+                    Properties = request.Properties,
+                },
+                retryAt,
+                CancellationToken.None).ConfigureAwait(false);
+
+            return new RunWorkflowInstanceResponse
+            {
+                WorkflowInstanceId = WorkflowInstanceId,
+                Status = WorkflowStatus.Running,
+                SubStatus = WorkflowSubStatus.Suspended,
+            };
+        }
+    }
 
     public Task<RunWorkflowInstanceResponse> CreateAndRunInstanceAsync(
         CreateAndRunWorkflowInstanceRequest request,

@@ -103,8 +103,10 @@ builder.Services.AddSingleton(adminAuthConfig);
 
 // S2 — Cross-process PostgreSQL advisory lock provider shared by Elsa's runtime,
 // WorkflowSeeder, and BrainCellBridgeService so multiple cells per pool DB never race.
+var lockMaxPoolSize = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
+    .ResolveMaxPoolSize(builder.Configuration);
 Medallion.Threading.IDistributedLockProvider distributedLockProvider =
-    new Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider(connectionString);
+    new Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider(connectionString, lockMaxPoolSize);
 builder.Services.AddSingleton(distributedLockProvider);
 
 // Add ELSA services
@@ -256,10 +258,16 @@ builder.Services.AddElsa(elsa =>
                     _ => throw new InvalidOperationException(
                         "IWorkflowRuntime descriptor has no resolvable implementation."),
                 };
+                var elsaLockOpts = sp.GetService<Microsoft.Extensions.Options.IOptions<Elsa.Common.DistributedHosting.DistributedLockingOptions>>()?.Value;
+                var lockTimeout = Tamma.ElsaServer.BrainCell.PostgresAdvisoryDistributedLockProvider
+                    .ResolveLockAcquisitionTimeout(builder.Configuration, elsaLockOpts);
                 return new Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime(
                     inner,
                     sp.GetService<Medallion.Threading.IDistributedLockProvider>(),
-                    sp.GetService<Tamma.ElsaServer.BrainCell.BrainCellInstanceLocks>());
+                    sp.GetService<Tamma.ElsaServer.BrainCell.BrainCellInstanceLocks>(),
+                    lockTimeout,
+                    sp.GetService<Elsa.Scheduling.IWorkflowScheduler>(),
+                    logger: sp.GetService<ILogger<Tamma.ElsaServer.BrainCell.DistributedLockingWorkflowRuntime>>());
             },
             runtimeDescriptor.Lifetime));
     }
