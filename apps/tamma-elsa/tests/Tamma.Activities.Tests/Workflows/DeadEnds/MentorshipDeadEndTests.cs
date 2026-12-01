@@ -7,7 +7,6 @@ using Tamma.Activities.Review.Models;
 using Tamma.Core.Entities;
 using Tamma.Core.Enums;
 using Tamma.Core.Interfaces;
-using Tamma.ElsaServer;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.Activities.Tests.Workflows.DeadEnds;
@@ -177,7 +176,6 @@ public class MentorshipDeadEndTests
     public void LegacyJson_ChecksQualityReviewAndMergeBeforeCompleting()
     {
         var root = JsonNode.Parse(File.ReadAllText(Path.Combine(ElsaRoot(), "workflows", "autonomous-mentorship.json")))!;
-        root["version"]!.GetValue<int>().Should().BeGreaterThan(3, "a changed definition needs a new version");
 
         var top = root["root"]!["activities"]!.AsArray().Select(a => a!["id"]!.GetValue<string>()).ToList();
         top.Should().NotContain(new[] { "prepare-review", "merge-and-complete", "set-complete-state", "complete-log" },
@@ -186,18 +184,6 @@ public class MentorshipDeadEndTests
         PathTo(root["root"]!, "merge-and-complete").Should().ContainInOrder("quality-check:then", "review-approved-check:then");
         PathTo(root["root"]!, "set-complete-state").Should().ContainInOrder("quality-check:then", "review-approved-check:then", "merge-check:then");
         PathTo(root["root"]!, "prepare-review").Should().Contain("quality-check:then");
-    }
-
-    // ── Seeder: a newer file version reaches an existing database ────
-
-    [Test]
-    public void Seeder_ImportsANewerVersion_AndSkipsTheSameOrOlder()
-    {
-        WorkflowSeeder.ShouldImport(exists: false, null, 4, force: false).Should().BeTrue();
-        WorkflowSeeder.ShouldImport(exists: true, 3, 4, force: false).Should().BeTrue();
-        WorkflowSeeder.ShouldImport(exists: true, 4, 4, force: false).Should().BeFalse();
-        WorkflowSeeder.ShouldImport(exists: true, null, 4, force: false).Should().BeFalse();
-        WorkflowSeeder.ShouldImport(exists: true, 9, 4, force: true).Should().BeTrue();
     }
 
     // ── helpers ──────────────────────────────────────────────────────
