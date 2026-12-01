@@ -25,7 +25,7 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
 - **Other services the app contacts directly** (not our sub-processors):
   - GitHub Releases, for update checks and downloads (sees your IP address and standard request details, which can include the app version);
   - the Agent Client Protocol registry (`cdn.agentclientprotocol.com`), for the public agent catalog (sees your IP address);
-  - TypeSafe (`api.typesafe.ai`), only if you turn on experimental Fast decisions with your own key. Off by default; it receives only abstract fields from fixed lists, never code, commands, paths, issue text or messages.
+  - TypeSafe (`api.typesafe.ai`), only if you turn on experimental Fast decisions with your own key. Off by default; needs your consent and your own key. It receives only abstract fields from fixed lists, never code, commands, paths, issue text or messages; "Check key" sends only the key. Under your own agreement with TypeSafe and its terms.
 - **Network addresses:** Cloudflare and Hetzner see your IP address to deliver traffic and limit abuse. It isn't stored with your account. The phone relay doesn't log it.
 - **No tracking.** No analytics, advertising or tracking cookies, and no mailing list. Fonts are self-hosted.
 - **No sale or sharing** of personal information. Global Privacy Control is honoured.
