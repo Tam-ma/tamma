@@ -114,7 +114,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void BackgroundActor_has_36_members()
+    public void BackgroundActor_has_37_members()
     {
         // 31 → 32 (Epic 31 P3, 2026-08-08): + CiCompletionPollerService — the
         // DG-5 durable CI completion poller (an IHostedService in Tamma.Api)
@@ -142,7 +142,8 @@ public class ActionVocabularyCountTests
         // 33 → 35 (2026-08-18: + AdlLoopWatchdogService and OrphanedCycleRecoveryService, the autonomous-loop watchdog and the orphaned-cycle sweeper. Both are IHostedService classes in Tamma.ElsaServer, and every hosted service is catalogued.)
         // 35 → 36 (Story 40-3b, 2026-11-07: + AgentRunWaitReconciler (Tamma.Api), the agent-run wait reconciler — an IHostedService, so automation machinery like every hosted service.)
         // 36 → 37 (Story 39-17, 2026-11-26: + OrchestratorAgentHost (Tamma.Api), the per-tenant orchestrator agent host.)
-        Enum.GetValues<BackgroundActor>().Should().HaveCount(36);
+        // 36 → 37 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
+        Enum.GetValues<BackgroundActor>().Should().HaveCount(37);
     }
 
     [Test]
@@ -173,7 +174,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_272()
+    public void TotalCatalogMembers_is_273()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -222,7 +223,8 @@ public class ActionVocabularyCountTests
         // 264 → 265 — platform-task 10 → 11 (+billing.dunning.advance) (Story 35-8).
         // 265 → 266 — effect 87 → 88 (+pricing.backfill.run) (Story 34-10).
         // 271 → 272 — effect 94 → 95 (+security.scan.override, reserved).
-        ActionCatalog.All.Should().HaveCount(272);
-        ActionCatalog.ByKey.Should().HaveCount(272);
+        // 272 → 273 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
+        ActionCatalog.All.Should().HaveCount(273);
+        ActionCatalog.ByKey.Should().HaveCount(273);
     }
 }

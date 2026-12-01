@@ -197,7 +197,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
                 var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
                 var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
-                _logger.LogInformation("Brain cell start replay for run {RunId} -> instance {InstanceId}",
+                _logger.LogDebug("Brain cell start replay for run {RunId} -> instance {InstanceId}",
                     request.RunId, existingState.Id);
                 return await RespondAsync(existingClient, existingState, ct).ConfigureAwait(false);
             }
@@ -230,7 +230,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             }, ct).ConfigureAwait(false);
 
             var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
-            _logger.LogInformation(
+            _logger.LogDebug(
                 "Brain cell started {WorkflowId} instance {InstanceId} for run {RunId}",
                 request.WorkflowId, state.Id, request.RunId);
 
@@ -351,7 +351,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
                         return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
 
-                    _logger.LogInformation(
+                    _logger.LogDebug(
                         "Brain cell expiring {ResumeState} instance {InstanceId} at stage {Stage}",
                         resumeState, state.Id, directive.StageId);
 
@@ -379,7 +379,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 if (!string.Equals(directive.BookmarkId, request.BookmarkToken, StringComparison.Ordinal))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "stale_bookmark");
 
-                _logger.LogInformation(
+                _logger.LogDebug(
                     "Brain cell resuming {ResumeState} instance {InstanceId} at stage {Stage}",
                     resumeState, state.Id, directive.StageId);
                 return Envelope(state, directive.BookmarkId,
@@ -759,7 +759,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                         .ConfigureAwait(false);
                 }
 
-                _logger.LogInformation(
+                _logger.LogDebug(
                     "Closed expired fan-out child instance {ChildInstanceId} for parent {ParentInstanceId}",
                     childId, parent.Id);
             }).ConfigureAwait(false);
