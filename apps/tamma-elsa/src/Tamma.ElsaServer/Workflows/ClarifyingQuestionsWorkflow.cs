@@ -83,6 +83,7 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
         var inputReceived   = builder.WithVariable<bool>().Persisted();
         var inputTimedOut   = builder.WithVariable<bool>().Persisted();
         var answers         = builder.WithVariable<string>("Answers", "").Persisted();
+        var issueAnswersFound = builder.WithVariable<bool>("IssueAnswersFound", false).Persisted();
 
         // ── Outputs ────────────────────────────────────────────────────
         var outputStatus        = builder.WithVariable<string>().Persisted();
@@ -139,7 +140,8 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
                 // When a clarification document is already accepted, distinguish a completed
                 // RESOLUTION (short-circuit) from an accepted QUESTIONS phase (between runs —
                 // prime the questions and re-arm the input gate without re-delivering).
-                var existing = reEntryDocJson.Get(ctx);
+                // The store hands back the document ENVELOPE; the clarification is its payload.
+                var existing = ClarificationPayload(reEntryDocJson.Get(ctx));
                 var (qCount, res) = AssessmentBindingHelper.ReadClarification(existing);
                 existingResolved.Set(ctx, res);
                 if (stage == "complete" && !res)
@@ -163,6 +165,26 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
         var resolutionDoneGate = new FlowDecision(ctx => existingResolved.Get(ctx))
         { Id = "ResolutionDone", Name = "Resolution Complete?" };
         resolutionDoneGate.SetDisplayText("Resolution Complete?");
+
+        // ── Re-entry without a completed resolution (after a hand-off) ─
+        // Never wait on questions nobody can see. First read the answers already on the
+        // issue (replies after Tamma's latest clarification comment, screened server-side);
+        // found → incorporate them now; none (or unreadable) → post the questions again as a
+        // fresh, visible round, then wait.
+        var collectIssueAnswers = new CollectIssueAnswersActivity
+        {
+            Id = "CollectIssueAnswers", Name = "Collect Answers Already On The Issue",
+            Repository = new(ctx => repository.Get(ctx)),
+            IssueNumber = new(ctx => issueNumber.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            Found = new(issueAnswersFound),
+            AnswersText = new(answers),
+        };
+        collectIssueAnswers.SetDisplayText("Collect Answers Already On The Issue");
+
+        var issueAnswersFoundGate = new FlowDecision(ctx => issueAnswersFound.Get(ctx))
+        { Id = "IssueAnswersFound", Name = "Answers Already On The Issue?" };
+        issueAnswersFoundGate.SetDisplayText("Answers Already On The Issue?");
 
         // ── Run A — produce the questions phase ────────────────────────
         var dispatchRunA = new DispatchWorkflow
@@ -448,7 +470,7 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
         exposeOutput.SetDisplayText("Expose Output");
 
         // ── Build the flowchart ────────────────────────────────────────
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "ClarifyingQuestionsFlowchart",
             Name = "Clarifying Questions Flowchart",
@@ -456,7 +478,7 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
             Activities =
             {
                 readInputs, computeReEntry, readPositionStage,
-                reEntryCompleteGate, resolutionDoneGate,
+                reEntryCompleteGate, resolutionDoneGate, collectIssueAnswers, issueAnswersFoundGate,
                 dispatchRunA, readRunAExit, runAAcceptedGate,
                 emitQuestionsGenerated, deliverQuestions, questionsDeliveredGate, emitQuestionsDelivered,
                 emitQuestionsDeliveryFailed, setDeliveryFailedStatus,
@@ -475,7 +497,10 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
                 // Re-entry: already-accepted clarification → resolution done vs between-runs.
                 new(new FlowEndpoint(reEntryCompleteGate, "True"),  new FlowEndpoint(resolutionDoneGate)),
                 new(new FlowEndpoint(resolutionDoneGate, "True"),   new FlowEndpoint(setClarifiedStatus)),
-                new(new FlowEndpoint(resolutionDoneGate, "False"),  new FlowEndpoint(waitForInput)),
+                new(new FlowEndpoint(resolutionDoneGate, "False"),  new FlowEndpoint(collectIssueAnswers)),
+                new(collectIssueAnswers, issueAnswersFoundGate),
+                new(new FlowEndpoint(issueAnswersFoundGate, "True"),  new FlowEndpoint(emitAnswersReceived)),
+                new(new FlowEndpoint(issueAnswersFoundGate, "False"), new FlowEndpoint(deliverQuestions)),
                 // Fresh / in-progress → Run A.
                 new(new FlowEndpoint(reEntryCompleteGate, "False"), new FlowEndpoint(dispatchRunA)),
 
@@ -515,6 +540,29 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
                 new(setDeliveryFailedStatus, exposeOutput),
             }
         };
+
+        // A fresh run and a re-entry converge on the same delivery and the same Run B. Each
+        // pair is mutually exclusive and one side sits behind a suspend, so the convergence
+        // must be an explicit WaitAny join (FlowJoins).
+        FlowJoins.WaitAny(flowchart, deliverQuestions, emitAnswersReceived);
+        builder.Root = flowchart;
+    }
+
+    /// <summary>The clarification payload from a stored document: the envelope's <c>payload</c>
+    /// when given an envelope, else the json itself. Never throws.</summary>
+    internal static string ClarificationPayload(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return json ?? "";
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("payload", out var payload)
+                && payload.ValueKind == JsonValueKind.Object)
+                return payload.GetRawText();
+        }
+        catch (JsonException) { }
+        return json;
     }
 
     /// <summary>Whether the questions reached the stakeholder: an explicit successful delivery.

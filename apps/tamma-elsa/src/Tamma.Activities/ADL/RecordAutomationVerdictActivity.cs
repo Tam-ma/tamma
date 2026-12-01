@@ -85,8 +85,8 @@ public class RecordAutomationVerdictActivity : Activity
         var tenant = TenantId.GetOrDefault(context);
         var apiClient = _apiClient ?? context.GetService<TammaApiClient>();
 
-        var previews = new List<ActionPreview>();
-        foreach (var action in AutomationVerdict.CycleDeliveryActions)
+        // One gate read per action, in parallel; the order of the result follows the action list.
+        async Task<ActionPreview> PreviewAsync(string action)
         {
             GovernanceEvaluateResponse? response = null;
             try
@@ -101,8 +101,9 @@ public class RecordAutomationVerdictActivity : Activity
             {
                 _logger?.LogWarning(ex, "Governance preview failed for {Action}; recording it as unavailable", action);
             }
-            previews.Add(ToPreview(action, response));
+            return ToPreview(action, response);
         }
+        var previews = await Task.WhenAll(AutomationVerdict.CycleDeliveryActions.Select(PreviewAsync)).ConfigureAwait(false);
 
         var result = AutomationVerdict.Decide(
             Clarity.GetOrDefault(context), previews, FixedCheckpoints.GetOrDefault(context));

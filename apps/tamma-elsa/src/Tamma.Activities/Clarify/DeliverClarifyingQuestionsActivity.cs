@@ -168,7 +168,9 @@ public class DeliverClarifyingQuestionsActivity : CodeActivity<ClarifyDeliveryRe
 
         sb.AppendLine();
         sb.AppendLine("---");
-        sb.AppendLine($"_Reply with your answers. Clarify session: {sessionId}_");
-        return sb.ToString();
+        sb.AppendLine($"_Reply on this issue with your answers. Clarify session: {sessionId}_");
+        // Marks this clarification round: replies after it are the answers, also when they
+        // arrive while no wait is listening (read on re-queue).
+        return Tamma.Core.Requirements.TammaCommentMarker.AppendClarifyAnchor(sb.ToString());
     }
 }

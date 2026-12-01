@@ -452,7 +452,7 @@ public class MergePullRequestActivity : TammaOutcomeActivity
         {
             try
             {
-                var comment = $"Resolved by PR (merge SHA: {mergeSha}).";
+                var comment = Tamma.Core.Requirements.TammaCommentMarker.Append($"Resolved by PR (merge SHA: {mergeSha}).");
                 var close = await client.CloseIssueAsync(
                     owner, repoName,
                     issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture),

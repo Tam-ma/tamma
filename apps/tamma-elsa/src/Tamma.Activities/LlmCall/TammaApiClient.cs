@@ -421,6 +421,17 @@ public class TammaApiClient
         return GetAsync<GitCallResponse>(url, tenantId, ct);
     }
 
+    /// <summary><c>GET /api/v1/git/{owner}/{repo}/issues/{n}/clarification-answers</c> — people's
+    /// screened answers to Tamma's clarifying questions since the latest clarification round.</summary>
+    public Task<GitCallResponse?> GetClarificationAnswersAsync(
+        string repo, int issueNumber, string? correlationId = null, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/issues/{issueNumber}/clarification-answers";
+        if (!string.IsNullOrWhiteSpace(correlationId))
+            url += $"?correlationId={Uri.EscapeDataString(correlationId)}";
+        return GetAsync<GitCallResponse>(url, tenantId, ct);
+    }
+
     /// <summary>
     /// Epic 31 P2 (plan §4) — the READ-ONLY capability probe:
     /// <c>GET /api/v1/git/{owner}/{repo}/capabilities</c>. Consulted by

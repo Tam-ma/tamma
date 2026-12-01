@@ -945,6 +945,53 @@ public sealed class GiteaPlatformClient : IGitPlatformClient
     }
 
     /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<IssueComment>>> ListIssueCommentsAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
+        var path = $"/api/v1/repos/{Encode(owner)}/{Encode(repoName)}/issues/{Encode(issueNumber)}/comments?limit=50";
+        var result = await _http.GetJsonAsync<List<GiteaIssueCommentDto>>(path, ct).ConfigureAwait(false);
+        return result.Map(list => (IReadOnlyList<IssueComment>)list.Select(c => new IssueComment(
+            Id: c.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            Body: c.Body ?? string.Empty,
+            AuthorLogin: c.User?.Login ?? "unknown",
+            CreatedAt: c.CreatedAt)).ToList());
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<string>> GetIssueAuthorAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
+        var path = $"/api/v1/repos/{Encode(owner)}/{Encode(repoName)}/issues/{Encode(issueNumber)}";
+        var result = await _http.GetJsonAsync<GiteaIssueDto>(path, ct).ConfigureAwait(false);
+        return result.Map(i => i.User?.Login ?? string.Empty);
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<string>> GetAuthenticatedLoginAsync(CancellationToken ct = default)
+    {
+        var result = await _http.GetJsonAsync<GiteaUserDto>("/api/v1/user", ct).ConfigureAwait(false);
+        return result.Map(u => u.Login ?? string.Empty);
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<RepoPermission>> GetRepoPermissionAsync(
+        string owner, string repoName, string userLogin, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userLogin);
+        var path = $"/api/v1/repos/{Encode(owner)}/{Encode(repoName)}/collaborators/{Encode(userLogin)}/permission";
+        var result = await _http.GetJsonAsync<GiteaPermissionDto>(path, ct).ConfigureAwait(false);
+        return result.Map(p => p.Permission?.ToLowerInvariant() switch
+        {
+            "owner" or "admin" => RepoPermission.Admin,
+            "write" => RepoPermission.Write,
+            "read" => RepoPermission.Read,
+            _ => RepoPermission.None,
+        });
+    }
+
+    /// <inheritdoc />
     /// <remarks>Gitea/Forgejo issues and PRs share one number space and one
     /// comment surface (<c>/issues/{n}/comments</c> — pinned by
     /// <c>CreateIssueCommentAsync_PostsToOpenPr</c> in the integration

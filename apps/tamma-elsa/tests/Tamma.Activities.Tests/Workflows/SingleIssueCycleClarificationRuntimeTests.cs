@@ -21,6 +21,8 @@ using Tamma.Activities.ADL;
 using Tamma.Activities.AgentDispatch;
 using Tamma.Activities.Core;
 using Tamma.Activities.Documents;
+using Tamma.Core.Documents;
+using Tamma.Core.Documents.Resume;
 using Tamma.Core.Requirements;
 using Tamma.ElsaServer.Endpoints;
 using Tamma.ElsaServer.Workflows;
@@ -45,11 +47,13 @@ public class SingleIssueCycleClarificationRuntimeTests
     private const int Issue = 42;
 
     private Api _api = null!;
+    private ReEntry _reEntry = null!;
 
     [SetUp]
     public void SetUp()
     {
         _api = new Api();
+        _reEntry = new ReEntry();
         Stubs.Reset();
     }
 
@@ -139,7 +143,9 @@ public class SingleIssueCycleClarificationRuntimeTests
             .Select(c => c.Input).Should().ContainSingle(i => i.ContainsKey("addLabels")
                 && ((IEnumerable<object>)i["addLabels"]).Select(x => x.ToString()).Contains("needs-human")).Subject;
         handOff["message"].ToString().Should().Contain("answer");
-        _api.Events(CycleEvents.ClarificationHandedOff).Should().ContainSingle();
+        _api.Events(CycleEvents.ClarificationHandedOff).Single().GetProperty("data").GetProperty("status").GetString()
+            .Should().Be("timed_out", "the hand-off reason is an outcome status, not an error detail");
+        handOff["message"].ToString().Should().Contain("re-queue");
         Stubs.Invoked.Should().NotContain("context-gathering").And.NotContain("plan-generation");
         _api.Events("CYCLE.STEP_FAILED").Should().BeEmpty("a timeout is an honest hand-off, not an error");
 
@@ -209,6 +215,95 @@ public class SingleIssueCycleClarificationRuntimeTests
         Stubs.Invoked.Should().NotContain("context-gathering");
     }
 
+    // ── Re-queue after a hand-off: never wait on questions nobody can see ──
+
+    private const string AcceptedQuestions = "{\"phase\":\"questions\",\"questions\":[\"What is the target platform?\",\"Which auth model is expected?\"]}";
+    private const string UnresolvedResolution = "{\"phase\":\"resolution\",\"clarifiedRequirement\":\"a web app\"," +
+        "\"questions\":[\"What is the target platform?\",\"Which auth model is expected?\"],\"remainingAmbiguities\":[\"auth model\"],\"resolved\":false}";
+
+    [Test]
+    public async Task Requeue_after_a_failed_post_posts_the_questions_again_and_then_waits()
+    {
+        // The questions doc was accepted on the first attempt, but the post failed. On re-queue
+        // nothing on the issue answers them, so a fresh, visible round is posted before waiting.
+        Stubs.AmbiguityDecision = "clarify";
+        _reEntry.AcceptedClarification = AcceptedQuestions;
+        await using var host = await HostAsync();
+        await StartCycleAsync(host);
+
+        await WaitForBookmarkAsync(host, b => b.Name == LifecycleBookmarks.ForIssueReply(Tenant.ToString(), Repo, Issue), "the wait");
+        _api.AnswerReads.Should().BeGreaterThan(0, "replies posted while no wait was listening are read first");
+        _api.IssueComments.Should().Contain(c => c.Contains("What is the target platform?"),
+            "the questions are posted again before the wait is armed");
+        Stubs.LifecycleActions.Should().BeEmpty("the accepted questions are re-used, not regenerated");
+
+        var result = await IssueReplyResumeEndpoint.Resume(
+            new IssueReplyResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, Issue, "It is a web app using OAuth2.", "alice"),
+            host.GetRequiredService<IBookmarkStore>(), host.GetRequiredService<IWorkflowRuntime>(),
+            NullLoggerFactory.Instance, CancellationToken.None);
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status200OK);
+        await UntilAsync(() => Stubs.Invoked.Contains("plan-generation"), "planning after the answers");
+    }
+
+    [Test]
+    public async Task Requeue_after_a_timeout_reads_the_answers_posted_since_and_plans_without_waiting()
+    {
+        Stubs.AmbiguityDecision = "clarify";
+        _reEntry.AcceptedClarification = AcceptedQuestions;
+        _api.IssueAnswers.Add(("alice", "It is a web app using OAuth2."));
+        await using var host = await HostAsync();
+        await StartCycleAsync(host);
+
+        await UntilAsync(() => Stubs.Invoked.Contains("plan-generation"), "planning from the answers already on the issue");
+
+        Stubs.LifecycleActions.Should().Equal("incorporate-answers");
+        Stubs.IncorporationContext.Should().Contain("It is a web app using OAuth2.").And.Contain("alice");
+        _api.IssueComments.Should().NotContain(c => c.Contains("Clarifying Questions"), "the answers are already there; nothing is asked again");
+        var store = host.GetRequiredService<IBookmarkStore>();
+        (await store.FindManyAsync(new BookmarkFilter { Name = LifecycleBookmarks.ForIssueReply(Tenant.ToString(), Repo, Issue) }, CancellationToken.None))
+            .Should().BeEmpty("no wait is armed when the answers are already on the issue");
+    }
+
+    [Test]
+    public async Task Requeue_after_still_unclear_with_no_new_reply_asks_again_visibly_and_waits()
+    {
+        Stubs.AmbiguityDecision = "clarify";
+        _reEntry.AcceptedClarification = UnresolvedResolution;
+        await using var host = await HostAsync();
+        await StartCycleAsync(host);
+
+        await WaitForBookmarkAsync(host, b => b.Name == LifecycleBookmarks.ForIssueReply(Tenant.ToString(), Repo, Issue), "the wait");
+        _api.IssueComments.Should().Contain(c => c.Contains("Which auth model is expected?"));
+        Stubs.Invoked.Should().NotContain("context-gathering");
+    }
+
+    [Test]
+    public async Task Requeue_with_an_unreadable_issue_asks_again_rather_than_waiting_silently()
+    {
+        Stubs.AmbiguityDecision = "clarify";
+        _reEntry.AcceptedClarification = AcceptedQuestions;
+        _api.FailAnswerReads = true;
+        await using var host = await HostAsync();
+        await StartCycleAsync(host);
+
+        await WaitForBookmarkAsync(host, b => b.Name == LifecycleBookmarks.ForIssueReply(Tenant.ToString(), Repo, Issue), "the wait");
+        _api.IssueComments.Should().Contain(c => c.Contains("What is the target platform?"));
+    }
+
+    [Test]
+    public async Task Requeue_whose_repost_fails_hands_off_again_instead_of_waiting()
+    {
+        Stubs.AmbiguityDecision = "clarify";
+        _reEntry.AcceptedClarification = AcceptedQuestions;
+        _api.FailQuestionPosts = true;
+        await using var host = await HostAsync();
+        await StartCycleAsync(host);
+
+        await UntilAsync(() => _api.CycleResults.Any(), "the cycle reported its outcome");
+        _api.CycleResults.Should().Equal(new[] { "needsHuman" });
+        _api.Events("CLARIFY.QUESTIONS.DELIVERY_FAILED").Should().ContainSingle();
+    }
+
     [Test]
     public async Task An_ambiguity_scoring_failure_goes_to_the_loud_sink_and_never_plans()
     {
@@ -240,7 +335,7 @@ public class SingleIssueCycleClarificationRuntimeTests
         services.AddSingleton<IHttpClientFactory>(new SingleClientFactory(_api));
         services.AddSingleton(_ => new Tamma.Activities.LlmCall.TammaApiClient(
             new HttpClient(_api), NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance, config));
-        services.AddSingleton<ILifecycleReEntryService, NullLifecycleReEntryService>();
+        services.AddSingleton<ILifecycleReEntryService>(_reEntry);
 
         services.AddElsa(elsa =>
         {
@@ -321,6 +416,10 @@ public class SingleIssueCycleClarificationRuntimeTests
         public ConcurrentQueue<string?> GovernanceCorrelationIds { get; } = new();
         /// <summary>Make the git mediation refuse the clarifying-questions comment.</summary>
         public bool FailQuestionPosts { get; set; }
+        /// <summary>Screened answers already on the issue (what the clarification-answers read returns).</summary>
+        public List<(string Author, string Body)> IssueAnswers { get; } = new();
+        public bool FailAnswerReads { get; set; }
+        public int AnswerReads;
 
         public List<JsonElement> Events(string type)
             => _events.Where(e => e.GetProperty("eventType").GetString() == type).ToList();
@@ -360,6 +459,17 @@ public class SingleIssueCycleClarificationRuntimeTests
                     IssueComments.Enqueue(b.GetString()!);
                 }
             }
+            if (path.EndsWith("/clarification-answers", StringComparison.Ordinal))
+            {
+                Interlocked.Increment(ref AnswerReads);
+                if (FailAnswerReads)
+                    return Json(HttpStatusCode.BadGateway, new { success = false, failureReason = "platform down" });
+                return Json(HttpStatusCode.OK, new
+                {
+                    success = true,
+                    comments = IssueAnswers.Select((a, i) => new { id = i + 1, body = a.Body, author = a.Author, createdAt = DateTime.UtcNow }),
+                });
+            }
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
                 return Json(HttpStatusCode.OK, new { success = true, platformKind = "test", capabilities = Array.Empty<string>() });
             return Json(HttpStatusCode.OK, new { ok = true, success = true });
@@ -367,6 +477,40 @@ public class SingleIssueCycleClarificationRuntimeTests
 
         private static HttpResponseMessage Json(HttpStatusCode status, object body)
             => new(status) { Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json") };
+    }
+
+    /// <summary>The document store's view on re-queue: an accepted clarification document
+    /// (questions, or an unresolved resolution) when set; a fresh run otherwise.</summary>
+    private sealed class ReEntry : ILifecycleReEntryService
+    {
+        private static readonly Guid DocId = Guid.Parse("0c0c0c0c-1111-2222-3333-444444444444");
+        public string? AcceptedClarification { get; set; }
+
+        public Task<LifecycleResumePosition> ReconstructAsync(Guid? tenantId, string issueId, string documentTypeKey, CancellationToken ct)
+            => Task.FromResult(documentTypeKey == "clarification" && AcceptedClarification is not null
+                ? new LifecycleResumePosition
+                {
+                    DocumentTypeKey = documentTypeKey,
+                    ResumeAt = LifecycleResumeStage.Complete,
+                    ExistingDocumentId = DocId,
+                    Basis = "accepted clarification on the issue",
+                }
+                : LifecycleResumePosition.Fresh(documentTypeKey, "fresh"));
+
+        public Task<DocumentEnvelope?> GetDocumentBodyAsync(Guid? tenantId, Guid documentId, CancellationToken ct)
+            => Task.FromResult<DocumentEnvelope?>(AcceptedClarification is null ? null : new DocumentEnvelope
+            {
+                Id = DocId,
+                Type = "clarification",
+                SchemaVersion = 1,
+                IssueId = $"{Repo}#{Issue}",
+                CorrelationId = $"{Repo}#{Issue}",
+                ProducedBy = DocumentProducer.Create("product_owner", "clarify-requirements", "clarifying-questions"),
+                State = DocumentState.Accepted,
+                CreatedAt = DateTimeOffset.UtcNow,
+                UpdatedAt = DateTimeOffset.UtcNow,
+                Payload = JsonDocument.Parse(AcceptedClarification).RootElement.Clone(),
+            });
     }
 
     private sealed class SingleClientFactory(HttpMessageHandler handler) : IHttpClientFactory

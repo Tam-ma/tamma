@@ -94,9 +94,37 @@ public static class LifecycleBookmarks
     /// resumes the wait by this name. Every segment goes through <see cref="Compose"/>, so
     /// another tenant can never compute it.
     /// </summary>
+    /// <remarks>Unlike <see cref="Compose"/>, the segments are escaped INJECTIVELY
+    /// (<see cref="EscapeSegment"/>): <c>org/my-repo</c> and <c>org/my_repo</c> are different
+    /// repos and must never share a wait. Case is folded because the platforms treat repo
+    /// paths case-insensitively and webhooks may report a different case.</remarks>
     public static string ForIssueReply(string? tenantId, string? repository, int issueNumber)
-        => Compose(IssueReplyGate, tenantId, repository ?? "",
-            issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        => $"{IssueReplyGate}-{EscapeSegment(tenantId)}-{EscapeSegment(repository)}-"
+           + issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// Collision-free segment escape: lower-cased <c>[a-z0-9]</c> stay as they are; every other
+    /// character becomes <c>_</c> plus the lower-case hex of each of its UTF-8 bytes. <c>_</c>
+    /// itself is escaped, so the mapping is reversible (no two inputs share an output) and the
+    /// output never contains the <c>-</c> delimiter. Empty → <c>none</c>.
+    /// </summary>
+    public static string EscapeSegment(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value)) return "none";
+        var sb = new System.Text.StringBuilder();
+        foreach (var rune in value.Trim().ToLowerInvariant().EnumerateRunes())
+        {
+            if (rune.Value is >= 'a' and <= 'z' or >= '0' and <= '9')
+            {
+                sb.Append((char)rune.Value);
+                continue;
+            }
+            Span<byte> bytes = stackalloc byte[4];
+            var n = rune.EncodeToUtf8(bytes);
+            for (var i = 0; i < n; i++) sb.Append('_').Append(bytes[i].ToString("x2", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        return sb.ToString();
+    }
 
     /// <summary>The gate prefix of <see cref="ForIssueReply"/>.</summary>
     public const string IssueReplyGate = "issue-reply";

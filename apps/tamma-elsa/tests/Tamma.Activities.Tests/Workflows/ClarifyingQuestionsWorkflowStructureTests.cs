@@ -84,6 +84,29 @@ public class ClarifyingQuestionsWorkflowStructureTests
     }
 
     [Test]
+    public void Reentry_after_a_hand_off_reads_the_issue_and_never_waits_on_unseen_questions()
+    {
+        var g = new DeadEnds.FlowGraph(new ClarifyingQuestionsWorkflow());
+        g.HasEdge("ResolutionDone", "WaitForDocumentInput", "False").Should().BeFalse(
+            "re-arming the wait without posting anything is a silent dead wait");
+        g.HasEdge("ResolutionDone", "CollectIssueAnswers", "False").Should().BeTrue();
+        g.HasEdge("CollectIssueAnswers", "IssueAnswersFound").Should().BeTrue();
+        g.HasEdge("IssueAnswersFound", "EmitAnswersReceived", "True").Should().BeTrue("answers already on the issue are incorporated");
+        g.HasEdge("IssueAnswersFound", "DeliverClarifyingQuestions", "False").Should().BeTrue("otherwise the questions are posted again");
+        g.Sources("WaitForDocumentInput").Should().Equal(new[] { "EmitQuestionsDelivered" },
+            "the only way into the wait is through a confirmed delivery");
+    }
+
+    [Test]
+    public void The_stored_envelope_is_unwrapped_to_its_payload()
+    {
+        ClarifyingQuestionsWorkflow.ClarificationPayload("{\"id\":\"x\",\"payload\":{\"phase\":\"questions\",\"questions\":[\"Q?\"]}}")
+            .Should().Be("{\"phase\":\"questions\",\"questions\":[\"Q?\"]}");
+        ClarifyingQuestionsWorkflow.ClarificationPayload("{\"phase\":\"questions\"}").Should().Be("{\"phase\":\"questions\"}");
+        ClarifyingQuestionsWorkflow.ClarificationPayload("not json").Should().Be("not json");
+    }
+
+    [Test]
     public void Delivery_counts_only_when_the_post_succeeded()
     {
         ClarifyingQuestionsWorkflow.IsDelivered(new() { Success = true, Channel = "issue-comment" }).Should().BeTrue();

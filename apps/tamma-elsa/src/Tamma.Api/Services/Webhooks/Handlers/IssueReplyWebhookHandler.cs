@@ -1,6 +1,8 @@
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
+using Tamma.Api.Services.Git;
 using Tamma.Core.Logging;
 using Tamma.Core.Requirements;
 using Tamma.Platforms.Abstractions;
@@ -19,9 +21,14 @@ namespace Tamma.Api.Services.Webhooks.Handlers;
 /// (Note Hook) on an <c>Issue</c>.</para>
 ///
 /// <para><b>Ignored:</b> Tamma's own comments (every issue comment Tamma posts carries
-/// <see cref="TammaCommentMarker"/>), bot accounts (<c>type: Bot</c>, a <c>[bot]</c> login, or
-/// GitLab <c>user.bot</c>), comments on pull / merge requests, edits, empty comments, and any
-/// delivery the receiver could not resolve to a tenant.</para>
+/// <see cref="TammaCommentMarker"/>, and the credential's own login is excluded too), bot
+/// accounts (<c>type: Bot</c>, a <c>[bot]</c> login, or GitLab <c>user.bot</c>), comments on
+/// pull / merge requests, edits and deletions, trivial comments ("+1", emoji, fewer than
+/// <see cref="IssueReplyPolicy.MinimumAnswerCharacters"/> letters or digits), comments from
+/// anyone who is not the issue author or a collaborator with write access
+/// (<see cref="IGitMediationService.IsAllowedToAnswerAsync"/>), and any delivery the receiver
+/// could not resolve to a tenant. An answer drives planning and code, so a drive-by comment on
+/// a public repo must neither inject requirements nor burn the wait.</para>
 ///
 /// <para><b>Tenant scoping.</b> Only the receiver-resolved tenant is forwarded (never anything
 /// from the payload); the engine folds it into the bookmark name, so a reply resolved to tenant
@@ -36,15 +43,19 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
     internal const string ResumePath = "/elsa/api/adl/issue-reply/resume";
 
     private readonly IHttpClientFactory _httpClientFactory;
+    private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<IssueReplyWebhookHandler> _logger;
 
     public IssueReplyWebhookHandler(
         IHttpClientFactory httpClientFactory,
+        IServiceScopeFactory scopeFactory,
         PlatformKind kind,
         string eventTypePattern,
         ILogger<IssueReplyWebhookHandler> logger)
     {
         ArgumentNullException.ThrowIfNull(httpClientFactory);
+        ArgumentNullException.ThrowIfNull(scopeFactory);
+        _scopeFactory = scopeFactory;
         ArgumentException.ThrowIfNullOrWhiteSpace(eventTypePattern);
         ArgumentNullException.ThrowIfNull(logger);
         _httpClientFactory = httpClientFactory;
@@ -58,7 +69,9 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
     public string EventTypePattern { get; }
 
     /// <summary>A person's new comment on an issue.</summary>
-    internal sealed record IssueReply(int IssueNumber, string Body, string? Author);
+    /// <param name="AuthorAssociation">GitHub's <c>author_association</c>; null elsewhere.</param>
+    /// <param name="AuthoredIssue">Whether the commenter opened the issue (from the payload).</param>
+    internal sealed record IssueReply(int IssueNumber, string Body, string? Author, string? AuthorAssociation, bool AuthoredIssue);
 
     public async Task HandleAsync(PlatformWebhookEvent evt, CancellationToken ct = default)
     {
@@ -71,6 +84,23 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
         }
         if (string.IsNullOrWhiteSpace(evt.RepoFullName)) return;
         if (!TryExtractReply(evt, out var reply)) return;
+
+        // Who may answer: the issue author, or write access and up — never Tamma itself.
+        bool allowed;
+        using (var scope = _scopeFactory.CreateScope())
+        {
+            var git = scope.ServiceProvider.GetRequiredService<IGitMediationService>();
+            allowed = await git.IsAllowedToAnswerAsync(
+                evt.TenantId, evt.RepoFullName, reply.Author ?? "", reply.AuthorAssociation, reply.AuthoredIssue, ct)
+                .ConfigureAwait(false);
+        }
+        if (!allowed)
+        {
+            _logger.LogInformation(
+                "Ignored a comment on {Repo}#{Issue}: the commenter is not the issue author or a collaborator with write access",
+                LogSanitizer.Clean(evt.RepoFullName), reply.IssueNumber);
+            return;
+        }
 
         var engine = _httpClientFactory.CreateClient(ElsaClientName);
         using var response = await engine.PostAsJsonAsync(
@@ -116,6 +146,8 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
         int issueNumber;
         string? body;
         string? author;
+        string? association = null;
+        bool authoredIssue;
         switch (evt.Kind)
         {
             case PlatformKind.GitHub:
@@ -134,6 +166,9 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
                 body = ReadString(comment, "body");
                 comment.TryGetProperty("user", out var user);
                 author = ReadString(user, "login");
+                association = ReadString(comment, "author_association");
+                issue.TryGetProperty("user", out var issueUser);
+                authoredIssue = IssueReplyPolicy.IsIssueAuthor(author, ReadString(issueUser, "login"));
                 if (IsBot(user) || (root.TryGetProperty("sender", out var sender) && IsBot(sender))) return false;
                 break;
             }
@@ -149,6 +184,8 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
                 body = ReadString(attrs, "note");
                 root.TryGetProperty("user", out var user);
                 author = ReadString(user, "username");
+                var userId = ReadInt(user, "id");
+                authoredIssue = userId is > 0 && userId == ReadInt(issue, "author_id");
                 if (user.ValueKind == JsonValueKind.Object
                     && user.TryGetProperty("bot", out var bot) && bot.ValueKind == JsonValueKind.True) return false;
                 break;
@@ -157,10 +194,11 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
                 return false;
         }
 
-        if (issueNumber <= 0 || string.IsNullOrWhiteSpace(body)) return false;
+        if (issueNumber <= 0 || string.IsNullOrWhiteSpace(body) || string.IsNullOrWhiteSpace(author)) return false;
         if (TammaCommentMarker.IsMarked(body)) return false;
+        if (!IssueReplyPolicy.IsSubstantive(body)) return false;
 
-        reply = new IssueReply(issueNumber, body!, author);
+        reply = new IssueReply(issueNumber, body!, author, association, authoredIssue);
         return true;
     }
 

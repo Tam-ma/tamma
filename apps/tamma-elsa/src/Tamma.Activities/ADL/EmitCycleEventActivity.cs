@@ -57,6 +57,9 @@ public class EmitCycleEventActivity : Activity
     [Input(Description = "What was delivered, on a CYCLE.DELIVERY.ACKNOWLEDGED event (answer / resolved / partial)")]
     public Input<string?> DeliveryKind { get; set; } = new((string?)null);
 
+    [Input(Description = "Outcome status recorded under data.status (e.g. a clarification hand-off's timed_out); not an error")]
+    public Input<string?> OutcomeStatus { get; set; } = new((string?)null);
+
     [JsonConstructor]
     public EmitCycleEventActivity() { }
 
@@ -90,6 +93,14 @@ public class EmitCycleEventActivity : Activity
             evt.Data["attempt"] = context.WorkflowExecutionContext.Id;
             evt.Tags ??= new Dictionary<string, object?>();
             evt.Tags["deliveryKind"] = deliveryKind;
+        }
+
+        var outcomeStatus = OutcomeStatus.GetOrDefault(context);
+        if (!string.IsNullOrWhiteSpace(outcomeStatus))
+        {
+            evt.Data["status"] = outcomeStatus;
+            evt.Tags ??= new Dictionary<string, object?>();
+            evt.Tags["status"] = outcomeStatus;
         }
 
         TammaEventEmitter.Emit(context, this, _logger, evt);

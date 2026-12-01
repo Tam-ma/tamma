@@ -176,6 +176,7 @@ public static class WebhookServiceCollectionExtensions
         IServiceProvider sp, PlatformKind kind, string pattern) =>
         new(
             sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<IServiceScopeFactory>(),
             kind,
             pattern,
             sp.GetRequiredService<ILogger<IssueReplyWebhookHandler>>());

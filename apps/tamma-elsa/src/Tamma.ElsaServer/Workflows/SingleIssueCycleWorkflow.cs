@@ -508,7 +508,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             StepId = new Input<string?>(_ => "clarifying-questions"),
-            ErrorDetail = new Input<string?>(ctx => $"clarification ended '{clarifyStatus.Get(ctx)}'"),
+            // A timeout or an unanswered question is an outcome, not an error.
+            OutcomeStatus = new Input<string?>(ctx => clarifyStatus.Get(ctx)),
         };
         emitClarificationHandedOff.SetDisplayText("Emit CYCLE.CLARIFICATION.HANDED_OFF");
 
@@ -2493,15 +2494,20 @@ public class SingleIssueCycleWorkflow : WorkflowBase
     }
 
     /// <summary>The needs-human comment for a clarification hand-off.</summary>
-    internal static string ClarificationHandOffMessage(string? status) => status switch
+    /// <remarks>Each message says what a re-queue will do, and it is true: on re-queue,
+    /// clarifying-questions reads the replies posted after this comment (it carries the clarify
+    /// anchor); if there are none it posts the questions again before it waits.</remarks>
+    internal static string ClarificationHandOffMessage(string? status) => TammaCommentMarker.AppendClarifyAnchor(status switch
     {
         "timed_out" => "🙋 Tamma asked clarifying questions on this issue but no answer arrived in time, so planning has not started. "
-            + "Handing this issue to a person. Once the questions are answered, re-queue the issue to continue.",
+            + "Handing this issue to a person. To continue: reply below with the answers, then re-queue the issue. "
+            + "Tamma reads replies posted after this comment by the issue author or a collaborator with write access.",
         "delivery_failed" => "🙋 This request needs clarification before planning, but Tamma could not post its clarifying questions here, "
-            + "so it is not waiting for answers. Handing this issue to a person.",
+            + "so it is not waiting for answers. Handing this issue to a person. Re-queue the issue to have Tamma post the questions again.",
         _ => "🙋 Tamma read the answers, but the requirements are still not clear enough to plan safely. "
-            + "Handing this issue to a person.",
-    };
+            + "Handing this issue to a person. To continue: reply below with more detail, then re-queue the issue. "
+            + "If there is no new reply, Tamma posts the questions again and waits.",
+    });
 
     /// <summary>Human gates this cycle always has, whatever the governance settings: the merge
     /// approval, and the production deploy approval when the operator forces it.</summary>

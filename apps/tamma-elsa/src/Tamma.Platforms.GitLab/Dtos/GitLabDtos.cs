@@ -113,6 +113,8 @@ internal sealed class GitLabDiffRefs
 internal sealed class GitLabUser
 {
     public string? Username { get; set; }
+    /// <summary>True for bot users (project/group access tokens, service accounts).</summary>
+    public bool Bot { get; set; }
     public long Id { get; set; }
     public string? Name { get; set; }
 }
@@ -138,6 +140,20 @@ internal sealed class GitLabNote
     public string? Body { get; set; }
     public GitLabUser? Author { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
+    /// <summary>True for GitLab's own activity notes ("changed the label", …).</summary>
+    public bool System { get; set; }
+}
+
+internal sealed class GitLabIssueAuthorDto
+{
+    public GitLabUser? Author { get; set; }
+}
+
+internal sealed class GitLabMember
+{
+    public string? Username { get; set; }
+    /// <summary>10 guest, 20 reporter, 30 developer, 40 maintainer, 50 owner.</summary>
+    public int AccessLevel { get; set; }
 }
 
 internal sealed class GitLabDiscussion
@@ -154,6 +170,7 @@ internal sealed class GitLabHook
     public bool MergeRequestsEvents { get; set; }
     public bool IssuesEvents { get; set; }
     public bool PipelineEvents { get; set; }
+    public bool NoteEvents { get; set; }
     public bool EnableSslVerification { get; set; }
 }
 

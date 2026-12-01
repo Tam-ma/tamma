@@ -59,9 +59,25 @@ public class IssueReplyResumeEndpointTests
     {
         WaitForDocumentInputActivity.IssueReplyBookmarkName("T-1", "Acme/Widgets", 42)
             .Should().Be(LifecycleBookmarks.ForIssueReply("T-1", "Acme/Widgets", 42))
-            .And.Be("issue-reply-t_1-acme_widgets-42");
+            .And.Be("issue-reply-t_2d1-acme_2fwidgets-42");
         LifecycleBookmarks.ForIssueReply("tenant-a", Repo, 42)
             .Should().NotBe(LifecycleBookmarks.ForIssueReply("tenant-b", Repo, 42));
+    }
+
+    [TestCase("org/my-repo", "org/my_repo")]
+    [TestCase("org/my-repo", "org/my.repo")]
+    [TestCase("org-a/b", "org/a-b")]
+    [TestCase("org/a_2d", "org/a-")]
+    public void Different_repos_never_share_a_bookmark_name(string a, string b)
+    {
+        LifecycleBookmarks.ForIssueReply("t", a, 5).Should().NotBe(LifecycleBookmarks.ForIssueReply("t", b, 5),
+            "a reply on one repo must never resume another repo's wait");
+    }
+
+    [Test]
+    public void Repo_case_does_not_matter_because_the_platforms_ignore_it()
+    {
+        LifecycleBookmarks.ForIssueReply("t", "Acme/Widgets", 5).Should().Be(LifecycleBookmarks.ForIssueReply("t", "acme/widgets", 5));
     }
 
     [Test]

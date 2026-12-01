@@ -3695,6 +3695,12 @@ app.MapPut("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/merge", GitEndpoint
 app.MapGet("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/comments", GitEndpoints.GetPullRequestComments)
     .RequireAuthorization("EngineServiceOnly")
     .WithName("GitGetPullRequestComments");
+// Read: people's answers to Tamma's clarifying questions since the latest clarification
+// round on the issue (screened: issue author or write access and up). The engine reads it
+// when a re-queued clarification resumes, so answers posted while no wait was listening count.
+app.MapGet("/api/v1/git/{owner}/{repo}/issues/{n:int}/clarification-answers", GitEndpoints.GetClarificationAnswers)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitGetClarificationAnswers");
 app.MapPatch("/api/v1/git/{owner}/{repo}/issues/{n:int}", GitEndpoints.UpdateIssue)
     .RequireAuthorization("EngineServiceOnly")
     .WithName("GitUpdateIssue")
