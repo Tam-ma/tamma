@@ -100,9 +100,14 @@ jobs:
                 | gzip > /opt/tamma/backups/volume-reset/pg-dumpall-${{ github.run_id }}.sql.gz
               # The pipe hides a failed docker exec (gzip still writes a valid,
               # empty archive), and this is the only copy before the wipe: check
-              # the dump really is a pg_dumpall cluster dump.
-              if ! gzip -dc /opt/tamma/backups/volume-reset/pg-dumpall-${{ github.run_id }}.sql.gz | head -c 4096 | grep -q 'PostgreSQL database cluster dump'; then
-                echo '::error::pg_dumpall produced no usable dump; refusing to continue'
+              # the dump really is a complete pg_dumpall cluster dump (header
+              # and trailer), and delete it if not.
+              DUMP=/opt/tamma/backups/volume-reset/pg-dumpall-${{ github.run_id }}.sql.gz
+              if ! gzip -t \"\$DUMP\" \
+                || ! gzip -dc \"\$DUMP\" | head -c 4096 | grep -q 'PostgreSQL database cluster dump' \
+                || ! gzip -dc \"\$DUMP\" | tail -c 4096 | grep -q 'PostgreSQL database cluster dump complete'; then
+                rm -f \"\$DUMP\"
+                echo '::error::pg_dumpall produced no complete dump; refusing to continue'
                 exit 1
               fi
               ls -lh /opt/tamma/backups/volume-reset/pg-dumpall-${{ github.run_id }}.sql.gz
