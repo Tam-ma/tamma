@@ -125,7 +125,9 @@ public class RatchetDisciplineTests
             // RE-SEEDED 2 → 3 (Story 35-6, 2026-11-26): GetTokenQuotaAsync
             // admitted with a written circularity argument. The two-file edit this
             // line is half of IS the visibility the D17 rule demands.
-            3),
+            // RE-SEEDED 3 → 4 (PR #591, 2026-12-01): GetClarificationAnswersAsync,
+            // the clarification re-entry check step, same circularity argument.
+            4),
     ];
 
     /// <summary>
@@ -335,7 +337,8 @@ public class RatchetDisciplineTests
                 ["UnattributedActivities"] = 9,
                 ["NotDiRegisteredTools"] = 1,
                 // 2 → 3 (Story 35-6, 2026-11-26): GetTokenQuotaAsync admitted.
-                ["KnownNonEffectClientMethods.ReviewedExceptions"] = 3,
+                // 3 → 4 (PR #591, 2026-12-01): GetClarificationAnswersAsync admitted.
+                ["KnownNonEffectClientMethods.ReviewedExceptions"] = 4,
             },
             "these are the values the four pins were SEEDED at. Changing one is a re-seed and must "
             + "be argued for in the diff, never a silent literal edit.");
