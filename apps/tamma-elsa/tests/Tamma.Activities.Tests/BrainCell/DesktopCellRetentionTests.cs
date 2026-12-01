@@ -421,11 +421,30 @@ public class DesktopCellRetentionExecutionTests
     }
 
     [Test]
-    public async Task Sweep_StopsWhenNoCandidateInABatchCanBeRead()
+    public async Task Sweep_AWholeUnreadableBatch_DoesNotBlockTheRunsBehindIt()
     {
         var now = _clock.GetUtcNow();
-        var count = DesktopCellRetentionService.BatchSize + 20;
-        for (var i = 0; i < count; i++)
+        var size = DesktopCellRetentionService.BatchSize;
+        // The oldest full batch cannot be read; the run behind it can.
+        for (var i = 0; i < size; i++)
+            await SaveInstanceAsync($"bad-{i:D4}", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-90), now.AddHours(-90));
+        await SaveInstanceAsync("good", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-50), now.AddHours(-50));
+
+        var service = WithFailingReads(f =>
+            (f.Ids?.Any(id => id.StartsWith("bad-", StringComparison.Ordinal)) ?? false)
+            || (f.ParentWorkflowInstanceIds?.Any(id => id.StartsWith("bad-", StringComparison.Ordinal)) ?? false));
+
+        (await service.SweepOnceAsync(CancellationToken.None)).Should().Be(1);
+        (await InstanceExistsAsync("good")).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Sweep_StopsWhenBatchesInARowCannotBeRead()
+    {
+        var now = _clock.GetUtcNow();
+        var size = DesktopCellRetentionService.BatchSize;
+        var batches = DesktopCellRetentionService.MaxUnreadableBatchesInARow + 1;
+        for (var i = 0; i < size * batches; i++)
             await SaveInstanceAsync($"run-{i:D4}", DesktopRunRetention.DefinitionIds[0], parentId: null, now.AddHours(-60), now.AddHours(-60));
 
         var reads = 0;
@@ -436,8 +455,9 @@ public class DesktopCellRetentionExecutionTests
         });
 
         (await service.SweepOnceAsync(CancellationToken.None)).Should().Be(0);
-        // One batch read plus one read per id of that batch; the second batch is never tried.
-        reads.Should().Be(1 + DesktopCellRetentionService.BatchSize);
+        // Each failed batch costs one batch read plus one read per id; the batch after the
+        // limit is never tried.
+        reads.Should().Be(DesktopCellRetentionService.MaxUnreadableBatchesInARow * (1 + size));
     }
 
     private static bool Mentions(WorkflowInstanceFilter f, string id)

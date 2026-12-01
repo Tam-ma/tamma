@@ -164,6 +164,13 @@ public sealed class DesktopCellRetentionService(
     ILogger<DesktopCellRetentionService> logger) : BackgroundService
 {
     public const int BatchSize = 100;
+
+    /// <summary>
+    /// A sweep stops after this many batches in a row in which not one candidate could be read:
+    /// the store itself is then failing. A single unreadable batch (for example 100 runs whose
+    /// state no longer deserializes) is skipped, so it cannot block the runs behind it.
+    /// </summary>
+    public const int MaxUnreadableBatchesInARow = 2;
     public const int MaxCandidatesPerSweep = 5000;
 
     /// <summary>How long a sweep waits for a run instance's lock before leaving the run for later.</summary>
@@ -255,6 +262,7 @@ public sealed class DesktopCellRetentionService(
         var candidateIds = await SnapshotCandidatesAsync(cutoffs, ct).ConfigureAwait(false);
 
         long deleted = 0, busy = 0, failed = 0;
+        var unreadableInARow = 0;
         var judgedRoots = new HashSet<string>(StringComparer.Ordinal);
         foreach (var batch in candidateIds.Chunk(BatchSize))
         {
@@ -273,14 +281,20 @@ public sealed class DesktopCellRetentionService(
                     if (one is null) failed++;
                     else { readable++; expired.AddRange(one); }
                 }
-                // Not one id of the batch could be read: the store itself is failing. Stop this
+                // Not one id of the batch could be read. Skip it so it cannot block the runs
+                // behind it, but if that keeps happening the store itself is failing: stop this
                 // sweep instead of sending one failing query per remaining candidate.
-                if (readable == 0)
+                if (readable == 0 && ++unreadableInARow >= MaxUnreadableBatchesInARow)
                 {
                     failed++;
-                    logger.LogWarning("Desktop run retention stopped this sweep: no candidate in a batch could be read; retrying next sweep.");
+                    logger.LogWarning("Desktop run retention stopped this sweep: {Batches} batches in a row could not be read; retrying next sweep.", unreadableInARow);
                     break;
                 }
+                if (readable > 0) unreadableInARow = 0;
+            }
+            else
+            {
+                unreadableInARow = 0;
             }
 
             foreach (var run in expired)
