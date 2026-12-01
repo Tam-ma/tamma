@@ -49,6 +49,12 @@ for wf in "${CALLERS[@]}"; do
   fi
 done
 
+# docker-publish runs on every push and PR; only qa-* tags may deploy.
+if ! grep -qF "if: startsWith(github.ref, 'refs/tags/qa-')" .github/workflows/docker-publish.yml; then
+  echo "::error::docker-publish.yml's deploy job must stay gated to qa-* tags"
+  fail=1
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "OK: $(wc -w <<<"$required" | tr -d ' ') required compose variables are all written; deploy-vps.yml passes all $(wc -l <<<"$inputs" | tr -d ' ') inputs."
 fi
