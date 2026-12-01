@@ -160,7 +160,7 @@ public class MentorshipWorkflow : WorkflowBase
             Name = "Review Plan",
             SessionId = new(ctx => sessionId.Get(ctx)),
             Iteration = new(ctx => planIteration.Get(ctx)),
-            PlanText = new(ctx => MentorshipRouting.ReadText(planResult.Get(ctx))),
+            PlanStatus = new(ctx => MentorshipRouting.ReadStatus(planResult.Get(ctx))),
         };
         reviewPlan.SetDisplayText("Review Plan");
 
@@ -395,24 +395,26 @@ public class MentorshipWorkflow : WorkflowBase
         // 10. SUB-WORKFLOW INVOCATIONS (DispatchWorkflow)
         // =====================================================================
 
-        // 7-1B: LLM Call Workflow — used during assessment and planning
+        // Plan generation through the document lifecycle: the plan is produced, reviewed
+        // by the panel, and then decided by the acceptance request (the orchestrator, or
+        // the person it assigns). The mentorship flow never approves a plan itself; it
+        // routes on that answer (ReviewPlan reads the lifecycle `status`).
         var llmCallWorkflow = new DispatchWorkflow
         {
-            Id = "DispatchLlmCall",
-            Name = "Dispatch LLM Call (7-1B)",
-            WorkflowDefinitionId = new("llm-call"),
+            Id = "DispatchPlanGeneration",
+            Name = "Generate Plan For Decision",
+            WorkflowDefinitionId = new("plan-generation"),
             Input = new(context => new Dictionary<string, object>
             {
-                ["agentRole"] = AgentRole.SeniorDeveloper.ToWire(),
-                ["action"] = AgentAction.MentorFeedback.ToWire(),
-                ["taskPrompt"] = "Generate plan decomposition",
-                ["sessionId"] = sessionId.Get(context).ToString(),
+                ["issueId"] = $"mentorship:{storyId.Get(context)}",
+                ["workItemJson"] = storyId.Get(context) ?? "",
+                ["revisionNumber"] = planIteration.Get(context),
                 ["tenantId"] = tenantId.Get(context),
             }),
             WaitForCompletion = new(true),
             Result = new(planResult),
         };
-        llmCallWorkflow.SetDisplayText("Dispatch LLM Call (7-1B)");
+        llmCallWorkflow.SetDisplayText("Generate Plan For Decision");
 
         // 7-1F: Context Gathering Workflow — used during init
         var contextGatheringWorkflow = new DispatchWorkflow
@@ -1020,11 +1022,11 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 31. Guard False (max iterations) -> START_IMPLEMENTATION anyway
                 new(new FlowEndpoint(guardPlanIterations, "False"),
-                    new FlowEndpoint(startImplementation)),
+                    new FlowEndpoint(escalateToSenior)), // no accepted plan: a senior decides, never "start anyway"
 
                 // 32. REVIEW MaxRetries -> START_IMPLEMENTATION (proceed with best plan)
                 new(new FlowEndpoint(reviewPlan, "MaxRetries"),
-                    new FlowEndpoint(startImplementation)),
+                    new FlowEndpoint(escalateToSenior)), // rejected too often / escalated plan → a senior
 
                 // 33. REVIEW Error -> FAILED
                 new(new FlowEndpoint(reviewPlan, "Error"),
@@ -1032,7 +1034,7 @@ public class MentorshipWorkflow : WorkflowBase
 
                 // 34. ADJUST Adjusted -> PLAN_DECOMPOSITION (re-plan)
                 new(new FlowEndpoint(adjustPlan, "Adjusted"),
-                    new FlowEndpoint(planDecomposition)),
+                    new FlowEndpoint(llmCallWorkflow)), // a new revision goes through the decision again
 
                 // 35. ADJUST Error -> FAILED
                 new(new FlowEndpoint(adjustPlan, "Error"),

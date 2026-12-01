@@ -472,8 +472,11 @@ public class WorkflowStructureTests
         // its WaitAny join), checked answer-post / issue-close gates, the deferred-work
         // branch with its partial-delivery notice, and three delivery acknowledgements,
         // taking it to 131.
-        flowchart.Activities.Count.Should().BeLessThan(145,
-            "SingleIssueCycleWorkflow should not exceed 145 activities");
+        // 145 → 175: the real review (prompt resolution, verdict and fix-round gates,
+        // review-fix, needs-human report) plus close-then-post-resolved and the explicit
+        // WaitAny joins on the shared sinks, taking it to 146.
+        flowchart.Activities.Count.Should().BeLessThan(175,
+            "SingleIssueCycleWorkflow should not exceed 175 activities");
     }
 
     [Test]

@@ -403,8 +403,8 @@ public class ReviewPlanActivity : Activity
     [Input(Description = "Maximum plan review iterations", DefaultValue = 2)]
     public Input<int> MaxIterations { get; set; } = new(2);
 
-    [Input(Description = "The generated plan text (empty = no plan was produced)")]
-    public Input<string?> PlanText { get; set; } = new((string?)null);
+    [Input(Description = "Status of the plan's acceptance decision (plan-generation: accepted / rejected / escalated)")]
+    public Input<string?> PlanStatus { get; set; } = new((string?)null);
 
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
@@ -430,9 +430,10 @@ public class ReviewPlanActivity : Activity
                 StateTo = MentorshipState.REVIEW_PLAN
             });
 
-            // Decided from the plan the LLM step produced: a plan is approved only if it exists.
+            // The workflow does not approve plans. It routes on the answer to the plan's
+            // acceptance request (plan-generation → document lifecycle → orchestrator / person).
             await context.CompleteActivityWithOutcomesAsync(
-                MentorshipRouting.PlanReview(PlanText.GetOrDefault(context), iteration, maxIterations));
+                MentorshipRouting.PlanReview(PlanStatus.GetOrDefault(context), iteration, maxIterations));
         }
         catch (Exception ex)
         {

@@ -24,12 +24,20 @@ public static class MentorshipRouting
         return "Error";
     }
 
-    /// <summary>Plan review: approve a non-empty plan; otherwise adjust until the iteration cap.</summary>
-    public static string PlanReview(string? planText, int iteration, int maxIterations)
-    {
-        if (!string.IsNullOrWhiteSpace(planText)) return "Approved";
-        return iteration >= maxIterations ? "MaxRetries" : "NeedsAdjustment";
-    }
+    /// <summary>
+    /// Plan review never decides by itself. It routes on the answer to the plan's acceptance
+    /// request (the plan-generation document lifecycle: review panel, then the orchestrator
+    /// or the person it assigns): accepted → Approved; rejected → adjust until the iteration
+    /// cap, then MaxRetries (a senior); escalated → MaxRetries; anything else → Error.
+    /// </summary>
+    public static string PlanReview(string? lifecycleStatus, int iteration, int maxIterations)
+        => lifecycleStatus?.Trim().ToLowerInvariant() switch
+        {
+            "accepted" => "Approved",
+            "rejected" => iteration >= maxIterations ? "MaxRetries" : "NeedsAdjustment",
+            "escalated" => "MaxRetries",
+            _ => "Error",
+        };
 
     /// <summary>Progress: the implementation is complete only when the TDD child reported success.</summary>
     public static string Progress(IDictionary<string, object>? tddResult)
@@ -81,6 +89,10 @@ public static class MentorshipRouting
         if (session.CurrentState == MentorshipState.TIMEOUT) return "TimedOut";
         return "Active";
     }
+
+    /// <summary>The <c>status</c> output of a document-lifecycle binding (e.g. plan-generation), or null.</summary>
+    public static string? ReadStatus(IDictionary<string, object>? result)
+        => result is not null && result.TryGetValue("status", out var v) && v is not null ? v.ToString() : null;
 
     /// <summary>Text of an <c>llm-call</c> result (the plan), or null.</summary>
     public static string? ReadText(IDictionary<string, object>? result)

@@ -136,7 +136,8 @@ public class TaxonomyDriftBuildTests
         "DebuggingWorkflow",             // still dispatches (developer, debug) via applyFix; AIDiagnosis migrated to the debug-diagnosis binding
         "DeploymentPipelineWorkflow",
         "IssueDecompositionWorkflow",   // Story 39-12: the pair is now dispatched via its document-lifecycle binding (producerRole/producerAction inputs), discovered by the lifecycle-binding walk (D5)
-        "MentorshipWorkflow",
+        // MentorshipWorkflow left this set: its plan now goes through plan-generation (the
+        // document lifecycle and its acceptance decision), not a direct llm-call.
         "PlanGenerationWorkflow",       // Story 39-14: the (architect, plan-system-design) pair is now dispatched via its document-lifecycle binding, discovered by the lifecycle-binding walk (D5)
         // PlanReviewWorkflow removed (Story 39-14): it became a zero-dispatch read-through shim over the store — it emits NO (role, action) dispatch pair, so it is no longer a contributor.
         "PullRequestWorkflow",

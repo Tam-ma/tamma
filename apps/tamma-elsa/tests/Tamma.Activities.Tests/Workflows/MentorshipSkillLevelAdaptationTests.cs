@@ -52,7 +52,7 @@ public class MentorshipSkillLevelAdaptationTests
     {
         var connection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AdjustSkillOnCorrect" &&
-            c.Target.Activity.Id == "DispatchLlmCall");
+            c.Target.Activity.Id == "DispatchPlanGeneration");
 
         connection.Should().BeTrue(
             "AdjustSkillOnCorrect should connect to LLM Call workflow for plan generation");
@@ -64,7 +64,7 @@ public class MentorshipSkillLevelAdaptationTests
         var directConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Correct" &&
-            c.Target.Activity.Id == "DispatchLlmCall");
+            c.Target.Activity.Id == "DispatchPlanGeneration");
 
         directConnection.Should().BeFalse(
             "AssessJunior 'Correct' should NOT connect directly to LLM Call — " +
@@ -221,7 +221,7 @@ public class MentorshipSkillLevelAdaptationTests
     [Test]
     public void FullChain_CorrectPath_IsComplete()
     {
-        // AssessJunior[Correct] -> AdjustSkillOnCorrect -> DispatchLlmCall -> PlanDecomposition
+        // AssessJunior[Correct] -> AdjustSkillOnCorrect -> DispatchPlanGeneration -> PlanDecomposition
         var step1 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AssessJuniorCapability" &&
             c.Source.Port == "Correct" &&
@@ -229,15 +229,15 @@ public class MentorshipSkillLevelAdaptationTests
 
         var step2 = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "AdjustSkillOnCorrect" &&
-            c.Target.Activity.Id == "DispatchLlmCall");
+            c.Target.Activity.Id == "DispatchPlanGeneration");
 
         var step3 = _flowchart.Connections.Any(c =>
-            c.Source.Activity.Id == "DispatchLlmCall" &&
+            c.Source.Activity.Id == "DispatchPlanGeneration" &&
             c.Target.Activity.Id == "PlanDecomposition");
 
         step1.Should().BeTrue("step 1: AssessJunior Correct -> AdjustSkillOnCorrect");
-        step2.Should().BeTrue("step 2: AdjustSkillOnCorrect -> DispatchLlmCall");
-        step3.Should().BeTrue("step 3: DispatchLlmCall -> PlanDecomposition");
+        step2.Should().BeTrue("step 2: AdjustSkillOnCorrect -> DispatchPlanGeneration");
+        step3.Should().BeTrue("step 3: DispatchPlanGeneration -> PlanDecomposition");
     }
 
     [Test]

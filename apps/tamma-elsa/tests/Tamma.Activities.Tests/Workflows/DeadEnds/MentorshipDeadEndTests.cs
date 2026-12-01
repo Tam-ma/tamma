@@ -24,11 +24,27 @@ public class MentorshipDeadEndTests
     // ── Routing decisions come from results, not dice ─────────────────
 
     [Test]
-    public void PlanReview_ApprovesOnlyAProducedPlan()
+    public void PlanReview_RoutesOnTheAcceptanceDecision_NeverDecidesItself()
     {
-        MentorshipRouting.PlanReview("1. do x", 1, 2).Should().Be("Approved");
-        MentorshipRouting.PlanReview("", 1, 2).Should().Be("NeedsAdjustment");
-        MentorshipRouting.PlanReview(null, 2, 2).Should().Be("MaxRetries");
+        MentorshipRouting.PlanReview("accepted", 1, 2).Should().Be("Approved");
+        MentorshipRouting.PlanReview("rejected", 1, 2).Should().Be("NeedsAdjustment");
+        MentorshipRouting.PlanReview("rejected", 2, 2).Should().Be("MaxRetries");
+        MentorshipRouting.PlanReview("escalated", 1, 2).Should().Be("MaxRetries");
+        MentorshipRouting.PlanReview("", 1, 2).Should().Be("Error", "no decision is not an approval");
+        MentorshipRouting.PlanReview("1. a plan that exists", 1, 2).Should().Be("Error",
+            "a produced plan is not an approved plan");
+    }
+
+    [Test]
+    public void MentorshipWorkflow_PlanGoesThroughTheAcceptanceDecision()
+    {
+        var g = new FlowGraph(new MentorshipWorkflow());
+        var dispatch = g.Activity<Elsa.Workflows.Runtime.Activities.DispatchWorkflow>("DispatchPlanGeneration");
+        dispatch.WorkflowDefinitionId.Expression!.Value.Should().Be("plan-generation");
+        g.Sources("StartImplementation").Should().NotContain(new[] { "GuardPlanIterations" });
+        g.HasEdge("ReviewPlan", "StartImplementation", "MaxRetries").Should().BeFalse("no \"start anyway\"");
+        g.HasEdge("ReviewPlan", "StartImplementation", "Approved").Should().BeTrue();
+        g.HasEdge("AdjustPlan", "DispatchPlanGeneration", "Adjusted").Should().BeTrue("a revision is decided again");
     }
 
     [Test]
@@ -126,7 +142,7 @@ public class MentorshipDeadEndTests
         g.Activity<MonitorProgressFlowActivity>("MonitorProgress").TddResult.Expression!.Type.Should().Be("Delegate");
         g.Activity<QualityGateFlowActivity>("QualityGateCheck").TestingResult.Expression!.Type.Should().Be("Delegate");
         g.Activity<MonitorReviewFlowActivity>("MonitorReview").ReviewResult.Expression!.Type.Should().Be("Delegate");
-        g.Activity<ReviewPlanActivity>("ReviewPlan").PlanText.Expression!.Type.Should().Be("Delegate");
+        g.Activity<ReviewPlanActivity>("ReviewPlan").PlanStatus.Expression!.Type.Should().Be("Delegate");
         g.Activity<MergeAndCompleteFlowActivity>("MergeAndComplete").MergeSha.Expression!.Type.Should().Be("Delegate");
 
         // Testing runs before the quality gate that judges it.
