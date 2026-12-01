@@ -133,6 +133,37 @@ extract_review_verdict() {
   mv "${verdict}.tmp" "$verdict"
 }
 
+# review_deny_rules <checkout> <home> <runner-temp>: the --disallowedTools value
+# of a review. Every tool that writes, runs or fetches, then a Read deny rule
+# (Grep and Glob follow Read rules) for each place outside the checkout that
+# can hold a secret. A root that CONTAINS the checkout is skipped, or the
+# review could not read the change at all (a self-hosted runner under /opt).
+review_deny_rules() {
+  local checkout="$1" home="$2" temp="$3" rules root
+  rules="Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task"
+  for root in /proc /sys /dev /etc /run /var /tmp /root /mnt /opt /usr /private "$temp"; do
+    case "$root" in (/*) : ;; (*) continue ;; esac
+    case "${checkout}/" in ("${root%/}/"*) continue ;; esac
+    rules="${rules},Read(/${root%/}/**)"
+  done
+  # Dot-directories of the home directory hold CLI and cloud credentials. The
+  # checkout itself is usually under home, so home as a whole is not denied.
+  case "$home" in
+    (/*) case "${checkout}/" in
+           ("${home%/}"/.*) : ;;
+           (*) rules="${rules},Read(/${home%/}/.*),Read(/${home%/}/.*/**)" ;;
+         esac ;;
+  esac
+  printf '%s' "$rules"
+}
+
+# Test seam (RunnerContractTests): print the review's deny rules.
+#   run-claude-code.sh --review-deny-rules <checkout> <home> <runner-temp>
+if [ "${1:-}" = "--review-deny-rules" ]; then
+  review_deny_rules "${2:-}" "${3:-}" "${4:-}"
+  exit 0
+fi
+
 # Test seam (RunnerContractTests): run only the verdict filter.
 #   run-claude-code.sh --extract-verdict <claude-output.json> <review.json> [truncated]
 if [ "${1:-}" = "--extract-verdict" ]; then
@@ -165,21 +196,37 @@ claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > 
 DEFAULT_ARGS="--permission-mode bypassPermissions"
 read -r -a CLAUDE_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-$DEFAULT_ARGS}"
 
-# A review is read-only: only the Read, Grep and Glob tools exist for it (no
-# shell, no edits, no web), and TAMMA_CLAUDE_EXTRA_ARGS cannot widen it. The
-# review job also runs with contents:read and no stored git credentials, and
-# the checks below fail the run if anything changed anyway.
+# A review is read-only and reads only the checkout: no shell, no edits, no
+# web, and TAMMA_CLAUDE_EXTRA_ARGS cannot widen it. The review job also runs
+# with contents:read and no stored git credentials, and the checks below fail
+# the run if anything changed anyway.
 IS_REVIEW=false
 [ "${TAMMA_TASK:-implement}" = "review" ] && IS_REVIEW=true
 if [ "$IS_REVIEW" = true ]; then
+  # The reviewed branch is untrusted text that can ask the model to read the
+  # API key from outside the checkout (/proc/self/environ, the home directory,
+  # the runner temp directory) and quote it in a finding. Three things stop
+  # that read, and collect-results.sh removes secret values from what is sent:
+  #   1. blockReadsOutsideWorkingDirectories makes the file tools refuse every
+  #      path outside the checkout, symlinks from inside it included. It needs
+  #      claude-code 2.1.257; an older CLI fails the review here.
+  #   2. No bare Read/Grep/Glob allow rule: that would approve reads anywhere.
+  #      Reads inside the working directory need no approval.
+  #   3. Deny rules for the places a key can sit, in case 1 is ever lost.
+  MIN_REVIEW_CLI="2.1.257"
+  cli_version="$(sed -n 's/^\([0-9][0-9.]*\).*/\1/p' "${TAMMA_DIR}/agent-version" | head -n1)"
+  if [ -z "$cli_version" ] \
+      || [ "$(printf '%s\n%s\n' "$MIN_REVIEW_CLI" "$cli_version" | sort -V | head -n1)" != "$MIN_REVIEW_CLI" ]; then
+    fail 70 "A review needs claude-code ${MIN_REVIEW_CLI} or newer to keep reads inside the checkout; this runner has '${cli_version:-unknown}'. Update the repo variable TAMMA_CLAUDE_CODE_VERSION."
+  fi
+  REVIEW_DENY="$(review_deny_rules "$(pwd -P)" "${HOME:-}" "${RUNNER_TEMP:-}")"
   # --setting-sources user: the branch under review is untrusted, so its
   # .claude/settings.json (hooks, permissions) must never load. A hook there
-  # would run with the API key and could forge the verdict. A CLI too old for
-  # the flag exits non-zero, which fails the review closed.
+  # would run with the API key and could forge the verdict.
   CLAUDE_ARGS=(--permission-mode default
     --setting-sources user
-    --allowedTools "Read,Grep,Glob"
-    --disallowedTools "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task")
+    --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
+    --disallowedTools "$REVIEW_DENY")
 fi
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"

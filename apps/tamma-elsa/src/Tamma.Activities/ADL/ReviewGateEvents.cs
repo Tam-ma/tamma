@@ -30,6 +30,12 @@ public static class ReviewGateEvents
     /// <summary>The branch moved after the scan and review, so their results are stale. Nothing was merged.</summary>
     public const string HeadMoved = "REVIEW_GATES.HEAD.MOVED";
 
+    /// <summary>
+    /// The merge gate opened with no scan or review result for a commit, so the merge is
+    /// not tied to a judged commit. The person at the gate is the only judge.
+    /// </summary>
+    public const string HeadUnpinned = "REVIEW_GATES.HEAD.UNPINNED";
+
     public const string ScanPassed = "SECURITY.SCAN.PASSED";
     public const string ScanBlocked = "SECURITY.SCAN.BLOCKED";
 

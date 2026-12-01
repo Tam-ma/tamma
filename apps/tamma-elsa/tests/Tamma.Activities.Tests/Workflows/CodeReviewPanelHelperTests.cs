@@ -77,9 +77,15 @@ public class CodeReviewPanelHelperTests
     [Test]
     public void AMemberVerdict_CountsOnlyFromACleanRun_WithAnExactDecision()
     {
-        CodeReviewPanelWorkflow.ReadMember("security", "code-review-security", true, "approve", "ok", "[]", null)
+        CodeReviewPanelWorkflow.ReadMember("security", "code-review-security", true, "approve", "ok", "[]", null, "abc")
             .Should().BeEquivalentTo(new { Decision = "approve", Error = (string?)null });
-        CodeReviewPanelWorkflow.ReadMember("security", "a", true, "request_changes", "s", "[]", null).Decision.Should().Be("request_changes");
+        CodeReviewPanelWorkflow.ReadMember("security", "a", true, "request_changes", "s", "[]", null, "abc").Decision.Should().Be("request_changes");
+
+        // A verdict that names no commit is unreadable: the branch's live head never stands in for it.
+        CodeReviewPanelWorkflow.ReadMember("security", "a", true, "approve", "ok", "[]", null).Should()
+            .BeEquivalentTo(new { Decision = (string?)null, CommitSha = (string?)null });
+        CodeReviewPanelWorkflow.ReadMember("security", "a", true, "approve", "ok", "[]", null, "  ").Error
+            .Should().Contain("did not name the commit");
 
         CodeReviewPanelWorkflow.ReadMember("security", "a", true, null, null, null, null).Error.Should().Contain("no verdict");
         CodeReviewPanelWorkflow.ReadMember("security", "a", false, "approve", "s", "[]", "the run changed the tree").Should()

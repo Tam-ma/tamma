@@ -5,6 +5,7 @@ using Elsa.Workflows.Activities.Flowchart.Attributes;
 using Elsa.Workflows.Attributes;
 using Elsa.Workflows.Models;
 using Microsoft.Extensions.Logging;
+using Tamma.Activities.Core;
 using Tamma.Activities.LlmCall;
 using Tamma.Core.CodeReview;
 
@@ -16,7 +17,8 @@ namespace Tamma.Activities.ADL;
 ///
 /// <list type="bullet">
 ///   <item><c>Current</c> — the branch is at the judged commit, or nothing was judged for
-///     a commit at all (see <see cref="JudgedHead.NothingJudged"/>).</item>
+///     a commit at all (see <see cref="JudgedHead.NothingJudged"/>); that case is recorded
+///     as <see cref="ReviewGateEvents.HeadUnpinned"/>.</item>
 ///   <item><c>Moved</c> — the branch moved, or the scan and the reviews judged different
 ///     commits. The results are stale.</item>
 ///   <item><c>Unknown</c> — the head could not be read. Not treated as current.</item>
@@ -40,6 +42,12 @@ public class CheckJudgedHeadActivity : Activity
     [Input(Description = "The commit the review panel reviewed (empty when it did not run; 'mixed' when its members differ)")]
     public Input<string?> ReviewedSha { get; set; } = new((string?)null);
 
+    [Input(Description = "Issue number, for the audit event")]
+    public Input<int> IssueNumber { get; set; } = new(0);
+
+    [Input(Description = "Pull request number, for the audit event")]
+    public Input<int> PrNumber { get; set; } = new(0);
+
     [Input(Description = "Tenant id (GUID string); empty = single-user/platform")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
@@ -51,6 +59,11 @@ public class CheckJudgedHeadActivity : Activity
 
     [Output(Description = "Plain-language detail")]
     public Output<string?> Detail { get; set; } = default!;
+
+    /// <summary>What the audit row says when the gate opens with nothing judged.</summary>
+    public const string NotPinnedDetail =
+        "No security scan report and no review names a commit, so the merge is not pinned to a judged commit. "
+        + "The person at the merge gate is the only judge of what is merged.";
 
     [JsonConstructor]
     public CheckJudgedHeadActivity() { }
@@ -90,6 +103,13 @@ public class CheckJudgedHeadActivity : Activity
         Status.Set(context, result.Status);
         JudgedSha.Set(context, result.JudgedSha);
         Detail.Set(context, result.Detail);
+        // Nothing judged: the gate still opens, and the record says the merge is not tied
+        // to a judged commit.
+        if (result.Status == JudgedHead.NothingJudged)
+            TammaEventEmitter.Emit(context, this, logger, EmitReviewGateEventActivity.Build(
+                ReviewGateEvents.HeadUnpinned, IssueNumber.GetOrDefault(context), PrNumber.GetOrDefault(context),
+                repository, CycleEvents.ParseTenantId(TenantId.GetOrDefault(context)),
+                JudgedHead.NothingJudged, NotPinnedDetail, role: null, dataJson: null));
         if (result.Status is JudgedHead.Moved or JudgedHead.Unknown)
             logger?.LogWarning("Judged-head check for {Repository}@{Branch}: {Status} ({Detail})", repository, branch, result.Status, result.Detail);
 

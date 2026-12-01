@@ -61,6 +61,10 @@ What the cycle does with each result is on the [Single Issue Cycle](Workflow-Sin
 
 - It is the runner's read-only review mode: the model gets only tools that read files, the job's token cannot write, and the run fails if the working tree or the branch changed.
 - It is dispatched on the pull request's **base branch**, so the workflow file and the runner scripts are the base branch's copies. The pull request branch is checked out only to be read.
+- The scripts run only when they match the SHA-256 hashes pinned in the workflow file. If one does not match, nothing runs and the review is unreadable. The base branch should also be protected so that `github-actions[bot]` cannot push to it; see [GitHub Integration](GitHub-Integration).
+- The model reads only the checkout: not `/proc`, not the home directory's settings, not the runner's temp directory.
+- Secret values from the runner's environment are removed from the result before it leaves the runner. A review in which one was found becomes `request_changes` and says the secret should be rotated.
+- A verdict counts only when the run names the commit it reviewed. A verdict with no commit is unreadable; the branch's current head is never used in its place.
 - The answer must end with a verdict object. An answer with no readable verdict fails the run. An answer whose verdict objects disagree (for example a real "request changes" followed by a quoted "approve") is read as `request_changes`, never as `approve`.
 - A diff too large to show in full cannot be approved.
 

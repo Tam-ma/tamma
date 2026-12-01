@@ -533,6 +533,9 @@ public class SingleIssueCycleCrashReEntryTests
         _world.PrComments.Should().Contain(c => c.Contains("code review panel: did not run") && c.Contains("not an approval"));
         // The scan has no mode there either: recorded as unavailable, never as passed.
         _world.Events(ReviewGateEvents.ScanUnavailable).Should().ContainSingle();
+        // Nothing judged a commit, so the record says the merge is not pinned to one.
+        var unpinned = _world.Events(ReviewGateEvents.HeadUnpinned).Should().ContainSingle().Subject;
+        Data(unpinned).GetProperty("detail").GetString().Should().Contain("not pinned to a judged commit");
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty("a platform without the mode must not end the cycle in error");
         _world.CycleResults.Should().Equal(new[] { "needsHuman" }, "the stub gate rejects; the point is that the gate was reached");
     }

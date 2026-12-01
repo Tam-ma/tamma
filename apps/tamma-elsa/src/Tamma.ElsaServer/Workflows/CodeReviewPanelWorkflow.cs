@@ -477,8 +477,13 @@ public class CodeReviewPanelWorkflow : WorkflowBase
         string? commitSha = null)
     {
         if (runSucceeded && (decision is CodeReviewPanel.Approve or CodeReviewPanel.RequestChanges))
-            return new PanelMemberResult(role, action, decision, summary, commentsJson, null,
-                string.IsNullOrWhiteSpace(commitSha) ? null : commitSha.Trim());
+        {
+            // A verdict that names no commit is unreadable: nothing ties it to what is merged.
+            if (string.IsNullOrWhiteSpace(commitSha))
+                return new PanelMemberResult(role, action, null, null, null,
+                    "the review run gave a verdict but did not name the commit it reviewed");
+            return new PanelMemberResult(role, action, decision, summary, commentsJson, null, commitSha.Trim());
+        }
         return new PanelMemberResult(role, action, null, null, null,
             string.IsNullOrWhiteSpace(runError)
                 ? "the review run gave no verdict"

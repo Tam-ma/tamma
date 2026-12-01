@@ -404,6 +404,8 @@ semgrep_at() {
   : > "$raw"
   while IFS= read -r f; do
     [ -n "$f" ] || continue
+    # A path is copied under the box and nowhere else.
+    case "/${f}/" in (//*|*/../*|*/./*) continue ;; esac
     git cat-file -e "${commit}:${f}" 2>/dev/null || continue
     mkdir -p "${box}/$(dirname "$f")"
     git show "${commit}:${f}" > "${box}/${f}" 2>/dev/null || : > "${box}/${f}"

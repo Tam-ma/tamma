@@ -14,7 +14,9 @@
 # calls `exit 1` on a missing input; it reports the gap in `error_message`.
 #
 # Metadata only. Never write repository source, secrets, or raw environment into
-# the artifact — it leaves the customer's security boundary.
+# the artifact — it leaves the customer's security boundary. The redaction pass
+# before the file is written removes the value of every secret environment
+# variable from the verdict, the scan report, the log tail and the error text.
 
 set -uo pipefail
 
@@ -224,7 +226,38 @@ if command -v jq >/dev/null 2>&1; then
       agent_version: (if $agent_version == "" then null else $agent_version end),
       review: $review,
       security_scan: $security_scan
-    }' > "$RESULT_PATH"
+    }' > "${RESULT_PATH}.raw"
+
+  # ── Redaction ────────────────────────────────────────────────────────────
+  # Nothing leaves the runner with a secret in it. Every environment variable
+  # of this step whose name says it is a secret (KEY, TOKEN, SECRET, PASSWORD,
+  # PASSWD, CREDENTIAL) and whose value is 8 characters or longer is removed
+  # from every string of the result: whole, line by line, and base64-encoded.
+  # The workflow passes the agent keys to this step for this purpose only.
+  # A review that quoted a secret is never an approval: the reviewed branch
+  # got the model to read a key, so the verdict becomes request_changes.
+  # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+  if ! jq '
+      ([$ENV | to_entries[]
+        | select(.key | test("KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL"; "i"))
+        | .value | select(type == "string")
+        | ., (split("\n")[] | gsub("^\\s+|\\s+$"; ""))
+        | select(length >= 8)
+        | ., @base64] | unique | sort_by(-length)) as $secrets
+      | def redact: reduce $secrets[] as $s (.; split($s) | join("[redacted]"));
+      . as $raw
+      | walk(if type == "string" then redact else . end)
+      | if .review != $raw.review and (.review | type) == "object" then
+          .review.decision = "request_changes"
+          | .review.summary = ("A secret from the runner environment appeared in this review and was removed before it left the runner. Treat that secret as exposed and rotate it. " + (.review.summary // ""))
+        else . end
+    ' "${RESULT_PATH}.raw" > "$RESULT_PATH" 2>/dev/null || [ ! -s "$RESULT_PATH" ]; then
+    # Redaction could not run, so the free text is not sent at all.
+    jq '.success = false | .review = null | .security_scan = null | .agent_log_summary = null
+        | .error_message = "The result could not be checked for secrets, so its verdict, report and log are not sent."' \
+      "${RESULT_PATH}.raw" > "$RESULT_PATH"
+  fi
+  rm -f "${RESULT_PATH}.raw"
 
   # Self-check: the emitted key set must be exactly the contract. A drift here
   # is caught in the customer's own run, not only in Tamma's build.

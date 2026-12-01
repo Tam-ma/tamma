@@ -67,7 +67,7 @@ dead end this template removes.
 | `TAMMA_CLAUDE_EXTRA_ARGS` | variable | no | Replaces the default `claude` flags entirely |
 | `TAMMA_GITLEAKS_VERSION` | variable | no | gitleaks release the scan downloads when the runner has none (default `8.30.1`, checksum pinned) |
 | `TAMMA_SEMGREP_CONFIG` | variable | no | semgrep rules for the scan, used only when semgrep is installed (default `p/security-audit`) |
-| `TAMMA_SCAN_DOTNET` | variable | no | `true` turns on `dotnet restore` / `dotnet list package --vulnerable` in the scan. Off by default: `dotnet restore` runs code from the branch under scan |
+| `TAMMA_SCAN_DOTNET` | variable | no | `true` turns on `dotnet restore` / `dotnet list package --vulnerable` in the scan. Off by default: `dotnet restore` runs code from the branch under scan. A repository with a `.csproj`, this left off and no GitHub dependency graph always gets `unavailable` from the scan |
 | `TAMMA_SCAN_NPM_REGISTRY` | variable | no | Registry `npm audit` asks in the scan (default `https://registry.npmjs.org/`). The branch's `.npmrc` is never used |
 
 A missing `ANTHROPIC_API_KEY` is a **loud** failure: the run still uploads a
@@ -100,7 +100,7 @@ Without `gh` the issue comment is skipped (never fatal).
 
 A review is a separate job, `tamma-review`, with `contents: read`, no stored git
 credentials, and no commit step. The agent gets only the Read, Grep and Glob
-tools.
+tools, and they read only the checkout.
 
 - **The branch under review is data only.** Tamma dispatches a review (and a
   security scan) on the pull request's **base branch**, so the workflow file is
@@ -109,6 +109,30 @@ tools.
   checkout and runs those. A branch cannot change the workflow or the scripts
   that judge it. Tamma refuses to dispatch a review on the branch it reviews, and
   the job refuses to run if it is.
+- **The scripts must be the pinned ones.** `tamma-agent.yml` pins the SHA-256
+  of the three scripts. A review or scan job compares the base branch's scripts
+  with those hashes before it runs anything. On a mismatch nothing runs: the
+  review is unreadable and the scan is unavailable. If you change a script on
+  purpose, put its new hash in `tamma-agent.yml` in the same commit.
+- **Protect the base branch.** The implement job's token can write to the
+  repository. It cannot change workflow files, so it cannot change the pinned
+  hashes, but on an unprotected base branch it can push other files. Add a
+  branch protection rule or ruleset on every branch pull requests target, so
+  that `github-actions[bot]` cannot push to it and changes arrive by pull
+  request only. The hash check stops a changed script from running; branch
+  protection stops the push in the first place.
+- **Reads stay inside the checkout.** The reviewed branch is text an attacker
+  can write, and it can ask the model to read the agent key from outside the
+  checkout. The review turns on claude-code's
+  `blockReadsOutsideWorkingDirectories` (claude-code 2.1.257 or newer; an older
+  CLI fails the review), gives no blanket read approval, and denies `/proc`,
+  the home directory's dot-directories and the runner temp directory by rule.
+- **Secrets are removed from the result.** Before `result.json` is uploaded,
+  `collect-results.sh` removes the value of every environment variable whose
+  name contains KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL (8
+  characters or longer; also its base64 form) from the verdict, the scan
+  report, the log tail and the error text. A review in which a secret was found
+  becomes REQUEST_CHANGES and says the secret should be rotated.
 - **Run title.** The run's title ends with `[<tamma_session_id>]`. Tamma reads it
   to match a finished run to the right wait, because the reviews and scans of
   several issues run on the same base branch.
@@ -247,6 +271,10 @@ byte-identical to the files here. Changing one side alone fails Tamma's build.
 ## Security posture
 
 - Agent keys are repo secrets: they never leave the runner, and Tamma never sees them.
+  `collect-results.sh` removes secret values from the result before upload.
+- Review and scan jobs run the base branch's scripts only when they match the
+  hashes pinned in `tamma-agent.yml`. Protect the base branch from pushes by
+  `github-actions[bot]` as well.
 - The artifact is **metadata only** — paths, counts, a log tail. Never source.
 - Tamma's inputs (`plan_json` above all) are attacker-shaped text and are passed to
   every `run:` block through `env:`, never interpolated into a shell body.

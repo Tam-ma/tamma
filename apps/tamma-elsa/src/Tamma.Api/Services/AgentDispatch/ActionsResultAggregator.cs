@@ -101,8 +101,12 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
         var files = await TryListFileChangesAsync(driver.Client, tenantId, owner, repo, runId, branch, ct).ConfigureAwait(false);
 
         // 4. Newest commit on the branch — the head SHA fallback.
+        // A review verdict or a scan report is for the commit the run itself names. The
+        // branch's live head is never put in its place: that would pin the merge to a
+        // commit nobody judged.
+        var judgesACommit = artifact?.Review is not null || artifact?.SecurityScan is not null;
         var headCommitSha = artifact?.CommitSha
-            ?? await TryReadHeadShaAsync(driver.Client, owner, repo, branch, ct).ConfigureAwait(false);
+            ?? (judgesACommit ? null : await TryReadHeadShaAsync(driver.Client, owner, repo, branch, ct).ConfigureAwait(false));
 
         // 5. Merge sources into a unified result.
         var agentSuccess = DetermineSuccess(request.Conclusion, artifact);
@@ -137,6 +141,8 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             var branchHead = await TryReadHeadShaAsync(driver.Client, owner, repo, branch, ct).ConfigureAwait(false);
             unusable = ScanCommitMismatch(scan.HeadSha, branchHead, branch);
         }
+        if (unusable is null && review is not null && string.IsNullOrWhiteSpace(commitSha))
+            unusable = ReviewWithoutCommit;
         if (unusable is not null)
         {
             review = null;
@@ -181,6 +187,9 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
     /// another session's result must never be read as this one's. Null when it matches or
     /// carries no session (an older runner).
     /// </summary>
+    /// <summary>A verdict that names no commit cannot be tied to what is merged: unreadable.</summary>
+    internal const string ReviewWithoutCommit = "The review result names no commit, so its verdict is not used.";
+
     internal static string? ResultSessionMismatch(AgentResultArtifact? artifact, string? expectedSession)
     {
         if (artifact is null || string.IsNullOrWhiteSpace(artifact.TammaSessionId) || string.IsNullOrWhiteSpace(expectedSession))

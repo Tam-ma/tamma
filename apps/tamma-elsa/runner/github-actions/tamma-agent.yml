@@ -77,6 +77,14 @@ env:
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
+  # SHA-256 of the three runner scripts as shipped with this version. A review
+  # or a security scan runs the scripts only when they match (step 2): a token
+  # with contents:write can change a script on the base branch but not this
+  # file, which needs the separate `workflows` permission. If you customize a
+  # script, put its new hash here in the same commit.
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '2c53868d6bba3a78d60e214f1b22543723357d1eb977e55b576a71547e98312d'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '9019092cf289b491ed2981b31e3854e5a2632d2aac549c47cb6c295c6bb14cbf'
+  TAMMA_SHA256_COLLECT_RESULTS: '81fcdea4999971b5e608b899f6b79d4d0632d6bb31c4e15ae658078dadc8b25e'
 
 jobs:
   # Two jobs, one set of steps (the YAML anchor below): GitHub sets token
@@ -138,6 +146,23 @@ jobs:
             for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do
               if ! git show "${GITHUB_SHA}:${TAMMA_SCRIPTS_DIR}/${script}" > "${scripts_dir}/${script}" 2>/dev/null; then
                 echo "::error::Missing ${TAMMA_SCRIPTS_DIR}/${script} on ${GITHUB_REF_NAME:-the dispatched ref}. Reinstall the Tamma runner there (runner/github-actions/README.md)."
+                exit 1
+              fi
+              # The base branch can be pushed to by anything that holds
+              # contents:write, the implement run included. The script must be
+              # the one this workflow file pins, or nothing runs.
+              case "$script" in
+                run-claude-code.sh) pinned="$TAMMA_SHA256_RUN_CLAUDE_CODE" ;;
+                run-security-scan.sh) pinned="$TAMMA_SHA256_RUN_SECURITY_SCAN" ;;
+                *) pinned="$TAMMA_SHA256_COLLECT_RESULTS" ;;
+              esac
+              if command -v sha256sum >/dev/null 2>&1; then
+                actual="$(sha256sum "${scripts_dir}/${script}" | cut -d' ' -f1)"
+              else
+                actual="$(shasum -a 256 "${scripts_dir}/${script}" | cut -d' ' -f1)"
+              fi
+              if [ -z "$actual" ] || [ "$actual" != "$pinned" ]; then
+                echo "::error::${TAMMA_SCRIPTS_DIR}/${script} on ${GITHUB_REF_NAME:-the dispatched ref} is not the script this workflow pins (SHA-256 mismatch), so the ${TASK} does not run. Reinstall the Tamma runner there, or update the pinned hash if the change is yours."
                 exit 1
               fi
             done
@@ -417,6 +442,10 @@ jobs:
           TAMMA_PUSH_OUTCOME: ${{ steps.push.outcome }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          # Here only so collect-results.sh can remove their values from the
+          # result before it is uploaded. Nothing in this step calls a model.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           set -euo pipefail
           mkdir -p "$TAMMA_DIR"

@@ -189,6 +189,25 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_AReviewThatNamesNoCommit_IsNotUsed_AndTheLiveHeadNeverStandsIn()
+    {
+        // The branch head is readable, but it is not what the review says it reviewed.
+        BranchHeadIs(ScannedSha);
+        SeedResultArtifact(@"{
+            ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""sess_abc"",
+            ""files_changed"": [],
+            ""review"": { ""decision"": ""approve"", ""summary"": ""fine"", ""comments"": [] }
+        }");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.ReviewDecision.Should().BeNull("a verdict with no commit cannot be tied to what is merged");
+        result.AgentSuccess.Should().BeFalse();
+        result.CommitSha.Should().BeEmpty("the live head is never reported as the reviewed commit");
+        result.ErrorMessage.Should().Be(ActionsResultAggregator.ReviewWithoutCommit);
+    }
+
+    [Test]
     public async Task Aggregate_CarriesTheSecurityScanReport()
     {
         BranchHeadIs("abc");

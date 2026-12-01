@@ -14,6 +14,11 @@ What changed in 1.2.0:
 
 - A new task, `security-scan`, and a new script, `run-security-scan.sh`.
 - Review and scan runs take the workflow and the scripts from the base branch. The branch they judge is checked out only to be read.
+- The workflow file pins the SHA-256 of the three runner scripts. A review or scan job checks the base branch's scripts against those hashes first. If one does not match, nothing runs: the review is unreadable and the scan is unavailable. If you change a script on purpose, update its hash in `tamma-agent.yml` in the same commit.
+- A review reads only the checkout. It needs claude-code 2.1.257 or newer; with an older CLI the review fails.
+- Before the result leaves the runner, the values of secret environment variables (names containing KEY, TOKEN, SECRET, PASSWORD, PASSWD or CREDENTIAL) are removed from it. A review in which one was found becomes `request_changes`.
+
+**Protect the base branch.** The implement run's token can write to the repository. It cannot change workflow files, but on an unprotected branch it can push other files. Add a branch protection rule or ruleset on every branch that pull requests target, so that `github-actions[bot]` cannot push to it. The hash check stops a changed script from running; branch protection stops the push.
 - Review and scan runs hold a read-only token and no longer comment on the issue. Tamma posts their results on the pull request.
 - The run title ends with the Tamma session id, so Tamma can match a finished run to the right pull request.
 
@@ -28,7 +33,7 @@ Optional repository variables for the scan:
 
 | Variable | Meaning |
 |----------|---------|
-| `TAMMA_SCAN_DOTNET` | `true` turns on the .NET dependency check. It is off by default because `dotnet restore` runs code from the branch under scan |
+| `TAMMA_SCAN_DOTNET` | `true` turns on the .NET dependency check. It is off by default because `dotnet restore` runs code from the branch under scan. A repository with a `.csproj`, this left off and no GitHub dependency graph always gets `unavailable` from the scan |
 | `TAMMA_SCAN_NPM_REGISTRY` | The registry `npm audit` asks (default: the public npm registry) |
 | `TAMMA_GITLEAKS_VERSION` | The gitleaks release the scan downloads when the runner has none |
 | `TAMMA_SEMGREP_CONFIG` | The semgrep rules to use, when semgrep is installed |

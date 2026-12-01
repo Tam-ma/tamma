@@ -1324,6 +1324,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             BranchName = new Input<string>(ctx => branchName.Get(ctx)),
             ScannedSha = new Input<string?>(ctx => scannedSha.Get(ctx)),
             ReviewedSha = new Input<string?>(ctx => reviewedSha.Get(ctx)),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             JudgedSha = new Output<string?>(judgedSha),
             Detail = new Output<string?>(judgedHeadDetail),

@@ -375,7 +375,7 @@ public class RunnerContractTests
         yaml.Should().Contain("jq -r '.reviewPrompt // \"\"'", "the rendered code-review prompt drives the review");
 
         var agent = ReadRunnerFile("scripts", "run-claude-code.sh");
-        agent.Should().Contain("--allowedTools \"Read,Grep,Glob\"",
+        agent.Should().Contain("rules=\"Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task\"",
             "a review gets only read tools, and TAMMA_CLAUDE_EXTRA_ARGS cannot widen them");
         agent.Should().Contain("--setting-sources user",
             "a review must not load the untrusted branch's .claude/settings.json hooks");

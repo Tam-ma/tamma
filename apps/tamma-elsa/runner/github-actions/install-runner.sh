@@ -174,4 +174,9 @@ Installed:
 Next: commit these files, then add the ANTHROPIC_API_KEY secret under
 Settings → Secrets and variables → Actions. Tamma dispatches the workflow;
 it never sees that key.
+
+Protect every branch that pull requests target (branch protection or a
+ruleset) so that github-actions[bot] cannot push to it. Reviews and security
+scans run the runner scripts from that branch, and only when they match the
+hashes pinned in tamma-agent.yml.
 EOF

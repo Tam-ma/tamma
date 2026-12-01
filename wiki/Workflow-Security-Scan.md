@@ -66,11 +66,13 @@ Details that matter:
 ## The branch under scan is only data
 
 - The scan is dispatched on the pull request's **base branch**, so the workflow file and the scan script are the base branch's copies. The job checks out the pull request branch only to read it.
+- The scripts run only when they match the SHA-256 hashes pinned in the workflow file. If one does not match, nothing runs and the scan is `unavailable`. The base branch should also be protected so that `github-actions[bot]` cannot push to it; see [GitHub Integration](GitHub-Integration).
 - gitleaks takes its rules and ignore file from the base branch and ignores `gitleaks:allow` comments.
 - `npm audit` runs on copies of the lockfiles in an empty directory, against the public registry (or the repo variable `TAMMA_SCAN_NPM_REGISTRY`). The branch's `.npmrc` is never read.
 - semgrep scans copies of the changed files, with the base branch's `.semgrepignore` (or none), and ignores `nosemgrep` comments.
 - `dotnet restore` runs code from the branch's project files, so the dotnet check is off unless the repository owner turns it on. When on, it runs without the job's token.
 - The report carries the rule, file and line of a secret. It never carries the secret.
+- Secret values from the runner's environment are removed from the report and the log tail before they leave the runner.
 
 ## The report is for one commit
 

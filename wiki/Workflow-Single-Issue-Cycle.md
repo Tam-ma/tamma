@@ -109,11 +109,11 @@ Both gates need runner 1.2.0 on the pull request's base branch. If the runner th
 The scan report and every review name the commit they ran on. Tamma checks that commit twice:
 
 1. **When the merge gate is about to open.** The cycle reads the head of the PR branch. If it is not the judged commit, if it cannot be read, or if the scan and the reviews judged different commits, the gate does not open. The cycle comments on the issue, adds `needs-human`, records `REVIEW_GATES.HEAD.MOVED`, reports `needsHuman` and stops.
-2. **Right before the merge.** The merge gate passes the judged commit along, and the Tamma API reads the head again just before it merges. If the branch moved, nothing is merged; the gate returns `stale` and the cycle hands the issue to a person the same way. See [Merge Approval](Workflow-Merge-Approval).
+2. **Right before the merge.** The merge gate passes the judged commit along, and the Tamma API reads the head again just before it merges. If the branch moved, nothing is merged; the gate returns `stale` and the cycle hands the issue to a person the same way. On GitHub the merge request itself also names the judged commit, so GitHub refuses the merge if the branch moved in between. On the other platforms only Tamma's read just before the merge guards it. See [Merge Approval](Workflow-Merge-Approval).
 
 Tamma does not re-run the scan and the review by itself when the branch moves. A person reviews the new commits or re-runs the cycle.
 
-If neither gate produced a result for a commit (the scan was unavailable and the platform has no review mode), there is nothing to compare, and the person at the merge gate is the only judge.
+If neither gate produced a result for a commit (the scan was unavailable and the platform has no review mode), there is nothing to compare, and the person at the merge gate is the only judge. The cycle records this as `REVIEW_GATES.HEAD.UNPINNED` when the gate opens: the merge is not tied to a judged commit.
 
 ## Success means delivered
 
