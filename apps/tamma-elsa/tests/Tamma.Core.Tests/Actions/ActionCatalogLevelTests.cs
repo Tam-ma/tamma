@@ -266,6 +266,9 @@ public class ActionCatalogLevelTests
         ["effect:tracker.project.delete"] = 95,
         ["effect:tracker.work-item.delete"] = 95,
         ["effect:tracker.iteration.delete"] = 95,
+        // ── Level 100 — override a security scan block (1) ──
+        // Reserved (no performer in the tree): the issue cycle stops at a blocked scan.
+        ["effect:security.scan.override"] = 100,
     };
 
     [TestCase(true, ShellExecutionProfile.SandboxedLevel)]
@@ -311,7 +314,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(195, "195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(196, "196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]
@@ -406,6 +409,7 @@ public class ActionCatalogLevelTests
             ["effect:agent-dispatch.run"] = (MoveDecision.Accept, "external agent run, unbounded reach — 80"),
             ["effect:mcp.tool.invoke"] = (MoveDecision.Accept, "unbounded reach + no CI drift signal (2026-07-30 MCP decision survives in substance) — 80"),
             ["agent-action:deploy"] = (MoveDecision.Accept, "production/tenant, irreversibly — 90"),
+            ["effect:security.scan.override"] = (MoveDecision.Accept, "reserved, top of the dial — the issue cycle never performs it; a blocked security scan always goes to a person — 100"),
             // 43-12 — the coarse deploy.promote-prod split into per-env keys. Only the
             // envs ABOVE the default dial (70) carry a decision here: qa 75, uat 80,
             // staging 85, prod 90 (dev 70 sits AT the default, not above it).

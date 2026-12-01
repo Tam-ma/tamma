@@ -280,8 +280,9 @@ public sealed class TaskFlowRouterTests
         await using var host = await BuildRuntimeHostAsync();
         await RunCycleAsync(host, """{"number":78,"type":"docs","title":"Docs and research","labels":["docs"]}""");
 
-        // The loop ends at the PR review, which gates the merge approval.
-        await WaitUntilAsync(() => !RouterStubs.ReviewDispatches.IsEmpty, "mixed-kind loop completed and reached the PR review");
+        // The loop ends at the security scan and the review panel, which gate the merge approval.
+        await WaitUntilAsync(() => RouterStubs.Invoked.Contains("code-review-panel"), "mixed-kind loop completed and reached the review panel");
+        RouterStubs.Invoked.Should().Contain("security-scan", "the scan runs before the panel");
 
         // AC4: docs issue took the plan path!
         RouterStubs.Invoked.Should().Contain("plan-generation");
@@ -402,6 +403,8 @@ public sealed class TaskFlowRouterTests
             elsa.AddWorkflow<RouterStubs.TddRetry>();
             elsa.AddWorkflow<RouterStubs.CiGate>();
             elsa.AddWorkflow<RouterStubs.CodeReview>();
+            elsa.AddWorkflow<RouterStubs.SecurityScan>();
+            elsa.AddWorkflow<RouterStubs.CodeReviewPanel>();
             elsa.AddWorkflow<RouterStubs.MergeApproval>();
             elsa.AddWorkflow<RouterStubs.CreateIssues>();
             elsa.AddWorkflow<RouterStubs.Deployment>();
@@ -578,6 +581,8 @@ public sealed class TaskFlowRouterTests
         public sealed class TddRetry : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "tdd-with-debug-retry", () => new() { ["success"] = true }); }
         public sealed class CiGate : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "ci-with-debug-retry", () => new() { ["passed"] = true }); }
         public sealed class CodeReview : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review", () => new()); }
+        public sealed class SecurityScan : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "security-scan", () => new() { ["status"] = "passed", ["reported"] = true }); }
+        public sealed class CodeReviewPanel : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review-panel", () => new() { ["decision"] = "approve", ["findingsPosted"] = true }); }
         public sealed class MergeApproval : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "merge-approval", () => new() { ["outcome"] = "reject" }); }
         public sealed class CreateIssues : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "create-issues", () => new()); }
         public sealed class Deployment : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "deployment-pipeline", () => new() { ["deploymentStatus"] = "success" }); }

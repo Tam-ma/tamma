@@ -118,7 +118,8 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
             ReviewSummary: response.ReviewSummary,
             ReviewCommentsJson: response.ReviewComments is null
                 ? null
-                : System.Text.Json.JsonSerializer.Serialize(response.ReviewComments));
+                : System.Text.Json.JsonSerializer.Serialize(response.ReviewComments),
+            SecurityScanJson: response.SecurityScanJson);
     }
 
     private static bool TryParseRepository(string? repository)

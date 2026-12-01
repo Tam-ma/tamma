@@ -29,7 +29,31 @@ public sealed record AgentRunCompletion(
     // The run's workflow file path and triggering event (webhook: workflow_run.path / .event;
     // reconciler: the discovered run's). Required: a missing value never matches.
     string? WorkflowPath = null,
-    string? Event = null);
+    string? Event = null,
+    // The run's display title. Runner 1.2.0+ ends it with "[<session id>]"; a run that
+    // names a session resumes only that session's wait.
+    string? Title = null);
+
+/// <summary>
+/// The session id a Tamma runner run names in its title. The runner's <c>run-name</c> ends
+/// with <c>[&lt;tamma_session_id&gt;]</c> (runner 1.2.0+). Reviews and security scans are
+/// dispatched on the PR's base branch, so several issues' runs share one ref; the title is
+/// what ties a finished run to the one wait it belongs to.
+/// </summary>
+public static class AgentRunTitle
+{
+    /// <summary>The session id in the trailing <c>[…]</c> of <paramref name="title"/>, or null.</summary>
+    public static string? SessionOf(string? title)
+    {
+        if (string.IsNullOrWhiteSpace(title)) return null;
+        var t = title.TrimEnd();
+        if (!t.EndsWith(']')) return null;
+        var open = t.LastIndexOf('[');
+        if (open < 0) return null;
+        var session = t[(open + 1)..^1].Trim();
+        return session.Length == 0 ? null : session;
+    }
+}
 
 /// <summary>Story 40-3 — what one resume attempt did.</summary>
 public enum AgentRunResumeOutcome
@@ -122,6 +146,13 @@ public sealed class AgentRunResumer : IAgentRunResumer
         // started by a dispatch, created no earlier than the dispatch. The repo's normal CI
         // (triggered by the agent's push to the same branch) never qualifies.
         var candidates = rows.Where(r => IsAgentRunFor(r, completion)).ToList();
+
+        // A run that names its session resumes only that session's wait. Without this, two
+        // reviews dispatched on the same base branch close together could each wake the
+        // other's wait. A run with no session in its title (an older runner) keeps the
+        // dispatch-time pick below.
+        if (AgentRunTitle.SessionOf(completion.Title) is { } namedSession)
+            candidates = candidates.Where(r => string.Equals(r.SessionId, namedSession, StringComparison.Ordinal)).ToList();
         if (candidates.Count == 0)
         {
             _logger.LogInformation(

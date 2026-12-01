@@ -139,6 +139,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     public Input<int> TimeoutMinutes { get; set; } = new(30);
 
 
+    [Input(Description = "Ref whose runner workflow runs (default: the branch). A review or scan passes the PR's base branch, so the branch under review is only data")]
+    public Input<string?> WorkflowRef { get; set; } = new((string?)null);
+
     [Input(Description = "Owning tenant id (folded into the bookmark name; empty in single-user mode)")]
     public Input<string?> TenantId { get; set; } = default!;
 
@@ -182,6 +185,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "Error details if the agent failed")]
     public Output<string?> ErrorMessage { get; set; } = default!;
 
+    [Output(Description = "Machine-readable failure code, when there is one (e.g. RUNNER_OUTDATED from a refused dispatch)")]
+    public Output<string?> ErrorCode { get; set; } = default!;
+
     [Output(Description = "Agent log summary")]
     public Output<string?> AgentLogSummary { get; set; } = default!;
 
@@ -193,6 +199,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
 
     [Output(Description = "task=review only: JSON array of reviewer comments {file,line,comment,severity}")]
     public Output<string?> ReviewCommentsJson { get; set; } = default!;
+
+    [Output(Description = "task=security-scan only: the scan report as JSON (null = the run produced none)")]
+    public Output<string?> SecurityScanJson { get; set; } = default!;
 
     [Output(Description = "The agent-run bookmark name (LifecycleBookmarks.ForAgentRun)")]
     public Output<string?> BookmarkName { get; set; } = default!;
@@ -213,10 +222,21 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     public static int EffectiveWaitTimeoutMinutes(int agentTimeoutMinutes)
         => Math.Max(AgentMonitorOptions.Default.TimeoutMinutes, agentTimeoutMinutes + TimeoutSafetyMinutes);
 
-    /// <summary>The bookmark name this activity suspends on for the given inputs.</summary>
+    /// <summary>
+    /// The bookmark name this activity suspends on for the given inputs. Its branch segment
+    /// is the ref the run is dispatched on (<see cref="WorkflowRef"/>, else the branch): that
+    /// is the branch the platform reports for the finished run, and the resume side
+    /// recomputes the name from it.
+    /// </summary>
     public string ComputeBookmarkName(ActivityExecutionContext context)
         => LifecycleBookmarks.ForAgentRun(
-            TenantId.GetOrDefault(context), Repository.Get(context), BranchName.Get(context), SessionId.Get(context));
+            TenantId.GetOrDefault(context), Repository.Get(context), RunRef(context), SessionId.Get(context));
+
+    private string RunRef(ActivityExecutionContext context)
+    {
+        var workflowRef = WorkflowRef.GetOrDefault(context);
+        return string.IsNullOrWhiteSpace(workflowRef) ? BranchName.Get(context) : workflowRef!;
+    }
 
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
@@ -527,7 +547,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             AgentConfigJson: AgentConfigJson.GetOrDefault(context),
             WorkflowFileName: "tamma-agent.yml",
             TimeoutMinutes: TimeoutMinutes.Get(context),
-            TenantId: TenantRunScope.Require(tenantRaw));
+            TenantId: TenantRunScope.Require(tenantRaw),
+            WorkflowRef: WorkflowRef.GetOrDefault(context));
     }
 
     private void SetResult(ActivityExecutionContext context, AgentExecutionResult r)
@@ -543,10 +564,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         TokensUsed.Set(context, r.TokensUsed);
         DurationSeconds.Set(context, r.DurationSeconds);
         ErrorMessage.Set(context, r.ErrorMessage);
+        ErrorCode.Set(context, r.ErrorCode);
         AgentLogSummary.Set(context, r.AgentLogSummary);
         ReviewDecision.Set(context, r.ReviewDecision);
         ReviewSummary.Set(context, r.ReviewSummary);
         ReviewCommentsJson.Set(context, r.ReviewCommentsJson);
+        SecurityScanJson.Set(context, r.SecurityScanJson);
         context.SetVariable("LastAgentExecutionResult", r);
     }
 }

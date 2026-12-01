@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.1.0
+# tamma-runner-version: 1.2.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -39,10 +39,13 @@ fail() {
 #    "summary":{"decision":"APPROVE|REQUEST_CHANGES|COMMENT","text":"…"}}
 # The filter scans every `{` in the answer (last first), takes the balanced
 # object that starts there (string-aware, so prose such as `void f() { … }` or
-# braces inside JSON strings cannot shift it), and keeps the LAST one that
-# parses and carries summary.decision. Decisions compare without case; COMMENT
-# is not an approval and is read as request_changes. Output is the normalized
-# result.json `review` object. No match → no output → the run fails closed.
+# braces inside JSON strings cannot shift it), and reads every one that parses
+# and carries summary.decision. When they all agree, the LAST one is the
+# verdict. When they disagree (a real REQUEST_CHANGES followed by a quoted
+# APPROVE example, or the reverse) the answer is read as request_changes, never
+# approve. Decisions compare without case; COMMENT is not an approval and is
+# read as request_changes. Output is the normalized result.json `review`
+# object. No match → no output → the run fails closed.
 # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
 REVIEW_VERDICT_JQ='
 # One pass: every balanced {…} pair. Quotes count only inside an object, so an
@@ -97,9 +100,19 @@ def verdict($text):
 # Only the tail matters (the verdict comes last); cap the work on huge answers.
 ((.result // "") | tostring | if length > 262144 then .[-262144:] else . end) as $text
 | ($text | explode) as $c
-| first(object_spans($c) | verdict($text))
-  // first(fallback_spans($c) | verdict($text))
-  // empty'
+# Every verdict object in the answer, last first, from both scans. An answer
+# should hold one. A diff, a quoted example or the model itself can add another,
+# so when they disagree the answer is never an approval: it reads as
+# request_changes, with the last request_changes object as the review.
+| [object_spans($c)] as $spans
+| ([$spans[:2000][] | verdict($text)] + [fallback_spans($c) | verdict($text)]) as $all
+| if ($all | length) == 0 then empty
+  elif ($all | map(.decision) | unique | length) > 1 then
+    (first($all[] | select(.decision == "request_changes"))
+     | .summary = ("The answer held verdicts that disagree, so it is read as request_changes. " + .summary))
+  # More objects than were checked: an approval cannot be shown to be the only verdict.
+  elif ($spans | length) > 2000 and $all[0].decision == "approve" then empty
+  else $all[0] end'
 
 # extract_review_verdict <claude-output.json> <review.json> <diff-truncated:true|false>
 # Writes the normalized verdict, or fails with the reason (never a partial file).
@@ -119,6 +132,37 @@ extract_review_verdict() {
   fi
   mv "${verdict}.tmp" "$verdict"
 }
+
+# review_deny_rules <checkout> <home> <runner-temp>: the --disallowedTools value
+# of a review. Every tool that writes, runs or fetches, then a Read deny rule
+# (Grep and Glob follow Read rules) for each place outside the checkout that
+# can hold a secret. A root that CONTAINS the checkout is skipped, or the
+# review could not read the change at all (a self-hosted runner under /opt).
+review_deny_rules() {
+  local checkout="$1" home="$2" temp="$3" rules root
+  rules="Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task"
+  for root in /proc /sys /dev /etc /run /var /tmp /root /mnt /opt /usr /private "$temp"; do
+    case "$root" in (/*) : ;; (*) continue ;; esac
+    case "${checkout}/" in ("${root%/}/"*) continue ;; esac
+    rules="${rules},Read(/${root%/}/**)"
+  done
+  # Dot-directories of the home directory hold CLI and cloud credentials. The
+  # checkout itself is usually under home, so home as a whole is not denied.
+  case "$home" in
+    (/*) case "${checkout}/" in
+           ("${home%/}"/.*) : ;;
+           (*) rules="${rules},Read(/${home%/}/.*),Read(/${home%/}/.*/**)" ;;
+         esac ;;
+  esac
+  printf '%s' "$rules"
+}
+
+# Test seam (RunnerContractTests): print the review's deny rules.
+#   run-claude-code.sh --review-deny-rules <checkout> <home> <runner-temp>
+if [ "${1:-}" = "--review-deny-rules" ]; then
+  review_deny_rules "${2:-}" "${3:-}" "${4:-}"
+  exit 0
+fi
 
 # Test seam (RunnerContractTests): run only the verdict filter.
 #   run-claude-code.sh --extract-verdict <claude-output.json> <review.json> [truncated]
@@ -152,21 +196,37 @@ claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > 
 DEFAULT_ARGS="--permission-mode bypassPermissions"
 read -r -a CLAUDE_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-$DEFAULT_ARGS}"
 
-# A review is read-only: only the Read, Grep and Glob tools exist for it (no
-# shell, no edits, no web), and TAMMA_CLAUDE_EXTRA_ARGS cannot widen it. The
-# review job also runs with contents:read and no stored git credentials, and
-# the checks below fail the run if anything changed anyway.
+# A review is read-only and reads only the checkout: no shell, no edits, no
+# web, and TAMMA_CLAUDE_EXTRA_ARGS cannot widen it. The review job also runs
+# with contents:read and no stored git credentials, and the checks below fail
+# the run if anything changed anyway.
 IS_REVIEW=false
 [ "${TAMMA_TASK:-implement}" = "review" ] && IS_REVIEW=true
 if [ "$IS_REVIEW" = true ]; then
+  # The reviewed branch is untrusted text that can ask the model to read the
+  # API key from outside the checkout (/proc/self/environ, the home directory,
+  # the runner temp directory) and quote it in a finding. Three things stop
+  # that read, and collect-results.sh removes secret values from what is sent:
+  #   1. blockReadsOutsideWorkingDirectories makes the file tools refuse every
+  #      path outside the checkout, symlinks from inside it included. It needs
+  #      claude-code 2.1.257; an older CLI fails the review here.
+  #   2. No bare Read/Grep/Glob allow rule: that would approve reads anywhere.
+  #      Reads inside the working directory need no approval.
+  #   3. Deny rules for the places a key can sit, in case 1 is ever lost.
+  MIN_REVIEW_CLI="2.1.257"
+  cli_version="$(sed -n 's/^\([0-9][0-9.]*\).*/\1/p' "${TAMMA_DIR}/agent-version" | head -n1)"
+  if [ -z "$cli_version" ] \
+      || [ "$(printf '%s\n%s\n' "$MIN_REVIEW_CLI" "$cli_version" | sort -V | head -n1)" != "$MIN_REVIEW_CLI" ]; then
+    fail 70 "A review needs claude-code ${MIN_REVIEW_CLI} or newer to keep reads inside the checkout; this runner has '${cli_version:-unknown}'. Update the repo variable TAMMA_CLAUDE_CODE_VERSION."
+  fi
+  REVIEW_DENY="$(review_deny_rules "$(pwd -P)" "${HOME:-}" "${RUNNER_TEMP:-}")"
   # --setting-sources user: the branch under review is untrusted, so its
   # .claude/settings.json (hooks, permissions) must never load. A hook there
-  # would run with the API key and could forge the verdict. A CLI too old for
-  # the flag exits non-zero, which fails the review closed.
+  # would run with the API key and could forge the verdict.
   CLAUDE_ARGS=(--permission-mode default
     --setting-sources user
-    --allowedTools "Read,Grep,Glob"
-    --disallowedTools "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task")
+    --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
+    --disallowedTools "$REVIEW_DENY")
 fi
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"

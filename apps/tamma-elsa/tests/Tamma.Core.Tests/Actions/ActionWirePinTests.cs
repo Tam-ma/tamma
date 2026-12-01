@@ -52,7 +52,10 @@ public class ActionWirePinTests
             "git.release.create",
             // 43-12 — RESERVED source-control-write keys (no performer in the tree):
             // git.checks.bypass (50) and git.webhook.register (85, DUAL-dormant).
-            "git.checks.bypass", "git.webhook.register",
+            "git.checks.bypass",
+            // RESERVED — override a security scan block (100, no performer in the tree).
+            "security.scan.override",
+            "git.webhook.register",
             // 31-13 — the 7 PR operation verbs (source-control-write), declared
             // between git.webhook.register and git.issue.patch; enum-order-sensitive.
             "git.pull-request.close", "git.pull-request.reopen", "git.pull-request.comment",

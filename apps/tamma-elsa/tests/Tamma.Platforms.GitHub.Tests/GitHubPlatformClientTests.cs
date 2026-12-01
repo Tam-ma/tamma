@@ -441,6 +441,35 @@ public sealed class GitHubPlatformClientTests
     }
 
     [Test]
+    public async Task MergePullRequest_with_an_expected_head_sends_it_so_github_refuses_a_moved_branch()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge",
+            HttpStatusCode.OK, """{ "merged": true, "sha": "mergesha" }""");
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7",
+            HttpStatusCode.OK, PrJson(state: "closed", merged: true));
+
+        await client.MergePullRequestAsync(
+            new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash, ExpectedHeadSha: " abc123 "));
+
+        handler.Requests.First().Body.Should().Contain("\"sha\":\"abc123\"");
+    }
+
+    [Test]
+    public async Task MergePullRequest_without_an_expected_head_sends_no_sha()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge",
+            HttpStatusCode.OK, """{ "merged": true, "sha": "mergesha" }""");
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7",
+            HttpStatusCode.OK, PrJson(state: "closed", merged: true));
+
+        await client.MergePullRequestAsync(new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash));
+
+        handler.Requests.First().Body.Should().NotContain("\"sha\"");
+    }
+
+    [Test]
     public async Task MergePullRequest_puts_method_then_refetches_pr()
     {
         var (client, handler) = Build();

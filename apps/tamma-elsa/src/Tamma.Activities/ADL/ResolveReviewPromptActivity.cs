@@ -13,14 +13,15 @@ using Tamma.Api.Services.Agents;
 namespace Tamma.Activities.ADL;
 
 /// <summary>
-/// Renders the tenant's <c>senior_developer / code-review</c> prompt (the prompt store, with
-/// tenant overrides) and packs it, with the base branch and the PR, into the plan JSON a
-/// <c>task=review</c> agent run receives. The agent runner turns it into a read-only review that
+/// Renders the tenant's diff-review prompt for one reviewer (<see cref="Role"/> /
+/// <see cref="Action"/>; <c>senior_developer / code-review</c> by default) from the prompt
+/// store, with tenant overrides, and packs it, with the base branch and the PR, into the plan
+/// JSON a <c>task=review</c> agent run receives. The agent runner turns it into a read-only review that
 /// must end in a structured verdict. A prompt that cannot be resolved is the <c>Failed</c>
 /// outcome — the review never runs on an empty prompt.
 /// </summary>
 [Activity("Tamma.ADL", "Resolve Review Prompt",
-    "Render the senior_developer/code-review prompt for the cycle's PR review run",
+    "Render one reviewer's diff-review prompt for a PR review run",
     Kind = ActivityKind.Task)]
 [FlowNode("Resolved", "Failed")]
 public class ResolveReviewPromptActivity : Activity
@@ -49,6 +50,12 @@ public class ResolveReviewPromptActivity : Activity
     [Input(Description = "Tenant id (tenant prompt overrides)")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
+    [Input(Description = "Reviewer role wire (default senior_developer)")]
+    public Input<string?> Role { get; set; } = new((string?)null);
+
+    [Input(Description = "Review action wire (default code-review)")]
+    public Input<string?> Action { get; set; } = new((string?)null);
+
     [Output(Description = "Plan JSON for the review agent run: {reviewPrompt, baseBranch, prNumber, prUrl}")]
     public Output<string?> ReviewPlanJson { get; set; } = default!;
 
@@ -68,9 +75,13 @@ public class ResolveReviewPromptActivity : Activity
         var httpClient = context.GetService<IHttpClientFactory>()?.CreateClient("tamma-engine") ?? new HttpClient();
 
         var prUrl = PrUrl.GetOrDefault(context);
+        var role = Role.GetOrDefault(context);
+        if (string.IsNullOrWhiteSpace(role)) role = AgentRole.SeniorDeveloper.ToWire();
+        var action = Action.GetOrDefault(context);
+        if (string.IsNullOrWhiteSpace(action)) action = AgentAction.CodeReview.ToWire();
         var variables = new Dictionary<string, object>
         {
-            ["role"] = AgentRole.SeniorDeveloper.ToWire(),
+            ["role"] = role,
             ["prDescription"] = $"PR #{PrNumber.GetOrDefault(context)} {prUrl}\nWork item: {Cap(WorkItemJson.GetOrDefault(context), MaxWorkItemChars)}",
             ["diff"] = "The runner appends the branch diff below this prompt.",
             ["conventions"] = Cap(Conventions.GetOrDefault(context), MaxWorkItemChars),
@@ -79,10 +90,10 @@ public class ResolveReviewPromptActivity : Activity
         try
         {
             var (rendered, system, _, _) = await ResolvePromptFromRegistryActivity.CallResolveAsync(
-                httpClient, callbackUrl!, AgentRole.SeniorDeveloper.ToWire(), AgentAction.CodeReview.ToWire(),
+                httpClient, callbackUrl!, role, action,
                 TenantId.GetOrDefault(context) ?? "", variables, logger).ConfigureAwait(false);
             if (string.IsNullOrWhiteSpace(rendered))
-                throw new InvalidOperationException("the prompt store returned an empty code-review prompt");
+                throw new InvalidOperationException($"the prompt store returned an empty {role}/{action} prompt");
 
             ReviewPlanJson.Set(context, BuildReviewPlanJson(
                 rendered, system, BaseBranch.GetOrDefault(context), PrNumber.GetOrDefault(context), prUrl, PlanJson.GetOrDefault(context)));
@@ -91,9 +102,9 @@ public class ResolveReviewPromptActivity : Activity
         }
         catch (Exception ex)
         {
-            logger?.LogError(ex, "Could not resolve the code-review prompt for PR #{Pr}", PrNumber.GetOrDefault(context));
+            logger?.LogError(ex, "Could not resolve the {Role}/{Action} prompt for PR #{Pr}", role, action, PrNumber.GetOrDefault(context));
             ReviewPlanJson.Set(context, (string?)null);
-            Error.Set(context, $"code-review prompt unavailable: {ex.Message}");
+            Error.Set(context, $"{role}/{action} prompt unavailable: {ex.Message}");
             await context.CompleteActivityWithOutcomesAsync("Failed");
         }
     }

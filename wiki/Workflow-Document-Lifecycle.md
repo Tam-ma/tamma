@@ -74,8 +74,8 @@ All decision logic lives in the pure `DocumentLifecycleHelper`
 
 | Output | Type | Description |
 |--------|------|-------------|
-| `status` | string | `accepted` \| `rejected` \| `escalated` — a binding switches on this first |
-| `outcome` | string | On escalate: `review-undecidable` \| `ambiguity-above-threshold` \| `rounds-exhausted` \| `validation-exhausted` |
+| `status` | string | `accepted` \| `rejected` \| `escalated` — a binding switches on this first. Reads `pending` while the workflow waits for the decision |
+| `outcome` | string | On escalate: `review-undecidable` \| `ambiguity-above-threshold` \| `rounds-exhausted` \| `validation-exhausted` \| `delivery-failed` |
 | `documentId` | string | The accepted/terminal envelope's UUID v7 |
 | `documentJson` | string | The accepted revision's payload body (for a binding's domain output) |
 | `lifecycleResult` | string | The full lineage result (id + state + rounds) |
@@ -91,6 +91,18 @@ autonomy dial (range from `GET /api/actions/dial`) and routes the decision to it
 `AcceptanceGuardrails.Clamp` enforces the hard invariants (round bounds, blocking-review,
 always-escalate classes) around whatever decision returns. There is no accept-decision
 `llm-call` and no branch that skips the decision.
+
+### While a decision is pending
+
+The wait for the decision has no time limit, on purpose: a timeout would be a decision nobody took. It is made visible instead.
+
+- While the workflow waits, its output reads `status = "pending"`.
+- `APPROVAL.REQUESTED` says how to act on it: resume through the document-decision endpoint, or cancel by resuming with a `reject` decision, which ends the lifecycle at its rejected terminal.
+- Every `Documents:DecisionReminderMinutes` (default 24 hours) the gate emits `APPROVAL.REMINDER.SENT` and keeps waiting. Reminders back off: at least an hour apart, doubling, at most a week. A reminder never decides anything.
+
+### When the document has a delivery step
+
+Some document types deliver the draft somewhere before the accept gate (for example a design proposal posted on the issue). The lifecycle checks the delivery's result. A delivery that failed, or that reported nothing, ends the lifecycle as escalated with the outcome `delivery-failed`; it does not go on to ask for acceptance.
 
 ## Events Emitted
 

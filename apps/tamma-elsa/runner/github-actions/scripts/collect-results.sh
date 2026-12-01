@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.1.0
+# tamma-runner-version: 1.2.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -14,7 +14,9 @@
 # calls `exit 1` on a missing input; it reports the gap in `error_message`.
 #
 # Metadata only. Never write repository source, secrets, or raw environment into
-# the artifact — it leaves the customer's security boundary.
+# the artifact — it leaves the customer's security boundary. The redaction pass
+# before the file is written removes the value of every secret environment
+# variable from the verdict, the scan report, the log tail and the error text.
 
 set -uo pipefail
 
@@ -24,7 +26,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -113,6 +115,25 @@ case "$AGENT_OUTCOME" in
     ;;
 esac
 
+# remote_head_unchanged <what> <result-word>: a review's verdict and a scan's
+# report are for one commit. The branch head on the remote must still be the
+# commit this run checked out, or the result is for a branch that no longer
+# exists in that form. Unverifiable or moved → SUCCESS=false with the reason.
+remote_head_unchanged() {
+  local started="" remote=""
+  [ -f "${TAMMA_DIR}/base-sha" ] && started="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
+  if [ -n "$BRANCH" ] && [ -n "${GH_REPO:-}" ] && [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
+    remote="$(gh api "repos/${GH_REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha' 2>/dev/null | tr -dc '0-9a-f' || true)"
+  fi
+  if [ -z "$started" ] || [ -z "$remote" ]; then
+    SUCCESS=false
+    ERROR_MESSAGE="Could not confirm that ${BRANCH} is still at the commit the $1 ran on, so the $2 is not used."
+  elif [ "$remote" != "$started" ]; then
+    SUCCESS=false
+    ERROR_MESSAGE="${BRANCH} moved on the remote during the $1 (${started:0:12} → ${remote:0:12}); the $2 is not used."
+  fi
+}
+
 # ── Review verdict (task=review only) ────────────────────────────────────
 # run-claude-code.sh writes .tamma/review.json only for a valid verdict from a
 # read-only run. A review without one is a failed run, never an approval.
@@ -127,21 +148,38 @@ if [ "$TASK" = "review" ]; then
   # Read-only also means nothing reached the remote: the branch head must still
   # be the commit the review started from. Unverifiable → failed, never passed.
   if [ "$SUCCESS" = true ]; then
-    REVIEW_BASE_SHA=""
-    [ -f "${TAMMA_DIR}/base-sha" ] && REVIEW_BASE_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
-    REMOTE_SHA=""
-    if [ -n "$BRANCH" ] && [ -n "${GH_REPO:-}" ] && [ -n "${GH_TOKEN:-}" ] && command -v gh >/dev/null 2>&1; then
-      REMOTE_SHA="$(gh api "repos/${GH_REPO}/git/ref/heads/${BRANCH}" --jq '.object.sha' 2>/dev/null | tr -dc '0-9a-f' || true)"
-    fi
-    if [ -z "$REVIEW_BASE_SHA" ] || [ -z "$REMOTE_SHA" ]; then
-      SUCCESS=false
-      ERROR_MESSAGE="Could not confirm that the review left ${BRANCH} unchanged on the remote, so the verdict is not used."
-    elif [ "$REMOTE_SHA" != "$REVIEW_BASE_SHA" ]; then
-      SUCCESS=false
-      ERROR_MESSAGE="${BRANCH} moved on the remote during the review (${REVIEW_BASE_SHA:0:12} → ${REMOTE_SHA:0:12}); the verdict is not used."
-    fi
+    remote_head_unchanged "review" "verdict"
   fi
   [ "$SUCCESS" = true ] || REVIEW_JSON="null"
+fi
+
+# ── Security scan report (task=security-scan only) ───────────────────────
+# run-security-scan.sh writes .tamma/security-scan.json. A scan run without a
+# readable report is a failed run: Tamma records the scan as unavailable, never
+# as passed.
+SECURITY_SCAN_JSON="null"
+if [ "$TASK" = "security-scan" ]; then
+  if [ -s "${TAMMA_DIR}/security-scan.json" ] && command -v jq >/dev/null 2>&1 \
+      && jq -e '(.scanners | type) == "array"' "${TAMMA_DIR}/security-scan.json" >/dev/null 2>&1; then
+    SECURITY_SCAN_JSON="$(jq -c . "${TAMMA_DIR}/security-scan.json")"
+  elif [ "$SUCCESS" = true ]; then
+    SUCCESS=false
+    ERROR_MESSAGE="The security scan produced no report."
+  fi
+  # The report is for one commit: the one this run checked out. It must name
+  # that commit, and the branch must still be there on the remote.
+  if [ "$SUCCESS" = true ]; then
+    SCAN_STARTED_SHA=""
+    [ -f "${TAMMA_DIR}/base-sha" ] && SCAN_STARTED_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
+    SCANNED_SHA="$(jq -r '.head_sha // ""' "${TAMMA_DIR}/security-scan.json" 2>/dev/null | tr -dc '0-9a-f')"
+    if [ -z "$SCANNED_SHA" ] || [ "$SCANNED_SHA" != "$SCAN_STARTED_SHA" ]; then
+      SUCCESS=false
+      ERROR_MESSAGE="The security scan report is not for the commit this run checked out, so the report is not used."
+    else
+      remote_head_unchanged "security scan" "report"
+    fi
+  fi
+  [ "$SUCCESS" = true ] || SECURITY_SCAN_JSON="null"
 fi
 
 # ── Log summary ────────────────────────────────────────────────────────────
@@ -170,6 +208,7 @@ if command -v jq >/dev/null 2>&1; then
     --arg agent_provider "$PROVIDER" \
     --arg agent_version "$AGENT_VERSION" \
     --argjson review "$REVIEW_JSON" \
+    --argjson security_scan "$SECURITY_SCAN_JSON" \
     '{
       success: $success,
       task: $task,
@@ -185,8 +224,40 @@ if command -v jq >/dev/null 2>&1; then
       duration_seconds: $duration_seconds,
       agent_provider: $agent_provider,
       agent_version: (if $agent_version == "" then null else $agent_version end),
-      review: $review
-    }' > "$RESULT_PATH"
+      review: $review,
+      security_scan: $security_scan
+    }' > "${RESULT_PATH}.raw"
+
+  # ── Redaction ────────────────────────────────────────────────────────────
+  # Nothing leaves the runner with a secret in it. Every environment variable
+  # of this step whose name says it is a secret (KEY, TOKEN, SECRET, PASSWORD,
+  # PASSWD, CREDENTIAL) and whose value is 8 characters or longer is removed
+  # from every string of the result: whole, line by line, and base64-encoded.
+  # The workflow passes the agent keys to this step for this purpose only.
+  # A review that quoted a secret is never an approval: the reviewed branch
+  # got the model to read a key, so the verdict becomes request_changes.
+  # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+  if ! jq '
+      ([$ENV | to_entries[]
+        | select(.key | test("KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL"; "i"))
+        | .value | select(type == "string")
+        | ., (split("\n")[] | gsub("^\\s+|\\s+$"; ""))
+        | select(length >= 8)
+        | ., @base64] | unique | sort_by(-length)) as $secrets
+      | def redact: reduce $secrets[] as $s (.; split($s) | join("[redacted]"));
+      . as $raw
+      | walk(if type == "string" then redact else . end)
+      | if .review != $raw.review and (.review | type) == "object" then
+          .review.decision = "request_changes"
+          | .review.summary = ("A secret from the runner environment appeared in this review and was removed before it left the runner. Treat that secret as exposed and rotate it. " + (.review.summary // ""))
+        else . end
+    ' "${RESULT_PATH}.raw" > "$RESULT_PATH" 2>/dev/null || [ ! -s "$RESULT_PATH" ]; then
+    # Redaction could not run, so the free text is not sent at all.
+    jq '.success = false | .review = null | .security_scan = null | .agent_log_summary = null
+        | .error_message = "The result could not be checked for secrets, so its verdict, report and log are not sent."' \
+      "${RESULT_PATH}.raw" > "$RESULT_PATH"
+  fi
+  rm -f "${RESULT_PATH}.raw"
 
   # Self-check: the emitted key set must be exactly the contract. A drift here
   # is caught in the customer's own run, not only in Tamma's build.
@@ -222,7 +293,8 @@ else
   "duration_seconds": ${DURATION},
   "agent_provider": "${safe_provider}",
   "agent_version": null,
-  "review": null
+  "review": null,
+  "security_scan": null
 }
 EOF
 fi
