@@ -159,7 +159,12 @@ read -r -a CLAUDE_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-$DEFAULT_ARGS}"
 IS_REVIEW=false
 [ "${TAMMA_TASK:-implement}" = "review" ] && IS_REVIEW=true
 if [ "$IS_REVIEW" = true ]; then
+  # --setting-sources user: the branch under review is untrusted, so its
+  # .claude/settings.json (hooks, permissions) must never load. A hook there
+  # would run with the API key and could forge the verdict. A CLI too old for
+  # the flag exits non-zero, which fails the review closed.
   CLAUDE_ARGS=(--permission-mode default
+    --setting-sources user
     --allowedTools "Read,Grep,Glob"
     --disallowedTools "Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task")
 fi

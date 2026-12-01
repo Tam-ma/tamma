@@ -375,6 +375,8 @@ public class RunnerContractTests
         var agent = ReadRunnerFile("scripts", "run-claude-code.sh");
         agent.Should().Contain("--allowedTools \"Read,Grep,Glob\"",
             "a review gets only read tools, and TAMMA_CLAUDE_EXTRA_ARGS cannot widen them");
+        agent.Should().Contain("--setting-sources user",
+            "a review must not load the untrusted branch's .claude/settings.json hooks");
         agent.Should().Contain("The review run modified the working tree",
             "a review that changed files fails instead of passing as a review");
         agent.Should().Contain("The review run moved HEAD",
