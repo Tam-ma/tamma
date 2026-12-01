@@ -8,256 +8,11 @@
 
 The Mentorship Workflow orchestrates the **complete mentorship session lifecycle** for guiding a junior developer through implementing a story. It manages 28 states with outcome-based routing, guard conditions, and 8 sub-workflow invocations.
 
-## Full Flow Diagram
+## Flow
 
-```
-+------------------------+
-| INIT_STORY_PROCESSING  |
-+---+----------------+---+
-    |                |
-   Done            Error
-    |                |
-    v                v
-+--------------------+  +--------+
-| Context Gathering  |  | FAILED |
-| (7-1F)             |  +--------+
-+---------+----------+
-          |
-          v
-+-----------------+
-| VALIDATE_STORY  |
-+--+------+----+--+
-   |      |    |
- Valid  BugIssue Invalid/Error
-   |      |    |
-   v      |    v
-   |      v  +--------+
-   |  +----------+ | FAILED |
-   |  | Debugging| +--------+
-   |  | (7-1I)   |
-   |  +----+-----+
-   |       |
-   |       +---> QUALITY_GATE_CHECK (bug fast path)
-   |
-   v
-+----------------------------+
-| ASSESS_JUNIOR_CAPABILITY   |<-----+-----+-----+
-+--+------+------+-------+--+      |     |     |
-   |      |      |       |         |     |     |
- Correct Partial Incorrect Timeout  |     |     |
-   |      |      |       |         |     |     |
-   v      |      v       v         |     |     |
-LLM Call  |  RE_EXPLAIN  DIAGNOSE  |     |     |
-(7-1B)    |  +--+--+     BLOCKER   |     |     |
-   |      |  |     |              |     |     |
-   v      |  |  Explained         |     |     |
-PLAN_     |  |     +---------------+     |     |
-DECOMP.   |  |  MaxRetries              |     |
-          |  |     +--> ESCALATE         |     |
-          |  |  Error                    |     |
-          |  |     +--> FAILED           |     |
-          |  |                           |     |
-          v  |                           |     |
-   +------+--+                           |     |
-   | Incr Assessment                     |     |
-   +------+---+                          |     |
-          |                              |     |
-          v                              |     |
-   +------------------+                 |     |
-   | Retries < 3?     |                 |     |
-   +--+------------+--+                 |     |
-     YES            NO                  |     |
-      |              |                  |     |
-      v              v                  |     |
-  CLARIFY        ESCALATE              |     |
-  +--+--+                              |     |
-  |     |                              |     |
-Clarified MaxRetries/Error             |     |
-  |     |                              |     |
-  +-----+------------------------------+     |
-        +--> ESCALATE/FAILED                  |
-                                              |
-+-------------------+                         |
-| PLAN_DECOMPOSITION|                         |
-+--+------------+---+                         |
-   |            |                             |
- Planned      Error                           |
-   |            |                             |
-   v            v                             |
-REVIEW_PLAN  FAILED                           |
-+--+--------+--+                              |
-   |        |                                 |
- Approved NeedsAdjustment                     |
-   |        |                                 |
-   v        v                                 |
-START_   Incr Plan Iteration                  |
-IMPL.    +----+----+                          |
-              |                               |
-              v                               |
-         Plan Iters < 2?                      |
-         +--+------+--+                       |
-           YES      NO                        |
-            |        |                        |
-            v        v                        |
-        ADJUST_PLAN  START_IMPL.              |
-        +---+---+                             |
-            |                                 |
-          Adjusted                            |
-            |                                 |
-            +--> PLAN_DECOMPOSITION           |
-                                              |
-+-------------------+                        |
-| START_IMPLEMENTATION|                       |
-+--------+----------+                        |
-         |                                    |
-       Started                                |
-         |                                    |
-         v                                    |
-     TDD (7-1H)                               |
-         |                                    |
-         v                                    |
-+-------------------+                        |
-| MONITOR_PROGRESS  |<--------+----+----+    |
-+--+--+--+--+------+         |    |    |    |
-   |  |  |  |  |             |    |    |    |
- Steady|Complete|Stalled      |    |    |    |
-   |   |     |  |             |    |    |    |
-   +---+     |  |  Circular   |    |    |    |
-   (loop)    |  |     |       |    |    |    |
-             |  |     v       |    |    |    |
-             |  | DETECT_     |    |    |    |
-             |  | PATTERN     |    |    |    |
-             |  | +-+--+      |    |    |    |
-             |  |  |   |      |    |    |    |
-             |  | Pattern No  |    |    |    |
-             |  | Found  Pat  |    |    |    |
-             |  |  |     |    |    |    |    |
-             |  |  v     +----+    |    |    |
-             |  | DIAGNOSE         |    |    |
-             |  | BLOCKER          |    |    |
-             |  +--+               |    |    |
-             |     |               |    |    |
-             |   Hint/Guidance/    |    |    |
-             |   Assistance/       |    |    |
-             |   Escalate          |    |    |
-             |     |               |    |    |
-             |     v               |    |    |
-             |   PROVIDE_HINT -----+    |    |
-             |     (Done -> Monitor)    |    |
-             |     (Error -> Guidance)  |    |
-             |                          |    |
-             |   PROVIDE_GUIDANCE ------+    |
-             |     (Done -> Monitor)         |
-             |     (Error -> Assistance)     |
-             |                               |
-             |   PROVIDE_ASSISTANCE ---------+
-             |     (Done -> Start Impl.)
-             |     (Error -> Escalate)
-             |
-             v  Slowing --> PROVIDE_GUIDANCE
-         +---+---+
-         | Reset |
-         | Quality|
-         +---+---+
-             |
-             v
-+-------------------+
-| QUALITY_GATE_CHECK|<------+
-+--+------+-----+--+       |
-   |      |     |           |
- Passed Failed Error        |
-   |      |     |           |
-   v      |     v           |
-Testing   |  DIAGNOSE       |
-(7-1C)    |  BLOCKER        |
-   |      |                 |
-   v      v                 |
-Reset   Incr Quality Retry  |
-Review  +----+----+         |
-Iter.        |              |
-   |         v              |
-   v    Retries < 3?        |
-PREPARE  +--+------+--+    |
-CODE     YES        NO     |
-REVIEW    |          |      |
-   |      v          v      |
-   |  AUTO_FIX   MANUAL_FIX |
-   |  +--+--+   +--+--+    |
-   |  |     |   |     |    |
-   | Fixed Manual Fix NeedHelp
-   |  |  Needed Applied |    |
-   |  |     |   |      v    |
-   |  +-----+   +------+   |
-   |  |                     |
-   |  +---------------------+
-   |
-   v
-+-------------------+
-| Code Review (7-1D)|
-+---------+---------+
-          |
-          v
-+-------------------+
-| MONITOR_REVIEW    |<--------+
-+--+------+-----+--+         |
-   |      |     |             |
- Approved Changes Pending    |
-   |      Requested  |       |
-   |      |     +----+       |
-   |      v     (loop)       |
-   |  Incr Review Iter.      |
-   |  +----+----+            |
-   |       |                 |
-   |       v                 |
-   |  Iterations < 5?        |
-   |  +--+------+--+        |
-   |    YES      NO          |
-   |     |        |          |
-   |     v        v          |
-   |  GUIDE_   MERGE_AND_   |
-   |  FIXES    COMPLETE      |
-   |  +--+--+               |
-   |     |                   |
-   |   Guided                |
-   |     |                   |
-   |     v                   |
-   |  RE_REQUEST_REVIEW      |
-   |  +--+------+--+        |
-   |     |      |            |
-   |  Requested MaxRetries   |
-   |     |      |            |
-   |     +------+------------+
-   |            |
-   |            v
-   |      MERGE_AND_COMPLETE
-   |
-   v
-+-------------------+
-| MERGE_AND_COMPLETE|
-+--------+----------+
-         |
-       Merged
-         |
-         v
-+-------------------+
-| GENERATE_REPORT   |
-+--------+----------+
-         |
-       Generated
-         |
-         v
-+-------------------+
-| UPDATE_SKILL      |
-| PROFILE           |
-+--------+----------+
-         |
-       Updated
-         |
-         v
-+-------------------+
-| SESSION COMPLETED |
-+-------------------+
-```
+The interactive diagram on this page at wiki.tamma.dev is generated from the workflow source, so it always shows the current nodes and edges. The key paths below are the short version.
+
+An earlier version of this page had a hand-drawn diagram of all 28 states here. It showed routes the code no longer has (for example a forced merge after too many review rounds), so it was removed.
 
 ## Key Paths
 
@@ -330,13 +85,15 @@ The session's status is checked after the TDD step and after the review step. A 
 
 ## Guard Conditions
 
-| Guard | Max | Exceeded Action |
-|-------|-----|-----------------|
-| Assessment retries | 3 | Escalate to senior |
-| Plan iterations | 2 | Proceed with best plan |
-| Quality retries | 3 | Manual fix required |
-| Review iterations | 5 | Force merge |
-| Blocker escalation | 4 | Escalate to senior |
+| Guard | Max | When exceeded |
+|-------|-----|---------------|
+| Assessment retries (clarify, re-explain) | 3 | Escalate to a senior developer |
+| Plan iterations | 2 | Escalate to a senior developer |
+| Quality retries | 3 | Escalate to a senior developer |
+| Review iterations | 5 | Escalate to a senior developer |
+| Blocker help | 4 levels | The last level is a senior developer |
+
+No guard ends in a merge. A merge is reached only from an approved review that produced a merge commit.
 
 ## Variables
 
@@ -350,6 +107,14 @@ The session's status is checked after the TDD step and after the review step. A 
 | `QualityRetryCount` | int | Current quality retry count |
 | `ReviewIteration` | int | Current review iteration count |
 | `BlockerEscalationLevel` | int | Current blocker escalation level |
+
+## Legacy JSON definition
+
+There is a second mentorship definition, kept as a JSON file: `apps/tamma-elsa/workflows/autonomous-mentorship.json` (definition id `tamma-autonomous-mentorship`, currently version 4). The page above describes the code-first `mentorship` workflow, not this file.
+
+- It is seeded into the engine at startup from the workflows directory. A file with a newer version than the stored one is imported as a new version; an unchanged file is skipped.
+- Since version 4, its review, merge and completion steps run only after a passed quality gate, an approved review and a confirmed merge. Before that, the flow could fall through to the merge.
+- A session whose merge failed is not marked complete.
 
 ---
 
@@ -408,7 +173,7 @@ Expose Outputs
 | Correct | PLAN_DECOMPOSITION | Junior understands the story |
 | Partial | CLARIFY_REQUIREMENTS | Some gaps, needs clarification |
 | Incorrect | RE_EXPLAIN_STORY | Major misunderstanding |
-| Timeout | DIAGNOSE_BLOCKER | No response within window |
+| Timeout | DIAGNOSE_BLOCKER | The wait was resumed with an explicit timeout. The mentorship flow routes this to a senior developer |
 
 ### Outputs
 

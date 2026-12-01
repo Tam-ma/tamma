@@ -13,53 +13,35 @@ The ADL (Autonomous Development Loop) Orchestrator is the **top-level entry poin
 3. Checks concurrency limits by querying active workflow instances
 4. Dispatches a [Single Issue Cycle](Workflow-Single-Issue-Cycle) as fire-and-forget
 5. Applies a cooldown delay
-6. Loops back or terminates
+6. Starts a new orchestrator instance for the next tick, and finishes
 
 **Key design principle:** Issue selection lives inside the orchestrator. The Single Issue Cycle receives exactly one work item and processes it end-to-end.
 
 ## Flow Diagram
 
+The interactive diagram on this page at wiki.tamma.dev is generated from the workflow source, so it always shows the current nodes and edges. The text below is the short version.
+
 ```
-                    +------------------+
-                    | Init ADL Config  |
-                    +--------+---------+
-                             |
-                             v
-               +-------------------------+
-       +------>| Select Work Item        |
-       |       | (priority-based)        |
-       |       +---+--------+--------+---+
-       |           |        |        |
-       |     NothingFound NeedsTriage Selected
-       |           |        |        |
-       |           v        |        v
-       |  +----------------+|  +----------------+
-       |  | Set Exit Reason||  | Check Limits   |
-       |  | (No Issues)    ||  | (query active  |
-       |  +-------+--------+|  |  instances)    |
-       |          |         |  +---+--------+---+
-       |          v         |      |        |
-       |     +---------+   |    Stop    Continue
-       |     | Finish  |   |      |        |
-       |     +---------+   |      v        v
-       |                   | +----------+ +------------------+
-       |                   | |Set Exit  | | Dispatch Cycle   |
-       |                   | |Reason    | | (fire & forget)  |
-       |                   | |(Limits)  | +--------+---------+
-       |                   | +----+-----+          |
-       |                   |      |                v
-       |                   |      v          +----------+
-       |                   | +---------+     | Cooldown |
-       |                   | | Finish  |     +----+-----+
-       |                   | +---------+          |
-       |                   |                      |
-       |                   v                      |
-       |         +-------------------+            |
-       |         | Dispatch Triage   |            |
-       |         +--------+----------+            |
-       |                  |                       |
-       +------------------+-----------------------+
+Init ADL Config
+      |
+      v
+Select Work Item (priority-based)
+      |-- NothingFound -> Set Exit Reason (no issues) ------.
+      |-- NeedsTriage  -> Dispatch Triage (fire & forget) --+
+      '-- Selected     -> Check Limits                      |
+                            |-- Stop     -> Set Exit Reason (limits) --+
+                            '-- Continue -> Dispatch Cycle (fire & forget) --+
+                                                                             |
+                                             Cooldown <----------------------'
+                                                |
+                                             Cooldown wait (durable timer)
+                                                |
+                                             Dispatch the next orchestrator instance
+                                                |
+                                             Finish
 ```
+
+Every path ends in the cooldown. The loop is not an edge back to "Select Work Item": after the cooldown, the instance starts a **new** orchestrator instance and finishes. See [Loop durability](#loop-durability-why-the-restart-edge-matters).
 
 ## Activities
 
@@ -139,12 +121,15 @@ Every activity emits STARTED/COMPLETED events for full audit trail:
 | `ADL.CONFIG.INIT.COMPLETED` | `InitAdlConfigActivity` | Config parsed successfully |
 | `ADL.WORKITEM.SELECT.STARTED` | `SelectWorkItemActivity` | Work item selection began |
 | `ADL.WORKITEM.SELECT.COMPLETED` | `SelectWorkItemActivity` | Selection result (includes outcome and selected item) |
+| `ADL.WORKITEM.SELECT.FAILED` | `SelectWorkItemActivity` | Selection could not run (for example missing configuration); nothing was selected |
 | `ADL.LIMITS.CHECK.STARTED` | `CheckLimitsActivity` | Concurrency/budget/time check began |
 | `ADL.LIMITS.CHECK.COMPLETED` | `CheckLimitsActivity` | Limits check result (includes active instance count) |
 | `ADL.CYCLE.DISPATCH.STARTED` | `DispatchCycleActivity` | Cycle dispatch began |
 | `ADL.CYCLE.DISPATCH.COMPLETED` | `DispatchCycleActivity` | Cycle dispatched (includes workflow instance ID) |
+| `ADL.CYCLE.DISPATCH.FAILED` | `DispatchCycleActivity` | The cycle could not be started |
 | `ADL.TRIAGE.DISPATCH.STARTED` | `DispatchTriageActivity` | Triage dispatch began |
 | `ADL.TRIAGE.DISPATCH.COMPLETED` | `DispatchTriageActivity` | Triage dispatched |
+| `ADL.TRIAGE.DISPATCH.FAILED` | `DispatchTriageActivity` | The triage run could not be started |
 | `ADL.COOLDOWN.STARTED` | `CooldownActivity` | Cooldown delay began |
 | `ADL.COOLDOWN.COMPLETED` | `CooldownActivity` | Cooldown completed |
 | `ADL.EXIT.STARTED` | `SetExitReasonActivity` | Exit reason being set |
@@ -152,10 +137,13 @@ Every activity emits STARTED/COMPLETED events for full audit trail:
 
 ## Exit Conditions
 
-The orchestrator terminates when:
+One orchestrator instance handles one tick and then finishes, whatever it found:
 
-1. **No work items** -- `SelectWorkItemActivity` returns `NothingFound` (no issues, alerts, or PRs to process)
-2. **Limits reached** -- `CheckLimitsActivity` returns `Stop` (max concurrent cycles, budget exhausted, or time limit)
+1. **No work items** -- `SelectWorkItemActivity` returns `NothingFound`; the exit reason is recorded as no issues
+2. **Limits reached** -- `CheckLimitsActivity` returns `Stop` (max concurrent cycles, budget exhausted, or time limit); the exit reason is recorded as limits reached
+3. **Work dispatched** -- a cycle or a triage run was started
+
+In all three cases the instance waits out the cooldown, starts the next instance, and finishes. The loop as a whole keeps going.
 
 ## Outputs
 

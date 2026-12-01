@@ -6,177 +6,67 @@
 
 ## Purpose
 
-The Single Issue Cycle implements the autonomous development cycle for one issue. It receives a pre-selected work item from the ADL Orchestrator and orchestrates the full lifecycle through plan review, task creation, the coding tasks, CI, a security scan, a multi-role code review, a human merge gate, and deployment -- dispatching specialized sub-workflows for each phase.
+The Single Issue Cycle takes one issue from plan to deployed change. It receives a pre-selected work item from the [ADL Orchestrator](Workflow-ADL-Orchestrator) and runs the phases in order: plan, tasks, branch and draft pull request, the coding tasks, CI, a security scan, a multi-role code review, a human merge gate, and deployment. Each phase is a sub-workflow the cycle waits for, and the cycle checks every result before it goes on.
 
-Every step fires a parallel **UpdateIssueStatus** sub-workflow (fire-and-forget) so the GitHub issue is kept up to date with a tech-writer LLM summary of progress.
+Most steps also post a progress comment on the issue through [Update Issue Status](Workflow-Update-Issue-Status). Those comments are fire-and-forget; the comments that carry a delivery (an answer, the final "resolved" note) are awaited and checked.
 
-## Flow Diagram
+## Flow
+
+The interactive diagram on this page at wiki.tamma.dev is generated from the workflow source, so it always shows the current nodes and edges. The text below is the short version.
 
 ```
-+---------------------+
-| 1. Validate Work    |
-|    Item             |
-| (from ADL)          |
-+----------+----------+
-           |
-           v
-+---------------------+
-| 2. Gather Context   |
-| (context-gathering) |
-| PO LLM + vector DB  |
-+----------+----------+
-           |
-           v
-+---------------------+
-| 3. Generate Plan    |
-| (plan-generation)   |
-| Architect LLM,      |
-| task DAG             |
-+----------+----------+
-           |
-           v
-+---------------------+
-| 4. Review Plan      |
-| (plan-review)       |
-| 7-role LLM panel    |
-+--+------+------+----+
-   |      |      |     \
-approved defer  split  needsHuman
-   |      |      |       |
-   |      v      v       v
-   |   Create  Create  Notify
-   |   Deferred Sub-    Issue
-   |   Issues  Issues    |
-   |      |      |       v
-   |      v      v    Report
-   |   Close   Close  Complete
-   |   Issue   Issue  --> Finish
-   |      |      |
-   |      v      v
-   |   Report  Report
-   |   Complete Complete
-   |   --> Finish --> Finish
-   v
-+---------------------+
-| 5. Create Tasks     |
-| (task-creation)     |
-| Senior dev LLM,     |
-| deep impl plans     |
-+----------+----------+
-           |
-           v
-+---------------------+
-| 6. Review Tasks     |
-| (task-review)       |
-| 4-role LLM panel    |
-+---+-------------+---+
-    |             |
- approved    needsChanges
-    |             |
-    |             +---> back to step 5
-    v
-+---------------------+
-| 7. Create Branch    |
-| (branch-creation)   |
-+----------+----------+
-           |
-           v
-+---------------------+
-| 8. Create Draft PR  |
-| (pull-request)      |
-| Plan .md files      |
-| committed first     |
-+----------+----------+
-           |
-           v
-+---------------------+
-| 9. Create Test Cases|
-| (test-case-creation)|
-| From task plans      |
-+----------+----------+
-           |
-           v
-+---------------------+
-| 10. TDD Loop        |
-| For each task in     |
-| dependency order:    |
-|  red -> green -> CI  |
-|  -> refactor -> commit|
-+----------+----------+
-           |
-           v
-+---------------------+
-| 11. CI gate         |  fail -> the cycle fails loudly
-| (ci-with-debug-     |  platform cannot run CI -> skipped with an audit event
-|  retry)             |
-+----------+----------+
-           |
-           v
-+---------------------+  blocked     -> findings on the PR, needs-human, stop
-| 11a. Security Scan  |  runner old  -> upgrade note, needs-human, stop
-| (security-scan)     |  unavailable -> recorded as not passed, continue
-+----------+----------+  passed      -> continue
-           |
-           v
-+---------------------+  request_changes -> findings on the PR, needs-human, stop
-| 11b. Code Review    |  unreadable      -> the cycle fails loudly
-|      Panel          |  runner old      -> upgrade note, needs-human, stop
-| (code-review-panel) |  approve / skipped (no review mode) -> continue
-+----------+----------+
-           |
-           v
-+---------------------+
-| 11c. Mark PR ready  |
-|      for review     |
-+----------+----------+
-           |
-           v
-+---------------------+  moved / unreadable -> needs-human, stop
-| 11d. Still the      |  (nothing is merged)
-|      judged commit? |
-+----------+----------+
-           | current
-           v
-+---------------------+  reject    -> needs-human
-| 12. Merge Approval  |  stale     -> needs-human (the branch moved; nothing merged)
-| (merge-approval,    |  escalated -> error
-|  a person decides)  |
-+----------+----------+
-           | merge
-           v
-+---------------------+
-| 13. Wait for PR     |  no merge confirmation in time -> needs-human
-|     Merged          |
-+----------+----------+
-           |
-           v
-+---------------------+
-| 14. Deployment      |
-|     Pipeline        |
-| QA -> UAT -> Prod   |
-+----------+----------+
-           |
-           v
-+---------------------+
-| 15. Close issue,    |
-|     report, finish  |
-+---------------------+
+ 0. Read repo conventions (.tamma/config.json)
+ 1. Validate work item ------------------- invalid -> error
+ 1b. Pre-route from the accepted triage decision
+       |-- question    -> research -> post the answer, close the issue -> success
+       |-- needs human -> label needs-human -> needsHuman
+       '-- plan        -> continue
+ 2. Gather context        (context-gathering)
+ 3. Generate plan         (plan-generation; the plan's review panel runs inside it)
+ 4. Review plan           (plan-review: reads the accepted plan)
+       approved -> continue | needsModification -> back to 3 (max 3) | defer / split -> new issues | else -> needsHuman
+ 5. Create tasks          (task-creation)
+ 6. Review tasks          (task-review: architect, senior developer, developer, tester)
+       approved -> continue | needsChanges -> back to 5 (max 3) | else -> needsHuman
+ 7. Create branch         (branch-creation)
+ 8. Create draft PR       (pull-request)
+ 9. Create test cases     (test-case-creation)
+10. Task loop, one task at a time, by kind:
+       code / infra / chore -> coding agent run in the repo's GitHub Actions
+                               (failed run -> tdd-with-debug-retry)
+       test                 -> test-case-creation
+       investigation        -> research
+       design               -> design-proposal
+       docs                 -> left for a person, recorded
+       anything else        -> error
+11. CI gate               (ci-with-debug-retry)   fail -> error; platform cannot run CI -> skipped, recorded
+11a. Security scan        (security-scan)         blocked / runner too old -> needsHuman; unavailable -> continue
+11b. Code review panel    (code-review-panel)     request_changes / runner too old -> needsHuman; unreadable -> error
+11c. Mark PR ready for review
+11d. Still the judged commit?                     moved / unreadable -> needsHuman
+12. Merge approval        (merge-approval, a person decides)
+       merge -> continue | reject / stale -> needsHuman | escalated -> error
+13. Wait for PR merged                            not confirmed in time -> needsHuman
+14. Deployment            (deployment-pipeline: QA -> UAT -> Prod)   failed -> error
+15. Close the issue (confirmed), report, finish   -> success, or partial when a task was left for a person
 ```
 
 ## Steps
 
 | Step | Activity / Sub-Workflow | Description |
 |------|------------------------|-------------|
-| 1 | `ValidateWorkItemActivity` | Validates the work item received from ADL (does not self-select issues) |
-| 2 | `context-gathering` (sub-workflow, wait) | PO LLM + vector DB gather codebase context, story metadata, patterns |
-| 3 | `plan-generation` (sub-workflow, wait) | Architect LLM generates implementation plan as a task DAG |
-| 4 | `plan-review` (sub-workflow, wait) | 7-role LLM panel (architect, dev, QA, security, devops, PO, orchestrator) reviews plan through iterative discussion rounds |
-| 5 | `task-creation` (sub-workflow, wait) | Senior dev LLM breaks plan into deep implementation plans per task |
-| 6 | `task-review` (sub-workflow, wait) | 4-role LLM panel (architect, senior dev, dev, QA) reviews tasks |
+| 0 | `ReadRepoConventionsActivity` | Reads the repository's conventions from `.tamma/config.json` |
+| 1 | `ValidateWorkItemActivity` | Validates the work item received from ADL (the cycle does not select its own issue) |
+| 1b | Pre-route | Reads the accepted triage decision. A question goes to [Research](Workflow-Research) and is answered on the issue; an item triage marked for a person is handed over; everything else continues to planning |
+| 2 | `context-gathering` (sub-workflow, wait) | Gathers context for the issue. See [Context Gathering](Workflow-Context-Gathering) |
+| 3 | `plan-generation` (sub-workflow, wait) | The architect role produces the plan through the [Document Lifecycle](Workflow-Document-Lifecycle). The plan's review panel and its acceptance decision happen inside this step. See [Plan Generation](Workflow-Plan-Generation) |
+| 4 | `plan-review` (sub-workflow, wait) | Reads the store for an accepted plan. It runs no model. See [Plan review decisions](#plan-review-decisions) |
+| 5 | `task-creation` (sub-workflow, wait) | The senior developer role breaks the plan into tasks. See [Task Creation](Workflow-Task-Creation) |
+| 6 | `task-review` (sub-workflow, wait) | Architect, senior developer, developer and tester review the tasks. See [Task Review](Workflow-Task-Review) |
 | 7 | `branch-creation` | Creates a feature branch for the issue |
-| 8 | `pull-request` | Creates a **draft** PR with implementation plan `.md` files committed (before any code) |
-| 9 | `test-case-creation` (sub-workflow, wait) | Generates test cases from task plans so the red phase has specs ready |
-| 10 | TDD loop | For each task in dependency order: red (test first) -> green (implement) -> CI -> refactor -> commit |
+| 8 | `pull-request` | Creates a **draft** PR before any code |
+| 9 | `test-case-creation` (sub-workflow, wait) | Produces the test specification from the tasks |
+| 10 | Task loop | Runs the tasks one at a time. A code, infra or chore task is a coding agent run in the repository's own GitHub Actions; the cycle waits for it on a bookmark. A failed run goes to `tdd-with-debug-retry`. Test, investigation and design tasks go to their own sub-workflows. A docs task is left for a person and recorded. An unknown task kind fails the cycle |
 | 11 | CI gate | `ci-with-debug-retry` runs once the task loop is done. **Only a CI pass proceeds** — a failure fails the cycle loudly and can never reach the merge gate. On a platform that cannot run CI the gate is skipped with an audit event |
 | 11a | `security-scan` (sub-workflow, wait) | The runner's deterministic scan: secrets, vulnerable dependencies, static analysis where available. **Blocked** stops the cycle and hands the issue to a person, with the findings on the pull request. **Unavailable** is recorded as not passed and the cycle continues to the human gate. See [Security Scan](Workflow-Security-Scan) |
 | 11b | `code-review-panel` (sub-workflow, wait) | One read-only review of the diff per role: senior developer, security, tester, architect. Any **request changes** hands the issue to a person, with the findings on the pull request. An unreadable result fails the cycle. Only an all-approve result continues. See [Code Review Panel](Workflow-Code-Review-Panel) |
@@ -186,22 +76,6 @@ approved defer  split  needsHuman
 | 13 | Wait for PR merged | Blocks until the platform confirms the merge. No confirmation within the time limit hands the issue to a person |
 | 14 | `deployment-pipeline` (sub-workflow, wait) | QA -> UAT -> Prod deployment pipeline after merge |
 | 15 | Close issue, then `ReportCycleResultActivity` | After a successful deployment the issue is closed and the close is confirmed. Then the result is reported to the orchestrator and the cycle finishes |
-
-## Key Design Changes (from v1)
-
-1. **Receives work item from ADL** -- the cycle no longer selects its own issue; it receives a pre-validated work item
-2. **Plan Review with 7-role LLM panel** -- iterative discussion rounds between architect, dev, QA, security, devops, PO, and orchestrator roles
-3. **Create Tasks step** -- a senior dev LLM breaks the plan into deep implementation plans per task
-4. **Task Review with 4-role panel** -- architect, senior dev, dev, and QA review tasks before implementation begins
-5. **Draft PR created before code** -- plan `.md` files are committed first so reviewers can see the approach, and the PR is marked ready once CI passes (see below)
-6. **Test cases created before TDD** -- the red phase has specs ready from the start
-7. **TDD loop per task** -- each task is independently tested and CI-verified (no separate CI step)
-8. **CI inside TDD** -- CI runs after each task's green phase, not as a separate workflow step
-9. **Code review is fire-and-forget** -- dispatched asynchronously, blocks on PR approval bookmark
-10. **Merge is fire-and-forget** -- dispatched asynchronously, blocks on PR merged bookmark
-11. **Deployment pipeline** -- QA -> UAT -> Prod stages after merge
-12. **Issue updated at every step** -- tech writer LLM summarizes progress via `UpdateIssueStatus` sub-workflow (fire-and-forget)
-13. **Every exit reports to orchestrator** -- via engine callback API through `ReportCycleResultActivity`
 
 ## The two gates before the merge gate
 
@@ -264,7 +138,7 @@ There is exactly one outcome row per attempt, even when two writers try to recor
 
 The cycle opens its pull request as a **draft** at step 8, deliberately — the plan `.md` files are committed before any code, and presenting that as ready-for-review would be misleading.
 
-GitHub, however, **refuses to merge a draft pull request**. So the draft has to be undone before anyone is asked to approve a merge. Step 11a is where that happens.
+GitHub, however, **refuses to merge a draft pull request**. So the draft has to be undone before anyone is asked to approve a merge. Step 11c is where that happens.
 
 Until this step existed, the cycle would build the change, pass CI, ask a human to approve the merge — and then attempt a merge that could not succeed. The failure landed at the very last moment, after all the expensive work and after pulling a person in.
 
@@ -277,23 +151,22 @@ The underlying capability is the governed `set-draft` verb described in [Multi-G
 
 ## Plan Review Decisions
 
-The 7-role LLM panel can reach four outcomes:
+The plan is reviewed inside step 3: the plan's document lifecycle runs a review panel (architect, developer, tester, security, devops, product owner, senior developer) and then asks for an acceptance decision. Step 4 only reads the result.
 
-| Decision | Action |
-|----------|--------|
-| **approved** | Proceed to task creation (step 5) |
-| **defer** | Create deferred issues, close current issue, report complete, finish |
-| **split** | Create sub-issues, close current issue, report complete, finish |
-| **needsHuman** | Notify issue for human attention, report complete, finish |
+| Decision | When | Action |
+|----------|------|--------|
+| **approved** | An accepted plan is in the store | Proceed to task creation (step 5) |
+| **needsHuman** | There is no accepted plan, or the result is unreadable | Label the issue `needs-human`, report `needsHuman`, finish |
+
+The cycle also still has routes for `needsModification` (back to step 3, at most 3 times), `defer` and `split` (create new issues). The current `plan-review` step never returns those values, so in practice only the two rows above happen.
 
 ## Task Review Decisions
-
-The 4-role LLM panel can reach two outcomes:
 
 | Decision | Action |
 |----------|--------|
 | **approved** | Proceed to branch creation (step 7) |
-| **needsChanges** | Loop back to task creation (step 5) with feedback |
+| **needsChanges** | Back to task creation (step 5) with the feedback, at most 3 times; after that the issue goes to a person |
+| anything else | Label the issue `needs-human`, report `needsHuman`, finish |
 
 ## Exit Reasons
 
@@ -308,155 +181,19 @@ All exit paths converge to `ReportCycleResultActivity` which reports back to the
 | `needsHuman` | A person has to take over: plan or task review said so, the security scan blocked, the review panel requested changes, the Tamma runner is too old for the two gates, the branch moved after it was scanned and reviewed, the merge was rejected, or the merge was not confirmed in time |
 | `error` | A step failed: for example branch or PR creation, a coding task, CI, an unreadable or unposted scan or review result, an escalated merge gate, or the deployment |
 
-## Outputs
+## What the cycle reports
+
+The cycle ends by calling `ReportCycleResultActivity`, which reports the exit reason to the orchestrator through the engine callback and sets two workflow outputs:
 
 | Output | Type | Description |
 |--------|------|-------------|
-| `exitReason` | string | Why the cycle ended (see table above) |
-| `finishReason` | string | Same as exitReason (explicit name for analytics) |
-| `success` | bool | `true` only if exitReason is `"success"` |
-| `issueNumber` | int | GitHub issue number processed |
-| `prNumber` | int | PR number created |
-| `mergeSha` | string | Merge commit SHA (on success) |
+| `exitReason` | string | Why the cycle ended (see the table above) |
+| `issueNumber` | int | The issue the cycle worked on |
 
-## New Activities
+## Historical (retired)
 
-| Activity | Event Type | Description |
-|----------|-----------|-------------|
-| `ValidateWorkItemActivity` | `CYCLE.WORKITEM.VALIDATE` | Validates incoming work item from ADL |
-| `ReportCycleResultActivity` | `CYCLE.RESULT.REPORT` | Reports cycle outcome to orchestrator via engine callback API |
-| `WaitForPRApprovalActivity` | `CYCLE.PR.APPROVAL.WAIT` | Bookmark that blocks until PR is approved |
-| `WaitForPRMergedActivity` | `CYCLE.PR.MERGE.WAIT` | Bookmark that blocks until PR is merged |
-| `UpdateIssueStatusActivity` | `CYCLE.ISSUE.UPDATE` | Updates GitHub issue with tech-writer LLM summary (used by `update-issue-status` sub-workflow) |
+Earlier versions of this page had three more sections: "Key Design Changes (from v1)", "New Activities" and "Sub-Workflow Details". They described an older cycle (a fire-and-forget code review, a merge that the cycle did not wait for, a seven-role debate in `plan-review`) and no longer matched the code, so they were removed. Each sub-workflow has its own page in the [Workflows Index](Workflows).
 
 ---
 
-## Sub-Workflow Details
-
-### Plan Review
-
-**Definition ID:** `plan-review`
-**Class:** `PlanReviewWorkflow`
-
-Orchestrates a 7-role LLM review panel that evaluates the generated plan through iterative discussion rounds:
-
-- **Roles:** Architect, Developer, QA, Security, DevOps, Product Owner, Orchestrator
-- **Process:** Each role provides feedback; the panel iterates until consensus is reached
-- **Outcomes:** `approved`, `defer`, `split`, `needsHuman`
-
-### Task Creation
-
-**Definition ID:** `task-creation`
-**Class:** `TaskCreationWorkflow`
-
-A senior dev LLM breaks the approved plan into granular tasks with deep implementation plans:
-
-1. Receives the approved plan and codebase context
-2. Generates a task DAG with dependency ordering
-3. Each task includes detailed implementation instructions, file paths, and expected changes
-4. Outputs: task list with implementation plans
-
-### Task Review
-
-**Definition ID:** `task-review`
-**Class:** `TaskReviewWorkflow`
-
-A 4-role LLM panel reviews the generated tasks:
-
-- **Roles:** Architect, Senior Developer, Developer, QA
-- **Outcomes:** `approved` (proceed) or `needsChanges` (loop back to task creation with feedback)
-
-### Test Case Creation
-
-**Definition ID:** `test-case-creation`
-**Class:** `TestCaseCreationWorkflow`
-
-Generates test cases from task implementation plans so the TDD red phase has specs ready:
-
-1. Receives task plans and codebase context
-2. Generates test cases for each task
-3. Outputs: test specifications ready for the TDD loop
-
-### Deployment Pipeline
-
-**Definition ID:** `deployment-pipeline`
-**Class:** `DeploymentPipelineWorkflow`
-
-Manages the post-merge deployment stages:
-
-1. **QA Environment** -- Deploy and run integration/E2E tests
-2. **UAT Environment** -- Deploy for user acceptance testing
-3. **Production** -- Deploy to production with monitoring
-
-### Update Issue Status
-
-**Definition ID:** `update-issue-status`
-**Class:** `UpdateIssueStatusWorkflow`
-
-Fired as fire-and-forget at every step of the cycle:
-
-1. Receives current step name and context
-2. Tech-writer LLM generates a human-readable summary of progress
-3. `UpdateIssueStatusActivity` posts the summary as a GitHub issue comment
-
-### Issue Triage
-
-**Definition ID:** `issue-triage`
-**Class:** `IssueTriageWorkflow`
-
-LLM-based classification and labeling for untriaged issues:
-
-1. Analyzes issue title, body, and labels
-2. Assigns priority, complexity, and category labels
-3. Routes to appropriate team or project board
-
-### Context Gathering
-
-**Definition ID:** `context-gathering`
-**Class:** `ContextGatheringWorkflow`
-
-Parallel context fetching from multiple sources with budget trimming. See [Context Gathering](Workflow-Context-Gathering) for details.
-
-### Plan Generation
-
-**Definition ID:** `plan-generation`
-**Class:** `PlanGenerationWorkflow`
-
-Uses a While loop for an approval cycle:
-1. Dispatches `llm-call` to generate a plan from issue + context
-2. Creates a bookmark (`WaitForPlanApprovalActivity`) for human review
-3. If the human requests edits, the feedback is fed back into the LLM prompt and the loop repeats
-4. If approved, outputs the plan JSON
-
-The plan prompt is sanitized via `SecurityHelpers.SanitizeForPrompt()` before being sent to the LLM.
-
-### Branch Creation
-
-**Definition ID:** `branch-creation`
-**Class:** `BranchCreationWorkflow`
-
-A simple linear workflow:
-1. `CreateBranchActivity` -- Creates a feature branch from the base branch
-2. Outputs: `success` (bool), `branchName` (string)
-
-### Pull Request
-
-**Definition ID:** `pull-request`
-**Class:** `PullRequestWorkflow`
-
-Creates a draft PR with implementation plan files:
-1. `CreatePullRequestActivity` -- Creates a draft PR with plan `.md` files, issue title, and task summary
-2. Outputs: `success` (bool), `prNumber` (int), `prUrl` (string)
-
-### Merge Complete
-
-**Definition ID:** `merge-complete`
-**Class:** `MergeWorkflow`
-
-A simple linear workflow:
-1. `MergePullRequestActivity` -- Squash-merges the PR, closes the issue, deletes the branch
-2. Outputs: `success` (bool), `mergeSha` (string)
-
----
-
-_See also: [ADL Orchestrator](Workflow-ADL-Orchestrator) | [TDD Cycle](Workflow-TDD-Cycle) | [Testing](Workflow-Testing) | [Workflows Index](Workflows)_
+_See also: [ADL Orchestrator](Workflow-ADL-Orchestrator) | [Security Scan](Workflow-Security-Scan) | [Code Review Panel](Workflow-Code-Review-Panel) | [Merge Approval](Workflow-Merge-Approval) | [Deployment Pipeline](Workflow-Deployment-Pipeline) | [Workflows Index](Workflows)_

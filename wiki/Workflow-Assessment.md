@@ -111,6 +111,13 @@ The Assessment workflow evaluates a junior developer's understanding of story re
 +------------------+
 ```
 
+Two things the diagram above does not show:
+
+- **A failed model call ends the assessment.** If the call that generates the questions or the call that analyses the answer fails, or its answer cannot be read, the workflow ends at its error terminal. It never continues with made-up questions or a made-up confidence score.
+- **The Timeout branch is not taken by the clock.** See [Waiting for the answer](#waiting-for-the-answer).
+
+The interactive diagram on this page at wiki.tamma.dev is generated from the workflow source, so it always shows the current nodes and edges.
+
 ## Bookmark Points
 
 | Bookmark | Activity | Waits For | Outcomes |
