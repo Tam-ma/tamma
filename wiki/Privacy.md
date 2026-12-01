@@ -40,9 +40,9 @@ Tamma SaaS (the hosted service for teams) is not offered yet. It will get its ow
 | Deletion jobs (opaque ids only) | desktop.tamma.dev | Until the off-site clean-up (Tamma AI, Stripe) succeeds. Retried hourly, then daily after about 7 days, and logged as `ERASURE.JOB.STUCK` for an operator |
 | Database recovery copies | Cloudflare D1 Time Travel | Up to 30 days |
 | Tamma AI run data | Tamma AI Lite / cells | 48 hours |
-| Tamma AI device records (device id, public key) | Tamma AI gateway / Lite | Until the device is revoked or the account is deleted |
+| Tamma AI account records (device ids and public keys, revoked-device records, tenant-to-cell pins) | Tamma AI gateway (Redis) / Lite | No fixed expiry by design (live account data). Erased on account deletion (`/v1/seats/erase`); revoked-device records are kept until then so a revoked key can't come back |
 | Relay messages | Relay | At most 24 hours (receipts up to 7 days) |
-| Service logs | Tamma AI servers (Hetzner) | At most 30 days (journald vacuum, OpenSearch ISM delete at 30 days). desktop.tamma.dev, Tamma AI Lite, the relay and the websites keep no per-request logs (Workers invocation logs off) |
+| Service logs | Tamma AI servers (Hetzner) | At most 30 days (journald `MaxRetentionSec=30day`, Docker log rotation plus a daily age clean-up, old syslog/auth.log removed). desktop.tamma.dev, Tamma AI Lite, the relay and the websites keep no per-request logs (Workers invocation logs off). Cloudflare and Hetzner (including its load balancer) keep their own network and security logs under their own retention |
 | Billing and invoices | Stripe | {{BILLING_RETENTION}} (tax law) |
 
 ## Your rights, self-service
