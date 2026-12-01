@@ -30,8 +30,9 @@ for dir in /opt/tamma/backups /opt/tamma/docker; do
   fi
 done
 
-# Trim systemd journal to 500MB
-journalctl --vacuum-size=500M 2>/dev/null || true
+# Service logs (journald, incl. every container's stdout/stderr in production)
+# are kept at most 30 days (privacy policy), and at most 500MB.
+journalctl --vacuum-time=30d --vacuum-size=500M || echo "WARNING: journald vacuum failed"
 
 # Report
 USAGE=$(df / --output=pcent | tail -1 | tr -d ' %')
