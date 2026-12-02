@@ -105,6 +105,17 @@ public class WorkIntakeSourceRegistryTests
     }
 
     [Test]
+    public async Task A_short_page_does_not_hide_an_open_child_on_a_later_page()
+    {
+        // Pages of one issue each: the child on page 3 still counts.
+        var (result, _) = await FetchParent(
+            labelled: [Issue(1, "Split parent", "tamma:split", "tamma:auto")],
+            open: [Issue(1, "Split parent", "tamma:split", "tamma:auto"), Issue(3, "Other"), Issue(5, "Part of #1")]);
+
+        result.Candidates.Should().BeEmpty();
+    }
+
+    [Test]
     public async Task A_split_parent_waits_when_the_open_issues_cannot_be_read()
     {
         var (result, _) = await FetchParent(
@@ -133,7 +144,12 @@ public class WorkIntakeSourceRegistryTests
         {
             requests.Add(query);
             if (query.Contains("&labels=", StringComparison.Ordinal)) return labelled;
-            if (query.Contains("page=", StringComparison.Ordinal) && query.Contains("state=open", StringComparison.Ordinal)) return open;
+            if (query.Contains("state=open", StringComparison.Ordinal) && query.Contains("&page=", StringComparison.Ordinal))
+            {
+                // Each open issue is on its own page; one past the end is empty.
+                var page = int.Parse(query[(query.IndexOf("&page=", StringComparison.Ordinal) + 6)..]);
+                return open is null ? null : page <= open.Length ? [open[page - 1]] : [];
+            }
             return [];
         });
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>

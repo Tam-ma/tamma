@@ -156,12 +156,12 @@ public class SplitParentAcceptanceWorkflow : WorkflowBase
             return update;
         }
 
-        // Accept → close the parent.
+        // Accept → close the parent. tamma:split stays, so a parent that fails to close is
+        // never picked up as a normal issue.
         var closeParent = Update("CloseParent", "Close The Parent", _ => new()
         {
             ["message"] = SplitParentAcceptance.ClosedComment,
             ["closeIssue"] = true,
-            ["removeLabels"] = new[] { TriageLabels.Split },
         });
 
         var closedOk = new FlowDecision(ctx => ReadBool(updateResult.Get(ctx), "success"))
@@ -242,22 +242,23 @@ public class SplitParentAcceptanceWorkflow : WorkflowBase
                 Connect(setClosed, outputs),
                 ConnectOutcome(closedOk, "False", setCloseFailed),
                 Connect(setCloseFailed, emitCloseFailed),
-                Connect(emitCloseFailed, outputs),
+                // Not closed → tamma:error, so the loop stops re-running acceptance.
+                Connect(emitCloseFailed, markError),
 
                 ConnectOutcome(route, "NeedsHuman", emitNeedsHuman),
                 Connect(emitNeedsHuman, setNeedsHuman),
                 Connect(setNeedsHuman, outputs),
 
                 ConnectOutcome(route, "Error", setError),
-                Connect(setError, markError),
-                Connect(markError, emitError),
-                Connect(emitError, outputs),
+                Connect(setError, emitError),
+                Connect(emitError, markError),
+                Connect(markError, outputs),
 
                 Connect(outputs, finish),
             },
         };
         // Mutually exclusive branches meet here (FlowJoins).
-        FlowJoins.WaitAny(flowchart, outputs);
+        FlowJoins.WaitAny(flowchart, markError, outputs);
         builder.Root = flowchart;
     }
 

@@ -47,6 +47,7 @@ public class SplitParentAcceptanceWorkflowTests
         Leads(f, "ParentClosedOk", "True", "EmitSplitParentClosed").Should().BeTrue();
         Leads(f, "ParentClosedOk", "False", "SetOutcomeCloseFailed").Should().BeTrue();
         Leads(f, "SetOutcomeCloseFailed", "", "EmitSplitParentCloseFailed").Should().BeTrue();
+        Leads(f, "EmitSplitParentCloseFailed", "", "MarkParentError").Should().BeTrue("a parent that did not close is marked tamma:error, not retried every tick");
     }
 
     [Test]
@@ -64,8 +65,9 @@ public class SplitParentAcceptanceWorkflowTests
     {
         var f = Build();
         Leads(f, "ParentAcceptanceRoute", "Error", "SetOutcomeError").Should().BeTrue();
-        Leads(f, "SetOutcomeError", "", "MarkParentError").Should().BeTrue();
-        Leads(f, "MarkParentError", "", "EmitSplitParentError").Should().BeTrue();
+        Leads(f, "SetOutcomeError", "", "EmitSplitParentError").Should().BeTrue();
+        Leads(f, "EmitSplitParentError", "", "MarkParentError").Should().BeTrue();
+        Leads(f, "MarkParentError", "", "SplitParentOutputs").Should().BeTrue();
     }
 
     [TestCase(AcceptanceEvents.SplitParentCloseFailed, "error")]

@@ -50,13 +50,16 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
 
     /// <summary>
     /// Pages through every open issue and adds the parent number of each one that says
-    /// "Part of #N". False when a page cannot be read: then no parent counts as done (fail closed).
+    /// "Part of #N". Only an empty page ends the list: a short page is not proof (platforms
+    /// cap page sizes, and GitHub drops pull requests after paging). False when a page cannot
+    /// be read or the list runs past <see cref="MaxOpenIssuePages"/>: then no parent counts
+    /// as done (fail closed).
     /// </summary>
     private static async Task<bool> AddOpenChildParentsAsync(
         HttpClient httpClient, string baseUrl, string repository, HashSet<int> openChildParents, CancellationToken ct)
     {
         const int pageSize = 100;
-        for (var page = 1; ; page++)
+        for (var page = 1; page <= MaxOpenIssuePages; page++)
         {
             using var response = await httpClient.GetAsync(
                 $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(repository)}&state=open&per_page={pageSize}&page={page}",
@@ -68,9 +71,13 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
             foreach (var issue in issues)
                 if (TriageLabels.ParentNumber(issue.Body) is { } parent)
                     openChildParents.Add(parent);
-            if (issues.Count < pageSize) return true;
+            if (issues.Count == 0) return true;
         }
+        return false;
     }
+
+    /// <summary>The most pages of open issues read when checking a split parent's children.</summary>
+    public const int MaxOpenIssuePages = 50;
 
     public async Task<WorkIntakeResult> FetchAsync(WorkIntakeQuery query, CancellationToken ct = default)
     {
