@@ -45,27 +45,10 @@ public static class BranchSyncDecision
            || !(string.IsNullOrWhiteSpace(mergeableState)
                 || string.Equals(mergeableState.Trim(), "unknown", StringComparison.OrdinalIgnoreCase));
 
-    /// <summary>
-    /// True when every author is a Tamma bot (<c>tamma…[bot]</c>, e.g. the runner's
-    /// <c>tamma-agent[bot]</c>). An empty list is false: rebase only over commits we know
-    /// are ours.
-    /// </summary>
-    public static bool AllByTamma(IEnumerable<string?> authorNames)
-    {
-        var any = false;
-        foreach (var name in authorNames)
-        {
-            any = true;
-            if (!IsTammaAuthor(name)) return false;
-        }
-        return any;
-    }
-
     public static bool IsTammaAuthor(string? name)
     {
         var n = name?.Trim() ?? "";
-        return n.StartsWith("tamma", StringComparison.OrdinalIgnoreCase)
-               && n.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase);
+        return n.ToLowerInvariant() is "tamma[bot]" or "tamma-app[bot]" or "tamma-agent[bot]";
     }
 
     /// <summary>

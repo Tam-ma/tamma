@@ -70,6 +70,14 @@ jobs:
           shellcheck apps/tamma-elsa/runner/github-actions/install-runner.sh
           shellcheck apps/tamma-elsa/runner/github-actions/scripts/*.sh
           shellcheck .github/scripts/dotnet-test-run.sh
+          shellcheck apps/tamma-elsa/runner/github-actions/tests/*.sh
+
+      - name: Test the runner secret-file check
+        # Temp git repos; TAMMA_CHECK_PIN=1 also compares the vendored
+        # secret-paths.v1.json with the pinned tamma-desktop commit.
+        env:
+          TAMMA_CHECK_PIN: '1'
+        run: bash apps/tamma-elsa/runner/github-actions/tests/check-secret-paths.test.sh
 
       - name: Lint GitHub Actions workflows
         # actionlint also shellchecks the `run:` blocks embedded in the workflow

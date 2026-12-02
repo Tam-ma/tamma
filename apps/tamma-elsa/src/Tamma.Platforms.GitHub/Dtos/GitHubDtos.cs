@@ -79,6 +79,7 @@ internal sealed class GitHubPrBranchDto
 {
     [JsonPropertyName("ref")] public string? Ref { get; set; }
     [JsonPropertyName("sha")] public string? Sha { get; set; }
+    [JsonPropertyName("repo")] public GitHubRepoDto? Repo { get; set; }
 }
 
 internal sealed class GitHubLabelDto
@@ -120,6 +121,8 @@ internal sealed class GitHubPrFileDto
 internal sealed class GitHubCompareDto
 {
     [JsonPropertyName("files")] public List<GitHubPrFileDto>? Files { get; set; }
+    [JsonPropertyName("total_commits")] public int TotalCommits { get; set; }
+    [JsonPropertyName("commits")] public List<GitHubCommitDto>? Commits { get; set; }
 }
 
 internal sealed class GitHubCommentDto
@@ -170,12 +173,20 @@ internal sealed class GitHubCommitDetailDto
 {
     [JsonPropertyName("message")] public string? Message { get; set; }
     [JsonPropertyName("author")] public GitHubCommitAuthorDto? Author { get; set; }
+    [JsonPropertyName("verification")] public GitHubCommitVerificationDto? Verification { get; set; }
+}
+
+internal sealed class GitHubCommitVerificationDto
+{
+    [JsonPropertyName("verified")] public bool Verified { get; set; }
 }
 
 internal sealed class GitHubCommitDto
 {
     [JsonPropertyName("sha")] public string? Sha { get; set; }
     [JsonPropertyName("commit")] public GitHubCommitDetailDto? Commit { get; set; }
+    [JsonPropertyName("author")] public GitHubOwnerDto? Author { get; set; }
+    [JsonPropertyName("committer")] public GitHubOwnerDto? Committer { get; set; }
 }
 
 internal sealed class GitHubMergeResultDto

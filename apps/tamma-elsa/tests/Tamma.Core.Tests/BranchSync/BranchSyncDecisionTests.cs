@@ -23,14 +23,12 @@ public class BranchSyncDecisionTests
     public void IsKnown(bool? mergeable, string? state, bool expected)
         => BranchSyncDecision.IsKnown(mergeable, state).Should().Be(expected);
 
-    [Test]
-    public void AllByTamma_OnlyWhenEveryAuthorIsATammaBot()
-    {
-        BranchSyncDecision.AllByTamma(new[] { "tamma-agent[bot]", "Tamma[bot]" }).Should().BeTrue();
-        BranchSyncDecision.AllByTamma(new[] { "tamma-agent[bot]", "alice" }).Should().BeFalse();
-        BranchSyncDecision.AllByTamma(new[] { "tamma" }).Should().BeFalse();
-        BranchSyncDecision.AllByTamma(Array.Empty<string>()).Should().BeFalse();
-    }
+    [TestCase("tamma-agent[bot]", true)]
+    [TestCase("Tamma[bot]", true)]
+    [TestCase("tamma-fake[bot]", false)]
+    [TestCase("tamma", false)]
+    public void IsTammaAuthor_RecognizesOnlyTammaBots(string author, bool expected)
+        => BranchSyncDecision.IsTammaAuthor(author).Should().Be(expected);
 
     [TestCase("tamma/42-add-x", true, 42)]
     [TestCase("adl/7-fix", true, 7)]

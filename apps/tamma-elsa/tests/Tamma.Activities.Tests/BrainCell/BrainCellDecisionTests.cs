@@ -413,6 +413,19 @@ public class BrainCellInstanceLocksTests
     }
 
     [Test]
+    public void Sync_UsesTheRemainingVerifyBudget()
+    {
+        var state = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false) with
+        {
+            Stage = DesktopCyclePolicy.Sync,
+            Attempts = new Dictionary<string, int> { [DesktopCyclePolicy.Verify] = DesktopCyclePolicy.MaxRetriesFor(DesktopCyclePolicy.Verify) },
+        };
+
+        DesktopCyclePolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded, """{"changed":true}""")
+            .Stage.Should().Be(DesktopCyclePolicy.Escalate);
+    }
+
+    [Test]
     public void Sync_Blocked_GoesToHuman()
     {
         var s = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: "v2")

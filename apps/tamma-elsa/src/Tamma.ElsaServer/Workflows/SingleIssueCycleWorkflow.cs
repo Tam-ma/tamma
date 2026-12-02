@@ -1269,6 +1269,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // There is no automatic fix round: review-fix does not commit or push, so a
         // "fixed" re-review would review the same branch again.
         // ================================================================
+        var recheckedAfterSync = builder.WithVariable<bool>("RecheckedAfterSync", false).Persisted();
         var scanStatus = builder.WithVariable<string>("SecurityScanStatus", "").Persisted();
         var prReviewDecision = builder.WithVariable<string>("PrReviewDecision", "").Persisted();
         // The commit each gate judged. Checked against the branch head when the merge gate
@@ -1365,6 +1366,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["branchName"] = branchName.Get(ctx),
                 ["baseBranch"] = baseBranch.Get(ctx) ?? "",
                 ["issueNumber"] = issueNumber.Get(ctx),
+                ["round"] = recheckedAfterSync.Get(ctx) ? 1 : 0,
                 ["prNumber"] = prNumber.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
             }),
@@ -1433,6 +1435,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["branchName"] = branchName.Get(ctx),
                 ["baseBranch"] = baseBranch.Get(ctx) ?? "",
                 ["issueNumber"] = issueNumber.Get(ctx),
+                ["round"] = recheckedAfterSync.Get(ctx) ? 1 : 0,
                 ["prNumber"] = prNumber.Get(ctx),
                 ["prUrl"] = prUrl.Get(ctx) ?? "",
                 ["workItemJson"] = workItemJson.Get(ctx) ?? "",
@@ -1566,6 +1569,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // The commit the scan and review judged: the merge happens only if the
                 // branch is still at it. Empty when nothing was judged for a commit.
                 ["expectedHeadSha"] = judgedSha.Get(ctx) ?? "",
+                ["callerRetestsSync"] = true,
                 // The merge must not close the issue: the cycle closes it after deploying.
                 ["closeAssociatedIssue"] = false,
                 // branch-sync at the gate needs the base and the work item (conflict prompt).
@@ -1595,6 +1599,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
 
         // Branch the cycle on the gate outcome. ONLY "merge" continues to
         // WaitForPRMerged; everything else reaches a loud terminal.
+        var canRecheckAfterSync = new FlowDecision(ctx => !recheckedAfterSync.Get(ctx))
+        {
+            Id = "CanRecheckAfterSync", Name = "First Merge-Time Branch Change?",
+        };
+        canRecheckAfterSync.SetDisplayText("First Merge-Time Branch Change?");
+        var markRecheckedAfterSync = Assign(recheckedAfterSync, _ => true, "MarkRecheckedAfterSync", "Record Branch Recheck");
+
         var gateOutcomeSwitch = new FlowSwitch
         {
             Id = "GateOutcomeSwitch",
@@ -1614,7 +1625,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         gateOutcomeSwitch.SetDisplayText("Gate Outcome");
 
         var notifyBranchSyncedAtGate = NotifyIssue("NotifyBranchSyncedAtGate", repository, issueNumber,
-            "🔄 The base branch moved, so Tamma brought the pull request up to date before merging and re-ran the tests. It will scan and review the new commit and then ask for merge approval again.");
+            "🔄 The pull request head changed. Tamma will run CI, scan and review the new commit, then ask for merge approval again.");
 
         // Non-merge terminals: reject = human handoff; escalated = error report.
         var notifyMergeRejected = NotifyIssue("NotifyMergeRejected", repository, issueNumber,
@@ -2252,7 +2263,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 notifySecurityUnavailable, codeReviewPanel, reviewPanelOk,
                 reviewApproved,
                 reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
-                notifyBranchSyncedAtGate,
+                canRecheckAfterSync, markRecheckedAfterSync, notifyBranchSyncedAtGate,
                 extractGateOutcome, gateOutcomeSwitch,
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
                 waitForMerged, closeIssue, closeIssueOk, postResolved, postResolvedOk, deploymentPipeline, deployOk,
@@ -2621,8 +2632,12 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // reject → human-handoff terminal (loud), never waitForMerged
                 // Refused right before the merge because the branch moved: a person takes over.
                 // synced → tell the issue, then the scan → review → gate path again.
-                ConnectOutcome(gateOutcomeSwitch, "Synced", notifyBranchSyncedAtGate),
-                ConnectOutcome(gateOutcomeSwitch, "Synced", securityScan),
+                ConnectOutcome(gateOutcomeSwitch, "Synced", canRecheckAfterSync),
+                ConnectOutcome(canRecheckAfterSync, "True", markRecheckedAfterSync),
+                Connect(markRecheckedAfterSync, notifyBranchSyncedAtGate),
+                Connect(markRecheckedAfterSync, checkCiSupported),
+                ConnectOutcome(canRecheckAfterSync, "False", notifyJudgedHeadStaleAtMerge),
+                ConnectOutcome(canRecheckAfterSync, "False", emitJudgedHeadStaleAtMerge),
                 ConnectOutcome(gateOutcomeSwitch, "Stale", notifyJudgedHeadStaleAtMerge),
                 ConnectOutcome(gateOutcomeSwitch, "Stale", emitJudgedHeadStaleAtMerge),
                 Connect(emitJudgedHeadStaleAtMerge, reportJudgedHeadStaleAtMerge),
@@ -2697,7 +2712,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // silently without its failure report (FlowJoins).
         // gatherContext is reached either straight from a clear request or after clarification.
         FlowJoins.WaitAny(flowchart, gatherContext);
-        FlowJoins.WaitAny(flowchart, securityScan, codeReviewPanel, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
+        FlowJoins.WaitAny(flowchart, emitJudgedHeadStaleAtMerge, securityScan, codeReviewPanel, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
         builder.Root = flowchart;
     }
 

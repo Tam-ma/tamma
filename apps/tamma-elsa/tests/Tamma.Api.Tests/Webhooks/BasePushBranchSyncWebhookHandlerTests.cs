@@ -14,7 +14,7 @@ public class BasePushBranchSyncWebhookHandlerTests
     private static PModels.PullRequest Pr(string source, string target = "main", bool draft = false,
         PModels.PullRequestState state = PModels.PullRequestState.Open, string number = "5")
         => new(number, "Title", "Body", source, target, state, draft, "https://x", "tamma-agent[bot]",
-            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch);
+            DateTimeOffset.UnixEpoch, DateTimeOffset.UnixEpoch) { SourceRepository = "o/r", Mergeable = false };
 
     [Test]
     public void PushedBranch_ReadsHeadsOnly()
@@ -36,8 +36,11 @@ public class BasePushBranchSyncWebhookHandlerTests
             Pr("tamma/4-d", draft: true, number: "4"),
             Pr("tamma/5-e", target: "develop", number: "5"),
             Pr("tamma/6-f", state: PModels.PullRequestState.Closed, number: "6"),
+            Pr("tamma/7-g", number: "7") with { AuthorLogin = "alice" },
+            Pr("tamma/8-h", number: "8") with { SourceRepository = "fork/r" },
+            Pr("tamma/9-i", number: "9") with { Mergeable = true, MergeableState = "behind" },
         };
-        BasePushBranchSyncWebhookHandler.SelectPullRequests(prs, "main").Select(p => p.Number)
+        BasePushBranchSyncWebhookHandler.SelectPullRequests(prs, "o/r", "main").Select(p => p.Number)
             .Should().BeEquivalentTo(new[] { "1", "2" });
     }
 

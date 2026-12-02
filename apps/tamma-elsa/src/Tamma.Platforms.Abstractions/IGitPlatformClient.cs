@@ -76,6 +76,11 @@ public interface IGitPlatformClient
         string owner, string repoName, string prNumber, string? expectedHeadSha = null,
         bool rebase = false, CancellationToken ct = default);
 
+    /// <summary>Verify the authors and signatures of every commit between the given base and head.</summary>
+    Task<bool> AllBranchCommitsVerifiedAsync(
+        string owner, string repoName, string baseSha, string headSha,
+        Func<string?, bool> isTrustedAuthor, CancellationToken ct = default) => Task.FromResult(false);
+
     /// <summary>
     /// Create a new branch from an existing SHA.
     /// </summary>

@@ -94,6 +94,7 @@ public class MergeApprovalWorkflow : WorkflowBase
         var closeAssociatedIssueVar = builder.WithVariable<bool>("CloseAssociatedIssue", true).Persisted();
         var baseBranchVar = builder.WithVariable<string>("BaseBranch", "").Persisted();
         var workItemJsonVar = builder.WithVariable<string>("WorkItemJson", "").Persisted();
+        var callerRetestsSync = builder.WithVariable<bool>("CallerRetestsSync", false).Persisted();
         var syncOutcomeVar = builder.WithVariable<string>("BranchSyncOutcome", "").Persisted();
 
         var decisionVar = builder.WithVariable<string>("Decision", "").Persisted();
@@ -144,6 +145,7 @@ public class MergeApprovalWorkflow : WorkflowBase
                 prNumberVar.Set(ctx, ctx.GetInput<int>("prNumber"));
                 prUrlVar.Set(ctx, ctx.GetInput<string>("prUrl") ?? "");
                 tenantIdVar.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                callerRetestsSync.Set(ctx, ctx.GetInput<bool>("callerRetestsSync"));
                 expectedHeadShaVar.Set(ctx, ctx.GetInput<string>("expectedHeadSha") ?? "");
                 breakingChangeVar.Set(ctx, ctx.GetInput<bool>("breakingChange"));
                 closeAssociatedIssueVar.Set(ctx, UpdateIssueStatusWorkflow.ReadOptionalBool(ctx.GetInput<object>("closeAssociatedIssue"), true));
@@ -200,7 +202,7 @@ public class MergeApprovalWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumberVar.Get(ctx),
                 ["tenantId"] = tenantIdVar.Get(ctx) ?? "",
                 ["workItemJson"] = workItemJsonVar.Get(ctx) ?? "",
-                ["reTest"] = true,
+                ["reTest"] = !callerRetestsSync.Get(ctx),
             }),
             WaitForCompletion = new(true),
             Result = new(subResult),
@@ -523,7 +525,7 @@ public class MergeApprovalWorkflow : WorkflowBase
         };
         // The merge and the synced terminal are each reached from mutually exclusive
         // branches after the branch-sync: proceed on whichever one ran.
-        FlowJoins.WaitAny(flowchart, dispatchMerge, syncedOutputs);
+        FlowJoins.WaitAny(flowchart, dispatchMerge, syncedOutputs, emitEscalated);
         builder.Root = flowchart;
     }
 

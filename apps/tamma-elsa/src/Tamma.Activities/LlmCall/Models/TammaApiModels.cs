@@ -483,7 +483,9 @@ public sealed record GitPrDraftRequest
 /// (<c>POST .../pull-requests/{n}/sync</c>).</summary>
 public sealed record GitSyncBranchRequest
 {
-    [JsonPropertyName("rebase")] public bool Rebase { get; init; }
+    public string? BaseBranch { get; init; }
+    public string? BranchName { get; init; }
+
     [JsonPropertyName("conflictsOnly")] public bool ConflictsOnly { get; init; }
     [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
 }

@@ -4,4 +4,4 @@ For local development, Tamma Desktop can set up your coding tools, run an agent 
 
 ## Tamma SaaS is coming soon
 
-The team is building a hosted service for moving an issue through planning, implementation, testing, and human review. You can explore the [workflows](Workflows) and [architecture](Architecture) in this repository.
+The team is building a hosted service for moving an issue through planning, implementation, testing, and human review. You can explore the [workflows](saas/Workflows) and [architecture](saas/Architecture) in this repository.

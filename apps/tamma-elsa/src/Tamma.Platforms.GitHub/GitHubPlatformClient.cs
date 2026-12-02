@@ -955,6 +955,23 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     }
 
     /// <inheritdoc />
+    public async Task<bool> AllBranchCommitsVerifiedAsync(
+        string owner, string repoName, string baseSha, string headSha,
+        Func<string?, bool> isTrustedAuthor, CancellationToken ct = default)
+    {
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}/compare/{Encode(baseSha)}...{Encode(headSha)}?per_page=100";
+        var result = await _http.GetJsonAsync<GitHubCompareDto>(path, ct).ConfigureAwait(false);
+        // If the complete comparison does not fit in this response, use the merge fallback.
+        return result is PlatformResult<GitHubCompareDto>.Ok { Value: var comparison }
+            && comparison.Commits is { Count: > 0 } commits
+            && commits.Count == comparison.TotalCommits
+            && commits.Any(c => string.Equals(c.Sha, headSha, StringComparison.OrdinalIgnoreCase))
+            && commits.All(c => c.Commit?.Verification?.Verified == true
+                && isTrustedAuthor(c.Author?.Login)
+                && isTrustedAuthor(c.Committer?.Login));
+    }
+
+    /// <inheritdoc />
     /// <remarks>Merge: REST <c>PUT /pulls/{n}/update-branch</c>, answered 202; GitHub writes
     /// the merge commit shortly after. Rebase: the GraphQL <c>updatePullRequestBranch</c>
     /// mutation with <c>updateMethod: REBASE</c> (REST has no rebase). A conflict is mapped
@@ -983,6 +1000,12 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
             if (pr is not PlatformResult<GitHubPullRequestDto>.Ok prOk)
             {
                 return pr.Map(_ => false);
+            }
+            if (string.IsNullOrWhiteSpace(expectedHeadSha)
+                || !string.Equals(prOk.Value.Head?.Sha, expectedHeadSha, StringComparison.OrdinalIgnoreCase))
+            {
+                return PlatformResult<bool>.FromError(new PlatformError.InvalidRequest(
+                    "head_moved", $"PR #{prNumber} is not at the verified head"));
             }
             if (string.IsNullOrWhiteSpace(prOk.Value.NodeId))
             {
@@ -1348,6 +1371,9 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
             MergeCommitSha = dto.MergeCommitSha,
             Mergeable = dto.Mergeable,
             MergeableState = dto.MergeableState,
+            HeadSha = dto.Head?.Sha,
+            BaseSha = dto.Base?.Sha,
+            SourceRepository = dto.Head?.Repo?.FullName,
         };
     }
 

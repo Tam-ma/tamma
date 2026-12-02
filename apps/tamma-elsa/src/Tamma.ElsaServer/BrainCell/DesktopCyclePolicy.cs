@@ -343,7 +343,7 @@ public static class DesktopCyclePolicy
         Plan => 2,
         Implement => 3,
         Verify or Repair => 3,
-        Sync => 2,
+        Sync => 3,
         Review => 2,
         Push or OpenPr or Merge => 1,
         _ => 0,
@@ -404,13 +404,24 @@ public static class DesktopCyclePolicy
                         originalReason: "plan_rejected");
                 }
 
+                if (s.Stage == Sync && ChangedOf(receiptJson))
+                {
+                    var used = s.Attempts.GetValueOrDefault(Verify) + 1;
+                    if (used > MaxRetriesFor(Verify))
+                        return Terminal(next, Escalate, "retries_exhausted",
+                            "The base branch kept moving or verification exhausted its retry budget.");
+                    return next with
+                    {
+                        Stage = Verify,
+                        Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used },
+                    };
+                }
+
                 return next with
                 {
                     IsRevision = false,
                     DeliveredViaPr = s.DeliveredViaPr || s.Stage == OpenPr,
-                    Stage = s.Stage == Sync && ChangedOf(receiptJson)
-                        ? Verify
-                        : NextStageAfterSuccess(s.Stage, s.IsChild, s.IsV2),
+                    Stage = NextStageAfterSuccess(s.Stage, s.IsChild, s.IsV2),
                 };
             }
 
@@ -749,7 +760,7 @@ public static class DesktopCyclePolicy
     // ── Helpers ─────────────────────────────────────────────────────────
 
     /// <summary>Verify and repair share one budget so a verify ⇄ repair loop cannot run forever.</summary>
-    public static string BudgetKey(string stage) => stage == Repair ? Verify : stage;
+    public static string BudgetKey(string stage) => stage is Repair or Sync ? Verify : stage;
 
     public static string Serialize(DesktopCycleState s) => JsonSerializer.Serialize(s, StateJson);
 

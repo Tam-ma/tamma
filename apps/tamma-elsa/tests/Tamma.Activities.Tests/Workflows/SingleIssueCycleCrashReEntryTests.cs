@@ -467,6 +467,29 @@ public class SingleIssueCycleCrashReEntryTests
         _world.Events(CycleEvents.DeliveryAcknowledged).Should().BeEmpty("nothing was merged");
     }
 
+    [Test]
+    public async Task A_merge_time_sync_rechecks_the_new_head_once_and_then_hands_off()
+    {
+        Stubs.GateOutcome = MergeApprovalWorkflow.SyncedOutcome;
+        await using var host = await HostAsync("github_actions");
+        await RunToTheGatesAsync(host);
+        await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "first merge gate opened");
+
+        const string newHead = "1111111111111111111111111111111111111111";
+        _world.BranchHead = newHead;
+        _world.ReviewedCommit = newHead;
+        _world.ScanReportJson = CleanScanJson.Replace(JudgedCommit, newHead);
+
+        await DeliverReviewAsync(host, round: 1);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "cycle handed off after a second sync");
+
+        Stubs.Calls.Where(c => c.Id == "merge-approval").Select(c => c.Input["expectedHeadSha"])
+            .Should().Equal(JudgedCommit, newHead);
+        Stubs.Invoked.Count(id => id == "ci-with-debug-retry").Should().Be(2);
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        _world.Events(CycleEvents.DeliveryAcknowledged).Should().BeEmpty();
+    }
+
     // ── A base branch whose runner is too old ─────────────────────────────
 
     [Test]
@@ -920,18 +943,18 @@ public class SingleIssueCycleCrashReEntryTests
     private const string BaseBranch = "main";
 
     /// <summary>Deliver the security scan run (after the task loop and CI) like the webhook path.</summary>
-    private Task DeliverScanAsync(IServiceProvider provider)
-        => DeliverSessionAsync(provider, Tamma.Core.Security.SecurityScanGate.SessionId(Issue), 1990, BaseBranch);
+    private Task DeliverScanAsync(IServiceProvider provider, int round = 0)
+        => DeliverSessionAsync(provider, Tamma.Core.Security.SecurityScanGate.SessionId(Issue, round), 1990 + round * 100, BaseBranch);
 
     /// <summary>Deliver one panel member's review run.</summary>
-    private Task DeliverMemberAsync(IServiceProvider provider, string role)
-        => DeliverSessionAsync(provider, Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, role), 2000 + Array.IndexOf(PanelRoles, role), BaseBranch);
+    private Task DeliverMemberAsync(IServiceProvider provider, string role, int round = 0)
+        => DeliverSessionAsync(provider, Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, role, round), 2000 + Array.IndexOf(PanelRoles, role) + round * 100, BaseBranch);
 
     /// <summary>Deliver the scan, then every panel member's review run, in roster order.</summary>
-    private async Task DeliverReviewAsync(IServiceProvider provider)
+    private async Task DeliverReviewAsync(IServiceProvider provider, int round = 0)
     {
-        await DeliverScanAsync(provider);
-        foreach (var role in PanelRoles) await DeliverMemberAsync(provider, role);
+        await DeliverScanAsync(provider, round);
+        foreach (var role in PanelRoles) await DeliverMemberAsync(provider, role, round);
     }
 
     private async Task DeliverSessionAsync(IServiceProvider provider, string session, int runId, string runRef = Branch)

@@ -163,6 +163,24 @@ public sealed class StepReceipt
     [JsonPropertyName("changed")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Changed { get; init; }
+
+    /// <summary>Repo-hygiene contract v1: the step outcome (e.g. <c>staged</c>, <c>secret-staged</c>).</summary>
+    [JsonPropertyName("outcome")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Outcome { get; init; }
+
+    /// <summary>Repo-hygiene contract v1: counts by category (<c>secret</c>, <c>generated</c>, <c>local</c>). Never paths.</summary>
+    [JsonPropertyName("counts")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, int>? Counts { get; init; }
+
+    [JsonPropertyName("rules_added")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? RulesAdded { get; init; }
+
+    [JsonPropertyName("files_untracked")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? FilesUntracked { get; init; }
 }
 
 public sealed class InternalCellStartRequest
@@ -175,6 +193,10 @@ public sealed class InternalCellStartRequest
     [JsonPropertyName("protocol_version")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProtocolVersion { get; init; }
+
+    [JsonPropertyName("trigger")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Trigger { get; init; }
 }
 
 public sealed class InternalChildResult

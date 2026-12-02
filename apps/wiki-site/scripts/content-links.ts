@@ -4,11 +4,11 @@ import remarkParse from 'remark-parse';
 import remarkGfm from 'remark-gfm';
 import { toString } from 'mdast-util-to-string';
 import { visit } from 'unist-util-visit';
-import { pageRoute, publicPages } from '../src/public-pages';
+import { pageRoute, publicPages, workflowIndexRoutes } from '../src/public-pages';
 
 export const parser = unified().use(remarkParse).use(remarkGfm);
 const routes = new Map<string, string>(publicPages.map((name) => [name.toLowerCase(), pageRoute(name)]));
-routes.set('workflows', '/workflows');
+for (const route of workflowIndexRoutes) routes.set(route.slice(1), route);
 
 // Edit only actual links, leaving examples, tables and surrounding Markdown intact.
 export function transformLinks(markdown: string, source: string, wikiSources: Set<string>): string {
@@ -23,7 +23,9 @@ export function transformLinks(markdown: string, source: string, wikiSources: Se
     const [, path, suffix] = /^([^?#]*)(.*)$/.exec(url)!;
     const stem = path.replace(/^\//, '').replace(/\/$/, '').replace(/\.md$/i, '').toLowerCase();
     const relative = posix.join(posix.dirname(source.toLowerCase()), stem);
-    const keys = [relative, stem];
+    // Try the link relative to the page, then from its wiki's root, then from the site root.
+    const wiki = /^(saas|desktop)\//.exec(source.toLowerCase())?.[1];
+    const keys = [relative, ...(wiki ? [posix.join(wiki, stem)] : []), stem];
     const key = keys.find((candidate) => routes.has(candidate));
     const route = key && routes.get(key);
     const isPrivate = keys.some((candidate) => wikiSources.has(candidate))

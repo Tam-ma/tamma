@@ -53,6 +53,10 @@ public sealed record PullRequest(
     /// <summary>Platform-specific mergeable detail (GitHub
     /// <c>mergeable_state</c>: clean/dirty/blocked/…); null elsewhere.</summary>
     public string? MergeableState { get; init; }
+
+    public string? HeadSha { get; init; }
+    public string? BaseSha { get; init; }
+    public string? SourceRepository { get; init; }
 }
 
 /// <summary>

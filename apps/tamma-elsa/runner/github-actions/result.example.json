@@ -17,5 +17,12 @@
   "agent_provider": "claude-code",
   "agent_version": "1.0.0",
   "review": null,
-  "security_scan": null
+  "security_scan": null,
+  "hygiene": {
+    "workflow_id": "git-commit-push",
+    "step_id": "hygiene-check",
+    "outcome": "clean",
+    "workflow_outcome": "pushed",
+    "counts": { "secret": 0 }
+  }
 }

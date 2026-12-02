@@ -251,6 +251,34 @@ public class RunnerContractTests
         artifact.DurationSeconds.Should().Be(412);
         artifact.AgentProvider.Should().Be("claude-code");
         artifact.AgentVersion.Should().Be("1.0.0");
+        artifact.Hygiene.Should().Be(new AgentHygieneReceipt("git-commit-push", "hygiene-check", "clean", "pushed", 0));
+    }
+
+    [Test]
+    public void BlockedSecretResult_ParsesAsAFailedRun_WithTheHygieneReceipt()
+    {
+        var json = ReadRunnerFile("result.example.json")
+            .Replace("\"success\": true", "\"success\": false")
+            .Replace("\"outcome\": \"clean\"", "\"outcome\": \"secret-staged\"")
+            .Replace("\"workflow_outcome\": \"pushed\"", "\"workflow_outcome\": \"blocked-secret\"")
+            .Replace("\"secret\": 0", "\"secret\": 2");
+
+        var artifact = AgentResultArtifactParser.ParseResultJson(json);
+
+        artifact!.Success.Should().BeFalse();
+        artifact.Hygiene.Should().Be(new AgentHygieneReceipt("git-commit-push", "hygiene-check", "secret-staged", "blocked-secret", 2));
+    }
+
+    [Test]
+    public void Workflow_RunsTheSecretCheck_BetweenStagingAndCommitting()
+    {
+        var yaml = ReadRunnerFile("tamma-agent.yml");
+        var add = yaml.IndexOf("git add -A", StringComparison.Ordinal);
+        var check = yaml.IndexOf("check-secret-paths.sh\"; then", StringComparison.Ordinal);
+        var commit = yaml.IndexOf("git commit", StringComparison.Ordinal);
+        add.Should().BeGreaterThan(0);
+        check.Should().BeGreaterThan(add, "the check reads the staged paths");
+        commit.Should().BeGreaterThan(check, "nothing is committed before the check passes");
     }
 
     [Test]
@@ -320,6 +348,7 @@ public class RunnerContractTests
             RunnerPath("scripts", "run-claude-code.sh"),
             RunnerPath("scripts", "run-security-scan.sh"),
             RunnerPath("scripts", "collect-results.sh"),
+            RunnerPath("scripts", "check-secret-paths.sh"),
             RunnerPath("install-runner.sh"),
         };
 
@@ -348,6 +377,8 @@ public class RunnerContractTests
             (RunnerPath("scripts", "run-claude-code.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "run-claude-code.sh")),
             (RunnerPath("scripts", "run-security-scan.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "run-security-scan.sh")),
             (RunnerPath("scripts", "collect-results.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "collect-results.sh")),
+            (RunnerPath("scripts", "check-secret-paths.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "check-secret-paths.sh")),
+            (RunnerPath("scripts", "secret-paths.v1.json"), Path.Combine(repo, ".github", "tamma", "scripts", "secret-paths.v1.json")),
         };
 
         foreach (var (canonical, installed) in pairs)
@@ -404,7 +435,7 @@ public class RunnerContractTests
         review.Should().Contain("steps: *tamma-steps", "the review job runs the same steps, not a drifting copy");
         yaml.Should().Contain("if: inputs.task != 'review' && inputs.task != 'security-scan'",
             "the write job never runs a review or a scan");
-        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' }}",
+        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' }}",
             "a review or scan checkout keeps no git token");
     }
 

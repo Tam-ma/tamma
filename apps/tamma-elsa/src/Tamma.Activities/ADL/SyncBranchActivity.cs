@@ -33,11 +33,12 @@ public class SyncBranchActivity : Activity
     [Input(Description = "Repository in owner/repo format")]
     public Input<string> Repository { get; set; } = default!;
 
+    public Input<string?> BaseBranch { get; set; } = new((string?)null);
+
+    public Input<string?> BranchName { get; set; } = new((string?)null);
+
     [Input(Description = "Pull request number")]
     public Input<int> PrNumber { get; set; } = default!;
-
-    [Input(Description = "Rebase instead of merge (the repo's branchUpdate is 'rebase'); the API still merges unless every branch commit is Tamma's")]
-    public Input<bool> Rebase { get; set; } = new(false);
 
     [Input(Description = "Only act on a conflict; leave a branch that is merely behind alone (the base-push path)")]
     public Input<bool> ConflictsOnly { get; set; } = new(false);
@@ -67,7 +68,8 @@ public class SyncBranchActivity : Activity
                 PrNumber.Get(context),
                 new GitSyncBranchRequest
                 {
-                    Rebase = Rebase.GetOrDefault(context),
+                    BaseBranch = BaseBranch.GetOrDefault(context),
+                    BranchName = BranchName.GetOrDefault(context),
                     ConflictsOnly = ConflictsOnly.GetOrDefault(context),
                     CorrelationId = context.WorkflowExecutionContext.Id,
                 },

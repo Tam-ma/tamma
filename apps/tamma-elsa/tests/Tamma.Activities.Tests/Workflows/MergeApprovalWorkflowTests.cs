@@ -389,7 +389,7 @@ public class MergeApprovalWorkflowTests
         => _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == sourceId &&
             (port == null || c.Source.Port == port) &&
-            c.Target.Activity.Id == targetId);
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == targetId);
 
     /// <summary>Forward-reachable activity ids from a starting node.</summary>
     private HashSet<string> Reachable(string startId)

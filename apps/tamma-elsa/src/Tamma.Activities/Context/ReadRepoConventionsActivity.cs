@@ -37,11 +37,6 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
     [Output(Description = "Coding conventions string for LLM prompt injection")]
     public Output<string> Conventions { get; set; } = default!;
 
-    /// <summary>branch-sync — the repo's <c>branchUpdate</c> setting ("merge" or "rebase";
-    /// empty when unset, which means merge).</summary>
-    [Output(Description = "branchUpdate from .tamma/config.json: merge | rebase (empty = merge)")]
-    public Output<string> BranchUpdate { get; set; } = default!;
-
     [JsonConstructor]
     public ReadRepoConventionsActivity() { }
 
@@ -59,7 +54,6 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
     {
         var repo = Repository.Get(context);
         var conventions = "";
-        var branchUpdate = "";
 
         // 2026-08-13 (engine-driven E2E): store-rehydrated activities are built
         // by the [JsonConstructor] with NULL ctor-injected members — resolve
@@ -75,7 +69,6 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
                 "No Engine:CallbackUrl configured — cannot read repo conventions for {Repo}",
                 repo);
             Conventions.Set(context, conventions);
-            BranchUpdate.Set(context, branchUpdate);
             return;
         }
 
@@ -99,11 +92,6 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
                     conventions = conventionsElement.GetString() ?? "";
                 }
 
-                if (doc.RootElement.TryGetProperty("branchUpdate", out var branchUpdateElement)
-                    && branchUpdateElement.ValueKind == JsonValueKind.String)
-                {
-                    branchUpdate = branchUpdateElement.GetString() ?? "";
-                }
             }
             else
             {
@@ -119,7 +107,6 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
         }
 
         Conventions.Set(context, conventions);
-        BranchUpdate.Set(context, branchUpdate);
 
         Logger?.LogInformation(
             "Repo conventions for {Repo}: {Length} chars",

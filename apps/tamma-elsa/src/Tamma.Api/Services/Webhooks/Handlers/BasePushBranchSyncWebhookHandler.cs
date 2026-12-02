@@ -57,7 +57,7 @@ public sealed class BasePushBranchSyncWebhookHandler : IWebhookHandler
         }
 
         var elsa = scope.ServiceProvider.GetRequiredService<IElsaWorkflowService>();
-        foreach (var pr in SelectPullRequests(prs, baseBranch))
+        foreach (var pr in SelectPullRequests(prs, repo, baseBranch))
         {
             try
             {
@@ -86,11 +86,10 @@ public sealed class BasePushBranchSyncWebhookHandler : IWebhookHandler
     }
 
     /// <summary>Open, non-draft Tamma pull requests that target the pushed branch.</summary>
-    internal static IEnumerable<PModels.PullRequest> SelectPullRequests(IEnumerable<PModels.PullRequest> prs, string baseBranch)
-        => prs.Where(pr => pr.State == PModels.PullRequestState.Open
-                           && !pr.IsDraft
-                           && string.Equals(pr.TargetBranch, baseBranch, StringComparison.Ordinal)
-                           && BranchSyncDecision.IsTammaBranch(pr.SourceBranch));
+    internal static IEnumerable<PModels.PullRequest> SelectPullRequests(IEnumerable<PModels.PullRequest> prs, string repo, string baseBranch)
+        => prs.Where(pr => GitMediationService.IsTammaSyncCandidate(pr, repo, baseBranch)
+                           && BranchSyncDecision.Decide(pr.Mergeable, pr.MergeableState) == BranchSyncAction.Conflict
+                           && int.TryParse(pr.Number, out var number) && number > 0);
 
     internal static Dictionary<string, object> BuildInput(string repo, string baseBranch, PModels.PullRequest pr, Guid? tenantId)
         => new()

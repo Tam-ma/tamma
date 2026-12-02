@@ -36,8 +36,8 @@ public class RunnerTemplateTests
         // The same three install paths install-runner.sh writes.
         var expected = Directory.EnumerateFiles(dir, "*.yml")
             .Select(f => (Path: ".github/workflows/" + Path.GetFileName(f), Source: f, Exec: false))
-            .Concat(Directory.EnumerateFiles(Path.Combine(dir, "scripts"), "*.sh").OrderBy(f => f, StringComparer.Ordinal)
-                .Select(f => (Path: ".github/tamma/scripts/" + Path.GetFileName(f), Source: f, Exec: true)))
+            .Concat(Directory.EnumerateFiles(Path.Combine(dir, "scripts")).OrderBy(f => f, StringComparer.Ordinal)
+                .Select(f => (Path: ".github/tamma/scripts/" + Path.GetFileName(f), Source: f, Exec: f.EndsWith(".sh", StringComparison.Ordinal))))
             .ToList();
 
         template.Files.Select(f => (f.RepoPath, f.Executable))
@@ -55,7 +55,8 @@ public class RunnerTemplateTests
         var template = new EmbeddedRunnerTemplate();
 
         template.Version.Should().MatchRegex(@"^\d+\.\d+\.\d+$");
-        template.Files.Should().OnlyContain(f => RunnerVersionMarker.Parse(f.Content) == template.Version,
+        template.Files.Where(f => !f.RepoPath.EndsWith(".json", StringComparison.Ordinal))
+            .Should().OnlyContain(f => RunnerVersionMarker.Parse(f.Content) == template.Version,
             "the workflow refuses to run against scripts with a different marker — the set moves together");
     }
 

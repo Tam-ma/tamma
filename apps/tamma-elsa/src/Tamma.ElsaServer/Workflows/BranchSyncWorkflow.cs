@@ -68,7 +68,6 @@ public class BranchSyncWorkflow : WorkflowBase
         var sessionId = builder.WithVariable<string>("SessionId", "").Persisted();
 
         var conventions = builder.WithVariable<string>("Conventions", "").Persisted();
-        var branchUpdate = builder.WithVariable<string>("BranchUpdate", "").Persisted();
         var syncError = builder.WithVariable<string>("SyncError", "").Persisted();
         var syncMethod = builder.WithVariable<string>("SyncMethod", "").Persisted();
         var planJson = builder.WithVariable<string>("ResolvePlanJson", "").Persisted();
@@ -108,7 +107,6 @@ public class BranchSyncWorkflow : WorkflowBase
             Name = "Read Repo Config",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
             Conventions = new Output<string>(conventions),
-            BranchUpdate = new Output<string>(branchUpdate),
         };
         readConfig.SetDisplayText("Read Repo Config");
 
@@ -118,7 +116,8 @@ public class BranchSyncWorkflow : WorkflowBase
             Name = "Sync Branch From Base",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
             PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
-            Rebase = new Input<bool>(ctx => BranchSyncDecision.WantsRebase(branchUpdate.Get(ctx))),
+            BaseBranch = new Input<string?>(ctx => baseBranch.Get(ctx)),
+            BranchName = new Input<string?>(ctx => branchName.Get(ctx)),
             ConflictsOnly = new Input<bool>(ctx => conflictsOnly.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Method = new Output<string?>(syncMethod),
@@ -217,6 +216,7 @@ public class BranchSyncWorkflow : WorkflowBase
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             IssueTitle = new Input<string>(_ => ""),
             Task = new Input<string>(ResolveTask),
+            WorkflowRef = new Input<string?>(ctx => baseBranch.Get(ctx)),
             PlanJson = new Input<string>(ctx => planJson.Get(ctx) ?? "{}"),
             SessionId = new Input<string>(ctx => sessionId.Get(ctx)),
             AgentProvider = new Input<string>("claude-code"),
@@ -238,7 +238,8 @@ public class BranchSyncWorkflow : WorkflowBase
             Name = "Check Conflicts Are Gone",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
             PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
-            Rebase = new Input<bool>(false),
+            BaseBranch = new Input<string?>(ctx => baseBranch.Get(ctx)),
+            BranchName = new Input<string?>(ctx => branchName.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Error = new Output<string?>(syncError),
         };

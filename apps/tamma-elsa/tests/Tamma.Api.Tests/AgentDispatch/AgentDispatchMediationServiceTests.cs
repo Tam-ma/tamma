@@ -367,16 +367,14 @@ public class AgentDispatchMediationServiceTests
         _actions.DispatchCalls.Should().ContainSingle();
     }
 
-    // branch-sync: a resolve-conflicts run writes to the branch, so it runs the branch's own
-    // runner (no base-branch rule), but only a 1.3.0+ runner starts the merge and checks the
-    // agent's unsure files.
+    // Conflict resolution runs the trusted base workflow and requires runner 1.4.0.
     private static DispatchAgentRunRequest ResolveBody() => DispatchBody() with
     {
-        Ref = WorkBranch,
+        Ref = BaseBranch,
         Inputs = new Dictionary<string, string> { ["task"] = "resolve-conflicts", ["branch_name"] = WorkBranch },
     };
 
-    [TestCase("# tamma-runner-version: 1.2.0\nname: Tamma Agent\n")]
+    [TestCase("# tamma-runner-version: 1.3.0\nname: Tamma Agent\n")]
     [TestCase("name: Tamma Agent\n")]
     public async Task Trigger_ResolveConflicts_OnAnOlderRunner_IsRefused(string installed)
     {
@@ -387,15 +385,15 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.3.0");
+        result.FailureReason.Should().Contain("1.4.0");
         _actions.DispatchCalls.Should().BeEmpty();
     }
 
     [Test]
-    public async Task Trigger_ResolveConflicts_OnTheBranch_With_A_1_3_Runner_Dispatches()
+    public async Task Trigger_ResolveConflicts_OnTheBase_With_A_1_4_Runner_Dispatches()
     {
         Allow();
-        InstalledWorkflow("# tamma-runner-version: 1.3.0\nname: Tamma Agent\n");
+        InstalledWorkflow("# tamma-runner-version: 1.4.0\nname: Tamma Agent\n");
 
         var result = await _sut.TriggerRunAsync(_tenant, Repo, ResolveBody());
 

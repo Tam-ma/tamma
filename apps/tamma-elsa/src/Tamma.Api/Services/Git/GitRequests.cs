@@ -184,7 +184,9 @@ public sealed record PrDraftRequest
 /// </summary>
 public sealed record SyncBranchRequest
 {
-    public bool Rebase { get; init; }
+    public string? BaseBranch { get; init; }
+    public string? BranchName { get; init; }
+
 
     /// <summary>Only act on a conflict: a branch that is merely behind is left alone
     /// (the base-push path; behind branches are updated at merge time).</summary>

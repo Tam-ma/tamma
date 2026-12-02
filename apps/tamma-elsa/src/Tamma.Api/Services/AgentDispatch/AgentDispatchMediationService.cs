@@ -190,6 +190,12 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 $"'{body.Ref}', the branch it judges. It was not dispatched.",
                 null, ct).ConfigureAwait(false);
 
+        if (IsResolveConflictsTask(body.Inputs) && (driver.Kind != PlatformKind.GitHub || IsDispatchedOnTheBranchItJudges(body)))
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                "Conflict resolution requires the GitHub runner on the pull request's base branch.",
+                null, ct).ConfigureAwait(false);
+
         // AC-8 — workflow-file pre-check, expressed through the abstraction:
         // for platforms that dispatch BY FILE (everything but GitLab's
         // pipeline-per-ref model) probe the file on the dispatched ref. Only a
@@ -235,7 +241,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         .ConfigureAwait(false);
             }
 
-            // branch-sync: a runner older than 1.3.0 does not start the merge or check the
+            // branch-sync: a runner older than 1.4.0 does not start the merge or check the
             // agent's unsure files, so it would push a half-done resolution. Fail closed.
             if (IsResolveConflictsTask(body.Inputs))
             {
@@ -251,13 +257,6 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         null, ct)
                         .ConfigureAwait(false);
             }
-        }
-        else if (IsResolveConflictsTask(body.Inputs))
-        {
-            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
-                AgentDispatchFailureCodes.CapabilityUnsupported,
-                "This platform's runner cannot resolve merge conflicts, so the run was not dispatched.",
-                null, ct).ConfigureAwait(false);
         }
         else if (RequiredRunnerVersion(body.Inputs) is not null)
         {
@@ -399,7 +398,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
     /// <summary>The first runner version with task=resolve-conflicts (branch-sync).</summary>
-    internal const string ResolveConflictsRunnerVersion = "1.3.0";
+    internal const string ResolveConflictsRunnerVersion = "1.4.0";
 
     internal const string ResolveConflictsTask = "resolve-conflicts";
 
