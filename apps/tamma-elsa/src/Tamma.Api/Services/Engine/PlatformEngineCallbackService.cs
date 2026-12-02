@@ -58,6 +58,14 @@ public interface IEngineGitCallbackService
     Task<GitHubCallbackResult<CreatedIssueResult>> CreateIssueAsync(
         Guid? tenantId, string owner, string repo, string title, string? body,
         string[]? labels, string[]? assignees, CancellationToken ct = default);
+
+    /// <summary>
+    /// Create a child issue linked to its <paramref name="parentNumber"/> and to the
+    /// issues it is <paramref name="blockedBy"/> (triage split).
+    /// </summary>
+    Task<GitHubCallbackResult<CreatedIssueResult>> CreateChildIssueAsync(
+        Guid? tenantId, string owner, string repo, string title, string? body,
+        string[]? labels, int? parentNumber, int[]? blockedBy, CancellationToken ct = default);
 }
 
 /// <inheritdoc />
@@ -274,8 +282,29 @@ public sealed class PlatformEngineCallbackService : IEngineGitCallbackService
         var client = await ResolveClientAsync(tenantId, owner, repo, ct).ConfigureAwait(false);
         if (client is null) return GitHubCallbackResult<CreatedIssueResult>.NotConfigured();
 
-        var res = await client.CreateIssueAsync(
+        return await CreateIssueCoreAsync(client,
             new PModels.CreateIssueRequest(owner, repo, title, body, labels, assignees), ct).ConfigureAwait(false);
+    }
+
+    public async Task<GitHubCallbackResult<CreatedIssueResult>> CreateChildIssueAsync(
+        Guid? tenantId, string owner, string repo, string title, string? body,
+        string[]? labels, int? parentNumber, int[]? blockedBy, CancellationToken ct = default)
+    {
+        var client = await ResolveClientAsync(tenantId, owner, repo, ct).ConfigureAwait(false);
+        if (client is null) return GitHubCallbackResult<CreatedIssueResult>.NotConfigured();
+
+        var request = new PModels.CreateIssueRequest(
+            owner, repo, title, body, labels, null,
+            ParentNumber: parentNumber is > 0 ? parentNumber.Value.ToString(System.Globalization.CultureInfo.InvariantCulture) : null,
+            BlockedBy: (blockedBy ?? Array.Empty<int>()).Where(n => n > 0)
+                .Select(n => n.ToString(System.Globalization.CultureInfo.InvariantCulture)).ToList());
+        return await CreateIssueCoreAsync(client, request, ct).ConfigureAwait(false);
+    }
+
+    private static async Task<GitHubCallbackResult<CreatedIssueResult>> CreateIssueCoreAsync(
+        IGitPlatformClient client, PModels.CreateIssueRequest request, CancellationToken ct)
+    {
+        var res = await client.CreateIssueAsync(request, ct).ConfigureAwait(false);
         if (res is not PlatformResult<PModels.Issue>.Ok ok)
             return Fail<CreatedIssueResult>(res);
 

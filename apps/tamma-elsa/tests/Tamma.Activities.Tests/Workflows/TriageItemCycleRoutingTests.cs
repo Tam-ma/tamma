@@ -74,90 +74,75 @@ public class TriageItemCycleRoutingTests
         reach.Should().NotContain("GatherTriageContext");
         reach.Should().NotContain("PODecision");
         reach.Should().NotContain("ApplyLabels");
+        reach.Should().NotContain("MarkTriaging");
 
         // Fresh / mid-flow re-entry → the normal cycle.
         HasEdge("AlreadyComplete", "False", "EmitCycleStarted").Should().BeTrue();
     }
 
-    // ── Context fail-closed signal ──
+    // ── Steps: mark → context → ambiguity → criteria → decision → split → labels → unmark ──
 
     [Test]
-    public void ContextGatheredGate_Exists_AfterExtractingContext()
+    public void Issue_is_marked_triaging_before_context_and_unmarked_before_the_terminal()
     {
-        _flowchart.Activities.OfType<FlowDecision>().Any(d => d.Id == "ContextGathered").Should().BeTrue();
+        HasEdge("EmitCycleStarted", null, "IsIssueAtStart").Should().BeTrue();
+        HasEdge("IsIssueAtStart", "True", "MarkTriaging").Should().BeTrue();
+        HasEdge("MarkTriaging", null, "GatherTriageContext").Should().BeTrue();
+        HasEdge("IsIssueAtStart", "False", "GatherTriageContext").Should().BeTrue("alerts have no issue to label");
+        HasEdge("IsIssueAtEnd", "True", "UnmarkTriaging").Should().BeTrue();
+        HasEdge("UnmarkTriaging", null, "EmitCycleTerminal").Should().BeTrue();
+    }
+
+    [Test]
+    public void Dispatches_target_the_triage_flows()
+    {
+        Dispatch("GatherTriageContext").Should().Be("triage-context-gathering");
+        Dispatch("Clarify").Should().Be("triage-ambiguity");
+        Dispatch("WriteAcceptanceCriteria").Should().Be("acceptance-criteria-authoring");
+        Dispatch("PODecision").Should().Be("triage-po-decision");
+        Dispatch("SplitIssue").Should().Be("triage-split");
+    }
+
+    [Test]
+    public void Happy_path_runs_every_step_in_order()
+    {
         HasEdge("ExtractContext", null, "ContextGathered").Should().BeTrue();
-    }
-
-    [Test]
-    public void GatheredContext_ProceedsToPoDecisionDirectly_NoPanelStage()
-    {
-        HasEdge("ContextGathered", "True", "PODecision").Should().BeTrue();
-        HasEdge("PODecision", null, "ExtractDecision").Should().BeTrue();
-        HasEdge("ExtractDecision", null, "DecisionOK").Should().BeTrue();
-    }
-
-    [Test]
-    public void FailedContext_SkipsDecisionAndLabels_RoutesToLoudTerminal()
-    {
-        HasEdge("ContextGathered", "False", "SetContextFailedReason").Should().BeTrue();
-        HasEdge("SetContextFailedReason", null, "MarkSkipped").Should().BeTrue();
-
-        var falseTargets = _flowchart.Connections
-            .Where(c => c.Source.Activity.Id == "ContextGathered" && c.Source.Port == "False")
-            .Select(c => c.Target.Activity.Id).ToList();
-        falseTargets.Should().NotContain("PODecision");
-        falseTargets.Should().NotContain("ApplyLabels");
-    }
-
-    [Test]
-    public void ContextDispatch_ThreadsFindingsLineageAndTargetsBinding()
-    {
-        var dispatch = _flowchart.Activities.OfType<DispatchWorkflow>()
-            .FirstOrDefault(d => d.Id == "GatherTriageContext");
-        dispatch.Should().NotBeNull();
-        ReadDefinitionId(dispatch!).Should().Be("triage-context-gathering");
-    }
-
-    [Test]
-    public void PoDispatch_TargetsBinding()
-    {
-        var dispatch = _flowchart.Activities.OfType<DispatchWorkflow>()
-            .FirstOrDefault(d => d.Id == "PODecision");
-        dispatch.Should().NotBeNull();
-        ReadDefinitionId(dispatch!).Should().Be("triage-po-decision");
-    }
-
-    // ── Typed decision gate before apply ──
-
-    [Test]
-    public void GoodDecision_RoutesToBuildApplyInputsThenApply()
-    {
-        HasEdge("DecisionOK", "True", "BuildApplyInputs").Should().BeTrue();
-        HasEdge("BuildApplyInputs", null, "EmitLabelsInvalid").Should().BeTrue();
-        HasEdge("EmitLabelsInvalid", null, "SeedFailedReason").Should().BeTrue();
-        HasEdge("SeedFailedReason", null, "SeedFailedResult").Should().BeTrue();
+        HasEdge("ContextGathered", "True", "Clarify").Should().BeTrue();
+        HasEdge("ExtractAmbiguity", null, "AmbiguityOk").Should().BeTrue();
+        HasEdge("AmbiguityOk", "True", "NeedsCriteria").Should().BeTrue();
+        HasEdge("NeedsCriteria", "True", "WriteAcceptanceCriteria").Should().BeTrue();
+        HasEdge("NeedsCriteria", "False", "PODecision").Should().BeTrue();
+        HasEdge("CriteriaOk", "True", "PODecision").Should().BeTrue();
+        HasEdge("DecisionOK", "True", "SplitWanted").Should().BeTrue();
+        HasEdge("SplitWanted", "True", "SplitIssue").Should().BeTrue();
+        HasEdge("SplitWanted", "False", "BuildApplyInputs").Should().BeTrue();
+        HasEdge("ExtractSplit", null, "BuildApplyInputs").Should().BeTrue();
+        HasEdge("BuildApplyInputs", null, "SeedFailedResult").Should().BeTrue();
         HasEdge("SeedFailedResult", null, "ApplyLabels").Should().BeTrue();
     }
 
     [Test]
-    public void BadDecision_RoutesToFailedTerminal_NeverToApply()
+    public void Every_failure_still_writes_labels_and_removes_the_marker()
     {
-        HasEdge("DecisionOK", "False", "SetDecisionFailedReason").Should().BeTrue();
-        HasEdge("SetDecisionFailedReason", null, "EmitCycleFailed").Should().BeTrue();
-        HasEdge("EmitCycleFailed", null, "OutFailedResult").Should().BeTrue();
-        HasEdge("OutFailedResult", null, "Finish").Should().BeTrue();
-
-        var falseTargets = _flowchart.Connections
-            .Where(c => c.Source.Activity.Id == "DecisionOK" && c.Source.Port == "False")
-            .Select(c => c.Target.Activity.Id).ToList();
-        falseTargets.Should().NotContain("BuildApplyInputs");
-        falseTargets.Should().NotContain("ApplyLabels");
+        foreach (var (gate, setter) in new[]
+                 {
+                     ("ContextGathered", "SetContextFailedReason"),
+                     ("AmbiguityOk", "SetAmbiguityFailedReason"),
+                     ("CriteriaOk", "SetCriteriaFailedReason"),
+                     ("DecisionOK", "SetDecisionFailedReason"),
+                 })
+        {
+            HasEdge(gate, "False", setter).Should().BeTrue();
+            HasEdge(setter, null, "SeedFailedResult").Should().BeTrue();
+            Reachable(setter).Should().Contain(new[] { "ApplyLabels", "UnmarkTriaging" });
+            Reachable(setter).Should().NotContain(new[] { "PODecision", "SplitIssue" });
+        }
     }
 
     [Test]
     public void AllGates_HaveNoUnconditionalFallthrough()
     {
-        foreach (var gateId in new[] { "AlreadyComplete", "ContextGathered", "DecisionOK" })
+        foreach (var gateId in new[] { "AlreadyComplete", "IsIssueAtStart", "ContextGathered", "AmbiguityOk", "NeedsCriteria", "CriteriaOk", "DecisionOK", "SplitWanted", "IsIssueAtEnd" })
         {
             var fromGate = _flowchart.Connections.Where(c => c.Source.Activity.Id == gateId).ToList();
             fromGate.Should().NotBeEmpty();
@@ -166,42 +151,14 @@ public class TriageItemCycleRoutingTests
         }
     }
 
-    // ── Cycle-scoped TRIAGE.ISSUE.* events ──
-
     [Test]
-    public void StartedEvent_EmittedAfterAlreadyCompleteGate_BeforeContextGathering()
+    public void Apply_failure_still_unmarks_and_ends_failed()
     {
-        CycleEventNode("EmitCycleStarted").Should().NotBeNull();
-        HasEdge("EmitCycleStarted", null, "GatherTriageContext").Should().BeTrue();
-    }
-
-    [Test]
-    public void ApplySuccessOutcome_RoutesToCompletedTerminal()
-    {
-        HasEdge("ApplyLabels", "Success", "EmitCycleCompleted").Should().BeTrue();
-        HasEdge("EmitCycleCompleted", null, "OutCompletedResult").Should().BeTrue();
-        HasEdge("OutCompletedResult", null, "Finish").Should().BeTrue();
-    }
-
-    [Test]
-    public void ApplyFailureOutcome_RoutesToLoudFailedTerminal_NotCompleted()
-    {
+        HasEdge("ApplyLabels", "Success", "IsIssueAtEnd").Should().BeTrue();
         HasEdge("ApplyLabels", "Failure", "SetApplyFailedReason").Should().BeTrue();
-        HasEdge("SetApplyFailedReason", null, "EmitCycleApplyFailed").Should().BeTrue();
-        HasEdge("EmitCycleApplyFailed", null, "OutApplyFailedResult").Should().BeTrue();
-        HasEdge("OutApplyFailedResult", null, "Finish").Should().BeTrue();
-
-        var failureReach = Reachable("SetApplyFailedReason");
-        failureReach.Should().NotContain("EmitCycleCompleted");
-    }
-
-    [Test]
-    public void ApplyNode_HasBothOutcomePorts_NoUnconditionalFallthrough()
-    {
-        var fromApply = _flowchart.Connections.Where(c => c.Source.Activity.Id == "ApplyLabels").ToList();
-        fromApply.Should().NotBeEmpty();
-        fromApply.Should().OnlyContain(c => c.Source.Port == "Success" || c.Source.Port == "Failure");
-        fromApply.Select(c => c.Source.Port).Should().Contain(new[] { "Success", "Failure" });
+        HasEdge("SetApplyFailedReason", null, "IsIssueAtEnd").Should().BeTrue();
+        HasEdge("EmitCycleTerminal", null, "OutResult").Should().BeTrue();
+        HasEdge("OutResult", null, "Finish").Should().BeTrue();
     }
 
     [Test]
@@ -210,7 +167,6 @@ public class TriageItemCycleRoutingTests
         var seed = _flowchart.Activities.OfType<SetOutput>().FirstOrDefault(o => o.Id == "SeedFailedResult");
         seed.Should().NotBeNull();
         ReadOutputName(seed!).Should().Be("itemResult");
-        HasEdge("SeedFailedResult", null, "ApplyLabels").Should().BeTrue();
     }
 
     [Test]
@@ -226,10 +182,14 @@ public class TriageItemCycleRoutingTests
     {
         var itemResultNodes = _flowchart.Activities.OfType<SetOutput>()
             .Where(o => ReadOutputName(o) == "itemResult").Select(o => o.Id).ToList();
-        itemResultNodes.Should().Contain(new[]
-        {
-            "OutCompletedResult", "OutSkippedResult", "OutFailedResult", "OutReentryResult",
-        });
+        itemResultNodes.Should().Contain(new[] { "OutResult", "OutReentryResult" });
+    }
+
+    private string? Dispatch(string id)
+    {
+        var d = _flowchart.Activities.OfType<DispatchWorkflow>().FirstOrDefault(x => x.Id == id);
+        d.Should().NotBeNull($"dispatch '{id}' exists");
+        return ReadDefinitionId(d!);
     }
 
     [Test]
@@ -252,11 +212,12 @@ public class TriageItemCycleRoutingTests
         return expression?.Value?.ToString();
     }
 
+    // An edge into a WaitAny join (FlowJoins.WaitAny → "<target>Join") counts as an edge to the target.
     private bool HasEdge(string sourceId, string? port, string targetId)
         => _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == sourceId &&
             (port == null || c.Source.Port == port) &&
-            c.Target.Activity.Id == targetId);
+            (c.Target.Activity.Id == targetId || c.Target.Activity.Id == targetId + "Join"));
 
     private HashSet<string> Reachable(string startId)
     {

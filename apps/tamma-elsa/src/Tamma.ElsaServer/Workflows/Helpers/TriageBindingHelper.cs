@@ -62,7 +62,7 @@ public static class TriageBindingHelper
             // closed to the honest unparsed needs-human decision, never a blank clean classification.
             if (decision is null
                 || string.IsNullOrWhiteSpace(decision.Priority)
-                || string.IsNullOrWhiteSpace(decision.Type)
+                || string.IsNullOrWhiteSpace(decision.ResolvedType())
                 || string.IsNullOrWhiteSpace(decision.Complexity)
                 || string.IsNullOrWhiteSpace(decision.Automation))
                 return TriagePoDecisionHelper.Serialize(TriagePoDecisionHelper.ParseDecision(null));
@@ -71,7 +71,9 @@ public static class TriageBindingHelper
             {
                 ["status"] = TriagePoDecisionHelper.StatusOk,
                 ["priority"] = decision.Priority,
-                ["type"] = decision.Type,
+                ["type"] = decision.ResolvedType(),
+                ["kind"] = decision.Kind,
+                ["split"] = decision.Split,
                 ["complexity"] = decision.Complexity,
                 ["automation"] = decision.Automation,
                 ["labels"] = decision.Labels ?? Array.Empty<string>(),
@@ -150,12 +152,11 @@ public static class TriageBindingHelper
     public static string DefaultTriageRulesJson()
     {
         var roster = ReviewerSelectionHelper.TriagePanelRoster.Select(r => r.ToWire()).ToArray();
+        // No always-escalate: a majority panel approval accepts the decision, so triage
+        // finishes on its own. A decision that is not accepted falls back to needs-human.
         var rules = (AcceptanceDefaults.Rules with
         {
-            AlwaysEscalate = new[]
-            {
-                new EscalationClass(EscalationClassKind.AgentAction, AgentAction.TriageIntake.ToWire()),
-            },
+            AlwaysEscalate = Array.Empty<EscalationClass>(),
             ReviewerSelection = new ReviewerSelection(
                 Mode: ReviewerMode.Panel,
                 ReviewerRole: null,

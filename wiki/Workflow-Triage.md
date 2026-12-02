@@ -6,7 +6,7 @@
 
 ## Purpose
 
-The Issue Triage workflow fetches **untriaged items** (GitHub issues, Dependabot alerts, CodeQL alerts) and dispatches a **singleton triage cycle** for each one. The per-item processing (context → panel review → PO decision → labels) is handled by the `TriageItemCycleWorkflow` sub-workflow, which runs as a singleton — Elsa queues dispatches so items are triaged sequentially without overloading LLM resources.
+The Issue Triage workflow fetches **untriaged items** (GitHub issues, Dependabot alerts, CodeQL alerts) and dispatches a **singleton triage cycle** for each one. The per-item processing (context → ambiguity → decision → split → labels) is handled by the `TriageItemCycleWorkflow` sub-workflow, which runs as a singleton — Elsa queues dispatches so items are triaged sequentially without overloading LLM resources.
 
 ## Triggers
 
@@ -61,76 +61,21 @@ The Issue Triage workflow fetches **untriaged items** (GitHub issues, Dependabot
 ### Triage Item Cycle (singleton)
 
 **Definition ID:** `triage-item-cycle`
-**Class:** `TriageItemCycleWorkflow`
 
-Processes a single untriaged item sequentially. Runs as a **singleton** — only one instance at a time. Dispatches are queued by Elsa.
+Triages one item at a time: mark `tamma:triaging` → context → ambiguity → decision → split → `tamma:` labels → unmark. Triage never starts work. See [Triage Item Cycle](Workflow-Triage-Item-Cycle).
 
-**Flow:** Init → Gather Context → Panel Review → PO Decision → Apply Labels → Finish
+| Step | Workflow |
+|---|---|
+| Context | [Triage Context Gathering](Workflow-Triage-Context-Gathering) |
+| Ambiguity | [Triage Ambiguity](Workflow-Triage-Ambiguity) (wraps [Ambiguity Scoring](Workflow-Ambiguity-Scoring) and [Clarifying Questions](Workflow-Clarifying-Questions)) |
+| Decision | [Triage PO Decision](Workflow-Triage-PO-Decision) (4-role panel inside the `TriageDecision` lifecycle) |
+| Split | [Triage Split](Workflow-Triage-Split) (wraps [Issue Decomposition](Workflow-Issue-Decomposition)) |
 
-**Inputs:** `repository`, `itemJson`
+Desktop runs the same steps in the brain cell: [Desktop Triage](Workflow-Desktop-Triage).
 
-Each step dispatches an LLM call sub-workflow. The LLM call workflow self-throttles on budget and concurrency limits, providing natural backpressure.
+### Which items are triaged
 
-### Triage Context Gathering
-
-**Definition ID:** `triage-context-gathering`
-**Class:** `TriageContextGatheringWorkflow`
-
-Gathers context specific to triage decisions:
-- Code usage of affected package/module
-- Dependency graph analysis
-- CVE details (for security alerts)
-- Changelog and migration guides
-- Related issues and PRs
-
-**Inputs:** `repository`, `itemJson`
-**Outputs:** `contextJson`
-
-Dispatches `llm-call` with `role=developer`, `action=context-scan`, `scanFocus=triage`. Auto-detects item type (issue/security/dependency) from the item JSON.
-
-See [Triage Context Gathering](Workflow-Triage-Context-Gathering) for full details.
-
-### Triage Panel Review *(retired — now the lifecycle REVIEW stage)*
-
-The standalone `triage-panel-review` workflow (`TriagePanelReviewWorkflow`) and its
-aggregator were **deleted** in the Epic 39 triage migration (Story 39-15). The four-role
-panel now runs as the **REVIEW** stage of the `TriageDecision` [document lifecycle](Document-Lifecycle),
-driven by the 39-7 doc-type-aware panel (`RolePhaseMap.GetPanelActionForRole` returns the
-triage review actions for `documentType = "triage-decision"`):
-
-| Role | Focus |
-|------|-------|
-| Security Analyst | CVE impact, attack surface, breaking changes |
-| Developer | Type classification, complexity estimate, implementation scope |
-| DevOps | Infrastructure impact, deployment considerations, dependency chain |
-| QA | Test impact, compatibility, regression risk |
-
-The panel critiques the PO's draft `TriageDecision` (review-of-a-draft) rather than feeding raw
-assessments in; its verdict is resolved by the unified `Review` aggregation. See
-[Triage PO Decision](Workflow-Triage-PO-Decision) and [Document Lifecycle](Document-Lifecycle).
-
-### Triage PO Decision
-
-**Definition ID:** `triage-po-decision`
-**Class:** `TriagePODecisionWorkflow`
-
-The Product Owner makes the final triage decision:
-
-| Decision Field | Values |
-|----------------|--------|
-| Priority | urgent, high, normal, low |
-| Type | bug, feature, chore, security, docs |
-| Complexity | trivial, simple, medium, complex, epic |
-| Automation | tamma-auto, tamma-assist, needs-human |
-| Labels | Array of labels to apply |
-| Comment | Triage summary comment to post on the issue |
-
-**Inputs:** `repository`, `itemJson`, `panelResultJson`
-**Outputs:** `decisionJson`
-
-Dispatches `llm-call` with `role=product_owner`, `action=triage` (tools disabled). Parses the PO response for priority, type, complexity, automation, labels, and comment fields with sensible defaults.
-
-See [Triage PO Decision](Workflow-Triage-PO-Decision) for full details.
+An item is skipped when it already has a `tamma:` kind label and a `tamma:` automation label, or is marked `tamma:triaging`, `tamma:needs-human` or `tamma:error`. Labels people set are hints only.
 
 ## Concurrency Model
 
@@ -138,13 +83,13 @@ See [Triage PO Decision](Workflow-Triage-PO-Decision) for full details.
 IssueTriageWorkflow          TriageItemCycleWorkflow (singleton)
 ┌──────────────┐             ┌──────────────────────┐
 │ Fetch 5 items│             │ Item 1: context →    │
-│ Dispatch #1  │──f&f──────→ │   panel → PO → label │
+│ Dispatch #1  │──f&f──────→ │   ... → labels       │
 │ Dispatch #2  │──f&f──┐     │                      │
 │ Dispatch #3  │──f&f──┤     └──────────────────────┘
 │ Dispatch #4  │──f&f──┤          ↓ (queued)
 │ Dispatch #5  │──f&f──┤     ┌──────────────────────┐
 │ Report Done  │       ├────→│ Item 2: context →    │
-└──────────────┘       │     │   panel → PO → label │
+└──────────────┘       │     │   ... → labels       │
                        │     └──────────────────────┘
                        │          ↓ (queued)
                        └───→ Items 3, 4, 5 ...

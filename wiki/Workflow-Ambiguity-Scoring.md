@@ -20,6 +20,8 @@ Scoring is AUTONOMOUS — there is no human gate/bookmark. The workflow itself d
 - `clarify` → the cycle runs [Clarifying Questions](Workflow-Clarifying-Questions) and plans only after the answers are incorporated;
 - anything else (for example, a failed scoring run, where `decision` is empty) → the cycle fails loudly.
 
+[Triage Ambiguity](/workflows/triage-ambiguity) also runs it during triage. There, `clarify` leads to questions on the issue, and an unanswered question means triage carries on with the issue as written.
+
 The cycle passes the work item as `requirement` and the assessment on to clarification as context. It never reads the score against a threshold itself; the threshold stays in the acceptance rules. See [Asking for requirements before planning](Workflow-Single-Issue-Cycle#asking-for-requirements-before-planning).
 
 ## Flow Diagram

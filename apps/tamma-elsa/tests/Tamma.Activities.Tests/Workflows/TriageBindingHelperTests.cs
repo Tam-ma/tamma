@@ -96,7 +96,7 @@ public class TriageBindingHelperTests
             "security", "developer", "tester", "devops",
         });
         rules.ReviewerSelection.Quorum.Should().Be(2);
-        rules.AlwaysEscalate.Should().NotBeEmpty("a needs-human triage decision always escalates to a human");
+        rules.AlwaysEscalate.Should().BeEmpty("the panel accepts the decision; a not-accepted decision labels the issue tamma:needs-human");
         // A valid ruleset does not throw on Validate.
         ((System.Action)(() => rules.Validate())).Should().NotThrow();
     }

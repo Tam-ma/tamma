@@ -34,10 +34,10 @@ This page is the index for the 37 development-orchestration workflows in the sys
 | 24 | **Assessment** | `assessment` | Junior developer skill assessment with AI | [Details](Workflow-Assessment) |
 | 25 | **Blocker Diagnosis** | `blocker-diagnosis` | 4-level progressive blocker resolution | [Details](Workflow-Blocker-Diagnosis) |
 | 26 | **Debugging** | `debugging` | Systematic AI-driven debugging with 3 entry modes | [Details](Workflow-Debugging) |
-| 27 | **Triage Item Cycle** | `triage-item-cycle` | Singleton: context → panel → PO → labels for one item | [Details](Workflow-Triage-Item-Cycle) |
+| 27 | **Triage Item Cycle** | `triage-item-cycle` | Singleton: mark → context → ambiguity → decision → split → `tamma:` labels for one item; never starts work | [Details](Workflow-Triage-Item-Cycle) |
 | 28 | **Triage Context Gathering** | `triage-context-gathering` | Gather context for triage: code usage, deps, CVE, changelog | [Details](Workflow-Triage-Context-Gathering) |
 | 29 | **Triage Panel Review** *(retired)* | — | Folded into the `TriageDecision` lifecycle **REVIEW** stage (the 39-7 doc-type-aware 4-role panel); no longer a standalone workflow | [Lifecycle](Document-Lifecycle) |
-| 30 | **Triage PO Decision** | `triage-po-decision` | PO makes final triage decision based on panel review | [Details](Workflow-Triage-PO-Decision) |
+| 30 | **Triage PO Decision** | `triage-po-decision` | Panel-reviewed triage decision: kind, priority p0–p3, automation (auto / assist / needs-human), split | [Details](Workflow-Triage-PO-Decision) |
 | 31 | **Issue Decomposition** | `issue-decomposition` | Decompose a complex issue into ordered sub-tasks with dependencies via mediated LLM | [Details](Workflow-Issue-Decomposition) |
 | 32 | **Research** | `research` | Autonomous investigation: context gathering + ranked, confidence-scored research report | [Details](Workflow-Research) |
 | 33 | **Ambiguity Scoring** | `ambiguity-scoring` | Score requirement ambiguity (0..1 + itemised breakdown); the single issue cycle uses its clarify / proceed decision before planning | [Details](Workflow-Ambiguity-Scoring) |
@@ -45,6 +45,9 @@ This page is the index for the 37 development-orchestration workflows in the sys
 | 35 | **Design Proposal** | `design-proposal` | Generate design proposal (alternatives + trade-offs), deliver to issue, human approve/reject gate | [Details](Workflow-Design-Proposal) |
 | 36 | **Security Scan** | `security-scan` | Deterministic scan of a pull request (secrets, vulnerable dependencies, static analysis); a high or critical finding blocks | [Details](Workflow-Security-Scan) |
 | 37 | **Code Review Panel** | `code-review-panel` | Read-only review of a pull request diff by several roles; every member must approve | [Details](Workflow-Code-Review-Panel) |
+| 38 | **Triage Ambiguity** | `triage-ambiguity` | Score clarity; ask questions only when unclear; carry on as written when nobody answers | [Details](Workflow-Triage-Ambiguity) |
+| 39 | **Triage Split** | `triage-split` | Split a triaged issue into 2–8 linked child issues that inherit its labels | [Details](Workflow-Triage-Split) |
+| 40 | **Desktop Triage** | `desktop-triage` | Triage in the tamma-brain cell, one step at a time on the user's computer | [Details](Workflow-Desktop-Triage) |
 
 ## Dependency Diagram
 
@@ -57,11 +60,18 @@ ADL Orchestrator (selects work items, manages concurrency)
   |     +-- Fetch Untriaged Items (issues + Dependabot + CodeQL)
   |     +-- For Each Item:
   |           +-- Triage Item Cycle (fire & forget, singleton — queued)
+  |                 +-- Mark tamma:triaging
   |                 +-- Triage Context Gathering (wait) — produces Findings
+  |                 +-- Triage Ambiguity (wait) — Ambiguity Scoring,
+  |                       Clarifying Questions only when unclear
+  |                 +-- Acceptance Criteria Authoring (wait, when missing)
   |                 +-- Triage PO Decision (wait) — produces TriageDecision;
-  |                       the 4-role panel (security/dev/devops/qa) now runs
-  |                       as the lifecycle REVIEW stage inside this dispatch
-  |                 +-- Apply Labels & Post Comment
+  |                       the 4-role panel is the lifecycle REVIEW stage
+  |                 +-- Triage Split (wait, when the decision says split)
+  |                 |     +-- Issue Decomposition (own context scan off)
+  |                 |     +-- Create Issues (children, linked)
+  |                 |     +-- Triage Context Gathering per child (f&f)
+  |                 +-- Write tamma: labels & comment, remove tamma:triaging
   |
   +-- Single Issue Cycle (fire & forget, receives pre-selected work item)
         |

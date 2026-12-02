@@ -97,11 +97,6 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
                 }
             }
 
-            var triagedLabels = new HashSet<string>(autoLabels.Concat(
-            [
-                "bug", "feature", "chore", "question", "security", "docs",
-                "priority-critical", "priority-high", "priority-medium", "priority-low",
-            ]));
 
             var untriagedResponse = await httpClient.GetAsync(
                 $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(query.Repository)}&state=open",
@@ -112,7 +107,14 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
                 var untriagedJson = await untriagedResponse.Content.ReadAsStringAsync(ct);
                 var allIssues = JsonSerializer.Deserialize<EngineIssuesResponse>(untriagedJson, s_jsonOptions)?.Issues;
                 if (allIssues is not null)
-                    untriaged = allIssues.Count(i => !i.Labels.Any(l => triagedLabels.Contains(l)));
+                {
+                    untriaged = allIssues.Count(i => !Tamma.Core.Documents.Types.TriageLabels.SkipTriage(i.Labels));
+
+                    // A split child waits until the issues it is blocked by are closed.
+                    var open = allIssues.Select(i => i.Number).ToHashSet();
+                    candidates.RemoveAll(c => Tamma.Core.Documents.Types.TriageLabels
+                        .BlockedByNumbers(c.Body).Any(open.Contains));
+                }
             }
 
             return new WorkIntakeResult(candidates, untriaged, Failed: false);

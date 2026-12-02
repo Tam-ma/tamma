@@ -116,6 +116,8 @@ Decomposition is AUTONOMOUS — there is no in-workflow human gate/bookmark. Hum
 | `issueNumber` | int | Issue number |
 | `workItemJson` | string | Work item JSON (preferred over `issueTitle` when present) |
 | `tenantId` | string | Tenant id (GUID string, or empty in single-user mode) |
+| `skipContextGathering` | bool | `true` skips the `context-gathering` dispatch and uses `findings` instead (set by [Triage Split](/workflows/triage-split), which already has triage findings) |
+| `findings` | string | Findings JSON used when `skipContextGathering` is `true` |
 
 ## Outputs
 

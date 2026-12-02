@@ -6,88 +6,46 @@ title: "Workflow: Triage PO Decision"
 **Class:** `TriagePODecisionWorkflow`
 **Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/TriagePODecisionWorkflow.cs`
 
-> **Epic 39 (Story 39-15) — now a `document-lifecycle` binding (produces `TriageDecision`).** This workflow is a thin binding over the generic [Document Lifecycle](Document-Lifecycle) (`produce → validate → review → revise → accept`). It dispatches `document-lifecycle` with `documentType = triage-decision` and the `(product_owner, triage-intake)` producer cell. **The 4-role panel is now the lifecycle's REVIEW stage** (the 39-7 doc-type-aware panel over the draft, using the TRIAGE roster) — the previously separate `triage-panel-review` workflow is deleted and its `panelResultJson` input is no longer supplied. Closed-enum validity is now a validator failure, not a parse branch; the old `Extract Decision` (parse-with-defaults) → `Finish` terminal is **deleted**. The legacy `decisionJson` output is the accepted `TriageDecision` body. The Flow Diagram and "Decision Extraction" section below describe the retired bespoke flow, kept for historical reference.
-
 ## Purpose
 
-The Triage PO Decision workflow has the Product Owner make a final triage decision based on the panel review results. It dispatches `llm-call` with `role=product_owner` and `action=triage`, passing the item JSON and panel result. The PO's response is parsed for priority, type, complexity, automation level, labels, and a triage comment.
+The decision step of [Triage Item Cycle](Workflow-Triage-Item-Cycle). It is a thin binding over the [Document Lifecycle](Document-Lifecycle) (`produce → validate → review → revise → accept`) that produces a `TriageDecision` document. The producer is `product_owner / triage-intake`. The 4-role panel (security, developer, devops, QA) is the lifecycle's review stage.
 
-Tools are disabled for this call (`enableTools=false`) since the PO decision is a pure assessment requiring no tool use.
+The decision is accepted by the panel like any other document. It is no longer always escalated to a person: a decision the panel does not accept marks the issue `tamma:needs-human`.
 
-## Flow Diagram
+## Decision fields
 
-```
-+------------------+
-|   Initialize     |
-| (read inputs)    |
-+--------+---------+
-         |
-         v
-+------------------+
-| PO Decision      |
-| (llm-call:       |
-|  product_owner,  |
-|  triage,         |
-|  no tools)       |
-+--------+---------+
-         |
-         v
-+------------------+
-| Extract Decision |
-| (parse JSON,     |
-|  apply defaults) |
-+--------+---------+
-         |
-         v
-+------------------+
-| Output Decision  |
-+--------+---------+
-         |
-         v
-+------------------+
-| Finish           |
-+------------------+
-```
+| Field | Values | Required |
+|---|---|---|
+| `kind` | `ui-bug`, `backend-bug`, `security-bug`, `feature`, `docs`, `design`, `test`, `investigation`, `chore`, `question` | yes |
+| `priority` | `p0`–`p3` (also `urgent`, `high`, `normal`, `low`) | yes |
+| `automation` | `auto`, `assist`, `needs-human` (also `tamma-auto`, `tamma-assist`) | yes |
+| `complexity` | `trivial`, `simple`, `medium`, `complex`, `epic` | yes |
+| `split` | `true` when the work has two or more parts that can be built and reviewed on their own | no (default `false`) |
+| `splitReason` | Why to split | when `split` is `true` |
+| `type` | `bug`, `feature`, `chore`, `security`, `docs`, `question` | no — derived from `kind` when missing |
+| `reasoning` | Short explanation | yes |
 
-## Decision Fields
-
-| Field | Values | Default | Description |
-|-------|--------|---------|-------------|
-| `priority` | `urgent`, `high`, `normal`, `low` | `normal` | Issue priority |
-| `type` | `bug`, `feature`, `chore`, `security`, `docs` | `feature` | Issue type classification |
-| `complexity` | `trivial`, `simple`, `medium`, `complex`, `epic` | `medium` | Estimated complexity |
-| `automation` | `tamma-auto`, `tamma-assist`, `needs-human` | `needs-human` | Automation eligibility |
-| `labels` | string[] | `[]` | Labels to apply to the issue |
-| `comment` | string | `""` | Triage comment to post on the issue |
-
-## Variables
-
-| Variable | Type | Description |
-|----------|------|-------------|
-| `Repository` | string | Repository identifier |
-| `ItemJson` | string | Triage item JSON |
-| `ContextJson` | string | Gathered triage context (the accepted `Findings` body) fed into the produce step |
-| `DecisionJson` | string | Final PO decision JSON (the accepted `TriageDecision` body) |
+Out-of-vocabulary values are validation failures, never silently clamped. Labels people set on the issue are hints only.
 
 ## Inputs
 
-| Input | Type | Description |
-|-------|------|-------------|
-| `repository` | string | Repository identifier |
-| `itemJson` | string | Triage item JSON |
-| `contextJson` | string | Gathered triage context (accepted `Findings` body); the panel now runs inside the lifecycle's REVIEW stage, so no separate `panelResultJson` input is supplied |
-| `findingsDocumentId` | string | Store id of the consumed `Findings` document (lineage) |
+| Input | Description |
+|---|---|
+| `repository` | `owner/repo` |
+| `itemJson` | The requirement: the item JSON, with clarified answers, assumption and acceptance criteria added by triage |
+| `contextJson` | Triage findings |
+| `issueId` | Item key |
+| `tenantId` | Tenant id |
 
 ## Outputs
 
-| Output | Type | Description |
-|--------|------|-------------|
-| `decisionJson` | string | PO decision JSON with priority, type, complexity, automation, labels, and comment |
-
-## Decision Extraction
-
-The LLM response is parsed for JSON. If valid JSON is found, each field is extracted with defaults applied for any missing fields. If the response is raw text (not JSON), it is wrapped as a default decision with the raw text as the `comment` field. If no response is received at all, a default decision is returned with `comment: "No PO decision received."`.
+| Output | Description |
+|---|---|
+| `decisionJson` | The accepted `TriageDecision` body (plus legacy fields) |
+| `documentJson` / `documentId` | The accepted document and its id |
+| `outcome` | Lifecycle outcome (accepted, escalated, failed) |
+| `callSucceeded` | True when a decision was produced |
 
 ---
 
-_See also: [Triage Context Gathering](/workflows/triage-context-gathering) | [Issue Triage](/workflows/triage) | [Workflows Index](/workflows)_
+_See also: [Triage Item Cycle](Workflow-Triage-Item-Cycle) | [Issue Triage](Workflow-Triage) | [Workflows Index](Workflows)_

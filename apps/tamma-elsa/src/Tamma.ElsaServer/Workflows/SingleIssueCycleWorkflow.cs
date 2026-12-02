@@ -532,6 +532,64 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         reportClarificationNeedsHuman.SetDisplayText("Report Clarification Needs Human");
 
         // ================================================================
+        // 1d. A triaged issue: triage already gathered context and asked the
+        // clarifying questions, so the cycle reads those results and does not
+        // gather context again. Triaged = an accepted triage decision, or the
+        // tamma: kind + automation labels (split children carry those). When the
+        // triage findings are missing, the cycle gathers context itself.
+        // ================================================================
+        var triageFindingsFound = builder.WithVariable<bool>("TriageFindingsFound", false).Persisted();
+        var triageFindingsJson = builder.WithVariable<string>("TriageFindingsJson", "").Persisted();
+        var triageClarificationFound = builder.WithVariable<bool>("TriageClarificationFound", false).Persisted();
+        var triageClarificationJson = builder.WithVariable<string>("TriageClarificationJson", "").Persisted();
+
+        var triagedAlready = new FlowDecision(ctx =>
+            triageFound.Get(ctx) || TriageLabels.IsTriaged(ReadWorkItemLabels(workItemJson.Get(ctx))))
+        {
+            Id = "TriagedAlready",
+            Name = "Triaged Already?",
+        };
+        triagedAlready.SetDisplayText("Triaged Already?");
+
+        var readTriageFindings = new FetchLatestAcceptedDocumentActivity
+        {
+            Id = "ReadTriageFindings",
+            Name = "Read Triage Findings",
+            IssueId = new Input<string?>(ctx => $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}"),
+            DocumentTypeKey = new Input<string?>(_ => "findings"),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Found = new Output<bool>(triageFindingsFound),
+            DocumentJson = new Output<string>(triageFindingsJson),
+        };
+        readTriageFindings.SetDisplayText("Read Triage Findings");
+
+        var readTriageClarification = new FetchLatestAcceptedDocumentActivity
+        {
+            Id = "ReadTriageClarification",
+            Name = "Read Triage Clarification",
+            IssueId = new Input<string?>(ctx => $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}"),
+            DocumentTypeKey = new Input<string?>(_ => "clarification"),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Found = new Output<bool>(triageClarificationFound),
+            DocumentJson = new Output<string>(triageClarificationJson),
+        };
+        readTriageClarification.SetDisplayText("Read Triage Clarification");
+
+        var useTriageResults = Assign(poSummary, ctx =>
+        {
+            if (triageClarificationFound.Get(ctx))
+                requirementsJson.Set(ctx, EnrichWorkItem(workItemJson.Get(ctx), triageClarificationJson.Get(ctx)));
+            return (object)(triageFindingsFound.Get(ctx) ? triageFindingsJson.Get(ctx) ?? "" : "");
+        }, "UseTriageResults", "Use Triage Results");
+
+        var triageFindingsUsable = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(poSummary.Get(ctx)))
+        {
+            Id = "TriageFindingsUsable",
+            Name = "Triage Findings Found?",
+        };
+        triageFindingsUsable.SetDisplayText("Triage Findings Found?");
+
+        // ================================================================
         // 2. Gather Context (sub-workflow)
         // ================================================================
         var gatherContext = new DispatchWorkflow
@@ -2154,6 +2212,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 answerQuestion, extractQuestionAnswer, answerQuestionOk, notifyQuestionAnswered,
                 questionAnswerPostedOk, ackAnswerDelivered, reportQuestionAnswered, reportPreRouteNeedsHuman,
                 emitCycleStarted,
+                triagedAlready, readTriageFindings, readTriageClarification, useTriageResults, triageFindingsUsable,
                 // Ask for requirements before planning
                 scoreAmbiguity, extractAmbiguity, ambiguityOk, recordVerdictAtIntake, needsClarification,
                 askClarifyingQuestions, extractClarification, clarificationOutcome,
@@ -2243,7 +2302,16 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Pre-Route: Plan (bug/feature/chore/docs/security) → existing pipeline unchanged
                 ConnectOutcome(issuePreRoute, "Plan", notifyProcessing),
                 ConnectOutcome(issuePreRoute, "Plan", emitCycleStarted),
-                Connect(emitCycleStarted, scoreAmbiguity),
+                Connect(emitCycleStarted, triagedAlready),
+                ConnectOutcome(triagedAlready, "False", scoreAmbiguity),
+
+                // 1d. Triaged: reuse triage's findings and clarification.
+                ConnectOutcome(triagedAlready, "True", readTriageFindings),
+                Connect(readTriageFindings, readTriageClarification),
+                Connect(readTriageClarification, useTriageResults),
+                Connect(useTriageResults, triageFindingsUsable),
+                ConnectOutcome(triageFindingsUsable, "True", contextOk),
+                ConnectOutcome(triageFindingsUsable, "False", gatherContext),
 
                 // 1c. Ask for requirements before planning.
                 Connect(scoreAmbiguity, extractAmbiguity),
@@ -2622,7 +2690,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // that never fire once a loop (the re-review) is in play — the run then ends
         // silently without its failure report (FlowJoins).
         // gatherContext is reached either straight from a clear request or after clarification.
-        FlowJoins.WaitAny(flowchart, gatherContext);
+        FlowJoins.WaitAny(flowchart, gatherContext, contextOk);
         FlowJoins.WaitAny(flowchart, securityScan, codeReviewPanel, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
         builder.Root = flowchart;
     }
@@ -2840,6 +2908,31 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var reason = result.TryGetValue("exitReason", out var r) ? r?.ToString() : null;
         var parts = new[] { code, reason }.Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
         return parts.Length == 0 ? "the child reported no success" : string.Join(": ", parts);
+    }
+
+    /// <summary>The work item's label names (strings or {name} objects); empty when unreadable.</summary>
+    internal static IReadOnlyList<string> ReadWorkItemLabels(string? workItemJson)
+    {
+        var labels = new List<string>();
+        if (string.IsNullOrWhiteSpace(workItemJson)) return labels;
+        try
+        {
+            using var doc = JsonDocument.Parse(workItemJson);
+            if (doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("labels", out var l) && l.ValueKind == JsonValueKind.Array)
+                foreach (var item in l.EnumerateArray())
+                {
+                    var name = item.ValueKind switch
+                    {
+                        JsonValueKind.String => item.GetString(),
+                        JsonValueKind.Object when item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String => n.GetString(),
+                        _ => null,
+                    };
+                    if (!string.IsNullOrWhiteSpace(name)) labels.Add(name!);
+                }
+        }
+        catch (JsonException) { /* none */ }
+        return labels;
     }
 
     /// <summary>

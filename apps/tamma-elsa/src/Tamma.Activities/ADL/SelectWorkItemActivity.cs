@@ -50,10 +50,15 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
     public Input<string> Repository { get; set; } = default!;
 
     [Input(Description = "Labels that mark issues for Tamma")]
-    public Input<string[]> AutoLabels { get; set; } = new(new[] { "tamma-auto" });
+    public Input<string[]> AutoLabels { get; set; } = new(new[] { "tamma:auto" });
 
     [Input(Description = "Labels to exclude")]
-    public Input<string[]> ExcludeLabels { get; set; } = new(new[] { "blocked", "wontfix", "needs-human" });
+    public Input<string[]> ExcludeLabels { get; set; } = new(new[]
+    {
+        "blocked", "wontfix", "needs-human",
+        // A split parent waits for its children; triage-owned stops.
+        "tamma:split", "tamma:triaging", "tamma:needs-human", "tamma:error",
+    });
 
     [Input(Description = "Bot username for assignment")]
     public Input<string> BotAssignee { get; set; } = new("tamma-bot");

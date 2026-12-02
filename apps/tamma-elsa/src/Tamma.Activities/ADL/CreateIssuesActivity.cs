@@ -75,6 +75,15 @@ public interface IIssueCreateClient
     /// platform-side dedupe; page is 1-based.</summary>
     Task<IReadOnlyList<ExistingIssueRef>> ListIssuesAsync(
         string repository, int page, int perPage, CancellationToken ct);
+
+    /// <summary>
+    /// Create a child issue linked to its parent and to the issues it is blocked by.
+    /// The default drops the links (test fakes); the HTTP client sends them.
+    /// </summary>
+    Task<IssueCreateResult> CreateLinkedIssueAsync(
+        string repository, string title, string body, IReadOnlyList<string> labels,
+        int? parentNumber, IReadOnlyList<int> blockedBy, CancellationToken ct)
+        => CreateIssueAsync(repository, title, body, labels, ct);
 }
 
 /// <summary>Default <see cref="IIssueCreateClient"/> over the engine-callback HTTP API.
@@ -93,13 +102,21 @@ internal sealed class HttpIssueCreateClient : IIssueCreateClient
         _correlationId = correlationId;
     }
 
-    public async Task<IssueCreateResult> CreateIssueAsync(
+    public Task<IssueCreateResult> CreateIssueAsync(
         string repository, string title, string body, IReadOnlyList<string> labels, CancellationToken ct)
+        => PostAsync(new { repository, title, body, labels }, ct);
+
+    public Task<IssueCreateResult> CreateLinkedIssueAsync(
+        string repository, string title, string body, IReadOnlyList<string> labels,
+        int? parentNumber, IReadOnlyList<int> blockedBy, CancellationToken ct)
+        => PostAsync(new { repository, title, body, labels, parentNumber, blockedBy }, ct);
+
+    private async Task<IssueCreateResult> PostAsync(object requestBody, CancellationToken ct)
     {
         using var request = new HttpRequestMessage(
             HttpMethod.Post, $"{_baseUrl}/api/engine/create-issue")
         {
-            Content = JsonContent.Create(new { repository, title, body, labels }),
+            Content = JsonContent.Create(requestBody),
         };
         AddCorrelation(request);
         using var response = await _http.SendAsync(request, ct);
@@ -203,7 +220,7 @@ public class CreateIssuesActivity : TammaOutcomeActivity
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
 
-    [Input(Description = "JSON array of issue drafts ({title, body?, labels?}); empty/malformed completes with 0 created")]
+    [Input(Description = "JSON array of issue drafts ({title, body?, labels?, key?, dependsOn?, parentNumber?}); empty/malformed completes with 0 created")]
     public Input<string> IssuesJson { get; set; } = default!;
 
     [Output(Description = "Issues created by this run")]
@@ -217,6 +234,9 @@ public class CreateIssuesActivity : TammaOutcomeActivity
 
     [Output(Description = "JSON array of created platform issue numbers")]
     public Output<string> IssueNumbersJson { get; set; } = default!;
+
+    [Output(Description = "JSON array of {key, title, number, created} for every draft that has an issue (created now or found by title)")]
+    public Output<string> ItemsJson { get; set; } = default!;
 
     [JsonConstructor]
     public CreateIssuesActivity() { }
@@ -309,6 +329,7 @@ public class CreateIssuesActivity : TammaOutcomeActivity
         FailedCount.Set(context, result.FailedCount);
         SkippedCount.Set(context, result.SkippedCount);
         IssueNumbersJson.Set(context, JsonSerializer.Serialize(result.IssueNumbers));
+        ItemsJson.Set(context, JsonSerializer.Serialize(result.Items ?? Array.Empty<CreatedIssueItem>()));
     }
 
     private void Emit(
@@ -399,7 +420,16 @@ public class CreateIssuesActivity : TammaOutcomeActivity
                             foreach (var lab in l.EnumerateArray())
                                 if (lab.ValueKind == JsonValueKind.String && lab.GetString() is { Length: > 0 } s)
                                     labels.Add(s);
-                        items.Add(new IssueDraft(title, body, labels));
+                        var dependsOn = new List<string>();
+                        if (TryGetPropertyIgnoreCase(element, "dependsOn", out var d) && d.ValueKind == JsonValueKind.Array)
+                            foreach (var dep in d.EnumerateArray())
+                                if (dep.ValueKind == JsonValueKind.String && dep.GetString() is { Length: > 0 } ds)
+                                    dependsOn.Add(ds);
+                        var parentNumber = TryGetPropertyIgnoreCase(element, "parentNumber", out var pn)
+                                           && pn.ValueKind == JsonValueKind.Number && pn.TryGetInt32(out var pv) && pv > 0
+                            ? pv
+                            : (int?)null;
+                        items.Add(new IssueDraft(title, body, labels, ReadString(element, "key"), dependsOn, parentNumber));
                     }
                     if (items.Count == 0 && skipped == 0)
                         warnings.Add("issuesJson is an empty array — nothing to create");
@@ -415,7 +445,9 @@ public class CreateIssuesActivity : TammaOutcomeActivity
         //    what a previous (crashed) run already created. A failed/truncated read
         //    degrades to within-run dedupe with a LOUD warning — under-protection is
         //    recorded, never silent.
-        var knownTitles = new HashSet<string>(StringComparer.Ordinal);
+        // Title → existing number, so a resumed split still learns the numbers of the
+        // children it created before it crashed (needed for blocked-by links).
+        var knownTitles = new Dictionary<string, int>(StringComparer.Ordinal);
         if (items.Count > 0)
         {
             try
@@ -426,7 +458,7 @@ public class CreateIssuesActivity : TammaOutcomeActivity
                     var existing = await client.ListIssuesAsync(repo, page, DedupePageSize, ct);
                     foreach (var issue in existing)
                         if (!string.IsNullOrWhiteSpace(issue.Title))
-                            knownTitles.Add(issue.Title.Trim());
+                            knownTitles.TryAdd(issue.Title.Trim(), issue.Number);
                     if (existing.Count < DedupePageSize)
                         break;
                     if (page == maxDedupePages)
@@ -449,18 +481,33 @@ public class CreateIssuesActivity : TammaOutcomeActivity
 
         // ── Per-item create. A failure (non-2xx or throw) is a loud per-item event
         //    and the batch CONTINUES; the core never throws (D4).
+        var createdItems = new List<CreatedIssueItem>();
+        var numberByKey = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var item in items)
         {
-            if (knownTitles.Contains(item.Title))
+            if (knownTitles.TryGetValue(item.Title, out var existingNumber))
             {
                 Skip("already exists (exact title match) — not re-created", item.Title);
+                if (existingNumber > 0)
+                {
+                    if (item.Key is not null) numberByKey[item.Key] = existingNumber;
+                    createdItems.Add(new CreatedIssueItem(item.Key, item.Title, existingNumber, false));
+                }
                 continue;
             }
+
+            var linked = item.ParentNumber is not null || item.DependsOn.Count > 0;
+            var blockedBy = item.DependsOn
+                .Select(k => numberByKey.TryGetValue(k, out var n) ? n : 0)
+                .Where(n => n > 0)
+                .ToList();
 
             IssueCreateResult result;
             try
             {
-                result = await client.CreateIssueAsync(repo, item.Title, item.Body, item.Labels, ct);
+                result = linked
+                    ? await client.CreateLinkedIssueAsync(repo, item.Title, item.Body, item.Labels, item.ParentNumber, blockedBy, ct)
+                    : await client.CreateIssueAsync(repo, item.Title, item.Body, item.Labels, ct);
             }
             catch (Exception ex)
             {
@@ -481,7 +528,9 @@ public class CreateIssuesActivity : TammaOutcomeActivity
             {
                 created++;
                 numbers.Add(result.IssueNumber);
-                knownTitles.Add(item.Title); // within-run dedupe
+                knownTitles[item.Title] = result.IssueNumber; // within-run dedupe
+                if (item.Key is not null && result.IssueNumber > 0) numberByKey[item.Key] = result.IssueNumber;
+                createdItems.Add(new CreatedIssueItem(item.Key, item.Title, result.IssueNumber, true));
                 emitItemEvent?.Invoke(IssuesCreateEvents.ItemSuccess, "success", null, new()
                 {
                     ["repository"] = repo,
@@ -502,7 +551,7 @@ public class CreateIssuesActivity : TammaOutcomeActivity
             }
         }
 
-        return new CreateIssuesCoreResult(created, failed, skipped, numbers, warnings);
+        return new CreateIssuesCoreResult(created, failed, skipped, numbers, warnings, createdItems);
     }
 
     private static string? ReadString(JsonElement element, string name)
@@ -524,7 +573,12 @@ public class CreateIssuesActivity : TammaOutcomeActivity
         return false;
     }
 
-    private sealed record IssueDraft(string Title, string Body, List<string> Labels);
+    private sealed record IssueDraft(
+        string Title, string Body, List<string> Labels,
+        string? Key = null, List<string>? DependsOnKeys = null, int? ParentNumber = null)
+    {
+        public List<string> DependsOn => DependsOnKeys ?? new List<string>();
+    }
 }
 
 /// <summary>Outcome of one <see cref="CreateIssuesActivity.CreateIssuesCoreAsync"/> run.</summary>
@@ -533,4 +587,12 @@ public sealed record CreateIssuesCoreResult(
     int FailedCount,
     int SkippedCount,
     IReadOnlyList<int> IssueNumbers,
-    IReadOnlyList<string> Warnings);
+    IReadOnlyList<string> Warnings,
+    IReadOnlyList<CreatedIssueItem>? Items = null);
+
+/// <summary>One draft that has an issue: created now (<see cref="Created"/>) or found by title.</summary>
+public sealed record CreatedIssueItem(
+    [property: JsonPropertyName("key")] string? Key,
+    [property: JsonPropertyName("title")] string Title,
+    [property: JsonPropertyName("number")] int Number,
+    [property: JsonPropertyName("created")] bool Created);
