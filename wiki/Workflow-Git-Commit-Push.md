@@ -1,0 +1,82 @@
+---
+title: "Workflow: Git Commit Push"
+---
+
+**Definition ID:** `git-commit-push`
+**Class:** `GitCommitPushWorkflow`
+**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/RepoGitWorkflows.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
+**Contract:** repo hygiene contract version 1 (`docs/spec/REPO-HYGIENE-CONTRACT.md` in Tamma Desktop)
+
+## Purpose
+
+Commits and pushes changes without ever committing a secret file. A client starts it through the Tamma Brain bridge (`/internal/brain/v1/workflows/start`, protocol `v2`). It runs in both the Desktop and the SaaS pools.
+
+Every step except `approve` runs on the computer that holds the checkout. The workflow sends one step at a time and reads back a receipt that holds the step outcome and counts. It never sees paths, file names, diffs or commit messages.
+
+Secret files are found by path and file name only, never by reading content. The list is `secret-paths.v1.json`, the same file Tamma Desktop publishes. If a secret file is staged, the run ends as `blocked-secret` before the approval step, so no approval can override it. Nothing rewrites history.
+
+## Flow Diagram
+
+```
++-------+    staged     +---------------+  clean / gaps-found  +---------+  approved  +--------+  committed  +------+
+| stage |-------------->| hygiene-check |--------------------->| approve |----------->| commit |------------>| push |
++---+---+               +-------+-------+                      +----+----+            +---+----+             +--+---+
+    | nothing-to-commit         | secret-staged / secret-tracked     | decline / expired   | failed              |
+    v                           v                                    v                     v                     v
+ nothing-to-commit         blocked-secret                         declined               failed      pushed / committed (not-requested)
+                                                                                                    / blocked-secret / failed
+                                         all paths end at: report
+```
+
+## Steps
+
+| Step | Runs on | Step outcomes it accepts | Next |
+|------|---------|--------------------------|------|
+| `stage` | client (`git_action: stage`) | `staged`, `nothing-to-commit` | `hygiene-check`, or end |
+| `hygiene-check` | client (`git_action: hygiene-check`) | `clean`, `gaps-found`, `secret-staged`, `secret-tracked` | `approve`, or end `blocked-secret` |
+| `approve` | cell (`WaitForHumanResponseActivity`, `action_approval`, options `approve` / `decline`) | `approve`, `decline`, expiry | `commit`, or end `declined` |
+| `commit` | client (`git_action: commit`) | `committed` | `push` |
+| `push` | client (`git_action: push`) | `pushed`, `not-requested`, `blocked-secret` | end |
+| `report` | cell | — | sets the output, records the event, writes the terminal directive |
+
+A missing receipt, a `failed` status, or an outcome not in this table ends the run as `failed`. A `secret` count above zero at `hygiene-check` also blocks, whatever the outcome string says.
+
+## Receipts
+
+The client answers each step with a normal step receipt plus these fields:
+
+```json
+{"status":"succeeded","outcome":"staged","counts":{"secret":0,"generated":1,"local":2},"rules_added":0,"files_untracked":0}
+```
+
+## Outputs
+
+| Output | Type | Values |
+|--------|------|--------|
+| `outcome` | string | `committed`, `pushed`, `nothing-to-commit`, `blocked-secret`, `declined`, `failed` |
+
+The bridge returns `complete` for `committed`, `pushed` and `nothing-to-commit`; `not_delivered` for `declined`; and `escalate` (reason code = the outcome) for `blocked-secret` and `failed`.
+
+## Events
+
+Recorded once at `report`. The data holds the workflow id, run id, outcome, the step that ended the run, and the `secret` / `generated` / `local` counts. Never paths or file contents.
+
+| Outcome | Event type |
+|---------|------------|
+| `committed` | `GIT.COMMIT.SUCCESS` |
+| `pushed` | `GIT.PUSH.SUCCESS` |
+| `nothing-to-commit` | `GIT.COMMIT.SKIPPED` |
+| `blocked-secret` | `GIT.COMMIT.BLOCKED` |
+| `declined` | `GIT.COMMIT.DECLINED` |
+| `failed` at `push` | `GIT.PUSH.FAILED` |
+| `failed` elsewhere | `GIT.COMMIT.FAILED` |
+
+A `run.finished` run event with the outcome is also recorded.
+
+## SaaS commit step
+
+The SaaS engine's TDD commit step (`CommitChangesActivity`) runs the same path check over the files it is asked to commit. A secret file stops the commit with `TDD.COMMIT.BLOCKED_SECRET` and records `GIT.COMMIT.BLOCKED` with counts only.
+
+---
+
+_See also: [Repo Hygiene](/workflows/repo-hygiene) | [Security Scan](/workflows/security-scan) | [Workflows Index](/workflows)_

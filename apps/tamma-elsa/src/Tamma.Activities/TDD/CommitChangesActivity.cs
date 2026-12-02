@@ -10,6 +10,7 @@ using System.Text.Json.Serialization;
 using Tamma.Activities.Core;
 using Tamma.Activities.TDD.Models;
 using Tamma.Core;
+using Tamma.Core.Security;
 
 namespace Tamma.Activities.TDD;
 
@@ -147,6 +148,33 @@ public class CommitChangesActivity : CodeActivity<CommitResult>
                     ErrorNoFiles, "No files to commit", retryable: false);
             }
 
+            // Repo hygiene (secret-paths.v1): a secret file in the change blocks the
+            // commit, by path and file name only. No approval overrides it. The events
+            // carry counts, never the matching paths.
+            var secretCount = SecretPaths.CountSecrets(allFiles);
+            if (secretCount > 0)
+            {
+                TammaEventEmitter.Emit(context, this, _logger, new TammaEvent
+                {
+                    EventType = EventCommitBlocked,
+                    Status = "error",
+                    Error = "blocked-secret",
+                    Data = new Dictionary<string, object?>
+                    {
+                        ["outcome"] = "blocked-secret",
+                        ["storyId"] = storyId,
+                        ["sessionId"] = sessionId,
+                        ["counts"] = new Dictionary<string, int> { ["secret"] = secretCount },
+                        ["fileCount"] = allFiles.Count,
+                    },
+                    Tags = new Dictionary<string, object?> { ["storyId"] = storyId, ["sessionId"] = sessionId },
+                });
+                throw Fail(context, storyId, sessionId, commitMessage, branchName,
+                    repositoryUrl, new List<string>(), ErrorBlockedSecret,
+                    $"Commit blocked: {secretCount} file(s) match the secret-path list",
+                    retryable: false);
+            }
+
             var callbackUrl = configuration?["Engine:CallbackUrl"];
             if (string.IsNullOrWhiteSpace(callbackUrl))
             {
@@ -197,11 +225,15 @@ public class CommitChangesActivity : CodeActivity<CommitResult>
         }
     }
 
-    /// <summary>Machine-readable codes for the four ways a TDD commit does not happen.</summary>
+    /// <summary>Machine-readable codes for the ways a TDD commit does not happen.</summary>
     public const string ErrorNoFiles = "TDD.COMMIT.NO_FILES";
     public const string ErrorNoSeam = "TDD.COMMIT.NO_SEAM";
     public const string ErrorNoSha = "TDD.COMMIT.NO_SHA";
     public const string ErrorBridgeFailed = "TDD.COMMIT.BRIDGE_FAILED";
+    public const string ErrorBlockedSecret = "TDD.COMMIT.BLOCKED_SECRET";
+
+    /// <summary>DCB event when a secret file blocks the commit (counts only).</summary>
+    public const string EventCommitBlocked = "GIT.COMMIT.BLOCKED";
 
     /// <summary>
     /// Emit the loud <c>COMMIT.CREATED.FAILED</c> row and build the typed error to

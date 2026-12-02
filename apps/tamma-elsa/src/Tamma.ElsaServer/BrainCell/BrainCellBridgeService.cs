@@ -120,6 +120,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public static readonly IReadOnlyDictionary<string, string> RootWorkflows = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [DesktopCyclePolicy.RootWorkflowId] = DesktopIssueCycleWorkflow.WorkflowDefinitionId,
+        [RepoGitPolicy.GitCommitPushId] = GitCommitPushWorkflow.WorkflowDefinitionId,
+        [RepoGitPolicy.RepoHygieneId] = RepoHygieneWorkflow.WorkflowDefinitionId,
+    };
+
+    /// <summary>Root workflows whose approval step is a human wait, so they need protocol v2.</summary>
+    public static readonly IReadOnlySet<string> V2OnlyRootWorkflows = new HashSet<string>(StringComparer.Ordinal)
+    {
+        RepoGitPolicy.GitCommitPushId,
+        RepoGitPolicy.RepoHygieneId,
     };
 
     /// <summary>Brain workflow id → Elsa definition id, for workflows only a fan-out may start.</summary>
@@ -185,6 +194,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 : BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_workflow");
         if (!IsValidIssue(request.Issue))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
+        if (V2OnlyRootWorkflows.Contains(request.WorkflowId)
+            && !string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "protocol_v2_required");
 
         // Start is idempotent per (pool, tenant, run_id): a replayed or retried start answers
         // the run's current step instead of creating a second instance.
