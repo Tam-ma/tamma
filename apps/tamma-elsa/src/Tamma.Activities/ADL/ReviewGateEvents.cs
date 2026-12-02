@@ -54,6 +54,7 @@ public static class ReviewGateEvents
     {
         ScanBlocked or ScanUnavailable or RunnerOutdated or HeadMoved => "error",
         AcceptanceEvents.CriteriaMissing or AcceptanceEvents.VerifiedFailed or AcceptanceEvents.RecordedFailed => "error",
+        AcceptanceEvents.SplitParentCloseFailed or AcceptanceEvents.SplitParentError => "error",
         PanelCompleted or MemberReviewed when outcome is not ("approve" or "request_changes") => "error",
         _ => "success",
     };

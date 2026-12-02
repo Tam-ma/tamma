@@ -96,13 +96,14 @@ public class DispatchCycleActivity : TammaAsyncActivity
         };
 
         var instanceId = Guid.NewGuid().ToString();
+        var definitionId = DefinitionFor(WorkItemJson.Get(context));
 
         try
         {
             var definitionVersionId = await PublishedWorkflowDispatch
                 .ResolvePublishedVersionIdAsync(
                     context.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(),
-                    "single-issue-cycle");
+                    definitionId);
             var request = new DispatchWorkflowDefinitionRequest(definitionVersionId)
             {
                 Input = input,
@@ -123,17 +124,45 @@ public class DispatchCycleActivity : TammaAsyncActivity
             DispatchStatus.Set(context, DetachedDispatch.StatusScheduled);
 
             Logger?.LogInformation(
-                "Dispatched single-issue-cycle for issue #{IssueNumber}, instance {InstanceId}, tenant {TenantId}, requireProdApproval={RequireProdApproval}",
-                IssueNumber.Get(context), instanceId, tenantId, requireProdApproval);
+                "Dispatched {DefinitionId} for issue #{IssueNumber}, instance {InstanceId}, tenant {TenantId}, requireProdApproval={RequireProdApproval}",
+                definitionId, IssueNumber.Get(context), instanceId, tenantId, requireProdApproval);
         }
         catch (Exception ex)
         {
             FailedToStart(context, ex.Message);
             Logger?.LogError(
                 ex,
-                "Failed to dispatch single-issue-cycle for issue #{IssueNumber}; continuing so the ADL loop restarts",
-                IssueNumber.Get(context));
+                "Failed to dispatch {DefinitionId} for issue #{IssueNumber}; continuing so the ADL loop restarts",
+                definitionId, IssueNumber.Get(context));
         }
+    }
+
+    /// <summary>The workflows the ADL loop dispatches for a work item (also what CheckLimits counts as running).</summary>
+    public static readonly IReadOnlyList<string> CycleDefinitionIds = new[] { "single-issue-cycle", "split-parent-acceptance" };
+
+    /// <summary>
+    /// The workflow for a selected work item: a split parent whose children are all closed
+    /// goes to <c>split-parent-acceptance</c>; everything else to <c>single-issue-cycle</c>. Pure.
+    /// </summary>
+    public static string DefinitionFor(string? workItemJson)
+    {
+        if (!string.IsNullOrWhiteSpace(workItemJson))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(workItemJson);
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && (doc.RootElement.TryGetProperty("Type", out var type) || doc.RootElement.TryGetProperty("type", out type))
+                    && type.ValueKind == System.Text.Json.JsonValueKind.String
+                    && type.GetString() == Tamma.Core.Acceptance.SplitParentAcceptance.WorkItemType)
+                    return CycleDefinitionIds[1];
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // Not a work item we can read: the normal cycle handles (and rejects) it.
+            }
+        }
+        return CycleDefinitionIds[0];
     }
 
     public override Dictionary<string, object?> BuildStartData(ActivityExecutionContext context) => new()

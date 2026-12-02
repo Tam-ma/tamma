@@ -30,6 +30,7 @@ const saasWorkflowPages = [
   'Code-Review',
   'Code-Review-Panel',
   'Final-Acceptance',
+  'Split-Parent-Acceptance',
   'Security-Scan',
   'PR-Review-Feedback',
   'Merge-Approval',

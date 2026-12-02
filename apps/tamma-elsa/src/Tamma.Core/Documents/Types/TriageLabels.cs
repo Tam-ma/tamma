@@ -74,6 +74,10 @@ public static class TriageLabels
         return numbers;
     }
 
+    /// <summary>True when the labels mark a parent issue that triage split into child issues.</summary>
+    public static bool IsSplitParent(IEnumerable<string>? labels)
+        => (labels ?? Array.Empty<string>()).Any(l => string.Equals(l.Trim(), Split, StringComparison.OrdinalIgnoreCase));
+
     public static bool IsTammaLabel(string? label)
         => (label ?? "").Trim().StartsWith(Prefix, StringComparison.OrdinalIgnoreCase);
 

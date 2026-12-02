@@ -42,7 +42,7 @@ Tamma writes only labels that start with `tamma:`. Labels people set are read as
 | `tamma:<kind>` | `ui-bug`, `backend-bug`, `security-bug`, `feature`, `docs`, `design`, `test`, `investigation`, `chore`, `question` |
 | `tamma:p0` … `tamma:p3` | Priority (`p0` most urgent). |
 | `tamma:auto` / `tamma:assist` / `tamma:needs-human` | How much Tamma can do alone. |
-| `tamma:split` | The issue was split into child issues. It stays open until they are done. |
+| `tamma:split` | The issue was split into child issues. It stays open until they are done, then [Split Parent Acceptance](Workflow-Split-Parent-Acceptance) checks it and closes it. |
 | `tamma:triaging` | Triage is running. |
 | `tamma:error` | Triage failed (context, ambiguity, or a partial split). |
 
