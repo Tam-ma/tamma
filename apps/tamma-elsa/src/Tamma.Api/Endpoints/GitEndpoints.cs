@@ -178,6 +178,23 @@ public static class GitEndpoints
         return result.ToHttpResult();
     }
 
+    public static async Task<IResult> GetReviewThreads(
+        string owner, string repo, int n, string? correlationId,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.ListReviewThreadsAsync(
+            tenantContext.TenantId, Repo(owner, repo), n, correlationId ?? string.Empty, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
+    public static async Task<IResult> ReplyToReviewThread(
+        string owner, string repo, int n, ReviewThreadReplyRequest body,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.ReplyToReviewThreadAsync(tenantContext.TenantId, Repo(owner, repo), n, body, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
     /// <summary>
     /// Epic 31 P2 (plan §4) — the READ-ONLY capability probe the engine's
     /// <c>CheckPlatformCapabilityActivity</c> consults before a

@@ -190,6 +190,17 @@ public sealed class GitMediationService : IGitMediationService
             () => SetPullRequestDraftCoreAsync(tenantId, repo, prNumber, body, ct));
     }
 
+    public Task<GitMediationResult> ListReviewThreadsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default)
+        => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.PrReviewThreadsReadOperation, GitEventTypes.PrReviewThreadsReadFailed, correlationId, ct,
+            () => ListReviewThreadsCoreAsync(tenantId, repo, prNumber, correlationId, ct));
+
+    public Task<GitMediationResult> ReplyToReviewThreadAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(body);
+        return ExecuteGuardedAsync(tenantId, repo, GitEventTypes.PrReviewThreadReplyOperation, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId, ct,
+            () => ReplyToReviewThreadCoreAsync(tenantId, repo, prNumber, body, ct));
+    }
+
     /// <summary>
     /// F3 — run one mediation op body; convert any unexpected exception (DB read,
     /// secret decrypt, driver compose, transport) into a typed key-free
@@ -1411,6 +1422,106 @@ public sealed class GitMediationService : IGitMediationService
         await EmitAsync(GitEventTypes.PrDraftSetSuccess, op, tenantId, repo, body.CorrelationId, cred.Source, null,
             new { prNumber, isDraft = resOk.Value.IsDraft }, ct).ConfigureAwait(false);
         return ok;
+    }
+
+    // ===================================================================
+    // pr-review-feedback — review threads (read) and in-thread reply (+ resolve)
+    // ===================================================================
+
+    private async Task<GitMediationResult> ListReviewThreadsCoreAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct)
+    {
+        var op = GitEventTypes.PrReviewThreadsReadOperation;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadsReadFailed, correlationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadsReadFailed, correlationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var prText = prNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var res = await cred.Client.ListReviewThreadsAsync(owner, repoName, prText, ct).ConfigureAwait(false);
+        if (res is not PlatformResult<IReadOnlyList<PModels.ReviewThread>>.Ok resOk)
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadsReadFailed, correlationId, cred.Source, Describe(res), new { prNumber }, ct).ConfigureAwait(false);
+
+        var screen = new AnswerScreen(cred.Client, owner, repoName);
+        var open = new List<Tamma.Activities.LlmCall.Models.ReviewThreadDto>();
+        foreach (var thread in resOk.Value)
+        {
+            if (!ReviewFeedbackPolicy.IsOpen(thread)) continue;
+            var latest = thread.Comments[^1];
+            if (!await CountsAsync(latest).ConfigureAwait(false)) continue;
+            open.Add(ReviewFeedbackPolicy.ToDto(thread));
+        }
+
+        // Best effort: a failed review read only means no one is re-requested.
+        var changesRequestedBy = new List<string>();
+        var reviews = await cred.Client.ListPullRequestReviewsAsync(owner, repoName, prText, ct).ConfigureAwait(false);
+        if (reviews is PlatformResult<IReadOnlyList<PModels.PullRequestReview>>.Ok reviewsOk)
+            changesRequestedBy.AddRange(ReviewFeedbackPolicy.ChangesRequestedBy(reviewsOk.Value));
+
+        await EmitAsync(GitEventTypes.PrReviewThreadsReadSuccess, op, tenantId, repo, correlationId, cred.Source, null,
+            new { prNumber, threadCount = resOk.Value.Count, openCount = open.Count }, ct).ConfigureAwait(false);
+        return new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = "Done",
+            PrNumber = prNumber,
+            ReviewThreads = open,
+            ChangesRequestedBy = changesRequestedBy,
+            CorrelationId = correlationId,
+        };
+
+        // Counts: a known review bot, or a person with write access. Never Tamma.
+        async Task<bool> CountsAsync(PModels.ReviewThreadComment c)
+        {
+            if (TammaCommentMarker.IsMarked(c.Body)) return false;
+            if (c.AuthorIsBot || c.AuthorLogin.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase))
+                return ReviewFeedbackPolicy.IsKnownBot(c.AuthorLogin);
+            return await screen.CheckAsync(c.AuthorLogin, c.AuthorAssociation, authoredIssue: false, ct).ConfigureAwait(false)
+                == AnswererCheck.Allowed;
+        }
+    }
+
+    private async Task<GitMediationResult> ReplyToReviewThreadCoreAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct)
+    {
+        var op = GitEventTypes.PrReviewThreadReplyOperation;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var prText = prNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // Marked so the next read never counts Tamma's own reply as a new comment.
+        var reply = await cred.Client.ReplyToReviewThreadAsync(
+            owner, repoName, prText, body.ThreadId, TammaCommentMarker.Append(body.Body), ct).ConfigureAwait(false);
+        if (reply is not PlatformResult<PModels.IssueComment>.Ok)
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId, cred.Source, Describe(reply), new { prNumber }, ct).ConfigureAwait(false);
+
+        bool? resolved = null;
+        if (body.Resolve)
+        {
+            var resolve = await cred.Client.ResolveReviewThreadAsync(owner, repoName, prText, body.ThreadId, ct).ConfigureAwait(false);
+            resolved = resolve is PlatformResult<bool>.Ok { Value: true };
+        }
+
+        await EmitAsync(GitEventTypes.PrReviewThreadRepliedSuccess, op, tenantId, repo, body.CorrelationId, cred.Source, null,
+            new { prNumber, resolveRequested = body.Resolve, resolved }, ct).ConfigureAwait(false);
+        return new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = "Replied",
+            PrNumber = prNumber,
+            ThreadResolved = resolved,
+            CorrelationId = body.CorrelationId,
+        };
     }
 
     // ===================================================================

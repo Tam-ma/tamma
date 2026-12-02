@@ -329,6 +329,36 @@ public interface IGitPlatformClient
     Task<PlatformResult<string>> GetAuthenticatedLoginAsync(CancellationToken ct = default)
         => Task.FromResult(PlatformResult<string>.FromError(Unsupported("authenticated user lookup")));
 
+    // ── Pull request review threads (pr-review-feedback). Drivers without them
+    //    answer capability_unsupported; callers skip the step with an event. ──
+
+    /// <summary>
+    /// List the review threads on a pull request, with their comments (oldest first) and
+    /// whether each thread is resolved or outdated. Drivers without it answer
+    /// <c>capability_unsupported</c>.
+    /// </summary>
+    Task<PlatformResult<IReadOnlyList<ReviewThread>>> ListReviewThreadsAsync(
+        string owner, string repoName, string prNumber, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<ReviewThread>>.FromError(Unsupported("review thread listing")));
+
+    /// <summary>Post a reply inside a review thread. Drivers without it answer
+    /// <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<IssueComment>> ReplyToReviewThreadAsync(
+        string owner, string repoName, string prNumber, string threadId, string body, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IssueComment>.FromError(Unsupported("review thread replies")));
+
+    /// <summary>Mark a review thread resolved. Drivers without it answer
+    /// <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<bool>> ResolveReviewThreadAsync(
+        string owner, string repoName, string prNumber, string threadId, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<bool>.FromError(Unsupported("review thread resolving")));
+
+    /// <summary>List the submitted reviews on a pull request, oldest first. Drivers without it
+    /// answer <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<IReadOnlyList<PullRequestReview>>> ListPullRequestReviewsAsync(
+        string owner, string repoName, string prNumber, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<PullRequestReview>>.FromError(Unsupported("review listing")));
+
     /// <summary>Upper bound on comment pages a paging driver reads for one issue (100 per page
     /// on GitHub and GitLab). A thread longer than that fails loudly rather than being read
     /// partially. Gitea/Forgejo return the whole thread in one response and do not page.</summary>

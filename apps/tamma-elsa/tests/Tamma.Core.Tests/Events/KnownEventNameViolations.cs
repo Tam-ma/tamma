@@ -15,7 +15,7 @@ internal static class KnownEventNameViolations
 {
     internal sealed record Entry(string FilePath, int Line, string ConstantName, string Value);
 
-    public const int PinnedCount = 87;
+    public const int PinnedCount = 86;
 
     public static readonly IReadOnlyList<Entry> All =
     [
@@ -32,7 +32,6 @@ internal static class KnownEventNameViolations
         new("apps/tamma-elsa/src/Tamma.Activities/ADL/MergeEvents.cs", 44, "Success", "MERGE.SUCCESS"),
         new("apps/tamma-elsa/src/Tamma.Activities/ADL/MergeEvents.cs", 45, "Failed", "MERGE.FAILED"),
         new("apps/tamma-elsa/src/Tamma.Activities/ADL/PlanApprovalEvents.cs", 39, "Requested", "PLAN_APPROVAL.REQUESTED"),
-        new("apps/tamma-elsa/src/Tamma.Activities/ADL/ReviewFixEvents.cs", 58, "Escalated", "REVIEW_FIX.ESCALATED"),
         new("apps/tamma-elsa/src/Tamma.Activities/Adr/AdrEvents.cs", 22, "Started", "ADR.STARTED"),
         new("apps/tamma-elsa/src/Tamma.Activities/Adr/AdrEvents.cs", 23, "Drafted", "ADR.DRAFTED"),
         new("apps/tamma-elsa/src/Tamma.Activities/Adr/AdrEvents.cs", 24, "Accepted", "ADR.ACCEPTED"),

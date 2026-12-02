@@ -175,3 +175,15 @@ public sealed record PrDraftRequest
     public bool Draft { get; init; }
     public string CorrelationId { get; init; } = string.Empty;
 }
+
+/// <summary>
+/// <c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n}/review-threads/reply</c> — reply inside
+/// a review thread, and resolve it when <see cref="Resolve"/> is set (pr-review-feedback).
+/// </summary>
+public sealed record ReviewThreadReplyRequest
+{
+    public string ThreadId { get; init; } = string.Empty;
+    public string Body { get; init; } = string.Empty;
+    public bool Resolve { get; init; }
+    public string CorrelationId { get; init; } = string.Empty;
+}

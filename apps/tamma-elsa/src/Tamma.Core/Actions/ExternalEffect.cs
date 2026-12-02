@@ -137,6 +137,11 @@ public enum ExternalEffect
     /// <summary><c>PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/draft</c> — <c>GitEndpoints.SetPullRequestDraft</c>.</summary>
     [Wire("git.pull-request.set-draft")] GitPullRequestSetDraft,
 
+    /// <summary><c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/reply</c> —
+    /// <c>GitEndpoints.ReplyToReviewThread</c>. Replies inside a review thread and, when asked,
+    /// resolves it (pr-review-feedback).</summary>
+    [Wire("git.pull-request.review-reply")] GitPullRequestReviewReply,
+
     // ── Story 40-1 AC7 — the runner scaffold (install/upgrade the agent runner workflow) ──
 
     /// <summary><c>POST /api/v1/repos/{owner}/{repo}/runner/install</c> —

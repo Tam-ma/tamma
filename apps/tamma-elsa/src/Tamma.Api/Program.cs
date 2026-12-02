@@ -3796,6 +3796,17 @@ app.MapPut("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/draft", GitEndpoint
     .WithName("GitSetPullRequestDraft")
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GitPullRequestSetDraft.ToWire()))
     .EnforcesGovernance();
+// pr-review-feedback — read the PR's open review threads (and who requested changes), and
+// reply inside one (resolving it when asked). A reply is review output, so it is governed by
+// the same review-comment effect as a line-anchored review comment.
+app.MapGet("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads", GitEndpoints.GetReviewThreads)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitGetReviewThreads");
+app.MapPost("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/reply", GitEndpoints.ReplyToReviewThread)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitReplyToReviewThread")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GitPullRequestReviewReply.ToWire()))
+    .EnforcesGovernance();
 
 // ── Story 38 (Phase 1) — CI (GitHub Actions) step mediation ──
 // Same engine-only plane + guard→token→platform→one-event mediation as git.

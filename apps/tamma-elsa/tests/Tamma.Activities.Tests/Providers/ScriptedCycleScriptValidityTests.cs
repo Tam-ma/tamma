@@ -239,15 +239,6 @@ public class ScriptedCycleScriptValidityTests
     }
 
     [Test]
-    public void ReviewFixGeneration_ParsesThroughApplyReviewFixes()
-    {
-        var result = Tamma.Activities.ADL.ApplyReviewFixesActivity.ParseFixResponse(
-            ScriptedCycleLibrary.ReviewFixGeneration,
-            new Tamma.Activities.ADL.Models.ReviewAnalysisResult());
-        result.Success.Should().BeTrue(result.ErrorMessage ?? "");
-    }
-
-    [Test]
     public void DebugCells_ParseAsTheirConsumersExpect()
     {
         using var hyp = JsonDocument.Parse(ScriptedCycleLibrary.DebugHypotheses);

@@ -450,6 +450,8 @@ public static partial class ActionCatalog
             "PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/labels — GitEndpoints.SetPullRequestLabels", min: 35),
         Effect(ExternalEffect.GitPullRequestSetDraft, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Set pull request draft state", "Toggle a pull request between draft and ready-for-review.",
             "PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/draft — GitEndpoints.SetPullRequestDraft", min: 35),
+        Effect(ExternalEffect.GitPullRequestReviewReply, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Reply in PR review thread", "Reply inside a pull request review thread, and resolve it when asked.",
+            "POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/reply — GitEndpoints.ReplyToReviewThread", min: 35),
         // Story 40-1 AC7 — runner scaffold. Level 35 (create branch / PR zone): the
         // install creates a branch + commit and OPENS A PR; nothing lands on the
         // default branch until a person merges it. Reversible (close the PR /

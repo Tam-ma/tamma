@@ -61,6 +61,8 @@ public class ActionWirePinTests
             "git.pull-request.close", "git.pull-request.reopen", "git.pull-request.comment",
             "git.pull-request.review-comment", "git.pull-request.request-reviewers",
             "git.pull-request.label", "git.pull-request.set-draft",
+            // pr-review-feedback — reply in a review thread, declared right after set-draft.
+            "git.pull-request.review-reply",
             // 40-1 AC7 — the runner scaffold install, declared right after set-draft.
             "git.runner.install",
             "git.issue.patch", "jira.ticket.patch",

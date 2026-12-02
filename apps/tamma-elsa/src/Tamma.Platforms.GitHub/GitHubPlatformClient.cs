@@ -1056,6 +1056,168 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         return result.Map(p => MapPermission(p.Permission));
     }
 
+    // ================================================================
+    // Review threads (pr-review-feedback). GitHub exposes threads, their
+    // resolved/outdated flags, in-thread replies and resolve only on GraphQL.
+    // ================================================================
+
+    private const string ReviewThreadsQuery =
+        "query($owner: String!, $name: String!, $number: Int!, $after: String) { "
+        + "repository(owner: $owner, name: $name) { pullRequest(number: $number) { "
+        + "reviewThreads(first: 100, after: $after) { pageInfo { hasNextPage endCursor } "
+        + "nodes { id isResolved isOutdated path line "
+        + "comments(first: 100) { nodes { databaseId body createdAt authorAssociation author { __typename login } } } } } } } }";
+
+    /// <summary>Upper bound on review-thread pages (100 threads each).</summary>
+    internal const int MaxReviewThreadPages = 10;
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<ReviewThread>>> ListReviewThreadsAsync(
+        string owner, string repoName, string prNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        if (!int.TryParse(prNumber, out var number) || number <= 0)
+            throw new ArgumentException("prNumber must be a positive integer", nameof(prNumber));
+
+        var threads = new List<ReviewThread>();
+        string? after = null;
+        for (var page = 0; page < MaxReviewThreadPages; page++)
+        {
+            var gql = await _http
+                .PostGraphQlAsync(ReviewThreadsQuery, new { owner, name = repoName, number, after }, ct)
+                .ConfigureAwait(false);
+            if (gql is not PlatformResult<System.Text.Json.JsonElement>.Ok ok)
+                return gql.Map(_ => (IReadOnlyList<ReviewThread>)threads);
+
+            if (!ok.Value.TryGetProperty("repository", out var repoEl) || repoEl.ValueKind != System.Text.Json.JsonValueKind.Object
+                || !repoEl.TryGetProperty("pullRequest", out var prEl) || prEl.ValueKind != System.Text.Json.JsonValueKind.Object)
+                return PlatformResult<IReadOnlyList<ReviewThread>>.FromError(
+                    new PlatformError.NotFound());
+
+            var conn = prEl.GetProperty("reviewThreads");
+            foreach (var node in conn.GetProperty("nodes").EnumerateArray())
+                threads.Add(MapReviewThread(node));
+
+            var pageInfo = conn.GetProperty("pageInfo");
+            if (!pageInfo.GetProperty("hasNextPage").GetBoolean())
+                return PlatformResult<IReadOnlyList<ReviewThread>>.FromOk(threads);
+            after = pageInfo.GetProperty("endCursor").GetString();
+        }
+        return PlatformResult<IReadOnlyList<ReviewThread>>.FromError(new PlatformError.InvalidRequest(
+            "too_many_threads", $"the pull request has more than {MaxReviewThreadPages * 100} review threads"));
+    }
+
+    internal static ReviewThread MapReviewThread(System.Text.Json.JsonElement node)
+    {
+        static string? Str(System.Text.Json.JsonElement el, string name) =>
+            el.TryGetProperty(name, out var p) && p.ValueKind == System.Text.Json.JsonValueKind.String ? p.GetString() : null;
+
+        var comments = new List<ReviewThreadComment>();
+        if (node.TryGetProperty("comments", out var c) && c.TryGetProperty("nodes", out var cn))
+        {
+            foreach (var comment in cn.EnumerateArray())
+            {
+                var author = comment.TryGetProperty("author", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.Object ? a : default;
+                var isBot = author.ValueKind == System.Text.Json.JsonValueKind.Object
+                    && string.Equals(Str(author, "__typename"), "Bot", StringComparison.Ordinal);
+                var login = author.ValueKind == System.Text.Json.JsonValueKind.Object ? Str(author, "login") ?? "ghost" : "ghost";
+                // GraphQL reports bot logins without the REST "[bot]" suffix; add it so every
+                // caller's "[bot]" rule sees the same login on both APIs.
+                if (isBot && !login.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase)) login += "[bot]";
+                var id = comment.TryGetProperty("databaseId", out var dbId) && dbId.ValueKind == System.Text.Json.JsonValueKind.Number
+                    ? dbId.GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture)
+                    : string.Empty;
+                comments.Add(new ReviewThreadComment(
+                    Id: id,
+                    Body: Str(comment, "body") ?? string.Empty,
+                    AuthorLogin: login,
+                    AuthorIsBot: isBot,
+                    AuthorAssociation: Str(comment, "authorAssociation"),
+                    CreatedAt: DateTimeOffset.TryParse(Str(comment, "createdAt"), System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : DateTimeOffset.MinValue));
+            }
+        }
+
+        return new ReviewThread(
+            Id: Str(node, "id") ?? string.Empty,
+            IsResolved: node.TryGetProperty("isResolved", out var r) && r.ValueKind == System.Text.Json.JsonValueKind.True,
+            IsOutdated: node.TryGetProperty("isOutdated", out var o) && o.ValueKind == System.Text.Json.JsonValueKind.True,
+            Path: Str(node, "path"),
+            Line: node.TryGetProperty("line", out var l) && l.ValueKind == System.Text.Json.JsonValueKind.Number ? l.GetInt32() : null,
+            Comments: comments);
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<IssueComment>> ReplyToReviewThreadAsync(
+        string owner, string repoName, string prNumber, string threadId, string body, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(threadId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(body);
+        const string mutation =
+            "mutation($threadId: ID!, $body: String!) { addPullRequestReviewThreadReply(input: { pullRequestReviewThreadId: $threadId, body: $body }) "
+            + "{ comment { databaseId body createdAt author { login } } } }";
+        var gql = await _http.PostGraphQlAsync(mutation, new { threadId, body }, ct).ConfigureAwait(false);
+        return gql.Map(data =>
+        {
+            var comment = data.GetProperty("addPullRequestReviewThreadReply").GetProperty("comment");
+            var id = comment.TryGetProperty("databaseId", out var dbId) && dbId.ValueKind == System.Text.Json.JsonValueKind.Number
+                ? dbId.GetInt64().ToString(System.Globalization.CultureInfo.InvariantCulture)
+                : string.Empty;
+            var login = comment.TryGetProperty("author", out var a) && a.ValueKind == System.Text.Json.JsonValueKind.Object
+                && a.TryGetProperty("login", out var lg) ? lg.GetString() ?? "unknown" : "unknown";
+            return new IssueComment(id, body, login, DateTimeOffset.UtcNow);
+        });
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<bool>> ResolveReviewThreadAsync(
+        string owner, string repoName, string prNumber, string threadId, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(threadId);
+        const string mutation =
+            "mutation($threadId: ID!) { resolveReviewThread(input: { threadId: $threadId }) { thread { id isResolved } } }";
+        var gql = await _http.PostGraphQlAsync(mutation, new { threadId }, ct).ConfigureAwait(false);
+        return gql.Map(data =>
+            data.GetProperty("resolveReviewThread").GetProperty("thread").GetProperty("isResolved").GetBoolean());
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<PullRequestReview>>> ListPullRequestReviewsAsync(
+        string owner, string repoName, string prNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(prNumber);
+        var all = new List<PullRequestReview>();
+        for (var page = 1; page <= MaxReviewThreadPages; page++)
+        {
+            var result = await _http
+                .GetJsonAsync<List<GitHubReviewDto>>(
+                    $"{PullPath(owner, repoName, prNumber)}/reviews?per_page={PageSize}&page={page}", ct)
+                .ConfigureAwait(false);
+            if (result is not PlatformResult<List<GitHubReviewDto>>.Ok ok)
+                return result.Map(_ => (IReadOnlyList<PullRequestReview>)all);
+            all.AddRange(ok.Value.Select(r => new PullRequestReview(
+                AuthorLogin: r.User?.Login ?? "ghost",
+                AuthorIsBot: string.Equals(r.User?.Type, "Bot", StringComparison.OrdinalIgnoreCase)
+                    || (r.User?.Login?.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase) ?? false),
+                State: MapReviewState(r.State),
+                SubmittedAt: r.SubmittedAt)));
+            if (ok.Value.Count < PageSize) return PlatformResult<IReadOnlyList<PullRequestReview>>.FromOk(all);
+        }
+        return PlatformResult<IReadOnlyList<PullRequestReview>>.FromOk(all);
+    }
+
+    internal static string MapReviewState(string? wire) => wire?.ToUpperInvariant() switch
+    {
+        "APPROVED" => PullRequestReviewStates.Approved,
+        "CHANGES_REQUESTED" => PullRequestReviewStates.ChangesRequested,
+        "DISMISSED" => PullRequestReviewStates.Dismissed,
+        "PENDING" => PullRequestReviewStates.Pending,
+        _ => PullRequestReviewStates.Commented,
+    };
+
     /// <inheritdoc />
     /// <remarks>GitHub issues and PRs share one number space and one
     /// discussion-comment surface (<c>/issues/{n}/comments</c>), so the PR

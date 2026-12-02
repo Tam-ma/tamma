@@ -276,6 +276,18 @@ public class GitEndpointsTests
         public GitMediationResult? NextBranch { get; set; }
         public GitMediationResult? NextComments { get; set; }
 
+        public Task<GitMediationResult> ListReviewThreadsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default)
+        {
+            LastTenantId = tenantId; LastRepo = repo;
+            return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done" });
+        }
+
+        public Task<GitMediationResult> ReplyToReviewThreadAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct = default)
+        {
+            LastTenantId = tenantId; LastRepo = repo;
+            return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Replied", ThreadResolved = body.Resolve });
+        }
+
         public Task<GitMediationResult> CreateBranchAsync(Guid? tenantId, string repo, CreateBranchRequest body, CancellationToken ct = default)
         {
             LastTenantId = tenantId; LastRepo = repo;

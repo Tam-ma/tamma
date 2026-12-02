@@ -47,6 +47,8 @@ public static class GitEventTypes
     public const string PrReviewersRequestOperation = "pr_reviewers_request";
     public const string PrLabelsUpdateOperation = "pr_labels_update";
     public const string PrDraftSetOperation = "pr_draft_set";
+    public const string PrReviewThreadsReadOperation = "pr_review_threads_read";
+    public const string PrReviewThreadReplyOperation = "pr_review_thread_reply";
 
     public const string BranchCreatedSuccess = "GIT.BRANCH_CREATED.SUCCESS";
     public const string BranchCreatedFailed = "GIT.BRANCH_CREATED.FAILED";
@@ -102,6 +104,12 @@ public static class GitEventTypes
 
     public const string PrDraftSetSuccess = "GIT.PR_DRAFT_SET.SUCCESS";
     public const string PrDraftSetFailed = "GIT.PR_DRAFT_SET.FAILED";
+
+    // pr-review-feedback — review-thread read and in-thread reply (+ optional resolve).
+    public const string PrReviewThreadsReadSuccess = "GIT.PR_REVIEW_THREADS_READ.SUCCESS";
+    public const string PrReviewThreadsReadFailed = "GIT.PR_REVIEW_THREADS_READ.FAILED";
+    public const string PrReviewThreadRepliedSuccess = "GIT.PR_REVIEW_THREAD_REPLIED.SUCCESS";
+    public const string PrReviewThreadRepliedFailed = "GIT.PR_REVIEW_THREAD_REPLIED.FAILED";
 
     // ── Epic 31 P5 M2 — §4 degradation audit events (silent skips are
     //    forbidden; every alternative-step trip is on the record). These are

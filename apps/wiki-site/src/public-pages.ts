@@ -34,6 +34,7 @@ export const publicPages = [
   'Workflow-Merge',
   'Workflow-Plan-Generation',
   'Workflow-Plan-Review',
+  'Workflow-PR-Review-Feedback',
   'Workflow-Pull-Request',
   'Workflow-Research',
   'Workflow-Review-Fix',

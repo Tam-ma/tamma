@@ -207,7 +207,6 @@ public class NoDirectLlmCallTests
         typeof(WriteImplementationActivity),
         typeof(AnalyzeCodeActivity),
         typeof(ApplyRefactoringActivity),
-        typeof(Tamma.Activities.ADL.ApplyReviewFixesActivity),
         // AIDiagnosisActivity retired in Story 39-15 — diagnosis production migrated onto the
         // debug-diagnosis lifecycle binding (produces a typed Diagnosis via the mediated
         // (senior_developer, debug-rootcause) cell), so there is no diagnosis activity to pin here.

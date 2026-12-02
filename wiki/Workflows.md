@@ -24,7 +24,7 @@ This page is the index for the 37 development-orchestration workflows in the sys
 | 14 | **Testing Pipeline** | `testing-pipeline` | CI trigger, wait, evaluate, auto-fix loop | [Details](Workflow-Testing) |
 | 15 | **CI with Debug Retry** | `ci-with-debug-retry` | Testing pipeline with up to 3 debug retry iterations | [Details](Workflow-CI-With-Debug-Retry) |
 | 16 | **Code Review** | `code-review` | Mentorship PR review: create, review, fix, merge (not used by the issue cycle) | [Details](Workflow-Code-Review) |
-| 17 | **Review Fix** | `review-fix` | Analyze PR review comments and apply AI fixes | [Details](Workflow-Review-Fix) |
+| 17 | **PR Review Feedback** | `pr-review-feedback` | Answer review comments on Tamma's own PRs: sort each thread, fix through a coding-agent run, rerun CI and review gates, reply. Replaces the removed `review-fix` | [Details](Workflow-PR-Review-Feedback) |
 | 18 | **Merge Approval** | `merge-approval` | Human merge/test/reject gate; merges only the commit that was scanned and reviewed | [Details](Workflow-Merge-Approval) |
 | 19 | **Merge Complete** | `merge-complete` | Squash-merge PR, close issue, delete branch | [Details](Workflow-Merge) |
 | 20 | **Deployment Pipeline** | `deployment-pipeline` | Post-merge deployment: QA -> UAT -> Production | [Details](Workflow-Deployment-Pipeline) |
@@ -173,7 +173,7 @@ All workflows that construct LLM prompts from user-supplied data (issue titles, 
 
 ### Code Index Updates
 
-Workflows that modify code files (`TDD Cycle`, `Testing Pipeline`, `Review Fix`, `Debugging`) fire `UpdateCodeIndexActivity` after commits to keep the vector DB code index current.
+Workflows that modify code files (`TDD Cycle`, `Testing Pipeline`, `Debugging`) fire `UpdateCodeIndexActivity` after commits to keep the vector DB code index current.
 
 ## Platform / Operations Workflows
 

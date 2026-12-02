@@ -124,6 +124,16 @@ public static class WebhookServiceCollectionExtensions
         services.AddSingleton<IWebhookHandler>(sp => BuildIssueReplyHandler(
             sp, PlatformKind.GitLab, "note"));
 
+        // (e) A submitted review on one of Tamma's PRs → pr-review-feedback. GitHub only for
+        //     now; every review comment belongs to a submitted review, so this one binding
+        //     covers reviews, single comments and thread replies.
+        services.AddSingleton<IWebhookHandler>(sp => new PrReviewWebhookHandler(
+            sp.GetRequiredService<IHttpClientFactory>(),
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            PlatformKind.GitHub,
+            "pull_request_review.submitted",
+            sp.GetRequiredService<ILogger<PrReviewWebhookHandler>>()));
+
         // ── Dispatcher + handler registry ──
         // Built as a factory so every registered IWebhookHandler lands in the
         // dispatcher's registry at first resolve — no hosted service needed

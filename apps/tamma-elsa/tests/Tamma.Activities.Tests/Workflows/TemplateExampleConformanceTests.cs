@@ -311,12 +311,11 @@ public class TemplateExampleConformanceTests
             // 41-28 review stage cannot regress them to the legacy half.
             [("ux_designer", "review-design")] = "review",
             [("ux_designer", "audit-accessibility")] = "review",
-            // The three Epic 41 triage cells instruct the 26-1 TriageDecision wire
+            // The Epic 41 triage cells instruct the 26-1 TriageDecision wire
             // (priority/type/complexity/automation closed enums + required reasoning) —
             // the same wire (product_owner, triage-intake) is BOUND to. Closed enums plus a
-            // required field make acceptance discriminating. 41-11 / 41-17 / 41-16 bind them.
+            // required field make acceptance discriminating. 41-11 / 41-16 bind them.
             [("architect", "triage-tech-debt")] = "triage-decision",
-            [("senior_developer", "triage-pr")] = "triage-decision",
             [("tester", "manage-regression")] = "triage-decision",
         };
 
@@ -435,7 +434,8 @@ public class TemplateExampleConformanceTests
             [("developer", "implement-fix")] = "file-format code output; callers read only the llm-call success flag",
             [("developer", "refactor")] = "file-format code output; callers read only the llm-call success flag",
             [("developer", "debug")] = "file-format code output; DebuggingWorkflow.applyFix reads only the llm-call success flag",
-            [("developer", "address-review-comments")] = "patch text; ReviewFixWorkflow.ExtractGenerateSuccess reads only the llm-call success flag",
+            [("developer", "address-review-comments")] = "patch text; no compiled dispatch site (pr-review-feedback fixes through the coding-agent run)",
+            [("senior_developer", "triage-pr")] = "cell-local {threads:[{threadId, decision, reply}]} shape; ReviewFeedbackPlan.ParseTriage fails each unclear thread closed to needs-human",
             [("developer", "write-tests")] = "file-format test code; the TestSpec producer is the SEPARATE bound (tester, write-tests) cell",
             [("devops", "implement-infrastructure")] = "file-format infrastructure code; callers read only the llm-call success flag",
             [("devops", "configure-cicd")] = "file-format pipeline configuration; callers read only the llm-call success flag",

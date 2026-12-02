@@ -88,6 +88,18 @@ public interface IGitMediationService
     /// <summary>Add and/or remove PR labels in ONE op (D2 — first failure is a loud typed failure). Write op.</summary>
     Task<GitMediationResult> UpdatePullRequestLabelsAsync(Guid? tenantId, string repo, int prNumber, PrLabelsRequest body, CancellationToken ct = default);
 
+    /// <summary>
+    /// The PR's open review threads that need an answer from Tamma (pr-review-feedback):
+    /// unresolved, not outdated, and the latest comment is from someone with write access or
+    /// a known review bot, not from Tamma. Also returns the people whose latest review
+    /// requested changes. Read op.
+    /// </summary>
+    Task<GitMediationResult> ListReviewThreadsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default);
+
+    /// <summary>Reply inside a review thread and, when asked, resolve it. A resolve the
+    /// platform refuses is reported as <c>ThreadResolved=false</c>, not a failure. Write op.</summary>
+    Task<GitMediationResult> ReplyToReviewThreadAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct = default);
+
     /// <summary>Toggle the PR's draft state (GraphQL-backed on GitHub). Write op.</summary>
     Task<GitMediationResult> SetPullRequestDraftAsync(Guid? tenantId, string repo, int prNumber, PrDraftRequest body, CancellationToken ct = default);
 }
