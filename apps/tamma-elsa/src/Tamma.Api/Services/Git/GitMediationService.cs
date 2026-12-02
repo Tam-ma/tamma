@@ -130,6 +130,10 @@ public sealed class GitMediationService : IGitMediationService
         => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.BranchDeleteOperation, GitEventTypes.BranchDeletedFailed, correlationId, ct,
             () => DeleteBranchCoreAsync(tenantId, repo, branchName, correlationId, ct));
 
+    public Task<GitMediationResult> ScanBranchesForCleanupAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct = default)
+        => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.BranchCleanupScanOperation, GitEventTypes.BranchCleanupScanFailed, correlationId, ct,
+            () => ScanBranchesForCleanupCoreAsync(tenantId, repo, correlationId, ct));
+
     public Task<GitMediationResult> CreateReleaseAsync(Guid? tenantId, string repo, CreateReleaseRequest body, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(body);
@@ -976,6 +980,104 @@ public sealed class GitMediationService : IGitMediationService
         PModels.PrFileStatus.Copied => "copied",
         _ => "changed",
     };
+
+    private async Task<GitMediationResult> ScanBranchesForCleanupCoreAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct)
+    {
+        var op = GitEventTypes.BranchCleanupScanOperation;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, GitEventTypes.BranchCleanupScanFailed, correlationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, GitEventTypes.BranchCleanupScanFailed, correlationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var repoRes = await cred.Client.GetRepoAsync(owner, repoName, ct).ConfigureAwait(false);
+        if (repoRes is not PlatformResult<PModels.Repo>.Ok repoOk || string.IsNullOrWhiteSpace(repoOk.Value.DefaultBranch))
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.BranchCleanupScanFailed, correlationId, cred.Source,
+                Describe(repoRes), new { step = "repo" }, ct).ConfigureAwait(false);
+        var defaultBranch = repoOk.Value.DefaultBranch;
+
+        var branchesRes = await cred.Client.ListRepoBranchesAsync(owner, repoName, ct).ConfigureAwait(false);
+        if (branchesRes is not PlatformResult<IReadOnlyList<PModels.Branch>>.Ok branchesOk)
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.BranchCleanupScanFailed, correlationId, cred.Source,
+                Describe(branchesRes), new { step = "branches" }, ct).ConfigureAwait(false);
+
+        var scanned = new List<GitCleanupBranchDto>();
+        foreach (var branch in branchesOk.Value.Where(b => Tamma.Core.Git.TammaBranchNames.IsTammaBranch(b.Name)))
+        {
+            var isDefault = string.Equals(branch.Name, defaultBranch, StringComparison.Ordinal);
+            if (branch.Protected || isDefault)
+            {
+                // Never deleted, so no further reads.
+                scanned.Add(new GitCleanupBranchDto { Name = branch.Name, Protected = branch.Protected, IsDefault = isDefault, FactsComplete = true });
+                continue;
+            }
+            scanned.Add(await ScanOneBranchAsync(cred.Client, owner, repoName, branch.Name, defaultBranch, ct).ConfigureAwait(false));
+        }
+
+        var ok = new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = "Done",
+            CleanupBranches = scanned,
+            CorrelationId = correlationId,
+        };
+        await EmitAsync(GitEventTypes.BranchCleanupScanSuccess, op, tenantId, repo, correlationId, cred.Source, null,
+            new { branchCount = scanned.Count, incompleteCount = scanned.Count(b => !b.FactsComplete) }, ct).ConfigureAwait(false);
+        return ok;
+    }
+
+    private static async Task<GitCleanupBranchDto> ScanOneBranchAsync(
+        IGitPlatformClient client, string owner, string repoName, string branchName, string defaultBranch, CancellationToken ct)
+    {
+        var complete = true;
+
+        var prs = new List<GitCleanupPrDto>();
+        var prRes = await client.ListPullRequestsForBranchAsync(owner, repoName, branchName, ct).ConfigureAwait(false);
+        if (prRes is PlatformResult<IReadOnlyList<PModels.PullRequest>>.Ok prOk)
+        {
+            // The head filter matches on name; skip a fork PR that happens to share it.
+            prs.AddRange(prOk.Value
+                .Where(p => string.Equals(p.SourceBranch, branchName, StringComparison.Ordinal))
+                .Select(p => new GitCleanupPrDto
+                {
+                    State = PrStateWire(p.State),
+                    // The real close time; the last update (never earlier) when the platform
+                    // does not report it.
+                    ClosedAt = p.State == PModels.PullRequestState.Open ? null : (p.ClosedAt ?? p.UpdatedAt).UtcDateTime,
+                }));
+        }
+        else
+        {
+            complete = false;
+        }
+
+        var authors = new List<string>();
+        var ownRes = await client.ListBranchOnlyCommitsAsync(owner, repoName, branchName, defaultBranch, ct).ConfigureAwait(false);
+        if (ownRes is PlatformResult<IReadOnlyList<PModels.Commit>>.Ok ownOk)
+            authors.AddRange(ownOk.Value.Select(c => c.AuthorName).Distinct(StringComparer.Ordinal));
+        else
+            complete = false;
+
+        DateTime? lastCommitAt = null;
+        var tipRes = await client.ListCommitsAsync(new PModels.ListCommitsRequest(owner, repoName, branchName), ct).ConfigureAwait(false);
+        if (tipRes is PlatformResult<IReadOnlyList<PModels.Commit>>.Ok tipOk && tipOk.Value.Count > 0)
+            lastCommitAt = tipOk.Value.Max(c => c.Timestamp).UtcDateTime;
+        else
+            complete = false;
+
+        return new GitCleanupBranchDto
+        {
+            Name = branchName,
+            FactsComplete = complete,
+            CommitAuthors = authors,
+            PullRequests = prs,
+            LastCommitAt = lastCommitAt,
+        };
+    }
 
     private async Task<GitMediationResult> DeleteBranchCoreAsync(Guid? tenantId, string repo, string branchName, string correlationId, CancellationToken ct)
     {

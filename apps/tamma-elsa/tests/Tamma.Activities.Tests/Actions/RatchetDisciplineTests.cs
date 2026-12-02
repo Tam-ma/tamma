@@ -127,9 +127,11 @@ public class RatchetDisciplineTests
             // line is half of IS the visibility the D17 rule demands.
             // RE-SEEDED 3 → 4 (PR #591, 2026-12-01): GetClarificationAnswersAsync,
             // the clarification re-entry check step, same circularity argument.
-            // RE-SEEDED 4 → 5 (pr-review-feedback, 2026-12-02): GetReviewThreadsAsync,
+            // RE-SEEDED 4 → 5 (branch-cleanup, 2026-12-02): ScanBranchesForCleanupAsync,
+            // the branch-cleanup check step, same circularity argument.
+            // RE-SEEDED 5 → 6 (pr-review-feedback, 2026-12-02): GetReviewThreadsAsync,
             // the review-thread check step, same circularity argument.
-            5),
+            6),
     ];
 
     /// <summary>
@@ -340,8 +342,9 @@ public class RatchetDisciplineTests
                 ["NotDiRegisteredTools"] = 1,
                 // 2 → 3 (Story 35-6, 2026-11-26): GetTokenQuotaAsync admitted.
                 // 3 → 4 (PR #591, 2026-12-01): GetClarificationAnswersAsync admitted.
-                // 4 → 5 (pr-review-feedback, 2026-12-02): GetReviewThreadsAsync admitted.
-                ["KnownNonEffectClientMethods.ReviewedExceptions"] = 5,
+                // 4 → 5 (branch-cleanup, 2026-12-02): ScanBranchesForCleanupAsync admitted.
+                // 5 → 6 (pr-review-feedback, 2026-12-02): GetReviewThreadsAsync admitted.
+                ["KnownNonEffectClientMethods.ReviewedExceptions"] = 6,
             },
             "these are the values the four pins were SEEDED at. Changing one is a re-seed and must "
             + "be argued for in the diff, never a silent literal edit.");

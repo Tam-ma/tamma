@@ -1,0 +1,98 @@
+# Workflow: Document Lifecycle
+
+| | |
+|---|---|
+| **Definition ID** | `document-lifecycle` |
+| **Class** | `DocumentLifecycleWorkflow` |
+| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DocumentLifecycleWorkflow.cs` |
+| **Logic** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/Helpers/DocumentLifecycleHelper.cs` |
+| **Started by** | Every document-producing binding, waiting for completion: [ADR Authoring](Workflow-ADR-Authoring), [Acceptance Criteria Authoring](Workflow-Acceptance-Criteria-Authoring), [Ambiguity Scoring](Workflow-Ambiguity-Scoring), [Backlog Prioritization](Workflow-Backlog-Prioritization), [Clarifying Questions](Workflow-Clarifying-Questions) (twice), [Debug Diagnosis](Workflow-Debug-Diagnosis), [Design Proposal](Workflow-Design-Proposal), [Issue Decomposition](Workflow-Issue-Decomposition), [Plan Generation](Workflow-Plan-Generation), [Research](Workflow-Research), [Task Creation](Workflow-Task-Creation), [Test Case Creation](Workflow-Test-Case-Creation), [Triage Context Gathering](Workflow-Triage-Context-Gathering), [Triage PO Decision](Workflow-Triage-PO-Decision) |
+| **Waits** | `WaitForDocumentDecisionActivity` at the accept stage. No timeout. |
+
+Line references without a path point into the source file above.
+
+## Purpose
+
+One lifecycle for every typed document (plan, review, test spec, diagnosis, and so on): **produce → validate (with bounded repair) → review → revise (bounded) → accept**. The caller says which role and action produce the document and which type it is. The graph only routes; the decisions are in `DocumentLifecycleHelper`.
+
+See [How work documents are reviewed](Document-Lifecycle) for the idea behind it.
+
+## Steps
+
+1. **Init** (line 165). Reads the inputs, resolves the acceptance rules, and starts a decision session.
+2. **Compute Re-Entry Position** (line 229) and **Apply Re-Entry** (line 241). Checks the document store for this issue and type. After a crash the run continues where it was:
+   - already accepted → emit `DOCUMENT.REENTERED` and finish as accepted (no second `DOCUMENT.ACCEPTED`);
+   - at review → skip to review;
+   - at accept → wait for the decision again;
+   - a revision to validate → validate;
+   - otherwise produce.
+3. **Produce** (line 308). Dispatches [LLM Call](Workflow-LLM-Call) with `agentRole = producerRole`, `action = producerAction`, the producer variables, and tools off. Emits `DOCUMENT.PRODUCED.SUCCESS` or `.FAILED`.
+4. **Validate Draft** (line 349). Runs the document type's validator (with `validationContextJson` when given). A failed or unparseable produce counts as a validation failure (`PRODUCE_FAILED`). Emits `DOCUMENT.VALIDATED.*`.
+   - Invalid and repair budget left → **Dispatch Repair** (line 427, LLM Call with the violations in the feedback variable) → validate again.
+   - Invalid and no budget left → escalate `validation-exhausted`.
+5. **Ambiguity Check** (line 455). If the document is an ambiguity assessment, or the caller passed `ambiguityScore`, a score at or above the threshold (default 0.7) escalates `ambiguity-above-threshold`.
+6. **Review**. Emits `DOCUMENT.REVIEW_REQUESTED`, dispatches the review workflow (default [Document Review](Workflow-Document-Review), line 481), then emits `DOCUMENT.REVIEWED`. The review routes:
+   - `Approve` → accept stage;
+   - `RequestChanges` or `NeedsDiscussion` with rounds left → **Revise** (emit `DOCUMENT.REVISION_STARTED`, dispatch LLM Call, line 578) → validate again;
+   - no rounds left → escalate `rounds-exhausted`;
+   - unreadable review → escalate `review-undecidable`.
+7. **Accept**.
+   - **Build Acceptance Request** (line 603).
+   - When `deliveryWorkflowDefinitionId` is set and this is the first entry to accept, **Dispatch Delivery** (line 673). Only [Design Proposal Delivery](Workflow-Design-Proposal-Delivery) uses this. A failed or missing delivery result escalates as `delivery-failed` before the acceptance request is published.
+   - **Publish Acceptance Request** (line 628). Sends the request to the engine channel. A transport error is logged, not fatal.
+   - **Wait For Document Decision** (line 635). Suspends until `POST /elsa/api/documents/decision/resume` supplies a decision (`Accept`, `RequestRevision`, `Reject`, `Escalate`). The bookmark name includes the tenant, so one tenant cannot resume another's gate.
+   - **Apply Guardrails** (line 693). Can only pass the decision through or turn it into an escalation: accepting a review that is not `Approve` or has a blocking issue escalates; `Reject` from the orchestrator channel escalates (reject is human-only); a revision past the round budget escalates.
+   - Accept → `DOCUMENT.ACCEPTED`; reject → `DOCUMENT.REJECTED`; revision → back to step 6's revise; otherwise `DOCUMENT.ESCALATED`.
+8. **Persist** the final document and **Set Outputs** (line 838).
+
+Defaults (`apps/tamma-elsa/src/Tamma.Core/Documents/Policy/AcceptanceDefaults.cs:36`): 2 repair attempts, 2 revision rounds, ambiguity threshold 0.7.
+
+## Inputs
+
+| Input | Type | Description |
+|-------|------|-------------|
+| `documentType` | string | Document type key, for example `plan`, `diagnosis` |
+| `producerRole` (or `agentRole`) | string | Role for the produce, repair and revise calls |
+| `producerAction` (or `action`) | string | Action for those calls |
+| `producerVariablesJson` | string | Prompt variables |
+| `feedbackVariableName` | string | Variable that carries repair and revise notes |
+| `issueId`, `correlationId` | string | Anchors for the store and events |
+| `tenantId` | string | Tenant scope |
+| `acceptanceRulesJson` | string | Optional rules; defaults when empty |
+| `ambiguityScore` | number | Optional score from an accepted ambiguity assessment |
+| `validationContextJson` | string | Optional context for cross-document checks |
+| `reviewWorkflowDefinitionId` | string | Optional; default `document-review` |
+| `deliveryWorkflowDefinitionId`, `repository`, `issueNumber` | | Optional pre-accept delivery |
+| `sessionId`, `parentDocumentId` | | Optional |
+
+## Outputs
+
+| Output | Description |
+|--------|-------------|
+| `status` | `pending` while waiting for a decision, then `accepted`, `rejected` or `escalated` |
+| `outcome` | For `escalated`: `validation-exhausted`, `ambiguity-above-threshold`, `rounds-exhausted`, `review-undecidable` or `delivery-failed` |
+| `documentId` | Final document id |
+| `lifecycleResult` | Result with lineage (all drafts and reviews) |
+| `documentJson` | Payload of the final document |
+| `decisionNotes` | The decider's notes |
+| `sessionId` | Decision session id |
+
+## Dispatches
+
+| Child | When |
+|-------|------|
+| [LLM Call](Workflow-LLM-Call) | Produce, repair, revise (`producerRole` / `producerAction`) |
+| [Document Review](Workflow-Document-Review) (or the given review workflow) | Each review |
+| The given delivery workflow | Before the first accept request |
+
+## Events
+
+`DOCUMENT.PRODUCED.SUCCESS/FAILED`, `DOCUMENT.VALIDATED.SUCCESS/FAILED`, `DOCUMENT.REVIEW_REQUESTED`, `DOCUMENT.REVIEWED`, `DOCUMENT.REVISION_STARTED`, `DOCUMENT.ACCEPTED`, `DOCUMENT.REJECTED`, `DOCUMENT.ESCALATED`, `DOCUMENT.REENTERED` (`apps/tamma-elsa/src/Tamma.Activities/Documents/DocumentEvents.cs:28`). The decision gate emits `APPROVAL.REQUESTED` and `APPROVAL.PROVIDED`.
+
+## Pending decisions
+
+The decision gate stays suspended until a decision arrives. It emits `APPROVAL.REMINDER.SENT` on a durable timer, using `Documents:DecisionReminderMinutes` (24 hours by default) for the first reminder. Reminders back off up to seven days.
+
+---
+
+_See also: [How work documents are reviewed](Document-Lifecycle) · [Document Review](Workflow-Document-Review) · [LLM Call](Workflow-LLM-Call) · [Workflows](Workflows)_

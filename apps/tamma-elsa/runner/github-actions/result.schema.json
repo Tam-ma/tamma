@@ -21,7 +21,8 @@
     "agent_provider",
     "agent_version",
     "review",
-    "security_scan"
+    "security_scan",
+    "hygiene"
   ],
   "properties": {
     "success": {
@@ -160,6 +161,24 @@
               "preexisting": { "type": "boolean", "description": "The base branch already had it; it does not block." }
             }
           }
+        }
+      }
+    },
+    "hygiene": {
+      "type": ["object", "null"],
+      "description": "Receipt of the secret-file check run before the commit (tamma-desktop docs/spec/REPO-HYGIENE-CONTRACT.md, workflow git-commit-push). Null when the check did not run (nothing to commit, a review or scan, or the agent failed first). Counts only, never paths.",
+      "additionalProperties": false,
+      "required": ["workflow_id", "step_id", "outcome", "workflow_outcome", "counts"],
+      "properties": {
+        "workflow_id": { "const": "git-commit-push" },
+        "step_id": { "const": "hygiene-check" },
+        "outcome": { "enum": ["clean", "secret-staged", "failed"] },
+        "workflow_outcome": { "enum": ["pushed", "blocked-secret", "failed"] },
+        "counts": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["secret"],
+          "properties": { "secret": { "type": "integer", "minimum": 0 } }
         }
       }
     }
