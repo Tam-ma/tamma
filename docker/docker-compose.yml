@@ -169,8 +169,9 @@ services:
       RabbitMq__HostName: rabbitmq
       RabbitMq__UserName: ${RABBITMQ_USER:-tamma}
       RabbitMq__Password: ${RABBITMQ_PASSWORD:-tamma}
-      Elsa__Identity__SigningKey: ${ELSA_SIGNING_KEY:-sufficiently-long-secret-signing-key-for-elsa-jwt-tokens}
-      Elsa__Identity__AdminUser__Password: ${ELSA_ADMIN_PASSWORD:-password}
+      Elsa__Identity__SigningKey: ${ELSA_SIGNING_KEY:?ELSA_SIGNING_KEY is required}
+      Elsa__Identity__AdminPassword: ${ELSA_ADMIN_PASSWORD:?ELSA_ADMIN_PASSWORD is required}
+      Elsa__Identity__AdminApiKey: ${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
       ELSA_SEED_FORCE: ${ELSA_SEED_FORCE:-false}
       TAMMA_SERVICE_API_KEY: ${TAMMA_SERVICE_API_KEY:-}
       TammaApi__BaseUrl: http://tamma-api:3100
@@ -190,6 +191,7 @@ services:
       retries: 3
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # ELSA Studio (Custom Tamma Blazor WASM UI via nginx)
@@ -203,7 +205,7 @@ services:
       # URL must be browser-accessible (Blazor WASM runs client-side)
       ELSASERVER__URL: https://elsa.tamma.dev/elsa/api
       # Auto-login: injected into appsettings.json at startup
-      ELSA_ADMIN_PASSWORD: ${ELSA_ADMIN_PASSWORD:-password}
+      ELSA_ADMIN_PASSWORD: ${ELSA_ADMIN_PASSWORD:?ELSA_ADMIN_PASSWORD is required}
     depends_on:
       elsa-server:
         condition: service_healthy
@@ -240,10 +242,13 @@ services:
       # authenticated caller. The legitimate hop authenticates by presenting the
       # Elsa admin API key (Authorization: ApiKey ...). Must equal the key the
       # engine accepts (the same value nginx injects as ELSA_ADMIN_API_KEY).
-      Elsa__ApiKey: ${ELSA_ADMIN_API_KEY:-}
+      Elsa__ApiKey: ${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
       TAMMA_SERVICE_API_KEY: ${TAMMA_SERVICE_API_KEY:-}
       ConnectionStrings__ControlPlane: ${TAMMA_CONTROL_PLANE_CONNECTION_STRING:?TAMMA_CONTROL_PLANE_CONNECTION_STRING is required}
       Jwt__Secret: ${JWT_SECRET:?JWT_SECRET is required}
+      # Set to 1 to skip the startup wipe of Tamma tables (Program.cs) — needed
+      # after restoring a backup. Empty (the default) keeps today's behaviour.
+      TAMMA_PRESERVE_DB: ${TAMMA_PRESERVE_DB:-}
       Cranl__EncryptionKey: ${CRANL_ENCRYPTION_KEY:?CRANL_ENCRYPTION_KEY is required}
       TAMMA_SECRET_STORE_KEK_PRIMARY: ${TAMMA_SECRET_STORE_KEK_PRIMARY:?TAMMA_SECRET_STORE_KEK_PRIMARY is required}
       GitHub__AppId: ${GITHUB_APP_ID:?GITHUB_APP_ID is required}
@@ -298,6 +303,7 @@ services:
       retries: 3
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # SaaS worker runner (GitHub App installation)
@@ -329,6 +335,7 @@ services:
         condition: service_started
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # Tamma Dashboard (React SPA via nginx)
@@ -393,7 +400,10 @@ services:
       start_period: 60s
       retries: 5
     networks:
-      - tamma-net
+      # Internal-only network: OpenSearch holds logs that can contain personal
+      # data and runs without its security plugin, so nothing outside the log
+      # shippers and Dashboards can reach it, and it has no route to the internet.
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # Infrastructure: OpenSearch Dashboards (log visualization)
@@ -418,6 +428,7 @@ services:
       retries: 5
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # Init: OpenSearch bootstrap (index template, ISM policy, saved objects)
@@ -437,6 +448,7 @@ services:
     restart: "no"
     networks:
       - tamma-net
+      - tamma-logs
 
   # ---------------------------------------------------------------------------
   # OAuth2 Proxy (GitHub OAuth — unified auth for all subdomains)
@@ -483,7 +495,7 @@ services:
       # The nginx Docker image's 20-envsubst-on-templates.sh script only
       # substitutes variables that exist as real env vars, so nginx's own
       # variables ($host, $scheme, etc.) are left untouched.
-      ELSA_ADMIN_API_KEY: ${ELSA_ADMIN_API_KEY:-}
+      ELSA_ADMIN_API_KEY: ${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
     volumes:
       - ./nginx-proxy.conf.template:/etc/nginx/templates/default.conf.template:ro
       - ./nav-header:/etc/nginx/nav-header:ro
@@ -517,3 +529,8 @@ volumes:
 networks:
   tamma-net:
     driver: bridge
+  # Log network for OpenSearch (see the opensearch service). `internal: true`
+  # means no published ports and no outbound internet from this network.
+  tamma-logs:
+    driver: bridge
+    internal: true

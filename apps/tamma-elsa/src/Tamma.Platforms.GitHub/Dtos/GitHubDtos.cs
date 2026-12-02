@@ -11,6 +11,14 @@ namespace Tamma.Platforms.GitHub.Dtos;
 internal sealed class GitHubOwnerDto
 {
     [JsonPropertyName("login")] public string? Login { get; set; }
+    /// <summary><c>User</c>, <c>Organization</c> or <c>Bot</c>.</summary>
+    [JsonPropertyName("type")] public string? Type { get; set; }
+}
+
+internal sealed class GitHubPermissionDto
+{
+    /// <summary><c>admin</c> | <c>maintain</c> | <c>write</c> | <c>triage</c> | <c>read</c> | <c>none</c>.</summary>
+    [JsonPropertyName("permission")] public string? Permission { get; set; }
 }
 
 internal sealed class GitHubRepoDto
@@ -120,6 +128,7 @@ internal sealed class GitHubCommentDto
     [JsonPropertyName("body")] public string? Body { get; set; }
     [JsonPropertyName("user")] public GitHubOwnerDto? User { get; set; }
     [JsonPropertyName("created_at")] public DateTimeOffset CreatedAt { get; set; }
+    [JsonPropertyName("author_association")] public string? AuthorAssociation { get; set; }
     // Review comments only — null on plain issue comments.
     [JsonPropertyName("path")] public string? Path { get; set; }
     [JsonPropertyName("line")] public int? Line { get; set; }
@@ -133,6 +142,7 @@ internal sealed class GitHubIssueDto
     [JsonPropertyName("state")] public string? State { get; set; }
     [JsonPropertyName("html_url")] public string? HtmlUrl { get; set; }
     [JsonPropertyName("labels")] public List<GitHubLabelDto>? Labels { get; set; }
+    [JsonPropertyName("user")] public GitHubOwnerDto? User { get; set; }
 
     /// <summary>Epic 31 P3 — non-null when the "issue" row is actually a
     /// pull request (GitHub's issues endpoint returns both;
@@ -196,6 +206,7 @@ internal sealed class GitHubWorkflowRunDto
     [JsonPropertyName("html_url")] public string? HtmlUrl { get; set; }
     [JsonPropertyName("event")] public string? Event { get; set; }
     [JsonPropertyName("path")] public string? Path { get; set; }
+    [JsonPropertyName("display_title")] public string? DisplayTitle { get; set; }
     [JsonPropertyName("head_branch")] public string? HeadBranch { get; set; }
     [JsonPropertyName("created_at")] public DateTimeOffset CreatedAt { get; set; }
     [JsonPropertyName("updated_at")] public DateTimeOffset UpdatedAt { get; set; }

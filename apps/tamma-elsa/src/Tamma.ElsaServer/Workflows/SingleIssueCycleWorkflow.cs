@@ -15,6 +15,7 @@ using Tamma.Activities.Context;
 using Tamma.Activities.Documents;
 using Tamma.Core.Documents.Resume;
 using Tamma.Core.Documents.Types;
+using Tamma.Core.Requirements;
 using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
 
@@ -27,10 +28,14 @@ namespace Tamma.ElsaServer.Workflows;
 /// Receives a pre-selected work item from the ADL Orchestrator.
 ///
 /// Flow:
-///   Validate Work Item → Gather Context → Generate Plan → Review Plan
+///   Validate Work Item → Pre-Route → Score Ambiguity (+ advisory automation verdict)
+///     ├─ unclear → Clarifying Questions (posted on the issue; a reply there resumes the
+///     │    wait) → answers incorporated → Gather Context; no answer → needs-human hand-off
+///     └─ clear → Gather Context
+///   Gather Context → Generate Plan → Review Plan
 ///     ├─ approved → Create Tasks → Review Tasks → Create Branch
 ///     │    → TDD Cycle (per task) → Create PR → CI Check
-///     │    → Code Review → Merge → Report Complete
+///     │    → Security Scan → Code Review Panel → Merge → Report Complete
 ///     ├─ defer → Create Deferred Issues → Report (deferred)
 ///     ├─ split → Create Sub-Issues → Report (split)
 ///     └─ needsHuman → Report (needsHuman)
@@ -128,6 +133,12 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Value = new Input<object?>(ctx =>
             {
                 var repo = ctx.GetInput<string>("repository") ?? "";
+                // Remember the cycle's identity first (before tenant validation can throw), so
+                // every end — an invalid work item, a pre-route handoff, an early fault —
+                // records its one CYCLE.OUTCOME.RECORDED.
+                CycleEndedNotificationHandler.RememberCycle(
+                    ctx.GetWorkflowExecutionContext().Properties,
+                    ctx.GetInput<int>("issueNumber"), repo, ctx.GetInput<string>("tenantId"));
                 workItemJson.Set(ctx, ctx.GetInput<string>("workItemJson") ?? "");
                 botAssignee.Set(ctx, ctx.GetInput<string>("botAssignee") ?? "tamma-bot");
                 baseBranch.Set(ctx, ctx.GetInput<string>("baseBranch") ?? "main");
@@ -278,10 +289,20 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["addLabels"] = new[] { "tamma-answered", "tamma-completed" },
                 ["removeLabels"] = new[] { "tamma-processing" },
                 ["closeIssue"] = true,
+                ["tenantId"] = tenantId.Get(ctx),
             }),
-            WaitForCompletion = new(false),
+            // Awaited: the answer is the deliverable. Success is reported only after the
+            // comment is posted and the issue is confirmed closed.
+            WaitForCompletion = new(true),
+            Result = new(subResult),
         };
         notifyQuestionAnswered.SetDisplayText("Post Question Answer & Close");
+
+        var questionAnswerPostedOk = StepGate("QuestionAnswerPostedOk", "Answer Posted & Issue Closed?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "post-question-answer",
+            ctx => "update-issue-status did not confirm the answer was posted and the issue closed: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
 
         var reportQuestionAnswered = new ReportCycleResultActivity
         {
@@ -302,6 +323,215 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         reportPreRouteNeedsHuman.SetDisplayText("Report Pre-Route Needs Human");
 
         // ================================================================
+        // 1c. Ask for requirements before planning.
+        // Score how clear the request is (product_owner / score-ambiguity, via the
+        // ambiguity-scoring lifecycle binding; the threshold is acceptance-rules config,
+        // never a constant here). A clear request goes on to context gathering. An unclear
+        // one runs clarifying-questions: the questions are posted on the issue, the wait
+        // has a durable timeout, a reply on the issue (issue-comment webhook) resumes it,
+        // and product_owner / incorporate-answers produces the clarified requirement that
+        // planning then uses. No answer → an honest needs-human hand-off (label + comment
+        // + needsHuman report), never a silent continue. Every awaited result is checked.
+        // An advisory automation verdict is recorded at intake and after clarification;
+        // nothing here branches on it (the orchestrator reads it).
+        // ================================================================
+        var ambiguityDecision = builder.WithVariable<string>("AmbiguityDecision", "").Persisted();
+        var ambiguityStatus = builder.WithVariable<string>("AmbiguityStatus", "").Persisted();
+        var ambiguityScore = builder.WithVariable<double>("AmbiguityScore", 0d).Persisted();
+        var ambiguityThreshold = builder.WithVariable<double>("AmbiguityThreshold", 0d).Persisted();
+        var ambiguityAssessment = builder.WithVariable<string>("AmbiguityAssessment", "").Persisted();
+        var clarifyRoute = builder.WithVariable<string>("ClarifyRoute", ClarifyRouteFailed).Persisted();
+        var clarifyStatus = builder.WithVariable<string>("ClarifyStatus", "").Persisted();
+        var clarifyHandOffMessage = builder.WithVariable<string>("ClarifyHandOffMessage", "").Persisted();
+        // The work item enriched with the clarified requirement; empty until clarification
+        // succeeds (planning then reads the original work item).
+        var requirementsJson = builder.WithVariable<string>("RequirementsJson", "").Persisted();
+        // The accepted resolution document from clarifying-questions (incorporate-answers).
+        var clarifiedJson = builder.WithVariable<string>("ClarifiedJson", "").Persisted();
+
+        var scoreAmbiguity = new DispatchWorkflow
+        {
+            Id = "ScoreAmbiguity",
+            Name = "Score Ambiguity",
+            WorkflowDefinitionId = new("ambiguity-scoring"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["issueId"] = $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}",
+                ["requirement"] = workItemJson.Get(ctx),
+                ["context"] = "",
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        scoreAmbiguity.SetDisplayText("Score Ambiguity");
+
+        var extractAmbiguity = Assign(ambiguityDecision, ctx =>
+        {
+            var result = subResult.Get(ctx);
+            ambiguityStatus.Set(ctx, ReadString(result, "status"));
+            ambiguityScore.Set(ctx, ReadDouble(result, "score"));
+            ambiguityThreshold.Set(ctx, ReadDouble(result, "threshold"));
+            ambiguityAssessment.Set(ctx, ReadString(result, "assessment"));
+            return (object)ReadString(result, "decision");
+        }, "ExtractAmbiguity", "Extract Ambiguity");
+
+        var ambiguityOk = StepGate("AmbiguityOk", "Ambiguity Scored?",
+            ctx => IsAmbiguityDecisionUsable(ambiguityDecision.Get(ctx)),
+            failedStepId, failedDetail, "ambiguity-scoring",
+            ctx => $"ambiguity-scoring returned no usable decision (status '{ambiguityStatus.Get(ctx)}')");
+
+        // The two verdict nodes are declared with literal Id/Name so the static workflow-map
+        // generator (packages/workflow-viewer) can read them; ConfigureVerdict wires the inputs.
+        RecordAutomationVerdictActivity ConfigureVerdict(
+            RecordAutomationVerdictActivity record, string stage,
+            Func<Elsa.Expressions.Models.ExpressionExecutionContext, string> clarity)
+        {
+            record.Stage = new Input<string>(stage);
+            record.Clarity = new Input<string?>(ctx => clarity(ctx));
+            record.AmbiguityScore = new Input<double>(ctx => ambiguityScore.Get(ctx));
+            record.AmbiguityThreshold = new Input<double>(ctx => ambiguityThreshold.Get(ctx));
+            record.FixedCheckpoints = new Input<string[]?>(ctx => FixedHumanCheckpoints(requireProdApproval.Get(ctx)));
+            record.Repository = new Input<string?>(ctx => repository.Get(ctx));
+            record.IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx));
+            record.TenantId = new Input<string?>(ctx => tenantId.Get(ctx));
+            record.SetDisplayText(record.Name ?? record.Id);
+            return record;
+        }
+
+        var recordVerdictAtIntake = new RecordAutomationVerdictActivity
+        {
+            Id = "RecordVerdictAtIntake",
+            Name = "Record Automation Verdict (intake)",
+        };
+        ConfigureVerdict(recordVerdictAtIntake, "intake",
+            ctx => ambiguityDecision.Get(ctx) == AmbiguityDecisionClarify
+                ? AutomationVerdict.ClarityUnclear
+                : AutomationVerdict.ClarityClear);
+
+        var needsClarification = new FlowDecision(ctx => ambiguityDecision.Get(ctx) == AmbiguityDecisionClarify)
+        {
+            Id = "NeedsClarification",
+            Name = "Needs Clarification?",
+        };
+        needsClarification.SetDisplayText("Needs Clarification?");
+
+        var askClarifyingQuestions = new DispatchWorkflow
+        {
+            Id = "AskClarifyingQuestions",
+            Name = "Ask Clarifying Questions",
+            WorkflowDefinitionId = new("clarifying-questions"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["sessionId"] = Guid.NewGuid(),
+                ["issueId"] = $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}",
+                ["requirement"] = workItemJson.Get(ctx),
+                ["ambiguityContext"] = ambiguityAssessment.Get(ctx) ?? "",
+                // The questions are posted on this issue, and a reply there resumes the wait.
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        askClarifyingQuestions.SetDisplayText("Ask Clarifying Questions");
+
+        var extractClarification = Assign(clarifyRoute, ctx =>
+        {
+            var result = subResult.Get(ctx);
+            var status = ReadString(result, "status");
+            clarifyStatus.Set(ctx, status);
+            var route = RouteClarification(result);
+            clarifiedJson.Set(ctx, ReadString(result, "clarifiedRequirement"));
+            clarifyHandOffMessage.Set(ctx, ClarificationHandOffMessage(status));
+            return (object)route;
+        }, "ExtractClarification", "Extract Clarification");
+
+        var clarificationOutcome = new FlowSwitch
+        {
+            Id = "ClarificationOutcome",
+            Name = "Clarification Outcome",
+            Cases =
+            {
+                new FlowSwitchCase("Clarified", ctx => clarifyRoute.Get(ctx) == ClarifyRouteClarified),
+                new FlowSwitchCase("HandOff", ctx => clarifyRoute.Get(ctx) == ClarifyRouteHandOff),
+                new FlowSwitchCase("Failed", ctx => true),
+            },
+        };
+        clarificationOutcome.SetDisplayText("Clarification Outcome");
+
+        // Clarified: planning reads the enriched work item (see EffectiveWorkItem below).
+        var applyClarification = Assign(requirementsJson,
+            ctx => (object)EnrichWorkItem(workItemJson.Get(ctx), clarifiedJson.Get(ctx)),
+            "ApplyClarification", "Apply Clarified Requirement");
+
+        var recordVerdictAfterClarification = new RecordAutomationVerdictActivity
+        {
+            Id = "RecordVerdictAfterClarification",
+            Name = "Record Automation Verdict (after clarification)",
+        };
+        ConfigureVerdict(recordVerdictAfterClarification, "after-clarification",
+            _ => AutomationVerdict.ClarityClarified);
+
+        var notifyClarified = NotifyIssue("NotifyClarified", repository, issueNumber,
+            "✅ Thanks — the answers were incorporated into the requirements. Continuing to planning.");
+
+        var clarificationFailed = StepGate("ClarificationFailed", "Clarification Failed",
+            _ => false,
+            failedStepId, failedDetail, "clarifying-questions",
+            ctx => $"clarifying-questions did not produce a usable result (status '{clarifyStatus.Get(ctx)}')");
+
+        // HandOff: awaited, so the label and the comment are confirmed before we report.
+        var handOffClarification = new DispatchWorkflow
+        {
+            Id = "HandOffClarification",
+            Name = "Hand Off: Requirements Unclear",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["message"] = clarifyHandOffMessage.Get(ctx),
+                ["addLabels"] = new[] { "needs-human" },
+                ["removeLabels"] = new[] { "tamma-processing" },
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        handOffClarification.SetDisplayText("Hand Off: Requirements Unclear");
+
+        var clarificationHandOffPosted = StepGate("ClarificationHandOffPosted", "Hand-Off Posted?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "clarification-handoff",
+            ctx => "update-issue-status did not confirm the needs-human hand-off was posted: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
+
+        var emitClarificationHandedOff = new EmitCycleEventActivity
+        {
+            Id = "EmitClarificationHandedOff",
+            Name = "Emit CYCLE.CLARIFICATION.HANDED_OFF",
+            EventType = new Input<string>(_ => CycleEvents.ClarificationHandedOff),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            StepId = new Input<string?>(_ => "clarifying-questions"),
+            // A timeout or an unanswered question is an outcome, not an error.
+            OutcomeStatus = new Input<string?>(ctx => clarifyStatus.Get(ctx)),
+        };
+        emitClarificationHandedOff.SetDisplayText("Emit CYCLE.CLARIFICATION.HANDED_OFF");
+
+        var reportClarificationNeedsHuman = new ReportCycleResultActivity
+        {
+            Id = "ReportClarificationNeedsHuman",
+            Name = "Report Clarification Needs Human",
+            Reason = new("needsHuman"),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        reportClarificationNeedsHuman.SetDisplayText("Report Clarification Needs Human");
+
+        // ================================================================
         // 2. Gather Context (sub-workflow)
         // ================================================================
         var gatherContext = new DispatchWorkflow
@@ -313,7 +543,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             {
                 ["repository"] = repository.Get(ctx),
                 ["issueNumber"] = issueNumber.Get(ctx),
-                ["workItemJson"] = workItemJson.Get(ctx),
+                ["workItemJson"] = EffectiveWorkItem(workItemJson.Get(ctx), requirementsJson.Get(ctx)),
                 ["conventions"] = conventions.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
             }),
@@ -347,7 +577,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["poSummary"] = poSummary.Get(ctx),
                 ["contextIds"] = contextIds.Get(ctx),
-                ["workItemJson"] = workItemJson.Get(ctx),
+                ["workItemJson"] = EffectiveWorkItem(workItemJson.Get(ctx), requirementsJson.Get(ctx)),
                 ["reviewNotes"] = reviewNotes.Get(ctx),
                 ["revisionNumber"] = planRevisionCount.Get(ctx),
                 ["conventions"] = conventions.Get(ctx),
@@ -930,6 +1160,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         };
         emitTaskDeferredDocs.SetDisplayText("Emit ROUTE.TASK.DEFERRED_TO_HUMAN (docs)");
 
+        // Deferred work is carried to the end of the cycle: a cycle that deferred a task
+        // does not close the issue or report a plain success.
+        var deferredTaskIds = builder.WithVariable<string>("DeferredTaskIds", "").Persisted();
+        var recordDeferredDocs = Assign(deferredTaskIds, ctx =>
+            (object)AppendDeferredTask(deferredTaskIds.Get(ctx), currentTaskId.Get(ctx)),
+            "RecordDeferredDocs", "Record Deferred Task");
+
         var notifyDocsDeferred = NotifyIssue("NotifyDocsDeferred", repository, issueNumber,
             "📝 Documentation task deferred to human assignee (docs workflow pending Epic 41-24/25/26).",
             new[] { "needs-human" });
@@ -1014,24 +1251,226 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             "IncrementTask", "Next Task");
 
         // ================================================================
-        // 11a. Dispatch Code Review (fire & forget — LLM reviews the PR)
+        // 11a. The two pull-request gates before the human merge gate.
+        //
+        // (1) Security scan (security-scan, awaited): the runner's deterministic scan.
+        //     blocked     → a person (needsHuman) with the findings on the PR. Never the
+        //                   merge gate. Overriding a block is the catalogued action
+        //                   effect:security.scan.override; no path here performs it.
+        //     unavailable → recorded (SECURITY.SCAN.UNAVAILABLE + a PR comment) and treated
+        //                   as not passed: the human merge gate decides.
+        //     passed      → on to the review.
+        // (2) Code review panel (code-review-panel, awaited): one read-only review run of
+        //     the PR diff per panel role. Any request_changes → a person (needsHuman), with
+        //     the findings posted on the PR. An unreadable result fails the cycle. Only an
+        //     all-approve result reaches the merge gate. A platform with no read-only
+        //     review mode skips the panel with an audit event and goes to the merge gate.
+        //
+        // There is no automatic fix round: review-fix does not commit or push, so a
+        // "fixed" re-review would review the same branch again.
         // ================================================================
-        var dispatchCodeReview = new DispatchWorkflow
+        var scanStatus = builder.WithVariable<string>("SecurityScanStatus", "").Persisted();
+        var prReviewDecision = builder.WithVariable<string>("PrReviewDecision", "").Persisted();
+        // The commit each gate judged. Checked against the branch head when the merge gate
+        // opens, and by the API right before the merge.
+        var scannedSha = builder.WithVariable<string>("ScannedSha", "").Persisted();
+        var reviewedSha = builder.WithVariable<string>("ReviewedSha", "").Persisted();
+        var judgedSha = builder.WithVariable<string>("JudgedSha", "").Persisted();
+        var judgedHeadDetail = builder.WithVariable<string>("JudgedHeadDetail", "").Persisted();
+        var scanRunnerOutdated = builder.WithVariable<bool>("ScanRunnerOutdated", false).Persisted();
+
+        // The base branch's Tamma runner is too old for the two gates. Not an error: a
+        // person upgrades it. Comment with the upgrade command, record it, hand over.
+        // (Each node is declared on its own line, with a literal id and name, so the
+        // wiki's workflow map can read it from this source.)
+        var notifyRunnerOutdatedAtScan = NotifyIssue("NotifyRunnerOutdatedAtScan", repository, issueNumber,
+            "🔧 The Tamma runner on the base branch is too old to scan or review this pull request. "
+            + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
+            + " Until then a person needs to take this pull request from here.",
+            new[] { "needs-human" });
+        var emitRunnerOutdatedAtScan = GateEvent("EmitRunnerOutdatedAtScan", "Emit REVIEW_GATES.RUNNER.OUTDATED",
+            ReviewGateEvents.RunnerOutdated, Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated,
+            _ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote, issueNumber, prNumber, repository, tenantId);
+        var reportRunnerOutdatedAtScan = NeedsHumanReport("ReportRunnerOutdatedAtScan", "Report Runner Outdated", issueNumber);
+
+        var notifyRunnerOutdatedAtReview = NotifyIssue("NotifyRunnerOutdatedAtReview", repository, issueNumber,
+            "🔧 The Tamma runner on the base branch is too old to scan or review this pull request. "
+            + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
+            + " Until then a person needs to take this pull request from here.",
+            new[] { "needs-human" });
+        var emitRunnerOutdatedAtReview = GateEvent("EmitRunnerOutdatedAtReview", "Emit REVIEW_GATES.RUNNER.OUTDATED",
+            ReviewGateEvents.RunnerOutdated, Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated,
+            _ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote, issueNumber, prNumber, repository, tenantId);
+        var reportRunnerOutdatedAtReview = NeedsHumanReport("ReportRunnerOutdatedAtReview", "Report Runner Outdated", issueNumber);
+
+        var scanRunnerOutdatedCheck = new FlowDecision(ctx => scanRunnerOutdated.Get(ctx))
+        { Id = "ScanRunnerOutdated", Name = "Runner Too Old To Scan?" };
+        scanRunnerOutdatedCheck.SetDisplayText("Runner Too Old To Scan?");
+
+        var panelRunnerOutdatedCheck = new FlowDecision(ctx =>
+            prReviewDecision.Get(ctx) == Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated)
+        { Id = "PanelRunnerOutdated", Name = "Runner Too Old To Review?" };
+        panelRunnerOutdatedCheck.SetDisplayText("Runner Too Old To Review?");
+
+        // The merge gate opens only for the commit that was judged. If the branch moved
+        // since the scan and the review (or its head cannot be read), their results are
+        // stale: a person takes over. Tamma never asks for approval to merge a head
+        // nobody scanned.
+        var checkJudgedHead = new CheckJudgedHeadActivity
         {
-            Id = "DispatchCodeReview",
-            Name = "Dispatch Code Review",
-            WorkflowDefinitionId = new("code-review"),
+            Id = "CheckJudgedHead",
+            Name = "Still The Judged Commit?",
+            Repository = new Input<string>(ctx => repository.Get(ctx)),
+            BranchName = new Input<string>(ctx => branchName.Get(ctx)),
+            ScannedSha = new Input<string?>(ctx => scannedSha.Get(ctx)),
+            ReviewedSha = new Input<string?>(ctx => reviewedSha.Get(ctx)),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            JudgedSha = new Output<string?>(judgedSha),
+            Detail = new Output<string?>(judgedHeadDetail),
+        };
+        checkJudgedHead.SetDisplayText("Still The Judged Commit?");
+
+        var notifyJudgedHeadStaleAtGate = NotifyIssue("NotifyJudgedHeadStaleAtGate", repository, issueNumber,
+            "⏸️ The pull request branch changed after the security scan and code review ran (found when the merge gate was about to open), "
+            + "so nobody has scanned or reviewed the commit it is at now. Tamma did not merge it. "
+            + "A person needs to review the new commits, or re-run the cycle for this issue.",
+            new[] { "needs-human" }, new[] { "tamma-processing" });
+        var emitJudgedHeadStaleAtGate = GateEvent("EmitJudgedHeadStaleAtGate", "Emit REVIEW_GATES.HEAD.MOVED",
+            ReviewGateEvents.HeadMoved, Tamma.Core.CodeReview.JudgedHead.Moved,
+            ctx => "found when the merge gate was about to open: " + (judgedHeadDetail.Get(ctx) ?? ""),
+            issueNumber, prNumber, repository, tenantId);
+        var reportJudgedHeadStaleAtGate = NeedsHumanReport("ReportJudgedHeadStaleAtGate", "Report Stale Scan And Review", issueNumber);
+
+        var notifyJudgedHeadStaleAtMerge = NotifyIssue("NotifyJudgedHeadStaleAtMerge", repository, issueNumber,
+            "⏸️ The pull request branch changed after the security scan and code review ran (found right before the merge), "
+            + "so nobody has scanned or reviewed the commit it is at now. Tamma did not merge it. "
+            + "A person needs to review the new commits, or re-run the cycle for this issue.",
+            new[] { "needs-human" }, new[] { "tamma-processing" });
+        var emitJudgedHeadStaleAtMerge = GateEvent("EmitJudgedHeadStaleAtMerge", "Emit REVIEW_GATES.HEAD.MOVED",
+            ReviewGateEvents.HeadMoved, Tamma.Core.CodeReview.JudgedHead.Moved,
+            ctx => "found right before the merge: " + (judgedHeadDetail.Get(ctx) ?? ""),
+            issueNumber, prNumber, repository, tenantId);
+        var reportJudgedHeadStaleAtMerge = NeedsHumanReport("ReportJudgedHeadStaleAtMerge", "Report Stale Scan And Review", issueNumber);
+
+        var securityScan = new DispatchWorkflow
+        {
+            Id = "SecurityScan",
+            Name = "Security Scan",
+            WorkflowDefinitionId = new("security-scan"),
             Input = new(ctx => new Dictionary<string, object>
             {
                 ["repository"] = repository.Get(ctx),
-                ["prNumber"] = prNumber.Get(ctx),
                 ["branchName"] = branchName.Get(ctx),
-                ["conventions"] = conventions.Get(ctx),
-                ["tenantId"] = tenantId.Get(ctx),
+                ["baseBranch"] = baseBranch.Get(ctx) ?? "",
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["prNumber"] = prNumber.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
             }),
-            WaitForCompletion = new(false), // fire & forget
+            WaitForCompletion = new(true),
+            Result = new(subResult),
         };
-        dispatchCodeReview.SetDisplayText("Dispatch Code Review");
+        securityScan.SetDisplayText("Security Scan");
+
+        // The child's result is checked: a status the gate knows, and proof that the
+        // result was posted on the PR. Anything else fails the cycle loud.
+        var securityScanOk = StepGate("SecurityScanOk", "Security Scan Reported?",
+            ctx =>
+            {
+                var result = subResult.Get(ctx);
+                scanStatus.Set(ctx, ReadString(result, "status"));
+                scannedSha.Set(ctx, ReadString(result, "headSha"));
+                scanRunnerOutdated.Set(ctx, ReadFlag(result, "runnerOutdated"));
+                return IsSecurityScanResult(result);
+            },
+            failedStepId, failedDetail, "security-scan",
+            ctx => DescribeSecurityScanFailure(subResult.Get(ctx)));
+
+        var securityScanRoute = new FlowSwitch
+        {
+            Id = "SecurityScanRoute",
+            Name = "Security Scan Result",
+            Cases =
+            {
+                new FlowSwitchCase("Blocked", ctx => scanStatus.Get(ctx) == Tamma.Core.Security.SecurityScanGate.Blocked),
+                new FlowSwitchCase("Passed", ctx => scanStatus.Get(ctx) == Tamma.Core.Security.SecurityScanGate.Passed),
+                // unavailable: not passed, and not a block either. The human gate decides.
+                new FlowSwitchCase("Unavailable", ctx => scanStatus.Get(ctx) == Tamma.Core.Security.SecurityScanGate.Unavailable),
+            },
+        };
+        securityScanRoute.SetDisplayText("Security Scan Result");
+
+        // The gate above only lets known statuses through, so no case can be missed today.
+        // If one ever is, the switch's Default edge fails the cycle loud instead of ending
+        // the run silently with nothing reported.
+        var securityScanRouteUnknown = StepGate("SecurityScanRouteUnknown", "Security Scan Result Unknown",
+            _ => false, failedStepId, failedDetail, "security-scan",
+            ctx => $"the security scan returned a status the cycle cannot route: '{scanStatus.Get(ctx)}'");
+
+        var notifySecurityBlocked = NotifyIssue("NotifySecurityScanBlocked", repository, issueNumber,
+            "🛑 The security scan found a high or critical finding. The findings are on the pull request. Tamma will not take it to the merge gate: a person must fix the findings or decide to override the block.",
+            new[] { "needs-human" });
+
+        var reportSecurityBlocked = new ReportCycleResultActivity
+        {
+            Id = "ReportSecurityScanBlocked", Name = "Report Security Scan Blocked",
+            Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        reportSecurityBlocked.SetDisplayText("Report Security Scan Blocked");
+
+        var notifySecurityUnavailable = NotifyIssue("NotifySecurityScanUnavailable", repository, issueNumber,
+            "⚠️ The security scan could not run, so it did not pass. The reason is on the pull request. The person at the merge gate decides.");
+
+        var codeReviewPanel = new DispatchWorkflow
+        {
+            Id = "ReviewPanel",
+            Name = "Code Review Panel",
+            WorkflowDefinitionId = new("code-review-panel"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["branchName"] = branchName.Get(ctx),
+                ["baseBranch"] = baseBranch.Get(ctx) ?? "",
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["prNumber"] = prNumber.Get(ctx),
+                ["prUrl"] = prUrl.Get(ctx) ?? "",
+                ["workItemJson"] = workItemJson.Get(ctx) ?? "",
+                ["conventions"] = conventions.Get(ctx) ?? "",
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        codeReviewPanel.SetDisplayText("Code Review Panel");
+
+        var reviewPanelOk = StepGate("ReviewPanelOk", "Review Panel Gave A Result?",
+            ctx =>
+            {
+                var result = subResult.Get(ctx);
+                prReviewDecision.Set(ctx, ReadString(result, "decision"));
+                reviewedSha.Set(ctx, ReadString(result, "headSha"));
+                return IsReviewPanelResult(result);
+            },
+            failedStepId, failedDetail, "code-review",
+            ctx => DescribeReviewPanelFailure(subResult.Get(ctx)));
+
+        // True: every panel member approved, or the platform cannot run the panel (skipped
+        // with an audit event). Both go on to the HUMAN merge gate. False: changes requested.
+        var reviewApproved = new FlowDecision(ctx => ReviewPanelAllowsMergeGate(prReviewDecision.Get(ctx)))
+        { Id = "ReviewApproved", Name = "Review Approved?" };
+        reviewApproved.SetDisplayText("Review Approved?");
+
+        var reviewChangesStillRequested = NotifyIssue("NotifyReviewChangesRequested", repository, issueNumber,
+            "🔍 The code review panel requested changes. The findings are posted on the pull request. Tamma does not apply review fixes automatically yet, so a person needs to address them.",
+            new[] { "needs-human" });
+
+        var reportReviewChangesRequested = new ReportCycleResultActivity
+        {
+            Id = "ReportReviewChangesRequested", Name = "Report Review Changes Requested",
+            Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        reportReviewChangesRequested.SetDisplayText("Report Review Changes Requested");
 
         // ================================================================
         // 11b-12. Merge-Approval Gate (sub-workflow — the human APPROVAL_GATE)
@@ -1124,6 +1563,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["prUrl"] = prUrl.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
+                // The commit the scan and review judged: the merge happens only if the
+                // branch is still at it. Empty when nothing was judged for a commit.
+                ["expectedHeadSha"] = judgedSha.Get(ctx) ?? "",
+                // The merge must not close the issue: the cycle closes it after deploying.
+                ["closeAssociatedIssue"] = false,
             }),
             WaitForCompletion = new(true), // block until the human decides + the gate acts
             Result = new(subResult),       // capture the gate's outputs (incl. `outcome`)
@@ -1156,6 +1600,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             {
                 new FlowSwitchCase("Merge", ctx => gateOutcome.Get(ctx) == "merge"),
                 new FlowSwitchCase("Reject", ctx => gateOutcome.Get(ctx) == "reject"),
+                // The merge was refused: the branch moved after it was scanned and reviewed.
+                new FlowSwitchCase("Stale", ctx => gateOutcome.Get(ctx) == MergeApprovalWorkflow.StaleOutcome),
                 new FlowSwitchCase("Escalated", ctx => true), // escalated + any unknown
             },
         };
@@ -1196,9 +1642,99 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // ================================================================
         // 14. Update & Close Issue
         // ================================================================
-        var closeIssue = NotifyIssue("CloseIssue", repository, issueNumber,
-            "🎉 PR merged! Issue resolved.",
-            new[] { "tamma-completed" }, new[] { "tamma-processing" });
+        // The only place the cycle closes the issue: after a successful deployment (the
+        // PR body only references the issue and the merge is told not to close it). The
+        // close runs first and must be confirmed; only then is the "resolved" comment and
+        // the tamma-completed label posted, so a failed close never leaves a "resolved"
+        // issue behind.
+        var closeIssue = new DispatchWorkflow
+        {
+            Id = "CloseIssue",
+            Name = "Close Issue",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["message"] = "",
+                ["closeIssue"] = true,
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        closeIssue.SetDisplayText("Close Issue");
+
+        var postResolved = new DispatchWorkflow
+        {
+            Id = "PostResolved",
+            Name = "Post Resolved",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["message"] = "🎉 PR merged and deployed. Issue resolved.",
+                ["addLabels"] = new[] { "tamma-completed" },
+                ["removeLabels"] = new[] { "tamma-processing" },
+                ["prNumber"] = prNumber.Get(ctx),
+                ["prUrl"] = prUrl.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        postResolved.SetDisplayText("Post Resolved");
+
+        var postResolvedOk = StepGate("PostResolvedOk", "Resolved Comment Posted?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "close-issue",
+            ctx => "the issue is closed but the resolved comment / labels were not confirmed: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
+
+        var closeIssueOk = StepGate("CloseIssueOk", "Issue Closed?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "close-issue",
+            ctx => "update-issue-status did not confirm the issue was closed: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
+
+        var hasDeferredWork = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(deferredTaskIds.Get(ctx)))
+        {
+            Id = "HasDeferredWork",
+            Name = "Deferred Work Remains?",
+        };
+        hasDeferredWork.SetDisplayText("Deferred Work Remains?");
+
+        // Merged and deployed, but at least one task was deferred to a human: the issue
+        // stays open, labelled for a human, and the cycle reports "partial" ("deferred"
+        // keeps its one meaning: the plan was deferred to new issues).
+        var notifyPartialDelivery = new DispatchWorkflow
+        {
+            Id = "NotifyPartialDelivery",
+            Name = "Report Partial Delivery On Issue",
+            WorkflowDefinitionId = new("update-issue-status"),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["message"] = "🚧 PR merged and deployed, but these tasks were deferred to a human and are "
+                              + $"not done: {deferredTaskIds.Get(ctx)}. The issue stays open.",
+                ["addLabels"] = new[] { "needs-human", "tamma-partial" },
+                ["removeLabels"] = new[] { "tamma-processing" },
+                ["prNumber"] = prNumber.Get(ctx),
+                ["prUrl"] = prUrl.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        notifyPartialDelivery.SetDisplayText("Report Partial Delivery On Issue");
+
+        var partialDeliveryNoticeOk = StepGate("PartialDeliveryNoticeOk", "Partial Delivery Posted?",
+            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
+            failedStepId, failedDetail, "partial-delivery-notice",
+            ctx => "update-issue-status did not confirm the partial-delivery notice: "
+                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
 
         // ================================================================
         // 15. Deployment Pipeline (sub-workflow — QA → UAT → Prod)
@@ -1231,6 +1767,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Reason = new("success"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
         };
         reportSuccess.SetDisplayText("Report Success");
+
+        var reportDeliveredWithDeferredWork = new ReportCycleResultActivity
+        {
+            Id = "ReportDeliveredWithDeferredWork", Name = "Report Delivered With Deferred Work",
+            Reason = new("partial"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        reportDeliveredWithDeferredWork.SetDisplayText("Report Delivered With Deferred Work");
 
         var reportDeferred = new ReportCycleResultActivity
         {
@@ -1339,9 +1882,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var notifyTddDone = NotifyIssue("NotifyTddDone", repository, issueNumber,
             "✅ TDD complete. Creating PR...");
         var notifyCiPassed = NotifyIssue("NotifyCiPassed", repository, issueNumber,
-            "✅ CI passed. Starting code review...");
-        var notifyMerged = NotifyIssue("NotifyMerged", repository, issueNumber,
-            "🎉 PR merged! Issue resolved.", new[] { "tamma-completed" }, new[] { "tamma-processing" });
+            "✅ CI passed. Starting the security scan and the code review panel...");
         var notifyError = NotifyIssue("NotifyError", repository, issueNumber,
             "❌ Error encountered.", new[] { "tamma-error" }, new[] { "tamma-processing" });
 
@@ -1362,6 +1903,26 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
         };
         emitCycleStarted.SetDisplayText("Emit CYCLE.STARTED");
+
+        // Delivery acknowledgements: written only after the platform confirmed the delivery,
+        // independent of how the attempt ends (CYCLE.OUTCOME.RECORDED) or the re-entry marker.
+        EmitCycleEventActivity DeliveryAck(string id, string kind)
+        {
+            var ack = new EmitCycleEventActivity
+            {
+                Id = id, Name = $"Emit CYCLE.DELIVERY.ACKNOWLEDGED ({kind})",
+                EventType = new Input<string>(_ => CycleEvents.DeliveryAcknowledged),
+                IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+                Repository = new Input<string?>(ctx => repository.Get(ctx)),
+                TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+                DeliveryKind = new Input<string?>(_ => kind),
+            };
+            ack.SetDisplayText($"Emit CYCLE.DELIVERY.ACKNOWLEDGED ({kind})");
+            return ack;
+        }
+        var ackAnswerDelivered = DeliveryAck("AckAnswerDelivered", "answer");
+        var ackResolvedDelivered = DeliveryAck("AckResolvedDelivered", "resolved");
+        var ackPartialDelivered = DeliveryAck("AckPartialDelivered", "partial");
 
         var emitCycleCompleted = new EmitCycleEventActivity
         {
@@ -1580,7 +2141,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // ================================================================
         // Flowchart
         // ================================================================
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "SingleIssueCycleFlowchart",
             Start = initInputs,
@@ -1591,8 +2152,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Story 41-29: Issue-level pre-route
                 readTriage, resolveIssuePreRoute, emitIssuePrerouted, issuePreRoute,
                 answerQuestion, extractQuestionAnswer, answerQuestionOk, notifyQuestionAnswered,
-                reportQuestionAnswered, reportPreRouteNeedsHuman,
+                questionAnswerPostedOk, ackAnswerDelivered, reportQuestionAnswered, reportPreRouteNeedsHuman,
                 emitCycleStarted,
+                // Ask for requirements before planning
+                scoreAmbiguity, extractAmbiguity, ambiguityOk, recordVerdictAtIntake, needsClarification,
+                askClarifyingQuestions, extractClarification, clarificationOutcome,
+                applyClarification, recordVerdictAfterClarification, notifyClarified, clarificationFailed,
+                handOffClarification, clarificationHandOffPosted, emitClarificationHandedOff, reportClarificationNeedsHuman,
                 gatherContext, extractContext, contextOk,
                 generatePlan, extractPlan, planOk,
                 reviewPlan, extractReviewDecision, reviewOutcome,
@@ -1610,17 +2176,25 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 emitTaskDispatchedTest, dispatchTestTask, testTaskOk,
                 emitTaskDispatchedInvestigation, dispatchInvestigationTask, investigationTaskOk,
                 emitTaskDispatchedDesign, dispatchDesignTask, designTaskOk,
-                emitTaskDeferredDocs, notifyDocsDeferred,
+                emitTaskDeferredDocs, recordDeferredDocs, notifyDocsDeferred,
                 emitTaskUnknownKind, unknownTaskKindEscalate,
                 tddForTask, incrementTask,
                 tddResultOk, tddWaitEscalate,
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
-                dispatchCodeReview, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
+                securityScan, securityScanOk, securityScanRoute, securityScanRouteUnknown, notifySecurityBlocked, reportSecurityBlocked,
+                scanRunnerOutdatedCheck, notifyRunnerOutdatedAtScan, emitRunnerOutdatedAtScan, reportRunnerOutdatedAtScan,
+                panelRunnerOutdatedCheck, notifyRunnerOutdatedAtReview, emitRunnerOutdatedAtReview, reportRunnerOutdatedAtReview,
+                checkJudgedHead, notifyJudgedHeadStaleAtGate, emitJudgedHeadStaleAtGate, reportJudgedHeadStaleAtGate,
+                notifyJudgedHeadStaleAtMerge, emitJudgedHeadStaleAtMerge, reportJudgedHeadStaleAtMerge,
+                notifySecurityUnavailable, codeReviewPanel, reviewPanelOk,
+                reviewApproved,
+                reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
                 extractGateOutcome, gateOutcomeSwitch,
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
-                waitForMerged, closeIssue, deploymentPipeline, deployOk,
-                emitCycleCompleted,
+                waitForMerged, closeIssue, closeIssueOk, postResolved, postResolvedOk, deploymentPipeline, deployOk,
+                hasDeferredWork, notifyPartialDelivery, partialDeliveryNoticeOk,
+                emitCycleCompleted, ackResolvedDelivered, ackPartialDelivered,
                 // Notifications (fire-and-forget)
                 notifyProcessing, notifyInvalid, notifyContextDone,
                 notifyPlanDone, notifyPlanApproved,
@@ -1629,11 +2203,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 incrementPlanRevision, planMaxRevisionsCheck,
                 incrementTaskRevision, taskMaxRevisionsCheck,
                 notifyTasksApproved, notifyBranchCreated,
-                notifyTddDone, notifyMerged, notifyError,
+                notifyTddDone, notifyError,
                 // Shared fail-the-cycle sink
                 emitStepFailed,
                 // Exit paths
-                reportSuccess, reportDeferred, reportSplit,
+                reportSuccess, reportDeliveredWithDeferredWork, reportDeferred, reportSplit,
                 reportNeedsHuman, reportError, finish,
                 reportMergeRejected, reportMergeEscalated, reportMergeTimeout,
             },
@@ -1654,7 +2228,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(answerQuestion, extractQuestionAnswer),
                 Connect(extractQuestionAnswer, answerQuestionOk),
                 ConnectOutcome(answerQuestionOk, "True", notifyQuestionAnswered),
-                ConnectOutcome(answerQuestionOk, "True", reportQuestionAnswered),
+                Connect(notifyQuestionAnswered, questionAnswerPostedOk),
+                ConnectOutcome(questionAnswerPostedOk, "True", ackAnswerDelivered),
+                Connect(ackAnswerDelivered, reportQuestionAnswered),
+                ConnectOutcome(questionAnswerPostedOk, "False", emitStepFailed),
                 Connect(reportQuestionAnswered, finish),
                 ConnectOutcome(answerQuestionOk, "False", emitStepFailed),
 
@@ -1666,7 +2243,33 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Pre-Route: Plan (bug/feature/chore/docs/security) → existing pipeline unchanged
                 ConnectOutcome(issuePreRoute, "Plan", notifyProcessing),
                 ConnectOutcome(issuePreRoute, "Plan", emitCycleStarted),
-                Connect(emitCycleStarted, gatherContext),
+                Connect(emitCycleStarted, scoreAmbiguity),
+
+                // 1c. Ask for requirements before planning.
+                Connect(scoreAmbiguity, extractAmbiguity),
+                Connect(extractAmbiguity, ambiguityOk),
+                ConnectOutcome(ambiguityOk, "True", recordVerdictAtIntake),
+                ConnectOutcome(ambiguityOk, "False", emitStepFailed),
+                Connect(recordVerdictAtIntake, needsClarification),
+                ConnectOutcome(needsClarification, "False", gatherContext),
+                ConnectOutcome(needsClarification, "True", askClarifyingQuestions),
+                Connect(askClarifyingQuestions, extractClarification),
+                Connect(extractClarification, clarificationOutcome),
+                //   answers incorporated → planning with the clarified requirement
+                ConnectOutcome(clarificationOutcome, "Clarified", applyClarification),
+                Connect(applyClarification, recordVerdictAfterClarification),
+                Connect(recordVerdictAfterClarification, notifyClarified),
+                Connect(recordVerdictAfterClarification, gatherContext),
+                //   no answer / still unclear → honest needs-human hand-off
+                ConnectOutcome(clarificationOutcome, "HandOff", handOffClarification),
+                Connect(handOffClarification, clarificationHandOffPosted),
+                ConnectOutcome(clarificationHandOffPosted, "True", emitClarificationHandedOff),
+                ConnectOutcome(clarificationHandOffPosted, "False", emitStepFailed),
+                Connect(emitClarificationHandedOff, reportClarificationNeedsHuman),
+                Connect(reportClarificationNeedsHuman, finish),
+                //   the clarification run itself failed → loud sink
+                ConnectOutcome(clarificationOutcome, "Failed", clarificationFailed),
+                ConnectOutcome(clarificationFailed, "False", emitStepFailed),
                 ConnectOutcome(validateItem, "Invalid", notifyInvalid),
                 ConnectOutcome(validateItem, "Invalid", reportError),
 
@@ -1820,7 +2423,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Docs (unbuilt Epic 41 target) → human-assigned deferral → advance loop
                 ConnectOutcome(flowSwitchByKind, "Docs", emitTaskDeferredDocs),
                 Connect(emitTaskDeferredDocs, notifyDocsDeferred),
-                Connect(emitTaskDeferredDocs, incrementTask),
+                Connect(emitTaskDeferredDocs, recordDeferredDocs),
+                Connect(recordDeferredDocs, incrementTask),
 
                 // Unknown / out-of-vocab kind → loud escalation through shared sink (never TDD)
                 ConnectOutcome(flowSwitchByKind, "Unknown", emitTaskUnknownKind),
@@ -1867,11 +2471,45 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // DG-7 alternative step → code review + the un-draft check →
                 // the HUMAN merge-approval gate (skips the false "CI passed"
                 // milestone notification).
-                Connect(markCiSkipped, dispatchCodeReview),
-                Connect(markCiSkipped, checkUndraftSupported),
-                // CI passed → notify + dispatch code review + merge-approval gate.
+                Connect(markCiSkipped, securityScan),
+                // CI passed → notify + security scan + code review panel + merge-approval gate.
                 ConnectOutcome(ciOk, "True", notifyCiPassed),
-                ConnectOutcome(ciOk, "True", dispatchCodeReview),
+                ConnectOutcome(ciOk, "True", securityScan),
+                Connect(securityScan, securityScanOk),
+                ConnectOutcome(securityScanOk, "False", emitStepFailed),
+                // A runner too old to scan cannot review either: hand over with the upgrade note.
+                ConnectOutcome(securityScanOk, "True", scanRunnerOutdatedCheck),
+                ConnectOutcome(scanRunnerOutdatedCheck, "True", notifyRunnerOutdatedAtScan),
+                ConnectOutcome(scanRunnerOutdatedCheck, "True", emitRunnerOutdatedAtScan),
+                Connect(emitRunnerOutdatedAtScan, reportRunnerOutdatedAtScan),
+                Connect(reportRunnerOutdatedAtScan, finish),
+                ConnectOutcome(scanRunnerOutdatedCheck, "False", securityScanRoute),
+                // A block never reaches the review or the merge gate: a person takes over.
+                ConnectOutcome(securityScanRoute, "Blocked", notifySecurityBlocked),
+                ConnectOutcome(securityScanRoute, "Blocked", reportSecurityBlocked),
+                Connect(reportSecurityBlocked, finish),
+                ConnectOutcome(securityScanRoute, "Default", securityScanRouteUnknown),
+                ConnectOutcome(securityScanRouteUnknown, "False", emitStepFailed),
+                ConnectOutcome(securityScanRoute, "Passed", codeReviewPanel),
+                // Unavailable is not passed: say so on the issue, then let the human gate decide.
+                ConnectOutcome(securityScanRoute, "Unavailable", notifySecurityUnavailable),
+                ConnectOutcome(securityScanRoute, "Unavailable", codeReviewPanel),
+                // The panel gates the merge: only an all-approve result (or a platform that
+                // cannot run the panel) reaches the un-draft check and the merge gate.
+                Connect(codeReviewPanel, reviewPanelOk),
+                ConnectOutcome(reviewPanelOk, "False", emitStepFailed),
+                ConnectOutcome(reviewPanelOk, "True", panelRunnerOutdatedCheck),
+                ConnectOutcome(panelRunnerOutdatedCheck, "True", notifyRunnerOutdatedAtReview),
+                ConnectOutcome(panelRunnerOutdatedCheck, "True", emitRunnerOutdatedAtReview),
+                Connect(emitRunnerOutdatedAtReview, reportRunnerOutdatedAtReview),
+                Connect(reportRunnerOutdatedAtReview, finish),
+                ConnectOutcome(panelRunnerOutdatedCheck, "False", reviewApproved),
+                ConnectOutcome(reviewApproved, "True", checkUndraftSupported),
+                // request_changes → a person (needsHuman). No automatic fix round: review-fix
+                // does not commit yet, so a re-review would review the same branch.
+                ConnectOutcome(reviewApproved, "False", reviewChangesStillRequested),
+                ConnectOutcome(reviewApproved, "False", reportReviewChangesRequested),
+                Connect(reportReviewChangesRequested, finish),
                 // CI passed → §4 CHECK STEP → mark the PR ready (it was opened as a
                 // draft, and GitHub cannot merge a draft) and only THEN open the
                 // merge gate. A failed un-draft fails the cycle loud rather than
@@ -1881,13 +2519,20 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // merge gate) instead of perma-failing the cycle. markPrReady's own
                 // Unsupported outcome (exact capability_unsupported code) is the
                 // §4.3 safety net onto the SAME alternative step.
-                ConnectOutcome(ciOk, "True", checkUndraftSupported),
                 ConnectOutcome(checkUndraftSupported, "Supported", markPrReady),
                 ConnectOutcome(checkUndraftSupported, "Unsupported", markDraftSkipped),
-                ConnectOutcome(markPrReady, "DraftSet", mergeApprovalGate),
+                ConnectOutcome(markPrReady, "DraftSet", checkJudgedHead),
                 ConnectOutcome(markPrReady, "Error", emitStepFailed),
                 ConnectOutcome(markPrReady, "Unsupported", markDraftSkipped),
-                Connect(markDraftSkipped, mergeApprovalGate),
+                Connect(markDraftSkipped, checkJudgedHead),
+                // The gate opens only for the commit that was scanned and reviewed.
+                ConnectOutcome(checkJudgedHead, "Current", mergeApprovalGate),
+                ConnectOutcome(checkJudgedHead, "Moved", notifyJudgedHeadStaleAtGate),
+                ConnectOutcome(checkJudgedHead, "Moved", emitJudgedHeadStaleAtGate),
+                ConnectOutcome(checkJudgedHead, "Unknown", notifyJudgedHeadStaleAtGate),
+                ConnectOutcome(checkJudgedHead, "Unknown", emitJudgedHeadStaleAtGate),
+                Connect(emitJudgedHeadStaleAtGate, reportJudgedHeadStaleAtGate),
+                Connect(reportJudgedHeadStaleAtGate, finish),
 
                 // 11b-12. Merge-Approval Gate (human merge/test/reject + acts on it)
                 //         → branch on the gate `outcome`. ONLY merge → WaitForPRMerged.
@@ -1903,6 +2548,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(gateOutcomeSwitch, "Merge", waitForMerged),
 
                 // reject → human-handoff terminal (loud), never waitForMerged
+                // Refused right before the merge because the branch moved: a person takes over.
+                ConnectOutcome(gateOutcomeSwitch, "Stale", notifyJudgedHeadStaleAtMerge),
+                ConnectOutcome(gateOutcomeSwitch, "Stale", emitJudgedHeadStaleAtMerge),
+                Connect(emitJudgedHeadStaleAtMerge, reportJudgedHeadStaleAtMerge),
+                Connect(reportJudgedHeadStaleAtMerge, finish),
                 ConnectOutcome(gateOutcomeSwitch, "Reject", notifyMergeRejected),
                 ConnectOutcome(gateOutcomeSwitch, "Reject", reportMergeRejected),
                 Connect(reportMergeRejected, finish),
@@ -1916,7 +2566,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // 13. Merged → Close Issue + Deployment Pipeline (parallel) — the
                 //      happy path, now gated on the explicit "Merged" outcome so the
                 //      durable merge-SLA "TimedOut" outcome can escalate separately.
-                ConnectOutcome(waitForMerged, "Merged", closeIssue),
                 ConnectOutcome(waitForMerged, "Merged", deploymentPipeline),
 
                 // 13b. Merge SLA elapsed with no merge webhook (§Missing #6) → the
@@ -1932,11 +2581,28 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 //     loud sink. A successful deploy → notify + emit CYCLE.COMPLETED +
                 //     report success → finish.
                 Connect(deploymentPipeline, deployOk),
-                ConnectOutcome(deployOk, "True", notifyMerged),
-                ConnectOutcome(deployOk, "True", emitCycleCompleted),
+                ConnectOutcome(deployOk, "False", emitStepFailed),
+                // Deployed → was any task deferred to a human?
+                //   no  → close the issue (awaited, confirmed) → CYCLE.COMPLETED → success
+                //   yes → post the partial-delivery notice (awaited), leave the issue
+                //         open, report "partial". Never a plain success.
+                ConnectOutcome(deployOk, "True", hasDeferredWork),
+                ConnectOutcome(hasDeferredWork, "False", closeIssue),
+                Connect(closeIssue, closeIssueOk),
+                ConnectOutcome(closeIssueOk, "True", postResolved),
+                Connect(postResolved, postResolvedOk),
+                ConnectOutcome(postResolvedOk, "True", ackResolvedDelivered),
+                ConnectOutcome(postResolvedOk, "False", emitStepFailed),
+                Connect(ackResolvedDelivered, emitCycleCompleted),
+                ConnectOutcome(closeIssueOk, "False", emitStepFailed),
                 Connect(emitCycleCompleted, reportSuccess),
                 Connect(reportSuccess, finish),
-                ConnectOutcome(deployOk, "False", emitStepFailed),
+                ConnectOutcome(hasDeferredWork, "True", notifyPartialDelivery),
+                Connect(notifyPartialDelivery, partialDeliveryNoticeOk),
+                ConnectOutcome(partialDeliveryNoticeOk, "True", ackPartialDelivered),
+                Connect(ackPartialDelivered, reportDeliveredWithDeferredWork),
+                ConnectOutcome(partialDeliveryNoticeOk, "False", emitStepFailed),
+                Connect(reportDeliveredWithDeferredWork, finish),
 
                 // Shared LOUD fail-the-cycle sink — every result gate's False edge +
                 // the not-converged TDD path converge here: audit CYCLE.STEP_FAILED,
@@ -1948,6 +2614,232 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(reportError, finish),
             }
         };
+
+        // Convergence points with mutually exclusive inbound branches behind awaited
+        // children, suspends or loops (the review is reached from "CI passed" or "CI
+        // skipped"; the shared failure sink and the needs-human terminal from every gate).
+        // Without explicit WaitAny joins Elsa treats them as implicit WaitAllActive joins
+        // that never fire once a loop (the re-review) is in play — the run then ends
+        // silently without its failure report (FlowJoins).
+        // gatherContext is reached either straight from a clear request or after clarification.
+        FlowJoins.WaitAny(flowchart, gatherContext);
+        FlowJoins.WaitAny(flowchart, securityScan, codeReviewPanel, emitStepFailed, reportError, notifyNeedsHuman, reportNeedsHuman);
+        builder.Root = flowchart;
+    }
+
+    // ── Ask for requirements before planning ─────────────────────────
+
+    /// <summary>ambiguity-scoring's decision when the request needs clarification.</summary>
+    internal const string AmbiguityDecisionClarify = "clarify";
+
+    /// <summary>ambiguity-scoring's decision when the request is clear enough.</summary>
+    internal const string AmbiguityDecisionProceed = "proceed";
+
+    internal const string ClarifyRouteClarified = "clarified";
+    internal const string ClarifyRouteHandOff = "handOff";
+    internal const string ClarifyRouteFailed = "failed";
+
+    /// <summary>Only an explicit clarify / proceed decision is usable; anything else (a failed
+    /// or unreadable scoring run) goes to the loud sink.</summary>
+    internal static bool IsAmbiguityDecisionUsable(string? decision)
+        => decision is AmbiguityDecisionClarify or AmbiguityDecisionProceed;
+
+    /// <summary>
+    /// Route a clarifying-questions result. <c>clarified</c> with a resolved requirement →
+    /// planning; <c>timed_out</c>, or answers that did not resolve the ambiguity → an honest
+    /// needs-human hand-off; anything else (failed, missing) → the loud sink.
+    /// </summary>
+    internal static string RouteClarification(IDictionary<string, object>? result)
+    {
+        var status = ReadString(result, "status");
+        var resolved = result != null && result.TryGetValue("resolved", out var r) && r switch
+        {
+            bool b => b,
+            JsonElement { ValueKind: JsonValueKind.True } => true,
+            _ => string.Equals(r?.ToString(), "true", StringComparison.OrdinalIgnoreCase),
+        };
+        return status switch
+        {
+            "clarified" when resolved => ClarifyRouteClarified,
+            "clarified" => ClarifyRouteHandOff,
+            "timed_out" => ClarifyRouteHandOff,
+            // The questions could not be posted, so nobody could answer: hand off now.
+            "delivery_failed" => ClarifyRouteHandOff,
+            _ => ClarifyRouteFailed,
+        };
+    }
+
+    /// <summary>The needs-human comment for a clarification hand-off.</summary>
+    /// <remarks>
+    /// Each message says what a re-queue will do, and it is true. On re-queue,
+    /// clarifying-questions reads the people's replies after Tamma's latest clarify-round
+    /// comment; if there are none it posts the questions again before it waits.
+    /// <para>Only the "still unclear" hand-off starts a new round (carries the anchor): there the
+    /// earlier replies were already incorporated. The timeout hand-off does NOT: no answer was
+    /// taken in that round, so the replies since the questions comment — including any posted
+    /// during the wait that never reached it — still count. The delivery-failed hand-off has no
+    /// questions comment to follow, so it starts nothing either.</para>
+    /// </remarks>
+    internal static string ClarificationHandOffMessage(string? status) => status switch
+    {
+        "timed_out" => "🙋 Tamma asked clarifying questions on this issue but no answer arrived in time, so planning has not started. "
+            + "Handing this issue to a person. To continue: answer the questions above in a reply (if you have not already), "
+            + "then re-queue the issue. Tamma reads the replies posted since its questions by the issue author or someone with write access.",
+        "delivery_failed" => "🙋 This request needs clarification before planning, but Tamma could not post its clarifying questions here, "
+            + "so it is not waiting for answers. Handing this issue to a person. Re-queue the issue to have Tamma post the questions again.",
+        _ => TammaCommentMarker.AppendClarifyAnchor(
+            "🙋 Tamma read the answers, but the requirements are still not clear enough to plan safely. "
+            + "Handing this issue to a person. To continue: reply below with more detail, then re-queue the issue. "
+            + "If there is no new reply, Tamma posts the questions again and waits."),
+    };
+
+    /// <summary>Human gates this cycle always has, whatever the governance settings: the merge
+    /// approval, and the production deploy approval when the operator forces it.</summary>
+    internal static string[] FixedHumanCheckpoints(bool requireProdApproval)
+        => requireProdApproval ? new[] { "merge-approval", "deploy-prod-approval" } : new[] { "merge-approval" };
+
+    /// <summary>The work item planning reads: the clarified one when clarification ran.</summary>
+    internal static string EffectiveWorkItem(string? workItemJson, string? requirementsJson)
+        => string.IsNullOrWhiteSpace(requirementsJson) ? workItemJson ?? "" : requirementsJson!;
+
+    /// <summary>
+    /// Merge the clarification (the accepted resolution document) into the work item:
+    /// the original fields are kept, <c>clarifiedRequirement</c> is added at the top level and
+    /// the whole resolution under <c>clarification</c>. A non-JSON work item is kept under
+    /// <c>original</c>. Never throws.
+    /// </summary>
+    internal static string EnrichWorkItem(string? workItemJson, string? clarificationJson)
+    {
+        var node = new System.Text.Json.Nodes.JsonObject();
+        try
+        {
+            if (System.Text.Json.Nodes.JsonNode.Parse(workItemJson ?? "") is System.Text.Json.Nodes.JsonObject obj)
+                node = obj;
+            else
+                node["original"] = workItemJson ?? "";
+        }
+        catch (JsonException)
+        {
+            node["original"] = workItemJson ?? "";
+        }
+
+        System.Text.Json.Nodes.JsonNode? clarification = null;
+        try { clarification = System.Text.Json.Nodes.JsonNode.Parse(clarificationJson ?? ""); }
+        catch (JsonException) { clarification = System.Text.Json.Nodes.JsonValue.Create(clarificationJson ?? ""); }
+
+        if (clarification is System.Text.Json.Nodes.JsonObject c
+            && c.TryGetPropertyValue("clarifiedRequirement", out var req) && req is not null)
+            node["clarifiedRequirement"] = req.DeepClone();
+        node["clarification"] = clarification;
+        return node.ToJsonString();
+    }
+
+    private static string ReadString(IDictionary<string, object>? result, string key)
+        => result != null && result.TryGetValue(key, out var v) && v is not null
+            ? v is JsonElement { ValueKind: JsonValueKind.String } e ? e.GetString() ?? "" : v.ToString() ?? ""
+            : "";
+
+    private static double ReadDouble(IDictionary<string, object>? result, string key)
+    {
+        if (result == null || !result.TryGetValue(key, out var v) || v is null) return 0d;
+        return v switch
+        {
+            double d => d,
+            float f => f,
+            decimal m => (double)m,
+            int i => i,
+            long l => l,
+            JsonElement { ValueKind: JsonValueKind.Number } e => e.GetDouble(),
+            _ => double.TryParse(v.ToString(), System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var p) ? p : 0d,
+        };
+    }
+
+    private static bool ReadFlag(IDictionary<string, object>? result, string key)
+        => result != null && result.TryGetValue(key, out var v) && v switch
+        {
+            bool b => b,
+            JsonElement { ValueKind: JsonValueKind.True } => true,
+            _ => string.Equals(v?.ToString(), "true", StringComparison.OrdinalIgnoreCase),
+        };
+
+    /// <summary>
+    /// A security-scan child result the cycle can route on: a status the gate knows AND the
+    /// result posted on the pull request. A missing result is not "passed".
+    /// </summary>
+    internal static bool IsSecurityScanResult(IDictionary<string, object>? result)
+        => (ReadString(result, "status") is Tamma.Core.Security.SecurityScanGate.Passed
+               or Tamma.Core.Security.SecurityScanGate.Blocked
+               or Tamma.Core.Security.SecurityScanGate.Unavailable)
+           && ReadFlag(result, "reported");
+
+    internal static string DescribeSecurityScanFailure(IDictionary<string, object>? result)
+    {
+        if (result == null || result.Count == 0) return "the security scan gave no result";
+        var status = ReadString(result, "status");
+        if (!ReadFlag(result, "reported"))
+            return $"the security scan result ({(status == "" ? "unknown" : status)}) could not be posted on the pull request: {ReadString(result, "error")}";
+        return $"the security scan returned an unknown status '{status}'";
+    }
+
+    /// <summary>
+    /// A code-review-panel child result the cycle can route on: approve, request_changes or
+    /// skipped, with the result posted on the pull request. Unreadable is a failure.
+    /// </summary>
+    internal static bool IsReviewPanelResult(IDictionary<string, object>? result)
+        => (ReadString(result, "decision") is Tamma.Core.CodeReview.CodeReviewPanel.Approve
+               or Tamma.Core.CodeReview.CodeReviewPanel.RequestChanges
+               or Tamma.Core.CodeReview.CodeReviewPanel.Skipped
+               or Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated)
+           && ReadFlag(result, "findingsPosted");
+
+    /// <summary>Only an all-approve panel, or a panel the platform cannot run, goes to the merge gate.</summary>
+    internal static bool ReviewPanelAllowsMergeGate(string? decision)
+        => decision is Tamma.Core.CodeReview.CodeReviewPanel.Approve or Tamma.Core.CodeReview.CodeReviewPanel.Skipped;
+
+    internal static string DescribeReviewPanelFailure(IDictionary<string, object>? result)
+    {
+        if (result == null || result.Count == 0) return "the code review panel gave no result";
+        var decision = ReadString(result, "decision");
+        var detail = ReadString(result, "detail");
+        if (decision == Tamma.Core.CodeReview.CodeReviewPanel.Unreadable)
+            return $"the code review panel gave no usable result: {detail}";
+        if (!ReadFlag(result, "findingsPosted"))
+            return $"the code review panel result ({(decision == "" ? "unknown" : decision)}) could not be posted on the pull request: {ReadString(result, "error")}";
+        return $"the code review panel returned an unknown decision '{decision}'";
+    }
+
+    /// <summary>Adds a task id to the comma-separated deferred list, once.</summary>
+    internal static string AppendDeferredTask(string? current, string? taskId)
+    {
+        var id = string.IsNullOrWhiteSpace(taskId) ? "unnamed-task" : taskId.Trim();
+        var ids = (current ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
+        if (!ids.Contains(id, StringComparer.Ordinal)) ids.Add(id);
+        return string.Join(", ", ids);
+    }
+
+    /// <summary>
+    /// True only when an awaited update-issue-status child explicitly reported
+    /// <c>success=true</c>. A missing result or missing flag is not a confirmation.
+    /// </summary>
+    internal static bool IsIssueUpdateConfirmed(IDictionary<string, object>? result)
+    {
+        if (result == null || !result.TryGetValue("success", out var s)) return false;
+        return s switch
+        {
+            bool b => b,
+            JsonElement { ValueKind: JsonValueKind.True } => true,
+            _ => string.Equals(s?.ToString(), "true", StringComparison.OrdinalIgnoreCase),
+        };
+    }
+
+    private static string DescribeIssueUpdateFailure(IDictionary<string, object>? result)
+    {
+        if (result == null || result.Count == 0) return "no result from the child workflow";
+        var code = result.TryGetValue("errorCode", out var c) ? c?.ToString() : null;
+        var reason = result.TryGetValue("exitReason", out var r) ? r?.ToString() : null;
+        var parts = new[] { code, reason }.Where(x => !string.IsNullOrWhiteSpace(x)).ToArray();
+        return parts.Length == 0 ? "the child reported no success" : string.Join(": ", parts);
     }
 
     /// <summary>
@@ -2169,6 +3061,40 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         { Id = id, Name = name };
         gate.SetDisplayText(name);
         return gate;
+    }
+
+    /// <summary>A <see cref="ReviewGateEvents"/> audit node for one of the cycle's gate hand-overs.</summary>
+    private static EmitReviewGateEventActivity GateEvent(
+        string id, string name, string eventType, string outcome,
+        Func<Elsa.Expressions.Models.ExpressionExecutionContext, string?> detail,
+        Variable<int> issueNumber, Variable<int> prNumber, Variable<string> repository, Variable<string> tenantId)
+    {
+        var emit = new EmitReviewGateEventActivity
+        {
+            Id = id,
+            Name = name,
+            EventType = new Input<string>(_ => eventType),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
+            Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Outcome = new Input<string?>(_ => outcome),
+            Detail = new Input<string?>(ctx => detail(ctx)),
+        };
+        emit.SetDisplayText(name);
+        return emit;
+    }
+
+    /// <summary>The terminal report of a hand-over to a person (reason <c>needsHuman</c>).</summary>
+    private static ReportCycleResultActivity NeedsHumanReport(string id, string name, Variable<int> issueNumber)
+    {
+        var report = new ReportCycleResultActivity
+        {
+            Id = id, Name = name,
+            Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+        };
+        report.SetDisplayText(name);
+        return report;
     }
 
     private static FlowConnection Connect(IActivity source, IActivity target)

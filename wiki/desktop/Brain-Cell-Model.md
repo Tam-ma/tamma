@@ -13,18 +13,18 @@ The cell never runs code or calls a model for a step. Between calls the workflow
 
 ## What a step contains
 
-Built by `DesktopCyclePolicy.StepFor` (`apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopCyclePolicy.cs:153`):
+Built by `DesktopCyclePolicy.StepFor` (`apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopCyclePolicy.cs:255`):
 
-- `stage_id`: `plan`, `implement`, `verify`, `repair` or `review`
+- `stage_id`: `plan`, `implement`, `verify`, `repair`, `review`, or a v2 delivery stage (`push`, `open_pull_request`, `merge`)
 - `role` and `recommended_tier` (for example planner on a frontier model)
 - `brief`: the goal, the issue text, and on a retry the previous notes
 - `acceptance_checks`: what the result must satisfy
-- `exact_calls`: the calls to make (a provider turn with an allowed tool list and turn limit, a git commit, or a verify gate)
+- `exact_calls`: the calls to make (a provider turn with an allowed tool list and turn limit, a Git action, or a verify gate)
 - `max_retries`
 
 ## What a receipt contains
 
-A receipt (`StepReceipt`, `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellDtos.cs:116`) has a `status` (`succeeded`, `needs_revision`, `blocked`, `failed`), the gate flags `tests_passed`, `lint_passed`, `review_approved`, short `notes`, and document summaries (kind, SHA-256, byte length, summary). It carries no file contents. The cell routes on the status and flags and quotes the notes into a retry brief.
+A receipt (`StepReceipt`, `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellDtos.cs:116`) has a `status` (`succeeded`, `needs_revision`, `blocked`, `failed`), the gate flags `tests_passed`, `lint_passed`, `review_approved`, short `notes`, and document summaries (kind, SHA-256, byte length, summary). It carries document metadata and can include brief notes. In v2 a gated Git action can return an `action_outcome` of `done`, `needs_approval` or `denied`. The cell routes on the status and flags and quotes the notes into a retry brief.
 
 ## The endpoints
 
@@ -35,6 +35,8 @@ All under `/internal/brain/v1` (`apps/tamma-elsa/src/Tamma.ElsaServer/Endpoints/
 | `GET /health` | Readiness: pool, cell id, pack and protocol version |
 | `POST /workflows/start` | Start a run and return its first step. Repeating a start with the same run id returns the current step instead of a second run. |
 | `POST /workflows/next-step` | Deliver a receipt (and, at fan-in, the children's results) and get the next directive |
+| `POST /workflows/respond` | Submit a decision for an open v2 wait |
+| `POST /workflows/events` | Read the run event ledger |
 | `POST /workflows/evaluate` | Score ambiguity, a plan or a gate from the issue and a receipt. Deterministic, no model calls. |
 | `POST /orc/decide` | Pick a provider and tier for the waiting step from the offered providers and budget. A review step avoids the provider that did the work when another is healthy. |
 
@@ -46,9 +48,16 @@ Every POST is signed by the gateway: body size cap, pool and cell headers, times
 |----------|---------|
 | `execute` | Run this step |
 | `spawn_sub_workflows` | Run these child steps (fan-out); report all of them at fan-in |
+| `await_children` | Wait for outstanding child results |
+| `await_human` | Resolve a plan decision, action approval or escalation |
 | `complete` | The issue is done |
+| `not_delivered` | The verified change has no delivery path under the current policy |
 | `escalate` | A person must look at it; includes the stage and reason |
 | `halt` | Stopped, for example after 40 steps |
+
+## Run retention
+
+The Desktop pool sweeps run data every 30 minutes by default. A run becomes eligible for deletion after 46 hours without an update or 166 hours since it started, whichever comes first. The retention service applies the cutoff to the root and its child instances together.
 
 ## Related
 

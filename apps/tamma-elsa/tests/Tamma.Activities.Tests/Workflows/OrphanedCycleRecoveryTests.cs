@@ -4,6 +4,7 @@ using Elsa.Workflows.Management.Entities;
 using Elsa.Workflows.Management.Filters;
 using Elsa.Workflows.Runtime;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -95,6 +96,25 @@ public class OrphanedCycleRecoveryTests
     }
 
     [Test]
+    public async Task ACancelledOrphan_RecordsTheSameOutcomeRowTheFinishedNotificationWould()
+    {
+        // Two writers can record the end of one attempt: this sweep (cancel) and Elsa's
+        // finished notification. Both use CycleOutcome's tenant + instance id, and the
+        // engine-events append ignores a repeated id, so the attempt keeps exactly one row.
+        const string tenant = "8c8c8c8c-4040-4040-4040-8c8c8c8c8c8c";
+        var orphan = Instance("cycle-1", updatedAt: Now.AddMinutes(-200));
+        orphan.WorkflowState = new Elsa.Workflows.State.WorkflowState { Id = "cycle-1" };
+        Tamma.Activities.ADL.CycleEndedNotificationHandler.RememberCycle(orphan.WorkflowState.Properties, 42, "acme/widgets", tenant);
+        var h = new Harness(orphan);
+
+        await h.SweepAsync();
+
+        var outcome = h.SentEvents.Should().ContainSingle(e => e.GetProperty("eventType").GetString() == Tamma.Activities.ADL.CycleEvents.OutcomeRecorded).Subject;
+        outcome.GetProperty("id").GetGuid().Should().Be(Tamma.Activities.ADL.CycleOutcome.EventId(Guid.Parse(tenant), "cycle-1"));
+        outcome.GetProperty("data").GetProperty("outcome").GetString().Should().Be(Tamma.Activities.ADL.CycleOutcome.Cancelled);
+    }
+
+    [Test]
     public void TheDefaultWindowExceedsTheLongestLegitimateAgentWait()
     {
         // ExecuteAgentActivity's TimeoutMinutes defaults to 30, plus discovery and the
@@ -120,6 +140,7 @@ public class OrphanedCycleRecoveryTests
         private readonly WorkflowInstance[] _instances;
         public List<WorkflowInstanceFilter> Filters { get; } = new();
         public List<string> Cancelled { get; } = new();
+        public List<System.Text.Json.JsonElement> SentEvents { get; } = new();
         public string[] DefinitionIds { get; set; } = new[] { "single-issue-cycle" };
 
         public Harness(params WorkflowInstance[] instances) => _instances = instances;
@@ -141,6 +162,10 @@ public class OrphanedCycleRecoveryTests
             var services = new ServiceCollection();
             services.AddSingleton(store.Object);
             services.AddSingleton(canceller.Object);
+            var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+                .AddInMemoryCollection(new Dictionary<string, string?> { ["Tamma:ApiUrl"] = "http://tamma.test" }).Build();
+            services.AddSingleton(_ => new Tamma.Activities.LlmCall.TammaApiClient(
+                new HttpClient(new Recorder(SentEvents)), NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance, config));
             await using var provider = services.BuildServiceProvider();
 
             var service = new OrphanedCycleRecoveryService(
@@ -154,6 +179,19 @@ public class OrphanedCycleRecoveryTests
                 NullLogger<OrphanedCycleRecoveryService>.Instance);
 
             await service.InvokeSweepForTestsAsync(CancellationToken.None);
+        }
+    }
+
+    private sealed class Recorder(List<System.Text.Json.JsonElement> sink) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            if (request.Content is not null && request.RequestUri!.AbsolutePath.EndsWith("/api/engine/events", StringComparison.Ordinal))
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(await request.Content.ReadAsStringAsync(ct));
+                lock (sink) sink.AddRange(doc.RootElement.GetProperty("events").EnumerateArray().Select(e => e.Clone()));
+            }
+            return new HttpResponseMessage(System.Net.HttpStatusCode.Created) { Content = new StringContent("{\"ok\":true}") };
         }
     }
 

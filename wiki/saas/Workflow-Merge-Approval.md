@@ -1,67 +1,83 @@
-# Workflow: Merge Approval
+---
+title: "Workflow: Merge Approval"
+---
 
-| | |
-|---|---|
-| **Definition ID** | `merge-approval` |
-| **Class** | `MergeApprovalWorkflow` |
-| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/MergeApprovalWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) (`SingleIssueCycleWorkflow.cs:1116`), waits for completion |
-| **Waits** | `WaitForMergeApprovalActivity` for a human decision. Timeout `Adl:MergeApprovalTimeoutMinutes`, default 1440 (24 hours). |
-
-Line references without a path point into the source file above.
+**Definition ID:** `merge-approval`
+**Class:** `MergeApprovalWorkflow`
+**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/MergeApprovalWorkflow.cs`
 
 ## Purpose
 
-The human gate before a merge. A person chooses `merge`, `test` or `reject`. On `merge` this workflow runs the real [Merge](Workflow-Merge); on `test` it runs CI again and asks again.
+The Merge Approval workflow is the human gate before a merge. It waits on a bookmark until a person decides **merge**, **test** or **reject**, and then acts on that decision: it dispatches the real [Merge](Workflow-Merge) workflow, re-runs CI, or rejects. It reports one `outcome` that the caller routes on.
 
-## Steps
+## Flow
 
-1. **Default Outcome** (line 118). Sets `outcome = escalated` first, so a crash never looks like approval.
-2. **Read Inputs** (line 129).
-3. **Wait Merge Approval** (line 150). Suspends on the bookmark `adl-merge-approval-{tenant}-{repo}-{issue}-{pr}`. The decision comes in through `POST /elsa/api/adl/merge-approval/resume` with `decision`, `feedback`, `approver` (`apps/tamma-elsa/src/Tamma.ElsaServer/Program.cs:605`).
-4. By outcome:
-   - `Merge` → **MERGE.REQUESTED** (line 169) → **Dispatch Merge** (line 175, [Merge](Workflow-Merge), waits). Success → **MERGE_APPROVAL.DECISION.MERGED** → `outcome = merge`. Failure → `MERGE.FAILED` → escalate.
-   - `Test` → **MERGE_APPROVAL.DECISION.TEST** → count the round. Under 3 rounds (line 105) → **MERGE_APPROVAL.TEST_REQUESTED** → **Dispatch Testing** (line 271, [CI With Debug Retry](Workflow-CI-With-Debug-Retry), waits) → back to step 3. At 3 rounds → escalate.
-   - `Reject` → **MERGE_APPROVAL.DECISION.REJECTED** → label the issue `tamma-rejected` → `outcome = reject`.
-   - `Invalid` → **MERGE_APPROVAL.DECISION.INVALID** → escalate.
-   - `TimedOut` → escalate.
-5. **Escalate**: **MERGE_APPROVAL.ESCALATED** (line 315), a note on the issue, `outcome = escalated`.
+```
+Read Inputs -> Wait Merge Approval (bookmark: a person decides)
+   |-- Merge   -> Emit MERGE.REQUESTED -> Dispatch Merge (waits) -> Merge Succeeded?
+   |                |-- yes -> outcome = "merge"
+   |                '-- no  -> Emit MERGE.FAILED -> Refused: Head Moved?
+   |                             |-- yes -> outcome = "stale"
+   |                             '-- no  -> escalate -> outcome = "escalated"
+   |-- Test    -> re-run CI (ci-with-debug-retry), then back to the gate.
+   |              After 3 test rounds -> escalate -> outcome = "escalated"
+   |-- Reject  -> Notify -> outcome = "reject"
+   |-- Invalid -> escalate -> outcome = "escalated"
+   '-- TimedOut (no decision within the approval time limit) -> escalate -> outcome = "escalated"
+```
+
+## The head check before the merge
+
+The caller passes `expectedHeadSha`: the commit the [Security Scan](Workflow-Security-Scan) and the [Code Review Panel](Workflow-Code-Review-Panel) judged. The gate hands it to the Merge workflow, which sends it with the merge request.
+
+Right before it merges, the Tamma API reads the head of the pull request branch:
+
+- If the head is still that commit, the merge goes ahead. On GitHub the merge call also carries the commit, so GitHub itself refuses the merge if the branch moved in between.
+- If the head is a different commit, or cannot be read, nothing is merged. The merge fails with the code `HEAD_MOVED`.
+
+The gate reports a `HEAD_MOVED` refusal as `outcome = "stale"`, not as `escalated`: nothing is broken, but the scan and the review are for a commit the branch is no longer at. The [Single Issue Cycle](Workflow-Single-Issue-Cycle) then hands the issue to a person.
+
+When `expectedHeadSha` is empty (nothing was judged for a commit), the merge has no such condition.
+
+## Outcomes
+
+| `outcome` | Meaning |
+|-----------|---------|
+| `merge` | A person chose merge and the merge succeeded |
+| `reject` | A person rejected the pull request |
+| `stale` | A person chose merge, but the branch moved after it was scanned and reviewed. Nothing was merged |
+| `escalated` | The merge failed for another reason, the decision was invalid, nobody decided in time, or the test loop hit its limit. Also the value when the gate returns nothing readable |
+
+The workflow sets `outcome = "escalated"` before anything else runs, so a fault inside the gate can never read as a merge.
+
+## Bookmark
+
+| Bookmark | Activity | Waits for | Outcomes |
+|----------|----------|-----------|----------|
+| Merge approval | `WaitForMergeApprovalActivity` | A person's decision | Merge, Test, Reject, Invalid, TimedOut |
 
 ## Inputs
 
 | Input | Type | Description |
 |-------|------|-------------|
-| `repository` | string | `owner/repo` |
-| `prNumber`, `prUrl` | | The pull request |
-| `branchName` | string | PR branch |
-| `issueNumber` | int | Linked issue |
-| `breakingChange` | bool | Shown to the approver |
-| `tenantId` | string | Tenant scope; part of the bookmark name |
+| `repository` | string | Repository in `owner/repo` form |
+| `prNumber` | int | Pull request number |
+| `branchName` | string | The pull request branch |
+| `issueNumber` | int | Issue number |
+| `prUrl` | string | Pull request URL |
+| `tenantId` | string | Owning tenant |
+| `expectedHeadSha` | string | The commit that was scanned and reviewed. The merge happens only if the branch is still at it. Empty means no condition |
+| `closeAssociatedIssue` | bool | Whether the merge closes the issue. The Single Issue Cycle passes `false` and closes the issue itself after deploying |
 
 ## Outputs
 
-| Output | Description |
-|--------|-------------|
-| `outcome` | `merge`, `reject` or `escalated` |
-| `decision`, `feedback`, `approver` | From the human decision |
-
-## Dispatches
-
-| Child | When | Waits |
-|-------|------|-------|
-| [Merge](Workflow-Merge) | `merge` decision | Yes |
-| [CI With Debug Retry](Workflow-CI-With-Debug-Retry) | `test` decision | Yes |
-| [Update Issue Status](Workflow-Update-Issue-Status) | Reject and escalate notes | No |
-
-## Events
-
-`MERGE.REQUESTED`, `MERGE.FAILED`, `MERGE_APPROVAL.DECISION.MERGED`, `.DECISION.TEST`, `.DECISION.REJECTED`, `.DECISION.INVALID`, `MERGE_APPROVAL.TEST_REQUESTED`, `MERGE_APPROVAL.ESCALATED`.
-
-## Known gaps
-
-- **Dispatch Merge** passes no `tenantId` (line 175), so the merge runs without the tenant.
-- The issue notes carry no `tenantId`. See [Update Issue Status](Workflow-Update-Issue-Status#known-gaps).
+| Output | Type | Description |
+|--------|------|-------------|
+| `outcome` | string | `merge`, `reject`, `stale` or `escalated` |
+| `decision` | string | The person's decision |
+| `feedback` | string | The person's feedback text |
+| `approver` | string | Who decided |
 
 ---
 
-_See also: [Merge](Workflow-Merge) · [Single Issue Cycle](Workflow-Single-Issue-Cycle) · [Workflows](Workflows)_
+_See also: [Merge](Workflow-Merge) | [Security Scan](Workflow-Security-Scan) | [Code Review Panel](Workflow-Code-Review-Panel) | [Single Issue Cycle](Workflow-Single-Issue-Cycle) | [Workflows Index](Workflows)_

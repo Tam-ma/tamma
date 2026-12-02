@@ -24,6 +24,13 @@ namespace Tamma.Activities.ADL;
 /// drain, with the tenant the cycle stored (the variables it is normally read from are gone). If
 /// the end row is lost (no tenant, or a failed flush the drain logs), the instance merely looks
 /// crashed: the next dispatch may re-enter from its records, still checked against git. Registered by <see cref="EventPersistencePipelineExtensions.UseTammaEventPersistence"/>.</para>
+///
+/// <para><b>Terminal outcome.</b> Separately from the end marker, every finished instance —
+/// normal, faulted or cancelled — gets exactly one <see cref="CycleEvents.OutcomeRecorded"/>
+/// row (<see cref="CycleOutcome"/>: deterministic id per tenant + instance) carrying how the
+/// attempt ended. It is not a delivery claim; the cycle writes
+/// <see cref="CycleEvents.DeliveryAcknowledged"/> itself, only after the platform confirmed
+/// the delivery.</para>
 /// </summary>
 public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotificationHandler> logger)
     : INotificationHandler<WorkflowFinished>
@@ -34,12 +41,20 @@ public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotification
     public async Task HandleAsync(WorkflowFinished notification, CancellationToken cancellationToken)
     {
         var state = notification.WorkflowState;
-        if (!IsCleanEnd(notification.Workflow.Identity.DefinitionId, state.Status, state.SubStatus))
+        if (!string.Equals(notification.Workflow.Identity.DefinitionId, CycleDefinitionId, StringComparison.Ordinal)
+            || state.Status != WorkflowStatus.Finished)
             return;
+        var cleanEnd = IsCleanEnd(notification.Workflow.Identity.DefinitionId, state.Status, state.SubStatus);
 
         var context = notification.WorkflowExecutionContext;
-        if (!TryReadCycle(context.Properties, out var issue, out var repository, out var tenantId))
-            return; // the cycle never reached a CYCLE.* emit: nothing ran that re-entry could read
+        var remembered = TryReadCycle(context.Properties, out var issue, out var repository, out var tenantId);
+        if (!remembered)
+        {
+            // Ended before the cycle stored its identity (a fault while reading its inputs).
+            // The outcome is still recorded, from the inputs it was started with; the re-entry
+            // end marker is not (nothing ran that re-entry could read).
+            ReadIdentityFromInput(context.Input, out issue, out repository, out tenantId);
+        }
 
         // The tenant comes from what the cycle stored, never from the (now out-of-scope) workflow
         // variables: the end row must land in the same tenant scope the re-entry read queries.
@@ -50,22 +65,57 @@ public sealed class CycleEndedNotificationHandler(ILogger<CycleEndedNotification
                 + "tenant-scoped re-entry read will not see it, so the next dispatch treats this instance as crashed",
                 repository, issue, context.Id);
 
-        var evt = EmitCycleEventActivity.BuildTammaEvent(
-            CycleEvents.Ended, issue, repository, tenant, stepId: null, errorDetail: null);
-        evt.Timestamp = DateTime.UtcNow;
-        evt.ActivityName = nameof(CycleEndedNotificationHandler);
-        evt.WorkflowInstanceId = context.Id;
-
         var props = context.TransientProperties;
         if (!props.TryGetValue(EventDrain.EventsKey, out var existing) || existing is not List<TammaEvent> list)
         {
             list = new List<TammaEvent>();
             props[EventDrain.EventsKey] = list;
         }
-        list.Add(evt);
+
+        // One terminal outcome per attempt, for every end.
+        var outcome = CycleOutcome.Classify(state.SubStatus, ReadReportedReason(state.Output));
+        var outcomeEvt = CycleOutcome.Build(issue, repository, tenant, context.Id, outcome);
+        // Ties "completed" to "scheduled": the dispatch event's childInstanceId and dispatchKey.
+        outcomeEvt.Tags!["dispatchKey"] = DetachedDispatch.CycleKey(tenant, repository, issue);
+        outcomeEvt.Timestamp = DateTime.UtcNow;
+        outcomeEvt.ActivityName = nameof(CycleEndedNotificationHandler);
+        list.Add(outcomeEvt);
+
+        // The re-entry end marker: clean ends of a cycle that stored its identity (unchanged semantics).
+        if (cleanEnd && remembered)
+        {
+            var evt = EmitCycleEventActivity.BuildTammaEvent(
+                CycleEvents.Ended, issue, repository, tenant, stepId: null, errorDetail: null);
+            evt.Timestamp = DateTime.UtcNow;
+            evt.ActivityName = nameof(CycleEndedNotificationHandler);
+            evt.WorkflowInstanceId = context.Id;
+            list.Add(evt);
+        }
 
         await EventPersistenceMiddleware.DrainAsync(context, tenant).ConfigureAwait(false);
     }
+
+    /// <summary>The cycle's identity from the inputs it was started with (fallback when none was stored).</summary>
+    public static void ReadIdentityFromInput(IDictionary<string, object>? input, out int issueNumber, out string? repository, out string? tenantId)
+    {
+        issueNumber = 0;
+        repository = null;
+        tenantId = null;
+        if (input is null) return;
+        repository = Read(input, "repository");
+        tenantId = Read(input, "tenantId");
+        int.TryParse(Read(input, "issueNumber"), System.Globalization.NumberStyles.Integer,
+            System.Globalization.CultureInfo.InvariantCulture, out issueNumber);
+    }
+
+    /// <summary>The reason <see cref="ReportCycleResultActivity"/> wrote to the instance output, if any.</summary>
+    public static string? ReadReportedReason(IDictionary<string, object>? output)
+        => output is not null && output.TryGetValue("exitReason", out var v) ? v switch
+        {
+            System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } je => je.GetString(),
+            null => null,
+            _ => v.ToString(),
+        } : null;
 
     private const string IssueKey = "tamma:cycle:issueNumber";
     private const string RepositoryKey = "tamma:cycle:repository";

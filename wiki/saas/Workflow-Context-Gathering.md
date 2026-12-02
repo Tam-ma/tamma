@@ -5,7 +5,7 @@
 | **Definition ID** | `context-gathering` |
 | **Class** | `ContextGatheringWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/ContextGatheringWorkflow.cs` |
-| **Started by** | All wait for completion: [Single Issue Cycle](Workflow-Single-Issue-Cycle) (`SingleIssueCycleWorkflow.cs:308`), [Research](Workflow-Research) (`ResearchWorkflow.cs:157`), [Issue Decomposition](Workflow-Issue-Decomposition) (`IssueDecompositionWorkflow.cs:197`), [Assessment](Workflow-Assessment) (`AssessmentWorkflow.cs:140`), [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:369`) |
+| **Started by** | All wait for completion: [Single Issue Cycle](Workflow-Single-Issue-Cycle) (`SingleIssueCycleWorkflow.cs:541`), [Research](Workflow-Research) (`ResearchWorkflow.cs:157`), [Issue Decomposition](Workflow-Issue-Decomposition) (`IssueDecompositionWorkflow.cs:197`), [Assessment](Workflow-Assessment) (`AssessmentWorkflow.cs:140`), [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:450`) |
 | **Waits** | None of its own |
 
 Line references without a path point into the source file above.

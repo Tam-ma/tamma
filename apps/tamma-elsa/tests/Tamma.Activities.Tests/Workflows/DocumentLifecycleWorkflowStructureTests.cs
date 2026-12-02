@@ -228,8 +228,11 @@ public class DocumentLifecycleWorkflowStructureTests
             "delivery is gated so a no-delivery lifecycle skips it entirely");
 
         var fc = Flowchart();
-        fc.Connections.Any(c => c.Source.Activity.Id == "DispatchDelivery" && WorkflowTestHelper.ResolvedTargetId(fc, c) == "PublishAcceptanceRequest")
-            .Should().BeTrue("delivery flows into the publish step, before the gate");
+        fc.Connections.Any(c => c.Source.Activity.Id == "DispatchDelivery" && WorkflowTestHelper.ResolvedTargetId(fc, c) == "DeliveryOkGate")
+            .Should().BeTrue("delivery's result is checked before anything is published");
+        fc.Connections.Any(c => c.Source.Activity.Id == "DeliveryOkGate" && c.Source.Port == "True"
+                                && WorkflowTestHelper.ResolvedTargetId(fc, c) == "PublishAcceptanceRequest")
+            .Should().BeTrue("a confirmed delivery flows into the publish step, before the gate");
     }
 
     [Test]
@@ -399,15 +402,18 @@ public class DocumentLifecycleWorkflowStructureTests
     }
 
     [Test]
-    public void DocumentLifecycleOutcome_HasExactlyFourMembers()
+    public void DocumentLifecycleOutcome_HasExactlyFiveMembers()
     {
+        // Five since the pre-ACCEPT delivery result is checked: a failed delivery escalates
+        // as delivery-failed instead of publishing a request nobody was shown.
         Enum.GetValues<DocumentLifecycleOutcome>().Should().BeEquivalentTo(new[]
         {
             DocumentLifecycleOutcome.ReviewUndecidable,
             DocumentLifecycleOutcome.AmbiguityAboveThreshold,
             DocumentLifecycleOutcome.RoundsExhausted,
             DocumentLifecycleOutcome.ValidationExhausted,
-        }, "the closed outcome set is exactly four members (drift pin from the consumer side, AC3)");
+            DocumentLifecycleOutcome.DeliveryFailed,
+        }, "the closed outcome set is exactly five members (drift pin from the consumer side, AC3)");
     }
 
     // ── helpers ────────────────────────────────────────────────────────

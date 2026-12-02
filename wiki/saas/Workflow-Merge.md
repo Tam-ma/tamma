@@ -5,14 +5,14 @@
 | **Definition ID** | `merge` |
 | **Class** | `MergeWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/MergeWorkflow.cs` |
-| **Started by** | [Merge Approval](Workflow-Merge-Approval) on a `merge` decision (`MergeApprovalWorkflow.cs:175`), waits for completion |
+| **Started by** | [Merge Approval](Workflow-Merge-Approval) on a `merge` decision (`MergeApprovalWorkflow.cs:183`), waits for completion |
 | **Waits** | None |
 
 Line references without a path point into the source file above.
 
 ## Purpose
 
-Merges an approved pull request, closes the linked issue and deletes the branch. Success means the merge happened; a merge whose issue close failed is still a success, marked `partial`.
+Merges an approved pull request and attempts to delete the branch. It closes the issue when requested. The single issue cycle leaves closing until after deployment. A merge with a failed follow-up can report success with `partial = true`.
 
 ## Steps
 
@@ -30,7 +30,9 @@ Merges an approved pull request, closes the linked issue and deletes the branch.
 | `issueNumber` | int | Issue to close |
 | `branchName` | string | Branch to delete |
 | `mergeStrategy` | string | Optional; default `squash` |
-| `tenantId` | string | Tenant scope (see gaps) |
+| `closeAssociatedIssue` | bool | Defaults to true. The issue cycle passes false. |
+| `expectedHeadSha` | string | Optional commit checked against the PR head immediately before merge. |
+| `tenantId` | string | Tenant scope for events (see gap below) |
 
 ## Outputs
 
@@ -53,7 +55,7 @@ None.
 
 ## Known gaps
 
-- `tenantId` is read but not passed to `MergePullRequestActivity` (line 113), and [Merge Approval](Workflow-Merge-Approval) does not send one anyway.
+- [Merge Approval](Workflow-Merge-Approval) passes `tenantId` to the workflow. The workflow uses it in events but does not pass it into `MergePullRequestActivity` (line 116).
 
 ---
 

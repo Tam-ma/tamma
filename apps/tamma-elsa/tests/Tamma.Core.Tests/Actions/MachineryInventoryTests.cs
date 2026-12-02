@@ -124,6 +124,8 @@ public class MachineryInventoryTests
         "automation:agent-run-wait-reconciler",
         // Story 39-17: per-tenant orchestrator agent host — background service, machinery by class.
         "automation:orchestrator-agent-host",
+        // 2026-12-01: Desktop-pool run retention — deletes idle Desktop runs, no human in the loop.
+        "automation:desktop-cell-retention-service",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────
         "platform-task:RETIRE_SECRET_VERSION",
@@ -177,7 +179,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(76, "23 + 42 + 11 = 76 after Story 47-8 removed the local-startup actor");
+        MachineryInventory.Should().HaveCount(77, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

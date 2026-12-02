@@ -1,3 +1,4 @@
+using Elsa.Extensions;
 using Elsa.Workflows;
 using Elsa.Workflows.Activities.Flowchart.Activities;
 using Elsa.Workflows.Activities.Flowchart.Models;
@@ -43,6 +44,7 @@ public static class FlowJoins
                 Name = (target.Name ?? target.Id) + " (any branch)",
                 Mode = new Input<FlowJoinMode>(FlowJoinMode.WaitAny),
             };
+            join.SetDisplayText(join.Name);
             flowchart.Activities.Add(join);
             foreach (var c in inbound)
             {

@@ -110,18 +110,36 @@ public static class BrainCellEndpoints
         var group = app.MapGroup(BrainCellWire.PathPrefix).AllowAnonymous();
 
         // Readiness probe for the cell orchestrator; carries no secrets.
-        group.MapGet("/health", () => Results.Ok(new
+        // Waits until WorkflowSeeder has published seeded definitions into Postgres.
+        group.MapGet("/health", (Tamma.ElsaServer.WorkflowSeedReadiness? seedReadiness) =>
         {
-            ready = true,
-            pool = options.Pool.ToWire(),
-            cell_id = options.CellId,
-            pack_version = options.PackVersion,
-            protocol_version = BrainCellWire.ProtocolVersion,
-        }));
+            if (seedReadiness is not null && !seedReadiness.IsReady)
+            {
+                return Results.Json(new
+                {
+                    ready = false,
+                    pool = options.Pool.ToWire(),
+                    cell_id = options.CellId,
+                    pack_version = options.PackVersion,
+                    protocol_version = BrainCellWire.ProtocolVersion,
+                }, statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
+            return Results.Ok(new
+            {
+                ready = true,
+                pool = options.Pool.ToWire(),
+                cell_id = options.CellId,
+                pack_version = options.PackVersion,
+                protocol_version = BrainCellWire.ProtocolVersion,
+            });
+        });
 
         var signed = group.MapGroup(string.Empty).AddEndpointFilter<BrainCellAuthFilter>();
         signed.MapPost("/workflows/start", Start);
         signed.MapPost("/workflows/next-step", NextStep);
+        signed.MapPost("/workflows/respond", Respond);
+        signed.MapPost("/workflows/events", Events);
         signed.MapPost("/workflows/evaluate", Evaluate);
         signed.MapPost("/orc/decide", OrcDecide);
         return app;
@@ -134,6 +152,14 @@ public static class BrainCellEndpoints
     public static Task<IResult> NextStep(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellNextStepRequest, InternalCellDirectiveResponse>(
             http, options, r => r.Caller, r => bridge.NextStepAsync(r, ct));
+
+    public static Task<IResult> Respond(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellRespondRequest, InternalCellDirectiveResponse>(
+            http, options, r => r.Caller, r => bridge.RespondAsync(r, ct));
+
+    public static Task<IResult> Events(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellEventsRequest, RunEventsResponse>(
+            http, options, r => r.Caller, r => bridge.EventsAsync(r, ct));
 
     public static Task<IResult> Evaluate(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellEvaluateRequest, EvaluateResponse>(

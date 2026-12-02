@@ -1,0 +1,131 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Elsa.Extensions;
+using Elsa.Workflows;
+using Elsa.Workflows.Activities.Flowchart.Attributes;
+using Elsa.Workflows.Attributes;
+using Elsa.Workflows.Models;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
+using Tamma.Activities.LlmCall;
+using Tamma.Api.Services.Agents;
+
+namespace Tamma.Activities.ADL;
+
+/// <summary>
+/// Renders the tenant's diff-review prompt for one reviewer (<see cref="Role"/> /
+/// <see cref="Action"/>; <c>senior_developer / code-review</c> by default) from the prompt
+/// store, with tenant overrides, and packs it, with the base branch and the PR, into the plan
+/// JSON a <c>task=review</c> agent run receives. The agent runner turns it into a read-only review that
+/// must end in a structured verdict. A prompt that cannot be resolved is the <c>Failed</c>
+/// outcome — the review never runs on an empty prompt.
+/// </summary>
+[Activity("Tamma.ADL", "Resolve Review Prompt",
+    "Render one reviewer's diff-review prompt for a PR review run",
+    Kind = ActivityKind.Task)]
+[FlowNode("Resolved", "Failed")]
+public class ResolveReviewPromptActivity : Activity
+{
+    [Input(Description = "Repository (owner/repo)")]
+    public Input<string?> Repository { get; set; } = new((string?)null);
+
+    [Input(Description = "Work item JSON (title / description)")]
+    public Input<string?> WorkItemJson { get; set; } = new((string?)null);
+
+    [Input(Description = "Accepted plan JSON")]
+    public Input<string?> PlanJson { get; set; } = new((string?)null);
+
+    [Input(Description = "Base branch the PR targets")]
+    public Input<string?> BaseBranch { get; set; } = new((string?)null);
+
+    [Input(Description = "PR number")]
+    public Input<int> PrNumber { get; set; } = new(0);
+
+    [Input(Description = "PR URL")]
+    public Input<string?> PrUrl { get; set; } = new((string?)null);
+
+    [Input(Description = "Repository conventions")]
+    public Input<string?> Conventions { get; set; } = new((string?)null);
+
+    [Input(Description = "Tenant id (tenant prompt overrides)")]
+    public Input<string?> TenantId { get; set; } = new((string?)null);
+
+    [Input(Description = "Reviewer role wire (default senior_developer)")]
+    public Input<string?> Role { get; set; } = new((string?)null);
+
+    [Input(Description = "Review action wire (default code-review)")]
+    public Input<string?> Action { get; set; } = new((string?)null);
+
+    [Output(Description = "Plan JSON for the review agent run: {reviewPrompt, baseBranch, prNumber, prUrl}")]
+    public Output<string?> ReviewPlanJson { get; set; } = default!;
+
+    [Output(Description = "Why the prompt could not be resolved (Failed outcome)")]
+    public Output<string?> Error { get; set; } = default!;
+
+    [JsonConstructor]
+    public ResolveReviewPromptActivity() { }
+
+    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
+    {
+        var logger = context.GetService<ILogger<ResolveReviewPromptActivity>>();
+        var configuration = context.GetService<IConfiguration>();
+        var callbackUrl = configuration?["Engine:CallbackUrl"];
+        if (string.IsNullOrEmpty(callbackUrl))
+            callbackUrl = configuration?["PromptRegistry:BaseUrl"] ?? "http://localhost:3100";
+        var httpClient = context.GetService<IHttpClientFactory>()?.CreateClient("tamma-engine") ?? new HttpClient();
+
+        var prUrl = PrUrl.GetOrDefault(context);
+        var role = Role.GetOrDefault(context);
+        if (string.IsNullOrWhiteSpace(role)) role = AgentRole.SeniorDeveloper.ToWire();
+        var action = Action.GetOrDefault(context);
+        if (string.IsNullOrWhiteSpace(action)) action = AgentAction.CodeReview.ToWire();
+        var variables = new Dictionary<string, object>
+        {
+            ["role"] = role,
+            ["prDescription"] = $"PR #{PrNumber.GetOrDefault(context)} {prUrl}\nWork item: {Cap(WorkItemJson.GetOrDefault(context), MaxWorkItemChars)}",
+            ["diff"] = "The runner appends the branch diff below this prompt.",
+            ["conventions"] = Cap(Conventions.GetOrDefault(context), MaxWorkItemChars),
+        };
+
+        try
+        {
+            var (rendered, system, _, _) = await ResolvePromptFromRegistryActivity.CallResolveAsync(
+                httpClient, callbackUrl!, role, action,
+                TenantId.GetOrDefault(context) ?? "", variables, logger).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(rendered))
+                throw new InvalidOperationException($"the prompt store returned an empty {role}/{action} prompt");
+
+            ReviewPlanJson.Set(context, BuildReviewPlanJson(
+                rendered, system, BaseBranch.GetOrDefault(context), PrNumber.GetOrDefault(context), prUrl, PlanJson.GetOrDefault(context)));
+            Error.Set(context, (string?)null);
+            await context.CompleteActivityWithOutcomesAsync("Resolved");
+        }
+        catch (Exception ex)
+        {
+            logger?.LogError(ex, "Could not resolve the {Role}/{Action} prompt for PR #{Pr}", role, action, PrNumber.GetOrDefault(context));
+            ReviewPlanJson.Set(context, (string?)null);
+            Error.Set(context, $"{role}/{action} prompt unavailable: {ex.Message}");
+            await context.CompleteActivityWithOutcomesAsync("Failed");
+        }
+    }
+
+    /// <summary>GitHub caps one workflow_dispatch input at 65,535 characters. The work item
+    /// in the prompt is capped so a long issue cannot push the review plan past that.</summary>
+    internal const int MaxWorkItemChars = 16_000;
+
+    private static string Cap(string? text, int max)
+        => string.IsNullOrEmpty(text) || text.Length <= max ? text ?? "" : text[..max] + "\n[work item truncated]";
+
+    /// <summary>The plan JSON the runner reads for a review: only the keys the runner
+    /// workflow reads (the full implementation plan is not sent — it does not fit the
+    /// dispatch input limit and the reviewer reads the diff and the checkout). Pure.</summary>
+    public static string BuildReviewPlanJson(
+        string reviewPrompt, string? systemPrompt, string? baseBranch, int prNumber, string? prUrl, string? planJson)
+        => JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["reviewPrompt"] = string.IsNullOrWhiteSpace(systemPrompt) ? reviewPrompt : $"{systemPrompt}\n\n{reviewPrompt}",
+            ["baseBranch"] = string.IsNullOrWhiteSpace(baseBranch) ? "main" : baseBranch,
+            ["prNumber"] = prNumber,
+            ["prUrl"] = prUrl,
+        });
+}

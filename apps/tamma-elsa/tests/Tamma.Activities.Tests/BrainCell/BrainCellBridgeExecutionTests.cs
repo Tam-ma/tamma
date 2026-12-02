@@ -1,42 +1,56 @@
+using Elsa.Common.Models;
 using Elsa.Extensions;
 using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Materializers;
 using Elsa.Workflows.Runtime;
-using Elsa.Workflows.Runtime.Filters;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Activities.BrainCell;
 using Tamma.Activities.Tests.Workflows;
+using Tamma.ElsaServer;
 using Tamma.ElsaServer.BrainCell;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.Activities.Tests.BrainCell;
 
 /// <summary>
-/// Wave 15A — the bridge on the REAL Elsa runtime (in-memory stores, no Postgres): start →
-/// genuine bookmark suspend → next-step resumes, including the revision loop, the fan-out /
-/// fan-in of <c>desktop-subtask</c> children, escalation on retry exhaustion, and every
-/// ownership / staleness refusal. Each step is a fresh DI scope, like separate HTTP requests.
+/// Real Elsa runtime execution tests (in-memory management + runtime stores, seeded through
+/// <see cref="WorkflowSeeder"/> as editable JSON definitions): covers full cycle through
+/// push/open_pull_request/merge, per-action outcomes (done / needs_approval / denied), pause/resume
+/// bookmarks with auto vs user answers, wait expiry, run/stage events with owning-seat isolation,
+/// Studio edit preservation across restarts, and version pinning for in-flight runs.
 /// </summary>
 [TestFixture]
 [Category(ElsaRuntimeHarness.Category)]
 public class BrainCellBridgeExecutionTests
 {
     private const string Tenant = "tenant-a";
+    private const string Seat = "seat-1";
     private ServiceProvider _provider = null!;
+    private MutableClock _clock = null!;
 
     [SetUp]
     public async Task SetUp()
     {
+        _clock = new MutableClock(DateTimeOffset.UtcNow);
         var services = new ServiceCollection();
         services.AddLogging();
+        services.AddSingleton<TimeProvider>(_clock);
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Desktop);
+        services.AddSingleton<WorkflowSeedReadiness>();
         services.AddElsa(elsa =>
         {
+            elsa.UseWorkflowManagement();
             elsa.UseWorkflowRuntime();
-            elsa.AddWorkflow<DesktopIssueCycleWorkflow>();
-            elsa.AddWorkflow<DesktopSubtaskWorkflow>();
-            elsa.AddActivity<WaitForDesktopStepActivity>();
+            elsa.UseScheduling();
+            elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
+            elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
         });
         services.AddSingleton(new BrainCellOptions
         {
@@ -47,21 +61,49 @@ public class BrainCellBridgeExecutionTests
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
         _provider = services.BuildServiceProvider();
         await ElsaRuntimeHarness.StartAsync(_provider);
+
+        // Seed Desktop workflows into the management store exactly as production does.
+        var seeder = CreateSeeder();
+        await seeder.SeedAllAsync();
     }
 
     [TearDown]
     public async Task TearDown() => await _provider.DisposeAsync();
 
-    // ── the happy path with a revision loop ─────────────────────────────
+    // ── v1 backward compatibility ───────────────────────────────────────
 
     [Test]
-    public async Task Cycle_PlanImplementRevisionVerifyReview_Completes_OnARealSuspendedInstance()
+    public async Task V1Client_RunsDesktopCycleUnchanged_NeverReceivesAwaitHumanOrDeliveryStages()
+    {
+        var start = await StartAsync("Ship v1 client unchanged", labels: new() { "plan-approval" }, protocolVersion: "v1");
+        ExpectExecute(start, "plan");
+
+        var r = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(r, "implement");
+        r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(r, "verify");
+        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        ExpectExecute(r, "review");
+        r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        // Blocked on v1 escalates directly, never awaits human.
+        var blockedStart = await StartAsync("Blocked v1 run", protocolVersion: "v1");
+        var blocked = await NextAsync(blockedStart, "plan", Receipt(ReceiptStatus.Blocked));
+        blocked.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+            .Which.Directive.ReasonCode.Should().Be("blocked");
+    }
+
+    // ── the happy path with a revision loop and per-action stages (v2) ──
+
+    [Test]
+    public async Task Cycle_PlanImplementRevisionVerifyReviewActions_Completes_OnARealSeededInstance()
     {
         var start = await StartAsync("Add a CSV export to the reports page");
         var step = ExpectExecute(start, "plan");
         step.Role.Should().Be(BrainRole.Planner);
         step.Brief.Should().Contain("Add a CSV export to the reports page");
-        start.WorkflowVersion.Should().StartWith("desktop-issue-cycle@");
+        start.WorkflowVersion.Should().Be("desktop-issue-cycle@1");
         start.PackVersion.Should().Be("tamma-elsa@9.9.9");
 
         // The instance is genuinely suspended in the store, on the bookmark the token names.
@@ -88,12 +130,30 @@ public class BrainCellBridgeExecutionTests
         ExpectExecute(r, "review").Role.Should().Be(BrainRole.Reviewer);
 
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        ExpectExecute(r, "push").ExactCalls.Should().ContainSingle().Which.Should().Be(new ExactCall.GitAction("push"));
+
+        r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "push"));
+        ExpectExecute(r, "open_pull_request").ExactCalls.Should().ContainSingle().Which.Should().Be(new ExactCall.GitAction("open_pull_request"));
+
+        r = await NextAsync(r, "open_pull_request", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "open_pull_request"));
+        ExpectExecute(r, "merge").ExactCalls.Should().ContainSingle().Which.Should().Be(new ExactCall.GitAction("merge"));
+
+        r = await NextAsync(r, "merge", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "merge"));
         r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
         r.BookmarkToken.Should().Be("done:" + r.ElsaInstanceId);
         r.WorkflowVersion.Should().Be(start.WorkflowVersion, "the run stays pinned to its versions");
         r.PackVersion.Should().Be(start.PackVersion);
 
         (await StoredStateAsync(start.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+
+        // Events were recorded in order and are readable by the owning seat only.
+        var evs = await EventsAsync(start.ElsaInstanceId);
+        evs.Events.Select(e => e.Kind).Should().ContainInOrder(
+            DesktopRunEventKinds.RunStarted,
+            DesktopRunEventKinds.StageChanged,
+            DesktopRunEventKinds.ActionOutcome,
+            DesktopRunEventKinds.RunFinished);
+        evs.Events.Last().Outcome.Should().Be("completed");
     }
 
     [Test]
@@ -104,10 +164,406 @@ public class BrainCellBridgeExecutionTests
         ExpectExecute(r, "implement").Brief.Should().Contain("also update the docs");
     }
 
-    // ── escalation and halt ─────────────────────────────────────────────
+    // ── per-action outcomes + pause / respond / resume ──────────────────
 
     [Test]
-    public async Task RetryExhaustion_Escalates_WithRetriesExhausted()
+    public async Task PerAction_NeedsApproval_SuspendsOnBookmark_AndAcceptsUserOrAutoAnswersIdentically()
+    {
+        var r = await DriveToAsync("Wire pagination on reports", "push");
+
+        // push reports needs_approval → pauses on WaitForHumanResponseActivity.
+        var waitPush = await NextAsync(r, "push",
+            Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.NeedsApproval, actionKey: "push"));
+        var pushDirective = waitPush.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        pushDirective.StageId.Should().Be("push");
+        pushDirective.Kind.Should().Be(HumanWaitKind.ActionApproval);
+        pushDirective.ReasonCode.Should().Be("action_approval_required");
+        pushDirective.ActionKey.Should().Be("push");
+        pushDirective.Options.Select(o => o.Id).Should().Equal("approve", "skip", "deny");
+        pushDirective.Options.Should().OnlyContain(o => !string.IsNullOrWhiteSpace(o.Label));
+        pushDirective.ExpiresAtMs.Should().BeGreaterThan(_clock.GetUtcNow().ToUnixTimeMilliseconds());
+
+        // Calling next-step while paused on a human wait is rejected with 409.
+        var wrongOp = await Bridge(b => b.NextStepAsync(NextRequest(waitPush, "push", Receipt(ReceiptStatus.Succeeded)), default));
+        wrongOp.StatusCode.Should().Be(409);
+
+        // Invalid choice is rejected with 400 without burning the bookmark.
+        var badChoice = await Bridge(b => b.RespondAsync(RespondRequest(waitPush, pushDirective.WaitId, "bogus"), default));
+        badChoice.StatusCode.Should().Be(400);
+
+        // Desktop orchestrator answers automatically ("auto") to approve push → re-emits push step with approval.
+        r = await RespondAsync(waitPush, pushDirective.WaitId, "approve", answeredBy: AnsweredBy.Auto);
+        var approvedPush = ExpectExecute(r, "push");
+        approvedPush.Brief.Should().Contain("Approval granted for action `push`");
+
+        r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "push"));
+        ExpectExecute(r, "open_pull_request");
+
+        // open_pull_request reports needs_approval → user skips PR creation (local merge only).
+        var waitPr = await NextAsync(r, "open_pull_request",
+            Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.NeedsApproval, actionKey: "open_pull_request"));
+        var prDirective = waitPr.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        r = await RespondAsync(waitPr, prDirective.WaitId, "skip", answeredBy: AnsweredBy.User);
+        ExpectExecute(r, "merge");
+
+        // merge reports needs_approval → user approves → done → complete!
+        var waitMerge = await NextAsync(r, "merge",
+            Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.NeedsApproval, actionKey: "merge"));
+        var mergeDirective = waitMerge.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        mergeDirective.Options.Select(o => o.Id).Should().Equal("approve", "deny");
+        r = await RespondAsync(waitMerge, mergeDirective.WaitId, "approve", answer: "ship it", answeredBy: AnsweredBy.User);
+        ExpectExecute(r, "merge").Brief.Should().Contain("ship it");
+
+        r = await NextAsync(r, "merge", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "merge"));
+        r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        // Audit trail records both "auto" and "user" answered_by values.
+        var evs = await EventsAsync(r.ElsaInstanceId);
+        var resumed = evs.Events.Where(e => e.Kind == DesktopRunEventKinds.Resumed).ToList();
+        resumed.Should().HaveCount(3);
+        resumed[0].AnsweredBy.Should().Be(AnsweredBy.Auto);
+        resumed[1].AnsweredBy.Should().Be(AnsweredBy.User);
+        resumed[2].AnsweredBy.Should().Be(AnsweredBy.User);
+    }
+
+    [Test]
+    public async Task PerAction_Denied_FallsBackToMerge_AndFinishesAsNotDelivered()
+    {
+        var r = await DriveToAsync("Migrate billing job", "push");
+        // Denied push falls back directly to local merge.
+        r = await NextAsync(r, "push",
+            Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.Denied, actionKey: "push"));
+        ExpectExecute(r, "merge");
+
+        // Denied merge too -> normal terminal finish NotDelivered (not Halt).
+        r = await NextAsync(r, "merge",
+            Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.Denied, actionKey: "merge"));
+        r.Decision.Should().BeOfType<InternalCellDecision.NotDelivered>();
+
+        var evs = await EventsAsync(r.ElsaInstanceId);
+        evs.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.ActionOutcome && e.ActionOutcome == "denied");
+        evs.Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+        evs.Events.Last().Outcome.Should().Be("not_delivered");
+    }
+
+    [Test]
+    public async Task ClientSuspended_ResumeState_ReEmitsActiveStep()
+    {
+        var start = await StartAsync("Resume after laptop sleep");
+        var resumed = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-1",
+            Caller = Caller(),
+            ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken,
+            ResumeState = ResumeState.Suspended,
+        }, default));
+        resumed.Ok.Should().BeTrue();
+        ExpectExecute(resumed.Value!, "plan");
+        resumed.Value!.BookmarkToken.Should().Be(start.BookmarkToken);
+
+        // Client can still submit next-step normally afterwards.
+        var next = await NextAsync(resumed.Value, "plan", Receipt(ReceiptStatus.Succeeded));
+        ExpectExecute(next, "implement");
+    }
+
+    [Test]
+    public async Task ClientSuspended_ExpiredResumeState_TerminatesInstanceAndRecordsRunFinished()
+    {
+        var start = await StartAsync("Resume after suspension window elapsed");
+        var expired = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-1",
+            Caller = Caller(),
+            ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken,
+            ResumeState = ResumeState.Suspended,
+            Expired = true,
+        }, default));
+        expired.Ok.Should().BeTrue($"expired resume failed: {expired.StatusCode} {expired.Error}");
+        expired.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.WaitExpired);
+
+        var stored = await StoredStateAsync(start.ElsaInstanceId);
+        stored.Status.Should().Be(WorkflowStatus.Finished, "expired suspension must burn the bookmark and close the instance");
+        stored.Bookmarks.Should().BeEmpty();
+
+        var evs = await EventsAsync(start.ElsaInstanceId);
+        evs.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired && e.ReasonCode == "suspension_expired");
+        evs.Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+        evs.Events.Last().ReasonCode.Should().Be("wait_expired");
+
+        // Calling respond again with expired=true is idempotent.
+        var replay = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-1",
+            Caller = Caller(),
+            ElsaInstanceId = start.ElsaInstanceId,
+            BookmarkToken = start.BookmarkToken,
+            ResumeState = ResumeState.Suspended,
+            Expired = true,
+        }, default));
+        replay.Ok.Should().BeTrue();
+        replay.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.WaitExpired);
+    }
+
+    [Test]
+    public async Task FanOutParent_ExpiredResumeState_EndsAsWaitExpired_AndClosesAllChildren()
+    {
+        var start = await StartAsync("Fan-out expiry cleanup", labels: new() { "fanout:2" });
+        var spawnResponse = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
+        var children = spawnResponse.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+        children.Should().HaveCount(2);
+
+        // Complete child 0, leave child 1 still parked at implement.
+        var c0 = await NextAsync(ChildEnvelope(children[0], spawnResponse), "implement", Receipt(ReceiptStatus.Succeeded));
+        c0 = await NextAsync(c0, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        c0.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+
+        var c1Before = await StoredStateAsync(children[1].ElsaInstanceId);
+        c1Before.Status.Should().Be(WorkflowStatus.Running);
+
+        // Parent's suspension expires while waiting at fan-in (AwaitChildren).
+        var expired = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-1",
+            Caller = Caller(),
+            ElsaInstanceId = spawnResponse.ElsaInstanceId,
+            BookmarkToken = spawnResponse.BookmarkToken,
+            ResumeState = ResumeState.Suspended,
+            Expired = true,
+        }, default));
+
+        expired.Ok.Should().BeTrue($"expired fan-out resume failed: {expired.StatusCode} {expired.Error}");
+        expired.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.WaitExpired,
+                "N4: expired fan-out parent must end as wait_expired, not escalate(child_not_completed)");
+
+        var parentAfter = await StoredStateAsync(spawnResponse.ElsaInstanceId);
+        parentAfter.Status.Should().Be(WorkflowStatus.Finished);
+        parentAfter.Bookmarks.Should().BeEmpty();
+
+        var parentEvents = await EventsAsync(spawnResponse.ElsaInstanceId);
+        parentEvents.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired && e.ReasonCode == "suspension_expired");
+        parentEvents.Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+        parentEvents.Events.Last().ReasonCode.Should().Be("wait_expired");
+
+        // Every spawned child must also be closed with no orphaned bookmarks left parked.
+        foreach (var child in children)
+        {
+            var childAfter = await StoredStateAsync(child.ElsaInstanceId);
+            childAfter.Status.Should().Be(WorkflowStatus.Finished, "N4: expired fan-out children must not stay parked");
+            childAfter.Bookmarks.Should().BeEmpty();
+        }
+    }
+
+    [Test]
+    public async Task TwoCells_TimerAndRespondRace_ProducesSingleWinnerAndNoDuplicateEvents()
+    {
+        // Simulate TWO independent cell processes sharing one backing store and one cross-process
+        // IDistributedLockProvider, both running through DistributedLockingWorkflowRuntime.
+        var sharedLockProvider = new InMemoryCrossCallerLockProvider();
+        using var scope = _provider.CreateScope();
+        var rawRuntime = scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>();
+        var bookmarks = scope.ServiceProvider.GetRequiredService<IBookmarkStore>();
+        var instances = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var options = _provider.GetRequiredService<BrainCellOptions>();
+
+        var cell1Runtime = new DistributedLockingWorkflowRuntime(rawRuntime, sharedLockProvider);
+        var cell2Runtime = new DistributedLockingWorkflowRuntime(rawRuntime, sharedLockProvider);
+        var cell1Bridge = new ElsaBrainCellBridgeService(
+            cell1Runtime, bookmarks, instances, options, new BrainCellInstanceLocks(),
+            NullLogger<ElsaBrainCellBridgeService>.Instance, sharedLockProvider);
+
+        for (var i = 0; i < 8; i++)
+        {
+            var started = (await cell1Bridge.StartAsync(
+                StartRequest($"Two-cell race #{i}", labels: new() { "plan-approval", "wait-timeout:60" }), default)).Value!;
+            var paused = (await cell1Bridge.NextStepAsync(
+                NextRequest(started, "plan", Receipt(ReceiptStatus.Succeeded)), default)).Value!;
+            var wait = paused.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+            var stateBefore = await StoredStateAsync(started.ElsaInstanceId);
+            var delayBookmark = stateBefore.Bookmarks.Single(b => b.Id != paused.BookmarkToken);
+
+            // Race Cell 1's /respond against Cell 2's DelayFor ResumeWorkflowTask simultaneously!
+            using var gate = new ManualResetEventSlim(false);
+            var cell1Task = Task.Run(async () =>
+            {
+                gate.Wait();
+                return await cell1Bridge.RespondAsync(
+                    RespondRequest(paused, wait.WaitId, "approve", answeredBy: AnsweredBy.User), default);
+            });
+            var cell2TimerTask = Task.Run(async () =>
+            {
+                gate.Wait();
+                var client2 = await cell2Runtime.CreateClientAsync(started.ElsaInstanceId, default);
+                return await client2.RunInstanceAsync(
+                    new Elsa.Workflows.Runtime.Messages.RunWorkflowInstanceRequest { BookmarkId = delayBookmark.Id }, default);
+            });
+
+            gate.Set();
+            var cell1Res = await cell1Task;
+            await cell2TimerTask;
+
+            cell1Res.Ok.Should().BeTrue($"cell-1 respond failed on iteration {i}: {cell1Res.StatusCode} {cell1Res.Error}");
+
+            var finalState = await StoredStateAsync(started.ElsaInstanceId);
+            var events = (await cell1Bridge.EventsAsync(new InternalCellEventsRequest
+            {
+                RunId = "run-1", Caller = Caller(), ElsaInstanceId = started.ElsaInstanceId, AfterSeq = 0,
+            }, default)).Value!.Events;
+
+            var resumedCount = events.Count(e => e.Kind == DesktopRunEventKinds.Resumed);
+            var expiredCount = events.Count(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
+            var finishedCount = events.Count(e => e.Kind == DesktopRunEventKinds.RunFinished);
+
+            (resumedCount + expiredCount).Should().Be(1,
+                $"iteration {i}: exactly one of respond or timer must win (resumed={resumedCount}, expired={expiredCount})");
+
+            if (resumedCount == 1)
+            {
+                // Respond won: cell 1 received Execute(implement), workflow is suspended at implement, no expiry recorded.
+                ExpectExecute(cell1Res.Value!, "implement");
+                finalState.Status.Should().Be(WorkflowStatus.Running);
+                finishedCount.Should().Be(0);
+            }
+            else
+            {
+                // Timer won: cell 1 observed Halt(WaitExpired), workflow is Finished, exactly one run.finished.
+                cell1Res.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+                    .Which.Reason.Code.Should().Be(HaltCode.WaitExpired);
+                finalState.Status.Should().Be(WorkflowStatus.Finished);
+                finishedCount.Should().Be(1);
+            }
+        }
+    }
+
+    [Test]
+    public async Task WaitTimer_DelayForFiresAutonomouslyWithoutRespond()
+    {
+        // Stand up a real Elsa runtime with TimeProvider.System so Elsa's DelayFor scheduler
+        // fires on its own wall-clock timer without any /respond call triggering it.
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Desktop);
+        services.AddSingleton<WorkflowSeedReadiness>();
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.UseScheduling();
+            elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
+            elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
+        });
+        services.AddSingleton(new BrainCellOptions
+        {
+            Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-timer",
+            Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
+        });
+        services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+        await using var sp = services.BuildServiceProvider();
+        await ElsaRuntimeHarness.StartAsync(sp);
+
+        var seeder = new WorkflowSeeder(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<IConfiguration>(),
+            NullLogger<WorkflowSeeder>.Instance,
+            sp.GetRequiredService<BrainCellOptions>(),
+            sp.GetRequiredService<WorkflowSeedReadiness>());
+        await seeder.SeedAllAsync();
+
+        using var scope = sp.CreateScope();
+        var bridge = scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>();
+        var start = (await bridge.StartAsync(StartRequest("Autonomous timer expiry", labels: new() { "plan-approval", "wait-timeout:1" }), default)).Value!;
+        var paused = (await bridge.NextStepAsync(NextRequest(start, "plan", Receipt(ReceiptStatus.Succeeded)), default)).Value!;
+        var wait = paused.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        // Do NOT call RespondAsync! Poll the workflow instance until Elsa's DelayFor fires autonomously.
+        var deadline = DateTimeOffset.UtcNow.AddSeconds(10);
+        Elsa.Workflows.State.WorkflowState? state = null;
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            using var pollScope = sp.CreateScope();
+            var client = await pollScope.ServiceProvider.GetRequiredService<IWorkflowRuntime>()
+                .CreateClientAsync(start.ElsaInstanceId);
+            state = await client.ExportStateAsync();
+            if (state.Status == WorkflowStatus.Finished) break;
+            await Task.Delay(150);
+        }
+
+        state.Should().NotBeNull();
+        state!.Status.Should().Be(WorkflowStatus.Finished, "Elsa's DelayFor timer must fire autonomously and finish the run");
+
+        var evs = (await bridge.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run-1", Caller = Caller(), ElsaInstanceId = start.ElsaInstanceId, AfterSeq = 0,
+        }, default)).Value!;
+        evs.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
+        evs.Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+        evs.Events.Last().ReasonCode.Should().Be("wait_expired");
+
+        // A late /respond after the timer already fired returns WaitExpired cleanly with no duplicate ledger events.
+        var late = await bridge.RespondAsync(RespondRequest(paused, wait.WaitId, "approve", answeredBy: AnsweredBy.User), default);
+        late.Ok.Should().BeTrue();
+        late.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.WaitExpired);
+
+        var evsAfter = (await bridge.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run-1", Caller = Caller(), ElsaInstanceId = start.ElsaInstanceId, AfterSeq = 0,
+        }, default)).Value!;
+        evsAfter.Events.Count(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired).Should().Be(1);
+        evsAfter.Events.Count(e => e.Kind == DesktopRunEventKinds.RunFinished).Should().Be(1);
+    }
+
+    [Test]
+    public async Task WaitExpiry_ProducesWaitExpiredTerminalOutcome_OnV2()
+    {
+        var r = await DriveToAsync("Clean up stale sessions", "merge", labels: new() { "wait-timeout:10" });
+        var waitResp = await NextAsync(r, "merge",
+            Receipt(ReceiptStatus.Blocked, actionOutcome: ActionOutcome.NeedsApproval, actionKey: "merge"));
+        var wait = waitResp.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+
+        // Advance clock past expiry and attempt to respond → clear terminal WaitExpired halt on v2.
+        _clock.Advance(TimeSpan.FromSeconds(15));
+        var expired = await RespondAsync(waitResp, wait.WaitId, "approve", answeredBy: AnsweredBy.User);
+        expired.Decision.Should().BeOfType<InternalCellDecision.Halt>()
+            .Which.Reason.Code.Should().Be(HaltCode.WaitExpired);
+
+        var evs = await EventsAsync(r.ElsaInstanceId);
+        evs.Events.Should().Contain(e => e.Kind == DesktopRunEventKinds.HumanWaitExpired);
+        evs.Events.Last().Kind.Should().Be(DesktopRunEventKinds.RunFinished);
+        evs.Events.Last().ReasonCode.Should().Be("wait_expired");
+    }
+
+    [Test]
+    public async Task PlanDecision_SupportsReviseAndApprove()
+    {
+        var start = await StartAsync("Refactor auth middleware", labels: new() { "plan-approval" });
+        var waitResp = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
+        var wait = waitResp.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.Kind.Should().Be(HumanWaitKind.PlanDecision);
+        wait.ReasonCode.Should().Be("plan_decision_required");
+        wait.Options.Select(o => o.Id).Should().Equal("approve", "revise", "abort");
+
+        var revise = await RespondAsync(waitResp, wait.WaitId, "revise", answer: "split middleware cleanly");
+        ExpectExecute(revise, "plan").Brief.Should().Contain("split middleware cleanly");
+
+        var wait2 = await NextAsync(revise, "plan", Receipt(ReceiptStatus.Succeeded));
+        var w2 = wait2.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var approved = await RespondAsync(wait2, w2.WaitId, "approve", answeredBy: AnsweredBy.Auto);
+        ExpectExecute(approved, "implement");
+    }
+
+    // ── escalation pause and abort/retry ────────────────────────────────
+
+    [Test]
+    public async Task RetryExhaustion_PausesForDecision_AndEscalatesOnAbortOrResumesOnRetry()
     {
         var r = await StartAsync("Tighten the password policy for new accounts");
         for (var i = 0; i < DesktopCyclePolicy.MaxRetriesFor("plan"); i++)
@@ -117,17 +573,37 @@ public class BrainCellBridgeExecutionTests
         }
         r = await NextAsync(r, "plan", Receipt(ReceiptStatus.NeedsRevision));
 
-        var escalate = r.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Subject.Directive;
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.Kind.Should().Be(HumanWaitKind.Escalation);
+        wait.ReasonCode.Should().Be("retries_exhausted");
+        wait.StageId.Should().Be("plan");
+        wait.Options.Select(o => o.Id).Should().Equal("retry", "abort");
+
+        // Retrying resets the stage budget and resumes execution.
+        var retried = await RespondAsync(r, wait.WaitId, "retry", answer: "try smaller scope");
+        ExpectExecute(retried, "plan").Brief.Should().Contain("try smaller scope");
+
+        // Exhausting again and choosing abort terminates with Escalate(retries_exhausted).
+        r = retried;
+        for (var i = 0; i <= DesktopCyclePolicy.MaxRetriesFor("plan"); i++)
+            r = await NextAsync(r, "plan", Receipt(ReceiptStatus.NeedsRevision));
+        var wait2 = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var aborted = await RespondAsync(r, wait2.WaitId, "abort");
+        var escalate = aborted.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Subject.Directive;
         escalate.StageId.Should().Be("plan");
         escalate.ReasonCode.Should().Be("retries_exhausted");
     }
 
     [Test]
-    public async Task BlockedReceipt_EscalatesImmediately()
+    public async Task BlockedReceipt_PausesForDecision_AndEscalatesOnAbort()
     {
         var r = await StartAsync("Migrate the billing cron to the new scheduler");
-        r = await NextAsync(r, "plan", Receipt(ReceiptStatus.Blocked));
-        r.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+        var waitResp = await NextAsync(r, "plan", Receipt(ReceiptStatus.Blocked));
+        var wait = waitResp.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.Kind.Should().Be(HumanWaitKind.Escalation);
+
+        var aborted = await RespondAsync(waitResp, wait.WaitId, "abort");
+        aborted.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
             .Which.Directive.ReasonCode.Should().Be("blocked");
     }
 
@@ -148,7 +624,6 @@ public class BrainCellBridgeExecutionTests
         spawnResponse.ElsaInstanceId.Should().Be(start.ElsaInstanceId);
         spawnResponse.BookmarkToken.Should().NotBe(start.BookmarkToken, "the parent now waits on its fan-in bookmark");
 
-        // Each child is a real, suspended Elsa instance whose parent is the cycle.
         foreach (var child in spawn.Children)
         {
             var cs = await StoredStateAsync(child.ElsaInstanceId);
@@ -161,7 +636,6 @@ public class BrainCellBridgeExecutionTests
             spawn.Children.Select(c => new InternalChildResult { ElsaInstanceId = c.ElsaInstanceId, Outcome = ChildOutcome.Completed }).ToList()), default));
         early.StatusCode.Should().Be(409);
 
-        // Drive every child to completion; children report the PARENT's pinned versions.
         foreach (var child in spawn.Children)
         {
             var c = await NextAsync(ChildEnvelope(child, spawnResponse), "implement", Receipt(ReceiptStatus.Succeeded));
@@ -171,7 +645,6 @@ public class BrainCellBridgeExecutionTests
             c.Decision.Should().BeOfType<InternalCellDecision.Complete>();
         }
 
-        // A lie about a child's outcome is refused.
         var lie = await Bridge(b => b.NextStepAsync(NextRequest(spawnResponse, "implement", Receipt(ReceiptStatus.Succeeded),
             spawn.Children.Select((c, i) => new InternalChildResult
             {
@@ -180,12 +653,14 @@ public class BrainCellBridgeExecutionTests
         lie.StatusCode.Should().Be(409);
         lie.Error.Should().Be("child_outcome_mismatch");
 
-        // The verified fan-in advances the parent to verify, then on to completion.
         var r = await NextAsync(spawnResponse, "implement", Receipt(ReceiptStatus.Succeeded),
             spawn.Children.Select(c => new InternalChildResult { ElsaInstanceId = c.ElsaInstanceId, Outcome = ChildOutcome.Completed }).ToList());
         ExpectExecute(r, "verify");
         r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "open_pull_request", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "merge", Receipt(ReceiptStatus.Succeeded));
         r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
     }
 
@@ -238,7 +713,138 @@ public class BrainCellBridgeExecutionTests
         result.Error.Should().Be("fan_in_mismatch");
     }
 
-    // ── refusals ────────────────────────────────────────────────────────
+    // ── seeding, Studio edit survival, and version pinning ──────────────
+
+    [Test]
+    public async Task Seeder_PreservesStudioEditsAcrossRestarts_AndPinsInFlightRunsToStartedVersion()
+    {
+        // Verify v1 was seeded editable into the DB store.
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
+            var v1 = await store.FindLastVersionAsync(new WorkflowDefinitionFilter { DefinitionId = DesktopCyclePolicy.RootWorkflowId }, CancellationToken.None);
+            v1.Should().NotBeNull();
+            v1!.Version.Should().Be(1);
+            v1.IsReadonly.Should().BeFalse("must be editable in Elsa Studio");
+            v1.MaterializerName.Should().Be(JsonWorkflowMaterializer.MaterializerName);
+        }
+
+        // Unchanged restart is an idempotent no-op.
+        await CreateSeeder().SeedAllAsync();
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
+            var stillV1 = await store.FindLastVersionAsync(new WorkflowDefinitionFilter { DefinitionId = DesktopCyclePolicy.RootWorkflowId }, CancellationToken.None);
+            stillV1!.Version.Should().Be(1);
+        }
+
+        // Start an in-flight run on v1.
+        var inFlightV1 = await StartAsync("In-flight run started on v1");
+        inFlightV1.WorkflowVersion.Should().Be("desktop-issue-cycle@1");
+
+        // Simulate an Elsa Studio edit saved & published as v2 (StringData changes, seed hash unchanged).
+        using (var scope = _provider.CreateScope())
+        {
+            var publisher = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionPublisher>();
+            var draft = await publisher.GetDraftAsync(DesktopCyclePolicy.RootWorkflowId, VersionOptions.Latest);
+            draft.Should().NotBeNull();
+            draft!.Description = "Edited in Elsa Studio";
+            draft.StringData = draft.StringData!.Replace("Init Cycle", "Init Cycle (Studio)");
+            var published = await publisher.PublishAsync(draft);
+            published.Succeeded.Should().BeTrue();
+            draft.Version.Should().Be(2);
+        }
+
+        // Restarting the server / re-running WorkflowSeeder MUST preserve Studio's v2 edit.
+        await CreateSeeder().SeedAllAsync();
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
+            var latest = await store.FindLastVersionAsync(new WorkflowDefinitionFilter { DefinitionId = DesktopCyclePolicy.RootWorkflowId }, CancellationToken.None);
+            latest!.Version.Should().Be(2);
+            latest.Description.Should().Be("Edited in Elsa Studio");
+            latest.StringData.Should().Contain("Init Cycle (Studio)");
+        }
+
+        // A new run picks up Studio's published v2, while the in-flight run keeps its pinned v1.
+        var newRunV2 = await StartAsync("New run started on v2");
+        newRunV2.WorkflowVersion.Should().Be("desktop-issue-cycle@2");
+
+        var advancedV1 = await NextAsync(inFlightV1, "plan", Receipt(ReceiptStatus.Succeeded));
+        advancedV1.WorkflowVersion.Should().Be("desktop-issue-cycle@1", "in-flight runs must stay pinned to v1");
+    }
+
+    [Test]
+    public async Task Seeder_TakesOverExistingClrDefinition_WithEditableJsonVersion()
+    {
+        // Simulate an upgraded #587 database where desktop-issue-cycle was persisted by Elsa's
+        // ClrWorkflowsProvider (MaterializerName="CLR", IsReadonly=true, no Tamma:SeedHash).
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
+            await store.DeleteAsync(new WorkflowDefinitionFilter { DefinitionId = DesktopCyclePolicy.RootWorkflowId });
+
+            await store.SaveAsync(new Elsa.Workflows.Management.Entities.WorkflowDefinition
+            {
+                Id = Guid.NewGuid().ToString("N"),
+                DefinitionId = DesktopCyclePolicy.RootWorkflowId,
+                Name = "Desktop Issue Cycle",
+                Version = 2,
+                IsLatest = true,
+                IsPublished = true,
+                IsReadonly = true,
+                MaterializerName = ClrWorkflowMaterializer.MaterializerName,
+                ProviderName = "ClrWorkflowsProvider",
+                CreatedAt = DateTimeOffset.UtcNow,
+            });
+        }
+
+        // Running WorkflowSeeder must supersede the CLR row with an editable Json v3 row.
+        await CreateSeeder().SeedAllAsync();
+
+        using (var scope = _provider.CreateScope())
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowDefinitionStore>();
+            var latest = await store.FindLastVersionAsync(
+                new WorkflowDefinitionFilter { DefinitionId = DesktopCyclePolicy.RootWorkflowId },
+                CancellationToken.None);
+            latest.Should().NotBeNull();
+            latest!.Version.Should().Be(3, "takeover publishes v+1 above the existing CLR version");
+            latest.MaterializerName.Should().Be(JsonWorkflowMaterializer.MaterializerName);
+            latest.ProviderName.Should().BeNull();
+            latest.IsReadonly.Should().BeFalse();
+            latest.IsPublished.Should().BeTrue();
+            latest.CustomProperties.Should().ContainKey(WorkflowSeeder.SeedHashPropertyKey);
+        }
+
+        // Starting a run executes cleanly on the new editable Json v3 definition.
+        var started = await StartAsync("Run after CLR-to-JSON upgrade");
+        started.WorkflowVersion.Should().Be("desktop-issue-cycle@3");
+        ExpectExecute(started, "plan");
+    }
+
+    [Test]
+    public async Task Seeder_DoesNotMarkReady_WhenSeedingFails()
+    {
+        // Build a minimal container missing IWorkflowDefinitionStore so seeding fails.
+        var services = new ServiceCollection();
+        services.AddLogging();
+        await using var brokenProvider = services.BuildServiceProvider();
+
+        var readiness = new WorkflowSeedReadiness();
+        var seeder = new WorkflowSeeder(
+            brokenProvider.GetRequiredService<IServiceScopeFactory>(),
+            new ConfigurationBuilder().Build(),
+            NullLogger<WorkflowSeeder>.Instance,
+            new BrainCellOptions { Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1", Key = new byte[32] },
+            readiness);
+
+        await seeder.RunSeedLoopAsync(maxAttempts: 2, retryDelay: TimeSpan.FromMilliseconds(5), CancellationToken.None);
+        readiness.IsReady.Should().BeFalse("readiness must stay 503 when seeding fails");
+        readiness.HasFailed.Should().BeTrue();
+    }
+
+    // ── refusals & seat isolation ───────────────────────────────────────
 
     [Test]
     public async Task UnsupportedDesktopRoot_Is422()
@@ -248,12 +854,19 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
-    public async Task AnotherTenantsInstance_Is404_AndStaleTokensAre409()
+    public async Task AnotherTenantsOrSeatsInstance_Is404_AndStaleTokensAre409()
     {
         var start = await StartAsync("Cache the dashboard query");
 
-        var foreign = await Bridge(b => b.NextStepAsync(NextRequest(start, "plan", Receipt(ReceiptStatus.Succeeded), tenant: "tenant-b"), default));
-        foreign.StatusCode.Should().Be(404, "another tenant must not learn the instance exists");
+        var foreignTenant = await Bridge(b => b.NextStepAsync(NextRequest(start, "plan", Receipt(ReceiptStatus.Succeeded), tenant: "tenant-b"), default));
+        foreignTenant.StatusCode.Should().Be(404, "another tenant must not learn the instance exists");
+
+        // Another seat in the SAME tenant cannot read events or advance the run.
+        var foreignSeatEvents = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run-1", Caller = Caller(Tenant, seat: "seat-other"), ElsaInstanceId = start.ElsaInstanceId, AfterSeq = 0,
+        }, default));
+        foreignSeatEvents.StatusCode.Should().Be(404, "run events must be restricted to the owning seat");
 
         var unknown = await Bridge(b => b.NextStepAsync(NextRequest(start, "plan", Receipt(ReceiptStatus.Succeeded), instanceId: "nope"), default));
         unknown.StatusCode.Should().Be(404);
@@ -263,7 +876,6 @@ public class BrainCellBridgeExecutionTests
 
         var advanced = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
 
-        // Replaying the first token (a duplicate delivery) never double-advances.
         var replay = await Bridge(b => b.NextStepAsync(NextRequest(start, "plan", Receipt(ReceiptStatus.Succeeded)), default));
         replay.StatusCode.Should().Be(409);
         replay.Error.Should().Be("stale_bookmark");
@@ -296,7 +908,6 @@ public class BrainCellBridgeExecutionTests
         results.Select(r => r.Value!.ElsaInstanceId).Distinct().Should().ContainSingle();
         results.Select(r => r.Value!.BookmarkToken).Distinct().Should().ContainSingle();
 
-        // After the run advances, a replay answers the current step, not the first.
         var advanced = await Bridge(b => b.NextStepAsync(NextRequest(results[0].Value!, "plan", Receipt(ReceiptStatus.Succeeded)), default));
         var replay = await Bridge(b => b.StartAsync(request, default));
         replay.Value!.ElsaInstanceId.Should().Be(advanced.Value!.ElsaInstanceId);
@@ -347,15 +958,23 @@ public class BrainCellBridgeExecutionTests
 
     // ── helpers ─────────────────────────────────────────────────────────
 
+    private WorkflowSeeder CreateSeeder() => new(
+        _provider.GetRequiredService<IServiceScopeFactory>(),
+        _provider.GetRequiredService<IConfiguration>(),
+        NullLogger<WorkflowSeeder>.Instance,
+        _provider.GetRequiredService<BrainCellOptions>(),
+        _provider.GetRequiredService<WorkflowSeedReadiness>());
+
     private async Task<BrainCellResult<T>> Bridge<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
     {
         using var scope = _provider.CreateScope();
         return await call(scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>());
     }
 
-    private async Task<InternalCellDirectiveResponse> StartAsync(string title, List<string>? labels = null, string? summary = null)
+    private async Task<InternalCellDirectiveResponse> StartAsync(
+        string title, List<string>? labels = null, string? summary = null, string protocolVersion = "v2")
     {
-        var result = await Bridge(b => b.StartAsync(StartRequest(title, labels, summary), default));
+        var result = await Bridge(b => b.StartAsync(StartRequest(title, labels, summary, protocolVersion: protocolVersion), default));
         result.Ok.Should().BeTrue($"start failed: {result.StatusCode} {result.Error}");
         return result.Value!;
     }
@@ -368,10 +987,28 @@ public class BrainCellBridgeExecutionTests
         return result.Value!;
     }
 
-    private async Task<InternalCellDirectiveResponse> DriveToAsync(string title, string stage)
+    private async Task<InternalCellDirectiveResponse> RespondAsync(
+        InternalCellDirectiveResponse current, string waitId, string choice, string? answer = null, AnsweredBy? answeredBy = null)
     {
-        var r = await StartAsync(title);
-        foreach (var s in new[] { "plan", "implement", "verify", "review" })
+        var result = await Bridge(b => b.RespondAsync(RespondRequest(current, waitId, choice, answer, answeredBy), default));
+        result.Ok.Should().BeTrue($"respond at '{waitId}' failed: {result.StatusCode} {result.Error}");
+        return result.Value!;
+    }
+
+    private async Task<RunEventsResponse> EventsAsync(string instanceId, uint afterSeq = 0)
+    {
+        var result = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run-1", Caller = Caller(), ElsaInstanceId = instanceId, AfterSeq = afterSeq,
+        }, default));
+        result.Ok.Should().BeTrue($"events failed: {result.StatusCode} {result.Error}");
+        return result.Value!;
+    }
+
+    private async Task<InternalCellDirectiveResponse> DriveToAsync(string title, string stage, List<string>? labels = null)
+    {
+        var r = await StartAsync(title, labels);
+        foreach (var s in new[] { "plan", "implement", "verify", "review", "push", "open_pull_request", "merge" })
         {
             if (s == stage) return r;
             r = await NextAsync(r, s, Receipt(ReceiptStatus.Succeeded));
@@ -402,16 +1039,18 @@ public class BrainCellBridgeExecutionTests
         Decision = new InternalCellDecision.Execute(child.Step),
     };
 
-    private static InternalCaller Caller(string tenant = Tenant)
-        => new() { TenantId = tenant, SeatId = "seat-1", SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+    private static InternalCaller Caller(string tenant = Tenant, string seat = Seat)
+        => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
     private static InternalCellStartRequest StartRequest(
-        string title, List<string>? labels = null, string? summary = null, string workflowId = DesktopCyclePolicy.RootWorkflowId) => new()
+        string title, List<string>? labels = null, string? summary = null,
+        string workflowId = DesktopCyclePolicy.RootWorkflowId, string? protocolVersion = "v2") => new()
     {
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
         WorkflowId = workflowId,
         Issue = new IssueContext { Title = title, Summary = summary ?? string.Empty, Labels = labels ?? new(), Language = "csharp" },
+        ProtocolVersion = protocolVersion,
     };
 
     private static InternalCellNextStepRequest NextRequest(
@@ -429,16 +1068,78 @@ public class BrainCellBridgeExecutionTests
             Children = children,
         };
 
+    private static InternalCellRespondRequest RespondRequest(
+        InternalCellDirectiveResponse current, string waitId, string choice,
+        string? answer = null, AnsweredBy? answeredBy = null)
+        => new()
+        {
+            RunId = "run-1",
+            Caller = Caller(),
+            ElsaInstanceId = current.ElsaInstanceId,
+            BookmarkToken = current.BookmarkToken,
+            WaitId = waitId,
+            Choice = choice,
+            Answer = answer,
+            AnsweredBy = answeredBy,
+        };
+
     private static StepReceipt Receipt(
-        ReceiptStatus status, bool? testsPassed = null, bool? reviewApproved = null, string? notes = null) => new()
+        ReceiptStatus status, bool? testsPassed = null, bool? reviewApproved = null, string? notes = null,
+        ActionOutcome? actionOutcome = null, string? actionKey = null) => new()
     {
         Status = status,
         Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
         TestsPassed = testsPassed,
         ReviewApproved = reviewApproved,
         Notes = notes,
+        ActionOutcome = actionOutcome,
+        ActionKey = actionKey,
     };
 
     private static ProviderOffer Offer(string provider, ModelTier tier)
         => new() { Provider = provider, Models = new() { new ModelOffer { ModelId = provider + "-" + tier, Tier = tier } } };
+
+    private sealed class MutableClock(DateTimeOffset start) : TimeProvider
+    {
+        private DateTimeOffset _now = start;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan delta) => _now = _now.Add(delta);
+    }
+
+    /// <summary>
+    /// Cross-caller <see cref="Medallion.Threading.IDistributedLockProvider"/> for unit-testing
+    /// two independent cell runtimes racing on the same workflow instance id.
+    /// </summary>
+    private sealed class InMemoryCrossCallerLockProvider : Medallion.Threading.IDistributedLockProvider
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, SemaphoreSlim> _gates = new(StringComparer.Ordinal);
+
+        public Medallion.Threading.IDistributedLock CreateLock(string name)
+            => new GateLock(name, _gates.GetOrAdd(name, _ => new SemaphoreSlim(1, 1)));
+
+        private sealed class GateLock(string name, SemaphoreSlim gate) : Medallion.Threading.IDistributedLock
+        {
+            public string Name => name;
+
+            public Medallion.Threading.IDistributedSynchronizationHandle? TryAcquire(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+                => gate.Wait(timeout, cancellationToken) ? new Handle(gate) : null;
+
+            public Medallion.Threading.IDistributedSynchronizationHandle Acquire(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+                => TryAcquire(timeout ?? Timeout.InfiniteTimeSpan, cancellationToken) ?? throw new TimeoutException();
+
+            public async ValueTask<Medallion.Threading.IDistributedSynchronizationHandle?> TryAcquireAsync(TimeSpan timeout = default, CancellationToken cancellationToken = default)
+                => await gate.WaitAsync(timeout, cancellationToken).ConfigureAwait(false) ? new Handle(gate) : null;
+
+            public async ValueTask<Medallion.Threading.IDistributedSynchronizationHandle> AcquireAsync(TimeSpan? timeout = null, CancellationToken cancellationToken = default)
+                => await TryAcquireAsync(timeout ?? Timeout.InfiniteTimeSpan, cancellationToken).ConfigureAwait(false) ?? throw new TimeoutException();
+        }
+
+        private sealed class Handle(SemaphoreSlim gate) : Medallion.Threading.IDistributedSynchronizationHandle
+        {
+            private int _disposed;
+            public CancellationToken HandleLostToken => CancellationToken.None;
+            public void Dispose() { if (Interlocked.Exchange(ref _disposed, 1) == 0) gate.Release(); }
+            public ValueTask DisposeAsync() { Dispose(); return ValueTask.CompletedTask; }
+        }
+    }
 }

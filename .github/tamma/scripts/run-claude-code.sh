@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.0.0
+# tamma-runner-version: 1.2.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -32,6 +32,145 @@ fail() {
   exit "$1"
 }
 
+# ── Review verdict ─────────────────────────────────────────────────────────
+# ONE contract, shared with the senior_developer/code-review prompt and the
+# review instructions in tamma-agent.yml: the answer ends with
+#   {"issues":[{file,line,severity,category,issue,fix}],
+#    "summary":{"decision":"APPROVE|REQUEST_CHANGES|COMMENT","text":"…"}}
+# The filter scans every `{` in the answer (last first), takes the balanced
+# object that starts there (string-aware, so prose such as `void f() { … }` or
+# braces inside JSON strings cannot shift it), and reads every one that parses
+# and carries summary.decision. When they all agree, the LAST one is the
+# verdict. When they disagree (a real REQUEST_CHANGES followed by a quoted
+# APPROVE example, or the reverse) the answer is read as request_changes, never
+# approve. Decisions compare without case; COMMENT is not an approval and is
+# read as request_changes. Output is the normalized result.json `review`
+# object. No match → no output → the run fails closed.
+# shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+REVIEW_VERDICT_JQ='
+# One pass: every balanced {…} pair. Quotes count only inside an object, so an
+# apostrophe or a lone quote in prose cannot hide a brace.
+def object_spans($c):
+  reduce range(0; $c | length) as $k ({st: [], s: false, e: false, p: []};
+    $c[$k] as $ch
+    | if .s then
+        (if .e then .e = false elif $ch == 92 then .e = true elif $ch == 34 then .s = false else . end)
+      elif $ch == 34 and (.st | length) > 0 then .s = true
+      elif $ch == 123 then .st += [$k]
+      elif $ch == 125 and (.st | length) > 0 then .p += [[.st[-1], $k]] | .st |= .[:-1]
+      else . end)
+  | .p | sort_by(-.[0]) | .[];
+# Fallback for prose that confuses the one-pass scan (an unclosed `{` followed by
+# an odd quote): match from each of the last 64 `{` on its own.
+def balanced_end($c; $i):
+  first(foreach range($i; $c | length) as $k ({d: 0, s: false, e: false};
+      $c[$k] as $ch
+      | if .s then
+          (if .e then .e = false elif $ch == 92 then .e = true elif $ch == 34 then .s = false else . end)
+        elif $ch == 34 then .s = true
+        elif $ch == 123 then .d += 1
+        elif $ch == 125 then .d -= 1
+        else . end;
+      if (.s | not) and .d == 0 then $k else empty end));
+def fallback_spans($c):
+  ([range(0; $c | length) | select($c[.] == 123)] | reverse | .[:64] | .[]) as $i
+  | [$i, balanced_end($c; $i)];
+def norm_decision: ascii_downcase | gsub("[\\s-]+"; "_");
+def as_line: if type == "number" then floor
+             elif type == "string" and test("^[0-9]+$") then tonumber
+             else null end;
+def verdict($text):
+  select(type == "array" and length == 2)
+  | ($text[.[0]:(.[1] + 1)] | try fromjson catch null)
+  | select(type == "object" and (.summary | type) == "object" and (.summary.decision | type) == "string")
+  | (.summary.decision | norm_decision) as $d
+  | select($d == "approve" or $d == "request_changes" or $d == "comment")
+  | {
+      decision: (if $d == "approve" then "approve" else "request_changes" end),
+      summary: ((.summary.text // "") | tostring),
+      comments: ((.issues // []) | if type == "array" then . else [] end
+        | map(select(type == "object") | {
+            file: ((.file // "") | tostring),
+            line: (.line | as_line),
+            comment: ([.issue, (if (.fix // "") != "" then "Fix: \(.fix)" else null end)]
+                      | map(select(. != null and . != "") | tostring) | join("\n")),
+            severity: ((.severity // "minor") | tostring | ascii_downcase)
+          }))
+    };
+# Only the tail matters (the verdict comes last); cap the work on huge answers.
+((.result // "") | tostring | if length > 262144 then .[-262144:] else . end) as $text
+| ($text | explode) as $c
+# Every verdict object in the answer, last first, from both scans. An answer
+# should hold one. A diff, a quoted example or the model itself can add another,
+# so when they disagree the answer is never an approval: it reads as
+# request_changes, with the last request_changes object as the review.
+| [object_spans($c)] as $spans
+| ([$spans[:2000][] | verdict($text)] + [fallback_spans($c) | verdict($text)]) as $all
+| if ($all | length) == 0 then empty
+  elif ($all | map(.decision) | unique | length) > 1 then
+    (first($all[] | select(.decision == "request_changes"))
+     | .summary = ("The answer held verdicts that disagree, so it is read as request_changes. " + .summary))
+  # More objects than were checked: an approval cannot be shown to be the only verdict.
+  elif ($spans | length) > 2000 and $all[0].decision == "approve" then empty
+  else $all[0] end'
+
+# extract_review_verdict <claude-output.json> <review.json> <diff-truncated:true|false>
+# Writes the normalized verdict, or fails with the reason (never a partial file).
+extract_review_verdict() {
+  local out="$1" verdict="$2" truncated="$3"
+  rm -f "$verdict"
+  command -v jq >/dev/null 2>&1 || fail 70 "A review run needs jq to read the verdict."
+  [ -s "$out" ] || fail 70 "The review produced no output, so there is no verdict."
+  jq -c "$REVIEW_VERDICT_JQ" "$out" > "${verdict}.tmp" 2>/dev/null || true
+  if [ ! -s "${verdict}.tmp" ]; then
+    rm -f "${verdict}.tmp"
+    fail 70 "The review did not end with a valid verdict (a JSON object with summary.decision APPROVE or REQUEST_CHANGES)."
+  fi
+  if [ "$truncated" = true ] && [ "$(jq -r '.decision' "${verdict}.tmp")" = "approve" ]; then
+    rm -f "${verdict}.tmp"
+    fail 70 "The diff was cut at the size limit and the review approved it anyway; a truncated diff cannot be approved. A person must review this change."
+  fi
+  mv "${verdict}.tmp" "$verdict"
+}
+
+# review_deny_rules <checkout> <home> <runner-temp>: the --disallowedTools value
+# of a review. Every tool that writes, runs or fetches, then a Read deny rule
+# (Grep and Glob follow Read rules) for each place outside the checkout that
+# can hold a secret. A root that CONTAINS the checkout is skipped, or the
+# review could not read the change at all (a self-hosted runner under /opt).
+review_deny_rules() {
+  local checkout="$1" home="$2" temp="$3" rules root
+  rules="Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task"
+  for root in /proc /sys /dev /etc /run /var /tmp /root /mnt /opt /usr /private "$temp"; do
+    case "$root" in (/*) : ;; (*) continue ;; esac
+    case "${checkout}/" in ("${root%/}/"*) continue ;; esac
+    rules="${rules},Read(/${root%/}/**)"
+  done
+  # Dot-directories of the home directory hold CLI and cloud credentials. The
+  # checkout itself is usually under home, so home as a whole is not denied.
+  case "$home" in
+    (/*) case "${checkout}/" in
+           ("${home%/}"/.*) : ;;
+           (*) rules="${rules},Read(/${home%/}/.*),Read(/${home%/}/.*/**)" ;;
+         esac ;;
+  esac
+  printf '%s' "$rules"
+}
+
+# Test seam (RunnerContractTests): print the review's deny rules.
+#   run-claude-code.sh --review-deny-rules <checkout> <home> <runner-temp>
+if [ "${1:-}" = "--review-deny-rules" ]; then
+  review_deny_rules "${2:-}" "${3:-}" "${4:-}"
+  exit 0
+fi
+
+# Test seam (RunnerContractTests): run only the verdict filter.
+#   run-claude-code.sh --extract-verdict <claude-output.json> <review.json> [truncated]
+if [ "${1:-}" = "--extract-verdict" ]; then
+  extract_review_verdict "$2" "$3" "${4:-false}"
+  exit 0
+fi
+
 [ -f "${TAMMA_DIR}/INSTRUCTIONS.md" ] || fail 64 "Missing ${TAMMA_DIR}/INSTRUCTIONS.md — the prepare step did not run."
 
 # D7 — fail LOUD on a missing key, never silently degrade into a no-op run that
@@ -56,6 +195,39 @@ claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > 
 # variable TAMMA_CLAUDE_EXTRA_ARGS (it replaces these defaults entirely).
 DEFAULT_ARGS="--permission-mode bypassPermissions"
 read -r -a CLAUDE_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-$DEFAULT_ARGS}"
+
+# A review is read-only and reads only the checkout: no shell, no edits, no
+# web, and TAMMA_CLAUDE_EXTRA_ARGS cannot widen it. The review job also runs
+# with contents:read and no stored git credentials, and the checks below fail
+# the run if anything changed anyway.
+IS_REVIEW=false
+[ "${TAMMA_TASK:-implement}" = "review" ] && IS_REVIEW=true
+if [ "$IS_REVIEW" = true ]; then
+  # The reviewed branch is untrusted text that can ask the model to read the
+  # API key from outside the checkout (/proc/self/environ, the home directory,
+  # the runner temp directory) and quote it in a finding. Three things stop
+  # that read, and collect-results.sh removes secret values from what is sent:
+  #   1. blockReadsOutsideWorkingDirectories makes the file tools refuse every
+  #      path outside the checkout, symlinks from inside it included. It needs
+  #      claude-code 2.1.257; an older CLI fails the review here.
+  #   2. No bare Read/Grep/Glob allow rule: that would approve reads anywhere.
+  #      Reads inside the working directory need no approval.
+  #   3. Deny rules for the places a key can sit, in case 1 is ever lost.
+  MIN_REVIEW_CLI="2.1.257"
+  cli_version="$(sed -n 's/^\([0-9][0-9.]*\).*/\1/p' "${TAMMA_DIR}/agent-version" | head -n1)"
+  if [ -z "$cli_version" ] \
+      || [ "$(printf '%s\n%s\n' "$MIN_REVIEW_CLI" "$cli_version" | sort -V | head -n1)" != "$MIN_REVIEW_CLI" ]; then
+    fail 70 "A review needs claude-code ${MIN_REVIEW_CLI} or newer to keep reads inside the checkout; this runner has '${cli_version:-unknown}'. Update the repo variable TAMMA_CLAUDE_CODE_VERSION."
+  fi
+  REVIEW_DENY="$(review_deny_rules "$(pwd -P)" "${HOME:-}" "${RUNNER_TEMP:-}")"
+  # --setting-sources user: the branch under review is untrusted, so its
+  # .claude/settings.json (hooks, permissions) must never load. A hook there
+  # would run with the API key and could forge the verdict.
+  CLAUDE_ARGS=(--permission-mode default
+    --setting-sources user
+    --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
+    --disallowedTools "$REVIEW_DENY")
+fi
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
 set +e
@@ -88,6 +260,19 @@ if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
   if [ "$(jq -r '.is_error // false' "$OUTPUT_JSON" 2>/dev/null)" = "true" ]; then
     fail 70 "claude-code reported an error result."
   fi
+fi
+
+# Review: prove the run changed nothing, then extract the verdict.
+if [ "$IS_REVIEW" = true ]; then
+  BASE_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha" 2>/dev/null || true)"
+  [ -n "$BASE_SHA" ] || fail 70 "The review cannot prove it was read-only: ${TAMMA_DIR}/base-sha is missing."
+  [ "$(git rev-parse HEAD 2>/dev/null)" = "$BASE_SHA" ] \
+    || fail 70 "The review run moved HEAD (a commit, reset or checkout); a review must be read-only."
+  [ -z "$(git status --porcelain 2>/dev/null)" ] \
+    || fail 70 "The review run modified the working tree; a review must be read-only."
+  TRUNCATED=false
+  [ -f "${TAMMA_DIR}/review.diff.truncated" ] && TRUNCATED=true
+  extract_review_verdict "$OUTPUT_JSON" "${TAMMA_DIR}/review.json" "$TRUNCATED"
 fi
 
 echo "claude-code finished successfully." >> "$LOG"

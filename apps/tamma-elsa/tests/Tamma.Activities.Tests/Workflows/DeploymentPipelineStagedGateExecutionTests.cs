@@ -166,6 +166,47 @@ public class DeploymentPipelineStagedGateExecutionTests
     // Denial hard-stop on QA: zero bookmarks, zero deploys, failed:qa
     // ====================================================================
 
+    private static GovernanceEvaluateResponse RequiresHuman(string actionKey) => new(
+        Outcome: GovernanceEvaluateResponse.OutcomeRequiresHuman, Action: actionKey, Enforced: true, Reason: "dial below every stage");
+
+    [Test]
+    public async Task NobodyDecides_TheGateEscalates_KeepsWaiting_AndAnExplicitCancelEndsIt()
+    {
+        await using var provider = await BuildHostAsync(RequiresHuman);
+        var instanceId = await StartPipelineAsync(provider);
+        var qa = WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "qa");
+        await WaitForBookmarkAsync(provider, qa);
+
+        // The escalation window is a durable timer; fire it instead of waiting 24h.
+        await ElsaRuntimeHarness.FireTimerAsync(provider, instanceId);
+        await ElsaRuntimeHarness.UntilAsync(async () =>
+            (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId)).Any(b => b.Name != qa), "the next reminder is armed");
+
+        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+        (await client.ExportStateAsync()).Status.Should().NotBe(WorkflowStatus.Finished,
+            "an undecided approval escalates; it does not fail work that is already merged");
+        (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId, qa)).Should().ContainSingle("the gate is still resumable");
+
+        (await ResumeAsync(provider, "qa", WaitForDeploymentApprovalActivity.DecisionCancel)).Should().Be(StatusCodes.Status200OK);
+        var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+        finalState.Output["deploymentStatus"].Should().Be("failed:qa");
+        DispatchedStages.Should().BeEmpty("a cancelled approval never deploys");
+    }
+
+    [Test]
+    public async Task A_late_approval_after_the_escalation_still_deploys()
+    {
+        await using var provider = await BuildHostAsync(actionKey => actionKey == "effect:deploy.qa"
+            ? RequiresHuman(actionKey)
+            : new GovernanceEvaluateResponse(Outcome: GovernanceEvaluateResponse.OutcomeDenied, Action: actionKey, Enforced: true, Reason: "stop after qa"));
+        var instanceId = await StartPipelineAsync(provider);
+        await WaitForBookmarkAsync(provider, WaitForDeploymentApprovalActivity.BookmarkName(Tenant, Repo, Issue, MergeSha, "qa"));
+        await ElsaRuntimeHarness.FireTimerAsync(provider, instanceId);
+
+        (await ResumeAsync(provider, "qa", "approve")).Should().Be(StatusCodes.Status200OK);
+        await ElsaRuntimeHarness.UntilAsync(() => DispatchedStages.Contains("qa"), "QA deployed after the late approval");
+    }
+
     [Test]
     public async Task QaGateDenied_HardStopsImmediately_NeverSuspendsOrDeploys()
     {

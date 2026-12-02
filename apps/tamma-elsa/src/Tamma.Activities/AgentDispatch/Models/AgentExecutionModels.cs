@@ -18,6 +18,7 @@ namespace Tamma.Activities.AgentDispatch.Models;
 public static class ExecutionModeNames
 {
     public const string GitHubActions = "github_actions";
+    public const string UnsupportedInPool = "unsupported_in_pool";
 }
 
 /// <summary>
@@ -47,7 +48,15 @@ public sealed record AgentExecutionRequest(
     // name. The mediated dispatch persists them as the durable agent_run_waits row.
     string? BookmarkName = null,
     string? WorkflowInstanceId = null,
-    string? BookmarkTenantId = null);
+    string? BookmarkTenantId = null,
+    // The ref whose copy of the runner workflow runs (null = BranchName). A review or a
+    // security scan sets it to the PR's base branch: the branch under review is then only
+    // data, and cannot supply the workflow or the scripts that judge it.
+    string? WorkflowRef = null)
+{
+    /// <summary>The ref the run is dispatched on: <see cref="WorkflowRef"/>, or the work branch.</summary>
+    public string RunRef => string.IsNullOrWhiteSpace(WorkflowRef) ? BranchName : WorkflowRef!;
+}
 
 /// <summary>
 /// Unified result returned by every <see cref="IAgentExecutor"/>
@@ -71,7 +80,15 @@ public sealed record AgentExecutionResult(
     string? AgentLogSummary,
     string AgentProvider,
     string? AgentVersion,
-    string ExecutionMode)
+    string ExecutionMode,
+    string? ReviewDecision = null,
+    string? ReviewSummary = null,
+    string? ReviewCommentsJson = null,
+    bool UnsupportedInPool = false,
+    string? ErrorCode = null,
+    // task=security-scan only: the scan report as JSON (SecurityScanReport), null when the
+    // run produced none.
+    string? SecurityScanJson = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -97,6 +114,28 @@ public sealed record AgentExecutionResult(
             AgentProvider: agentProvider,
             AgentVersion: null,
             ExecutionMode: executionMode);
+
+    public static AgentExecutionResult UnsupportedInPoolResult(
+        string agentProvider,
+        string pool,
+        string capability) =>
+        new(
+            Success: false,
+            PrNumber: null,
+            PrUrl: null,
+            CommitSha: string.Empty,
+            FilesChanged: System.Array.Empty<string>(),
+            CommitsCount: 0,
+            ChecksPassed: null,
+            TokensUsed: 0,
+            DurationSeconds: 0,
+            ErrorMessage: $"CELL.UNSUPPORTED_IN_POOL: capability '{capability}' is not supported in pool '{pool}'.",
+            AgentLogSummary: null,
+            AgentProvider: agentProvider,
+            AgentVersion: null,
+            ExecutionMode: ExecutionModeNames.UnsupportedInPool,
+            UnsupportedInPool: true,
+            ErrorCode: "CELL.UNSUPPORTED_IN_POOL");
 }
 
 /// <summary>
@@ -109,7 +148,19 @@ public sealed record AgentDispatchResult(
     bool Success,
     string? WorkflowRunUrl,
     string? ErrorMessage,
-    DateTime DispatchedAt);
+    DateTime DispatchedAt,
+    bool UnsupportedInPool = false,
+    string? ErrorCode = null)
+{
+    public static AgentDispatchResult UnsupportedInPoolResult(string pool, string capability) =>
+        new(
+            Success: false,
+            WorkflowRunUrl: null,
+            ErrorMessage: $"CELL.UNSUPPORTED_IN_POOL: capability '{capability}' is not supported in pool '{pool}'.",
+            DispatchedAt: DateTime.UtcNow,
+            UnsupportedInPool: true,
+            ErrorCode: "CELL.UNSUPPORTED_IN_POOL");
+}
 
 /// <summary>
 /// Story 19-3 output — terminal state of the monitored workflow_run.
@@ -141,4 +192,20 @@ public sealed record AgentResultArtifact(
     int TokensUsed,
     int DurationSeconds,
     string AgentProvider,
-    string? AgentVersion);
+    string? AgentVersion,
+    ReviewVerdict? Review = null,
+    Tamma.Core.Security.SecurityScanReport? SecurityScan = null);
+
+/// <summary>
+/// The structured verdict of a <c>task=review</c> run (result.json <c>review</c>). Present
+/// only when the read-only review ended with a valid decision; a review without it is a
+/// failed run, never an approval.
+/// </summary>
+public sealed record ReviewVerdict(string Decision, string Summary, IReadOnlyList<ReviewVerdictComment> Comments)
+{
+    public const string Approve = "approve";
+    public const string RequestChanges = "request_changes";
+}
+
+/// <summary>One reviewer comment in a <see cref="ReviewVerdict"/>.</summary>
+public sealed record ReviewVerdictComment(string File, int? Line, string Comment, string Severity);

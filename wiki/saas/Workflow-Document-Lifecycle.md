@@ -38,7 +38,7 @@ See [How work documents are reviewed](Document-Lifecycle) for the idea behind it
    - unreadable review → escalate `review-undecidable`.
 7. **Accept**.
    - **Build Acceptance Request** (line 603).
-   - When `deliveryWorkflowDefinitionId` is set and this is the first entry to accept, **Dispatch Delivery** (line 673). Only [Design Proposal Delivery](Workflow-Design-Proposal-Delivery) uses this.
+   - When `deliveryWorkflowDefinitionId` is set and this is the first entry to accept, **Dispatch Delivery** (line 673). Only [Design Proposal Delivery](Workflow-Design-Proposal-Delivery) uses this. A failed or missing delivery result escalates as `delivery-failed` before the acceptance request is published.
    - **Publish Acceptance Request** (line 628). Sends the request to the engine channel. A transport error is logged, not fatal.
    - **Wait For Document Decision** (line 635). Suspends until `POST /elsa/api/documents/decision/resume` supplies a decision (`Accept`, `RequestRevision`, `Reject`, `Escalate`). The bookmark name includes the tenant, so one tenant cannot resume another's gate.
    - **Apply Guardrails** (line 693). Can only pass the decision through or turn it into an escalation: accepting a review that is not `Approve` or has a blocking issue escalates; `Reject` from the orchestrator channel escalates (reject is human-only); a revision past the round budget escalates.
@@ -69,8 +69,8 @@ Defaults (`apps/tamma-elsa/src/Tamma.Core/Documents/Policy/AcceptanceDefaults.cs
 
 | Output | Description |
 |--------|-------------|
-| `status` | `accepted`, `rejected` or `escalated` |
-| `outcome` | For `escalated`: `validation-exhausted`, `ambiguity-above-threshold`, `rounds-exhausted` or `review-undecidable` |
+| `status` | `pending` while waiting for a decision, then `accepted`, `rejected` or `escalated` |
+| `outcome` | For `escalated`: `validation-exhausted`, `ambiguity-above-threshold`, `rounds-exhausted`, `review-undecidable` or `delivery-failed` |
 | `documentId` | Final document id |
 | `lifecycleResult` | Result with lineage (all drafts and reviews) |
 | `documentJson` | Payload of the final document |
@@ -89,9 +89,9 @@ Defaults (`apps/tamma-elsa/src/Tamma.Core/Documents/Policy/AcceptanceDefaults.cs
 
 `DOCUMENT.PRODUCED.SUCCESS/FAILED`, `DOCUMENT.VALIDATED.SUCCESS/FAILED`, `DOCUMENT.REVIEW_REQUESTED`, `DOCUMENT.REVIEWED`, `DOCUMENT.REVISION_STARTED`, `DOCUMENT.ACCEPTED`, `DOCUMENT.REJECTED`, `DOCUMENT.ESCALATED`, `DOCUMENT.REENTERED` (`apps/tamma-elsa/src/Tamma.Activities/Documents/DocumentEvents.cs:28`). The decision gate emits `APPROVAL.REQUESTED` and `APPROVAL.PROVIDED`.
 
-## Known gaps
+## Pending decisions
 
-- The decision gate has no timeout. A document nobody decides on stays suspended.
+The decision gate stays suspended until a decision arrives. It emits `APPROVAL.REMINDER.SENT` on a durable timer, using `Documents:DecisionReminderMinutes` (24 hours by default) for the first reminder. Reminders back off up to seven days.
 
 ---
 

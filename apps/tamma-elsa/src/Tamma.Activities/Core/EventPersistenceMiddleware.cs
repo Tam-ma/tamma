@@ -178,6 +178,10 @@ public static class EventPersistenceMiddleware
     /// </summary>
     public static Task DrainAsync(ActivityExecutionContext context)
     {
+        var capabilities = context.GetService<Tamma.Activities.BrainCell.ICellCapabilityPolicy>();
+        if (capabilities is { AllowsRemoteEventDrain: false })
+            return Task.CompletedTask;
+
         var apiClient = context.GetService<TammaApiClient>();
         var logger = context.GetService<ILogger<TammaApiClient>>();
         var tenantId = ResolveTenantId(context);
@@ -195,6 +199,10 @@ public static class EventPersistenceMiddleware
     /// </summary>
     public static Task DrainAsync(WorkflowExecutionContext context)
     {
+        var capabilities = context.GetService<Tamma.Activities.BrainCell.ICellCapabilityPolicy>();
+        if (capabilities is { AllowsRemoteEventDrain: false })
+            return Task.CompletedTask;
+
         var apiClient = context.GetService<TammaApiClient>();
         var logger = context.GetService<ILogger<TammaApiClient>>();
         var tenantId = ResolveTenantId(context);
@@ -210,6 +218,10 @@ public static class EventPersistenceMiddleware
     /// </summary>
     public static Task DrainAsync(WorkflowExecutionContext context, Guid? tenantId)
     {
+        var capabilities = context.GetService<Tamma.Activities.BrainCell.ICellCapabilityPolicy>();
+        if (capabilities is { AllowsRemoteEventDrain: false })
+            return Task.CompletedTask;
+
         var apiClient = context.GetService<TammaApiClient>();
         var logger = context.GetService<ILogger<TammaApiClient>>();
         return DrainCoreAsync(

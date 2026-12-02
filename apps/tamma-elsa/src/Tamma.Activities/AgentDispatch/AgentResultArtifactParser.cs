@@ -80,12 +80,55 @@ public static class AgentResultArtifactParser
                 TokensUsed: Math.Clamp(ReadInt(root, "tokens_used") ?? 0, 0, MaxTokensUsed),
                 DurationSeconds: ReadInt(root, "duration_seconds") ?? 0,
                 AgentProvider: Clamp(ReadString(root, "agent_provider"), MaxShortStringChars) ?? "claude-code",
-                AgentVersion: Clamp(ReadString(root, "agent_version"), MaxShortStringChars));
+                AgentVersion: Clamp(ReadString(root, "agent_version"), MaxShortStringChars),
+                Review: ReadReview(root),
+                SecurityScan: ReadSecurityScan(root));
         }
         catch (JsonException)
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// The <c>security_scan</c> object, or null when absent or not a report. Clamped by
+    /// <see cref="Tamma.Core.Security.SecurityScanReport.Read"/>.
+    /// </summary>
+    internal static Tamma.Core.Security.SecurityScanReport? ReadSecurityScan(JsonElement root)
+        => root.TryGetProperty("security_scan", out var s)
+            ? Tamma.Core.Security.SecurityScanReport.Read(s)
+            : null;
+
+    public const int MaxReviewComments = 200;
+    public const int MaxReviewTextChars = 4 * 1024;
+
+    /// <summary>
+    /// The <c>review</c> object, or null when absent or not a valid verdict. The decision must
+    /// be exactly approve or request_changes — anything else is no verdict (fail-closed).
+    /// </summary>
+    internal static ReviewVerdict? ReadReview(JsonElement root)
+    {
+        if (!root.TryGetProperty("review", out var r) || r.ValueKind != JsonValueKind.Object) return null;
+        var decision = ReadString(r, "decision")?.Trim().ToLowerInvariant();
+        if (decision is not (ReviewVerdict.Approve or ReviewVerdict.RequestChanges)) return null;
+
+        var comments = new List<ReviewVerdictComment>();
+        if (r.TryGetProperty("comments", out var cs) && cs.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var c in cs.EnumerateArray())
+            {
+                if (comments.Count >= MaxReviewComments) break;
+                if (c.ValueKind != JsonValueKind.Object) continue;
+                var text = Clamp(ReadString(c, "comment"), MaxReviewTextChars);
+                if (string.IsNullOrWhiteSpace(text)) continue;
+                comments.Add(new ReviewVerdictComment(
+                    Clamp(ReadString(c, "file"), MaxShortStringChars) ?? string.Empty,
+                    ReadInt(c, "line"),
+                    text,
+                    Clamp(ReadString(c, "severity"), 32) ?? "minor"));
+            }
+        }
+        return new ReviewVerdict(decision, Clamp(ReadString(r, "summary"), MaxReviewTextChars) ?? string.Empty, comments);
     }
 
     public static string? Clamp(string? value, int maxChars)

@@ -65,6 +65,7 @@ Tamma.Core.Actions.ActionCatalog.Validate();
 // ────────────────────────────────────────────────────────────────────────────
 var opensearchUrl = builder.Configuration["OpenSearch:Url"] ?? "http://opensearch:9200";
 var opensearchEnabled = builder.Configuration.GetValue<bool>("OpenSearch:Enabled", true);
+var opensearchAllowInvalidCerts = builder.Configuration.GetValue<bool>("OpenSearch:AllowInvalidCertificates", false);
 var logIndexPrefix = builder.Configuration["OpenSearch:IndexPrefix"] ?? "tamma-api-dotnet";
 
 var logConfig = new LoggerConfiguration()
@@ -74,7 +75,13 @@ var logConfig = new LoggerConfiguration()
     .Enrich.WithProperty("environment", builder.Environment.EnvironmentName)
     .Enrich.WithMachineName()
     .WriteTo.Console()
-    .WriteTo.File("logs/tamma-api-.log", rollingInterval: RollingInterval.Day);
+    // Daily files deleted after 30 days (privacy policy). The age limit also
+    // covers gaps in the daily files; the count limit is a backstop.
+    .WriteTo.File(
+        "logs/tamma-api-.log",
+        rollingInterval: RollingInterval.Day,
+        retainedFileCountLimit: 30,
+        retainedFileTimeLimit: TimeSpan.FromDays(30));
 
 if (opensearchEnabled)
 {
@@ -83,8 +90,12 @@ if (opensearchEnabled)
         AutoRegisterTemplate = false,
         IndexFormat = $"{logIndexPrefix}-{{0:yyyy.MM.dd}}",
         BatchAction = OpenOpType.Create,
-        ModifyConnectionSettings = conn =>
-            conn.ServerCertificateValidationCallback((_, _, _, _) => true),
+        // TLS certificates are verified. Skipping verification is an explicit,
+        // logged opt-in (OpenSearch:AllowInvalidCertificates) for a self-signed
+        // dev cluster only — these logs can contain personal data.
+        ModifyConnectionSettings = conn => opensearchAllowInvalidCerts
+            ? conn.ServerCertificateValidationCallback((_, _, _, _) => true)
+            : conn,
         EmitEventFailure = EmitEventFailureHandling.WriteToSelfLog,
         FailureCallback = e => Console.Error.WriteLine(
             $"[Serilog-OpenSearch] Failed to submit: {e.MessageTemplate}"),
@@ -94,6 +105,9 @@ if (opensearchEnabled)
         BatchPostingLimit = 500,
     });
     Serilog.Debugging.SelfLog.Enable(Console.Error);
+    if (opensearchAllowInvalidCerts)
+        Console.Error.WriteLine(
+            "[Serilog-OpenSearch] WARNING: OpenSearch:AllowInvalidCertificates=true — TLS certificate checks are OFF for the log sink.");
 }
 
 Log.Logger = logConfig.CreateLogger();
@@ -3695,6 +3709,12 @@ app.MapPut("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/merge", GitEndpoint
 app.MapGet("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/comments", GitEndpoints.GetPullRequestComments)
     .RequireAuthorization("EngineServiceOnly")
     .WithName("GitGetPullRequestComments");
+// Read: people's answers to Tamma's clarifying questions since the latest clarification
+// round on the issue (screened: issue author or write access and up). The engine reads it
+// when a re-queued clarification resumes, so answers posted while no wait was listening count.
+app.MapGet("/api/v1/git/{owner}/{repo}/issues/{n:int}/clarification-answers", GitEndpoints.GetClarificationAnswers)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitGetClarificationAnswers");
 app.MapPatch("/api/v1/git/{owner}/{repo}/issues/{n:int}", GitEndpoints.UpdateIssue)
     .RequireAuthorization("EngineServiceOnly")
     .WithName("GitUpdateIssue")

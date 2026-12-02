@@ -5,14 +5,14 @@
 | **Definition ID** | `update-issue-status` |
 | **Class** | `UpdateIssueStatusWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/UpdateIssueStatusWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) (`SingleIssueCycleWorkflow.cs:1968` for status notes, `:272` for question answers) and [Merge Approval](Workflow-Merge-Approval) (`MergeApprovalWorkflow.cs:489`). All fire and forget. |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) waits for issue delivery and closure (`SingleIssueCycleWorkflow.cs:283,1654,1672,1715`). Routine status notes from it and [Merge Approval](Workflow-Merge-Approval) are fire and forget. |
 | **Waits** | None |
 
 Line references without a path point into the source file above.
 
 ## Purpose
 
-Posts a status update for a work item. For a Git issue it posts a comment and adds or removes labels, with an optional link to a merged pull request. For a Tamma tracker item it changes the item's status.
+Posts a status update for a work item. For a Git issue it posts a comment and adds or removes labels, with an optional link to a merged pull request. It can also close a Git issue. For a Tamma tracker item it changes the item's status.
 
 ## Steps
 
@@ -33,6 +33,7 @@ Posts a status update for a work item. For a Git issue it posts a comment and ad
 | `addLabels`, `removeLabels` | string[] | Optional label changes |
 | `prNumber`, `prUrl` | | Optional merged PR to link |
 | `tenantId` | string | Tenant scope |
+| `closeIssue` | bool | Close the Git issue and check the result. Defaults to false. |
 | `workItemSource` | string | `tracker` for a Tamma tracker item |
 | `workItemKey` | string | Tracker item key |
 | `targetStatus` | string | Tracker status to set |
@@ -58,9 +59,7 @@ None.
 
 ## Known gaps
 
-- No caller passes `tenantId`, so the API call and the events have no tenant.
-- Single Issue Cycle passes `closeIssue = true` when it answers a question issue (`SingleIssueCycleWorkflow.cs:280`). This workflow has no such input, so the issue stays open.
-- Callers do not wait, so a failure is only visible in the events.
+- The fire-and-forget notification helpers omit `tenantId`. The awaited issue deliveries pass it and check the result.
 
 ---
 

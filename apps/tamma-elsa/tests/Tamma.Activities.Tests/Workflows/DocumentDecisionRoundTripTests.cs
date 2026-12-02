@@ -95,7 +95,7 @@ public class DocumentDecisionRoundTripTests
         var session = Guid.NewGuid();
         var tenant = Guid.NewGuid().ToString();
         var (state, workflow) = await RunToSuspendAsync(provider, session, tenant);
-        var bookmark = state.Bookmarks.Single();
+        var bookmark = state.Bookmarks.Single(b => b.Name.StartsWith("document-decision-", StringComparison.Ordinal)); // the other is the pending-decision reminder timer
 
         var result = await ResumeAsync(provider, workflow, state, bookmark.Id, new Dictionary<string, object>
         {
@@ -120,7 +120,7 @@ public class DocumentDecisionRoundTripTests
         var session = Guid.NewGuid();
         var tenant = Guid.NewGuid().ToString();
         var (state, workflow) = await RunToSuspendAsync(provider, session, tenant);
-        var bookmark = state.Bookmarks.Single();
+        var bookmark = state.Bookmarks.Single(b => b.Name.StartsWith("document-decision-", StringComparison.Ordinal)); // the other is the pending-decision reminder timer
 
         var result = await ResumeAsync(provider, workflow, state, bookmark.Id, new Dictionary<string, object>
         {

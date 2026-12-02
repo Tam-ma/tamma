@@ -5,7 +5,7 @@
 | **Definition ID** | `test-case-creation` |
 | **Class** | `TestCaseCreationWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/TestCaseCreationWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle), waiting for completion: once for all tasks (`SingleIssueCycleWorkflow.cs:653`) and once per task whose kind is `test` (`SingleIssueCycleWorkflow.cs:821`) |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle), waiting for completion: once for all tasks (`SingleIssueCycleWorkflow.cs:883`) and once per task whose kind is `test` (`SingleIssueCycleWorkflow.cs:1051`) |
 | **Waits** | Inside the child [Document Lifecycle](Workflow-Document-Lifecycle) (accept decision) |
 
 Line references without a path point into the source file above.
@@ -62,7 +62,7 @@ None of its own; see [Document Lifecycle](Workflow-Document-Lifecycle#events).
 
 ## Known gaps
 
-- The main call from Single Issue Cycle (`SingleIssueCycleWorkflow.cs:649`) passes no `issueNumber` or `issueId`. The anchor becomes `owner/repo#0`, shared by every issue in the repository, so the re-entry check can find another issue's accepted test spec and return it.
+- The main call from Single Issue Cycle (`SingleIssueCycleWorkflow.cs:883`) passes no `issueNumber` or `issueId`. The anchor becomes `owner/repo#0`, shared by every issue in the repository, so the re-entry check can find another issue's accepted test spec and return it.
 - The re-entry stage read in step 2 is not used; the lifecycle computes it again.
 - Single Issue Cycle passes `conventions`, which this workflow does not read.
 

@@ -5,8 +5,8 @@
 | **Definition ID** | `assessment` |
 | **Class** | `AssessmentWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/AssessmentWorkflow.cs` |
-| **Started by** | [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:416`), waits for completion |
-| **Waits** | `WaitForResponseActivity` for the junior's answers: 10 minutes at skill level 1–2, 7 at level 3, 5 at level 4–5 |
+| **Started by** | [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:530`), waits for completion |
+| **Waits** | `WaitForResponseActivity` for the junior's answers: 24 hours before the first reminder by default. The wait stays open for a response. |
 
 Line references without a path point into the source file above.
 
@@ -27,6 +27,10 @@ Checks whether a junior developer understands a story. It asks questions, waits 
 7. **Classify Result** (line 450): `Correct`, `Partial` or `Incorrect`, with confidence and next state.
 8. **Update Skill Profile** (line 478) → **Set Output** (line 512).
 
+## Response window
+
+`Assessment:TimeoutMinutes:{level}` controls the first reminder, with a one-hour minimum. At the end of the window the activity emits `ASSESSMENT.RESPONSE.OVERDUE` and keeps waiting. Later reminders back off up to seven days. Only a resume with `Timeout = true` takes the Timeout route.
+
 ## Inputs
 
 | Input | Type | Description |
@@ -44,7 +48,7 @@ Checks whether a junior developer understands a story. It asks questions, waits 
 |--------|-------------|
 | `assessmentResult` | Classified result |
 | `nextState` | Suggested next mentorship state |
-| `status` | `Correct`, `Partial`, `Incorrect` or `Timeout` |
+| `status` | `Correct`, `Partial`, `Incorrect` or `Timeout` on a completed assessment |
 | `skillLevel` | Updated skill level |
 
 ## Dispatches

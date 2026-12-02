@@ -5,7 +5,7 @@
 | **Definition ID** | `ambiguity-scoring` |
 | **Class** | `AmbiguityScoringWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/AmbiguityScoringWorkflow.cs` |
-| **Started by** | No in-repo caller |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) before planning, waits for completion (`SingleIssueCycleWorkflow.cs:356`). |
 | **Waits** | Inside the child [Document Lifecycle](Workflow-Document-Lifecycle) (accept decision) |
 
 Line references without a path point into the source file above.
@@ -67,7 +67,7 @@ Scores how unclear a requirement is and produces an `ambiguity-assessment` docum
 
 - Nothing in the repo starts it, so the "fetch accepted ambiguity assessment" step in the other bindings normally finds nothing.
 - An above-threshold assessment ends as an escalation, not an accepted document. The other bindings only read accepted assessments, so they never see a high score.
-- `AMBIGUITY.CLARIFICATION_TRIGGERED` does not start [Clarifying Questions](Workflow-Clarifying-Questions); nothing listens for it in the repo.
+The issue cycle starts [Clarifying Questions](Workflow-Clarifying-Questions) on `decision = clarify` and proceeds on `proceed`. A missing or unexpected decision fails the cycle. The `AMBIGUITY.CLARIFICATION_TRIGGERED` event does not drive that decision.
 
 ---
 

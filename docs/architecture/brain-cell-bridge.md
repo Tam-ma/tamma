@@ -19,9 +19,14 @@ and the published schemas.
 | `TAMMA_BRAIN_CELL_ENABLED` | Default: on when a key is set, off otherwise. |
 | `TAMMA_BRAIN_CELL_MAX_SKEW_SECONDS` | Signature freshness window. Default 30. |
 | `TAMMA_BRAIN_PACK_VERSION` | Pack version stamped on new runs. Default `tamma-elsa@1.0.0`. |
+| `TAMMA_BRAIN_CELL_RUN_RETENTION_HOURS` | Desktop pool only. Delete a run's data once it has been idle this many hours. Default 46 (with the 30-minute sweep, data is gone within 47 hours, even if the run is busy at one sweep). Integer 1–8760. A value that makes the bound exceed 48 hours logs a warning at startup. |
+| `TAMMA_BRAIN_CELL_RUN_MAX_AGE_HOURS` | Desktop pool only. Delete a run this many hours after it started, even if it is still being updated. Default 166 (with the sweep, data is gone within 167 hours, under 7 days). Integer 1–8760. A value that makes the bound exceed 168 hours logs a warning at startup. |
+| `TAMMA_BRAIN_CELL_RETENTION_SWEEP_MINUTES` | Desktop pool only. Minutes between retention sweeps. Default 30. Integer 1–1440. |
 
 The same values can be set under the `BrainCell` config section (`Pool`, `CellId`, `Key`,
-`Enabled`, `MaxSkewSeconds`, `PackVersion`); env vars win. Without a key the routes are not
+`Enabled`, `MaxSkewSeconds`, `PackVersion`, `RunRetentionHours`, `RunMaxAgeHours`,
+`RetentionSweepMinutes`);
+env vars win. Without a key the routes are not
 mapped (404) and the server boots as before. Enabled with a bad pool, id or key fails at
 startup.
 
@@ -70,6 +75,50 @@ Label an issue `fanout`, `epic` or `fanout:N` (2–8) to fan the implement stage
 `desktop-subtask` children. Each stage retries while its budget lasts, then escalates.
 `Blocked` escalates at once; more than 40 steps halts. The rules live in
 `DesktopCyclePolicy`.
+
+## Data retention (Desktop pool)
+
+The privacy policy promises that Tamma AI run data is deleted automatically within 48 hours of
+the run's last activity. In a Desktop-pool cell, `DesktopCellRetentionService` enforces that:
+
+- A run is a root `desktop-issue-cycle` instance plus the `desktop-subtask` children whose
+  parent it is. Runs are keyed by the root's instance id, not by run id: run ids are scoped per
+  tenant, so two tenants can use the same one.
+- Every `RetentionSweepMinutes` (default 30) it deletes runs whose instances were all last
+  updated more than `RunRetentionHours` (default 46) ago. The worst case is the window plus two
+  sweeps (one to notice, one more if the run is busy then): 47 hours with the defaults. A run is deleted only when every instance in it is past
+  the window, so a parent waiting at fan-in is kept while a child is still moving. Running and
+  suspended runs are included. (The longest human wait is 24 hours, so a live wait is never cut
+  short.)
+- Hard cap: a run started more than `RunMaxAgeHours` (default 166) ago is deleted even if it
+  was just updated. Elsa's interrupted-workflow restarts and heartbeats can keep a stuck
+  instance looking fresh forever.
+- A run is deleted all or nothing. The sweep takes the bridge's per-instance lock on the root
+  (children are only spawned under it), then on each child, re-reads the run, checks it is
+  still expired, and deletes exactly the ids it read. If a lock stays busy for 30 seconds the
+  run waits for the next sweep. If a deletion fails part-way, the rest of the run is still
+  expired and the next sweep finishes it.
+- Deletion uses Elsa's `IWorkflowInstanceManager.BulkDeleteAsync`. Elsa then deletes each
+  instance's bookmarks, activity execution records and workflow execution log records. The
+  issue text, tenant and seat ids, step mailbox and event ledger are instance properties, so
+  they go with the instance.
+- Work is bounded: each sweep reads a fixed snapshot of up to 5000 candidates (oldest first,
+  ties broken by id) and works through it in batches of 100. Logs carry counts only. Meter
+  `Tamma.BrainCell.Retention` counts deleted instances, sweeps, failed sweeps and runs left
+  because they were busy.
+
+What the sweep does not cover:
+
+- **Elsa alteration jobs.** A Studio or API alteration stores an `AlterationJob` row per
+  instance it touched (the instance id plus a log of what was changed). Those rows are not
+  deleted with the run. `Program.cs` does not enable Elsa's Alterations module today; if it is
+  ever enabled for Desktop cells, the sweep must delete those rows too.
+- **Postgres storage.** Deleted rows stay in the table files as dead tuples, and in the WAL
+  and any backups, until vacuum and WAL/backup rotation clear them.
+- **Logs.** The bridge logs run ids and instance ids only at Debug level (start, replay, resume,
+  expiry). Keep Debug off in production, or apply the same 48-hour limit to log retention.
+
+SaaS-pool cells and servers without the bridge do not register the service.
 
 ## How a step waits
 

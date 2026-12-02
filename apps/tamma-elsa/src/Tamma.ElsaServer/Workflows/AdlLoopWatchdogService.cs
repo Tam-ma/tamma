@@ -116,6 +116,7 @@ public sealed class AdlLoopWatchdogService : BackgroundService
     private readonly IConfiguration? _configuration;
     private readonly AdlLoopConfigCache? _configCache;
     private readonly IAdlStopSwitch _stopSwitch;
+    private readonly Tamma.Activities.BrainCell.ICellCapabilityPolicy? _capabilities;
 
     private DateTimeOffset _lastAliveUtc;
 
@@ -136,7 +137,8 @@ public sealed class AdlLoopWatchdogService : BackgroundService
         ILogger<AdlLoopWatchdogService> logger,
         IConfiguration? configuration = null,
         AdlLoopConfigCache? configCache = null,
-        IAdlStopSwitch? stopSwitch = null)
+        IAdlStopSwitch? stopSwitch = null,
+        Tamma.Activities.BrainCell.ICellCapabilityPolicy? capabilities = null)
     {
         ArgumentNullException.ThrowIfNull(scopeFactory);
         ArgumentNullException.ThrowIfNull(options);
@@ -149,11 +151,20 @@ public sealed class AdlLoopWatchdogService : BackgroundService
         _configuration = configuration;
         _configCache = configCache;
         _stopSwitch = stopSwitch ?? new ConfigAdlStopSwitch(configuration);
+        _capabilities = capabilities;
         _lastAliveUtc = timeProvider.GetUtcNow();
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        if (_capabilities is { AllowsAdlWatchdog: false })
+        {
+            _logger.LogInformation(
+                "AdlLoopWatchdog unavailable in pool '{Pool}' ({Code}).",
+                _capabilities.Pool, Tamma.Activities.BrainCell.CellCapabilityPolicy.UnsupportedInPoolCode);
+            return;
+        }
+
         var opts = _options.Value;
         if (!opts.Enabled)
         {
@@ -198,6 +209,9 @@ public sealed class AdlLoopWatchdogService : BackgroundService
 
     private async Task TickAsync(AdlLoopWatchdogOptions opts, CancellationToken ct)
     {
+        if (_capabilities is { AllowsAdlWatchdog: false })
+            return;
+
         var now = _timeProvider.GetUtcNow();
 
         using var scope = _scopeFactory.CreateScope();

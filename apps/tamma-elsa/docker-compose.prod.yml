@@ -16,6 +16,9 @@ services:
       - RabbitMq__Password=${RABBITMQ_PASSWORD}
       - Logging__LogLevel__Default=Warning
       - Elsa__Server__BaseUrl=${ELSA_BASE_URL:-https://tamma.yourcompany.com}
+      - Elsa__Identity__SigningKey=${ELSA_SIGNING_KEY:?ELSA_SIGNING_KEY is required}
+      - Elsa__Identity__AdminPassword=${ELSA_ADMIN_PASSWORD:?ELSA_ADMIN_PASSWORD is required}
+      - Elsa__Identity__AdminApiKey=${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
       # ── Story 28-5 — optional pre-drop tenant pg_dump backup ──────────
       # OFF by default (the default relies on cluster-level PG backups).
       # To enable: (1) add postgresql-client to the elsa-server image so
@@ -152,6 +155,8 @@ services:
     environment:
       - ASPNETCORE_ENVIRONMENT=Production
       - ELSA_SERVER_URL=http://elsa-server:5000
+      - Elsa__ServerUrl=http://elsa-server:5000
+      - Elsa__ApiKey=${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
       - DATABASE_URL=postgresql://tamma:${DB_PASSWORD}@postgres:5432/tamma
       # ── Story 28-12 AC1+AC2 — Postgres three-role privilege split ────
       # The runtime API connects as `tamma_app` (least privilege): it can

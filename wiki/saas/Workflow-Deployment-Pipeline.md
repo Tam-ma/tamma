@@ -5,7 +5,7 @@
 | **Definition ID** | `deployment-pipeline` |
 | **Class** | `DeploymentPipelineWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) after the PR is merged (`SingleIssueCycleWorkflow.cs:1208`), waits for completion |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) after the PR is merged (`SingleIssueCycleWorkflow.cs:1746`), waits for completion |
 | **Waits** | `WaitForDeploymentApprovalActivity` at a stage gate when the autonomy dial does not automate it. No timeout. |
 
 Line references without a path point into the source file above.
@@ -63,7 +63,7 @@ Every deploy and rollback step is an [LLM Call](Workflow-LLM-Call) as `devops` /
 
 ## Known gaps
 
-- The approval waits have no timeout.
+- Approval waits stay open. After `Deployment:ApprovalEscalationMinutes` (24 hours by default), the wait emits an escalation event and continues waiting for a decision.
 - A post-deploy health check, per-stage timeouts and notifications are listed as follow-ups in the class comment.
 
 ---

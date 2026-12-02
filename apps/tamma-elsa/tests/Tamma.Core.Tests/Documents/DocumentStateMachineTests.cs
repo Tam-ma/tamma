@@ -32,10 +32,12 @@ public class DocumentStateMachineTests
         state.ToWire().Should().Be(wire);
 
     [Test]
-    public void DocumentLifecycleOutcome_has_exactly_four_members() =>
-        // The 39-6 drift anchor: the closed outcome set (D5).
-        Enum.GetValues<DocumentLifecycleOutcome>().Length.Should().Be(4);
+    public void DocumentLifecycleOutcome_has_exactly_five_members() =>
+        // The 39-6 drift anchor: the closed outcome set (D5), plus delivery-failed (a
+        // pre-ACCEPT delivery the lifecycle could not confirm).
+        Enum.GetValues<DocumentLifecycleOutcome>().Length.Should().Be(5);
 
+    [TestCase(DocumentLifecycleOutcome.DeliveryFailed, "delivery-failed")]
     [TestCase(DocumentLifecycleOutcome.ReviewUndecidable, "review-undecidable")]
     [TestCase(DocumentLifecycleOutcome.AmbiguityAboveThreshold, "ambiguity-above-threshold")]
     [TestCase(DocumentLifecycleOutcome.RoundsExhausted, "rounds-exhausted")]

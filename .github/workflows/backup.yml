@@ -1,0 +1,57 @@
+# =============================================================================
+# Off-box encrypted backups of the SaaS VPS -> Cloudflare R2 (EU jurisdiction)
+#
+# Nightly + manual. On the server: pg_dumpall (every DB + roles), RabbitMQ
+# definitions, and the ChromaDB volume are each gzipped and age-encrypted to
+# the public key in ops/backup/age-recipient.txt. Only ciphertext leaves the
+# server; the private key is never on it (GitHub secret BACKUP_AGE_PRIVATE_KEY,
+# used only by backup-restore-test.yml). Objects land at
+# r2://tamma-backups/saas/<yyyy-mm-dd>/ and expire after 30 days (bucket
+# lifecycle rule). Restore: docs/runbooks/saas-backup-restore.md.
+# =============================================================================
+name: Backup (SaaS VPS)
+
+on:
+  schedule:
+    - cron: '17 2 * * *'   # 02:17 UTC nightly
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-saas
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    name: Dump, encrypt on server, upload to R2
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || 22 }}
+        run: |
+          [ -n "$VPS_SSH_KEY" ] && [ -n "$VPS_HOST" ] || { echo "::error::VPS_SSH_KEY / VPS_HOST not set"; exit 1; }
+          mkdir -p ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          ssh-keyscan -p "$VPS_SSH_PORT" "$VPS_HOST" >> ~/.ssh/known_hosts 2>/dev/null
+
+      - name: Back up
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_PORT: ${{ secrets.VPS_SSH_PORT || 22 }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bash scripts/backup/run-backup.sh
+
+      - name: Remove SSH key
+        if: always()
+        run: rm -f ~/.ssh/deploy_key

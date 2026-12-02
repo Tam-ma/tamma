@@ -1,64 +1,79 @@
-# Workflow: Review Fix
+---
+title: "Workflow: Review Fix"
+---
 
-| | |
-|---|---|
-| **Definition ID** | `review-fix` |
-| **Class** | `ReviewFixWorkflow` |
-| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/ReviewFixWorkflow.cs` |
-| **Started by** | No in-repo caller |
-| **Waits** | Only on its [LLM Call](Workflow-LLM-Call) child |
-
-Line references without a path point into the source file above.
+**Definition ID:** `review-fix`
+**Class:** `ReviewFixWorkflow`
+**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/ReviewFixWorkflow.cs`
 
 ## Purpose
 
-Reads a PR's review comments, picks the actionable ones, asks an LLM for fixes and applies them. `success` starts as `false` (line 145) and is set `true` only on a real success path.
+The Review Fix workflow analyzes PR review comments and generates proposed fixes. It fetches the review comments with `AnalyzeReviewActivity`, decides which are actionable, and dispatches the LLM Call workflow (role `developer`, action `address-review-comments`) to generate fixes. All review text is sanitized with `SecurityHelpers.SanitizeForPrompt()` before it goes into the prompt. After a round of fixes it checks that every actionable comment was addressed, and updates the code index.
 
-## Steps
+Nothing in the repository starts this workflow today. `ApplyReviewFixesActivity` parses the model response into a fix record. The model dispatch has tools off, and the activity does not write, commit, or push file changes.
 
-1. **Default Outcome** (line 145): `success = false`. **Read Inputs** (line 156).
-2. **Analyze Review** (line 175). `Done` → `REVIEW_FIX.ANALYZED.SUCCESS`; `Error` → `REVIEW_FIX.ANALYZED.FAILED` → failure.
-3. **Has actionable comments?** (line 132). No → success with `hasComments = false`.
-4. Iteration + 1 (line 209). At or over 3 (line 107) → `REVIEW_FIX.ESCALATED` → failure. The graph has no back edge, so one run reaches iteration 1 only and this cap never fires (class comment, line 30).
-5. **Generate fixes** (line 236): [LLM Call](Workflow-LLM-Call) as `developer` / `address-review-comments`. Failed → `REVIEW_FIX.GENERATED.FAILED` → failure; else `REVIEW_FIX.GENERATED.SUCCESS`.
-6. **Apply Fixes** (line 293). `Error`, or `Fixed` with nothing applied → `REVIEW_FIX.APPLIED.FAILED` → failure. Else `REVIEW_FIX.APPLIED.SUCCESS` → update code index (line 345) → success.
+## Flow Diagram
+
+The interactive diagram on this page at wiki.tamma.dev is generated from the workflow source, so it always shows the current nodes and edges. The text below is the short version.
+
+```
+Seed outputs (success = false) -> Read Inputs -> Analyze Review
+   |-- Error -> REVIEW_FIX analyze failed -> success = false
+   '-- Done  -> Has actionable comments?
+                  |-- no  -> success = true (nothing to fix)
+                  '-- yes -> next round (at most 3)
+                               |-- over the limit -> REVIEW_FIX.ESCALATED -> success = false
+                               '-- within it      -> Generate fixes (llm-call)
+                                      |-- failed -> success = false
+                                      '-- ok     -> Apply fixes
+                                            |-- error / nothing applied -> success = false
+                                            '-- applied -> Update code index -> Every comment addressed?
+                                                              |-- yes -> REVIEW_FIX.VERIFIED.SUCCESS -> success = true
+                                                              '-- no  -> REVIEW_FIX.VERIFIED.FAILED
+                                                                         -> keep only the comments left -> next round
+```
 
 ## Inputs
 
 | Input | Type | Description |
 |-------|------|-------------|
-| `repository` | string | `owner/repo` |
-| `branchName` | string | PR branch |
-| `prNumber` | int | PR |
-| `issueNumber` | int | Issue |
-| `tenantId` | string | Tenant scope |
+| `repository` | string | Repository identifier (owner/repo) |
+| `prNumber` | int | Pull request number |
+| `branchName` | string | Branch to apply fixes to |
+
+## Variables
+
+| Variable | Type | Description |
+|----------|------|-------------|
+| `HasActionable` | bool | Whether actionable review comments were found |
+| `AnalysisJson` | string | Review analysis JSON |
+| `FixesApplied` | bool | Whether AI fixes were applied |
 
 ## Outputs
 
-| Output | Description |
-|--------|-------------|
-| `success` | `true` only on a success path |
-| `hasComments` | Actionable comments were found |
-| `fixesApplied` | Apply step's result |
-| `filesFixedCount` | Success only |
-| `errorReason` | Failure only: `review_fix_failed` |
+| Output | Type | Description |
+|--------|------|-------------|
+| `success` | bool | `true` only when every actionable comment got an applied fix (verified per round; unaddressed comments are retried up to 3 rounds, then the run escalates and returns `false`) |
+| `hasComments` | bool | Whether actionable review comments were found |
+| `fixesApplied` | bool | Whether AI fixes were applied |
 
-## Dispatches
+## Verification
 
-| Child | When |
-|-------|------|
-| [LLM Call](Workflow-LLM-Call) | Fix generation. Waits. |
+After a round of fixes, the workflow checks the round against the review analysis. Every actionable review comment must have an applied fix: a fix on the same file that names the same line or quotes the comment. A bare "the file was touched" counts only when that file has exactly one comment, so one fix cannot clear every comment on a file.
 
-## Events
+- All comments addressed: `REVIEW_FIX.VERIFIED.SUCCESS`, and the run succeeds.
+- Some comments left: `REVIEW_FIX.VERIFIED.FAILED`, and the next round works only on what is left.
+- After 3 rounds with comments still left: `REVIEW_FIX.ESCALATED`, and the run returns `success = false`.
 
-`REVIEW_FIX.ANALYZED.SUCCESS/FAILED`, `REVIEW_FIX.GENERATED.SUCCESS/FAILED`, `REVIEW_FIX.APPLIED.SUCCESS/FAILED`, `REVIEW_FIX.ESCALATED` (`apps/tamma-elsa/src/Tamma.Activities/ADL/ReviewFixEvents.cs:52`).
+The check matches the reported fixes to the comments. It does not verify changes in the checkout or run tests. For that reason the [Single Issue Cycle](Workflow-Single-Issue-Cycle) does not start a fix round after a review that requests changes; it hands the issue to a person.
 
-## Known gaps
+## Key Details
 
-- Nothing in the repo starts this workflow.
-- **Apply writes no files.** `ApplyReviewFixesActivity` parses the LLM response and reports success (`apps/tamma-elsa/src/Tamma.Activities/ADL/ApplyReviewFixesActivity.cs:116`). The fix LLM Call also runs with tools off. The class comment defers the real write and verify step to Epic 38.
-- The iteration cap is not live (step 4).
+- `AnalyzeReviewActivity` fetches PR review comments and determines if any are actionable
+- Fix generation dispatches the LLM Call workflow with role `developer` and action `address-review-comments`
+- All user-supplied review text is sanitized via `SecurityHelpers.SanitizeForPrompt()` before inclusion in the LLM prompt
+- The code index is updated after fixes are applied (passes fixed file paths from the fix result, or `null` for git-diff detection fallback)
 
 ---
 
-_See also: [Code Review](Workflow-Code-Review) · [Merge Approval](Workflow-Merge-Approval) · [Workflows](Workflows)_
+_See also: [Code Review](Workflow-Code-Review) | [LLM Call](Workflow-LLM-Call) | [Single Issue Cycle](Workflow-Single-Issue-Cycle) | [Workflows Index](Workflows)_

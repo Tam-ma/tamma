@@ -6,7 +6,7 @@
 | **Class** | `DesktopSubtaskWorkflow` (shell in `DesktopCycleWorkflowBase`) |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DesktopIssueCycleWorkflow.cs` |
 | **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopCyclePolicy.cs` |
-| **Started by** | The bridge, when a [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle) fans out (`ElsaBrainCellBridgeService.SpawnAsync`, `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellBridgeService.cs:362`). A client cannot start it directly. |
+| **Started by** | The bridge, when a [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle) fans out (`ElsaBrainCellBridgeService.SpawnAsync`, `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/BrainCellBridgeService.cs:580`). A client cannot start it directly. |
 | **Waits** | One bookmark per step (`WaitForDesktopStepActivity`) |
 
 Line references without a path point into the source file above.
@@ -25,7 +25,7 @@ When the parent's implement stage fans out, the bridge starts each child with th
 
 ## Fan-in
 
-The client posts the parent's `next-step` with the children's results. The bridge checks each child: it belongs to the caller's tenant, its parent is this instance, it has finished, and its reported outcome equals its real `brainOutcome` output. Any mismatch is a 409 (`BrainCellBridgeService.cs:445`).
+The client posts the parent's `next-step` with the children's results. The bridge checks each child: it belongs to the caller's tenant, its parent is this instance, it has finished, and its reported outcome equals its real `brainOutcome` output. A mismatch is rejected by the bridge before fan-in resumes.
 
 ## Inputs
 
@@ -37,7 +37,7 @@ The client posts the parent's `next-step` with the children's results. The bridg
 
 ## Events
 
-None.
+The shared shell records Desktop v2 run and stage events. A child that is blocked or asks for approval escalates directly.
 
 ---
 

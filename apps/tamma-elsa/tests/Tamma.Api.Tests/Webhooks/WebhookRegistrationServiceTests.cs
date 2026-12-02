@@ -268,9 +268,9 @@ public class WebhookRegistrationServiceTests
     public async Task GitLab_EventVocabulary_IsThePipelineShape()
     {
         WebhookRegistrationService.EventsFor(PlatformKind.GitLab)
-            .Should().BeEquivalentTo("push", "merge_request", "issue", "pipeline");
+            .Should().BeEquivalentTo("push", "merge_request", "issue", "pipeline", "note");
         WebhookRegistrationService.EventsFor(PlatformKind.Gitea)
-            .Should().BeEquivalentTo("push", "pull_request", "issues", "workflow_run");
+            .Should().BeEquivalentTo("push", "pull_request", "issues", "workflow_run", "issue_comment");
         await Task.CompletedTask;
     }
 

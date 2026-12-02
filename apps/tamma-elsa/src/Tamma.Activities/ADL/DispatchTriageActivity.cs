@@ -33,6 +33,17 @@ public class DispatchTriageActivity : TammaAsyncActivity
     [Input(Description = "Number of untriaged issues")]
     public Input<int> UntriagedCount { get; set; } = new(0);
 
+    [Output(Description = "scheduled | failed_to_start")]
+    public Output<string?> DispatchStatus { get; set; } = default!;
+
+    [Output(Description = "Stable key of the triage run (repository + the ADL tick that started it)")]
+    public Output<string?> DispatchKey { get; set; } = default!;
+
+    [Output(Description = "Dispatched triage workflow instance id")]
+    public Output<string?> InstanceId { get; set; } = default!;
+
+    private const string FailureKey = "adl:triage-dispatch:error";
+
     [JsonConstructor]
     public DispatchTriageActivity() { }
 
@@ -48,10 +59,13 @@ public class DispatchTriageActivity : TammaAsyncActivity
     {
         // Context fallback: Elsa rehydrates a persisted definition through the
         // [JsonConstructor], on which path the DI-injected field is null.
+        DispatchKey.Set(context, DetachedDispatch.TriageKey(Repository.Get(context), context.WorkflowExecutionContext.Id));
+
         var dispatcher = _dispatcher ?? context.GetService<IWorkflowDispatcher>();
         if (dispatcher == null)
         {
-            Logger?.LogWarning("No IWorkflowDispatcher available, skipping triage dispatch");
+            Logger?.LogError("No IWorkflowDispatcher available; triage for {Repository} was not started", Repository.Get(context));
+            FailedToStart(context, "no IWorkflowDispatcher available");
             return;
         }
 
@@ -74,12 +88,21 @@ public class DispatchTriageActivity : TammaAsyncActivity
                 .ResolvePublishedVersionIdAsync(
                     context.GetRequiredService<Elsa.Workflows.Management.IWorkflowDefinitionService>(),
                     "issue-triage");
+            var instanceId = Guid.NewGuid().ToString();
             var request = new DispatchWorkflowDefinitionRequest(definitionVersionId)
             {
                 Input = input,
+                InstanceId = instanceId,
             };
 
-            await dispatcher.DispatchAsync(request, default);
+            var response = await dispatcher.DispatchAsync(request, default);
+            if (response is { Succeeded: false })
+            {
+                FailedToStart(context, response.Fault?.Message ?? "the dispatcher rejected the request");
+                return;
+            }
+            InstanceId.Set(context, instanceId);
+            DispatchStatus.Set(context, DetachedDispatch.StatusScheduled);
 
             Logger?.LogInformation(
                 "Dispatched issue-triage for {Count} untriaged issues",
@@ -87,6 +110,7 @@ public class DispatchTriageActivity : TammaAsyncActivity
         }
         catch (Exception ex)
         {
+            FailedToStart(context, ex.Message);
             Logger?.LogError(
                 ex,
                 "Failed to dispatch issue-triage for {Repository}; continuing so the ADL loop restarts",
@@ -99,4 +123,29 @@ public class DispatchTriageActivity : TammaAsyncActivity
         ["repository"] = Repository.Get(context),
         ["untriagedCount"] = UntriagedCount.Get(context),
     };
+
+    public override Dictionary<string, object?> BuildEndData(ActivityExecutionContext context) => new()
+    {
+        ["repository"] = Repository.Get(context),
+        ["dispatchStatus"] = this.GetOutput<string?>(context, nameof(DispatchStatus)),
+        ["dispatchKey"] = this.GetOutput<string?>(context, nameof(DispatchKey)),
+        ["instanceId"] = this.GetOutput<string?>(context, nameof(InstanceId)),
+    };
+
+    public override Dictionary<string, object?>? BuildTags(ActivityExecutionContext context) => new()
+    {
+        ["dispatchKey"] = this.GetOutput<string?>(context, nameof(DispatchKey)),
+        ["childInstanceId"] = this.GetOutput<string?>(context, nameof(InstanceId)),
+    };
+
+    /// <summary>A triage run that did not start is reported as ADL.TRIAGE.DISPATCH.FAILED.</summary>
+    public override string? GetSoftFailureReason(ActivityExecutionContext context)
+        => context.WorkflowExecutionContext.TransientProperties.TryGetValue($"{FailureKey}:{context.Activity.Id}", out var e) ? e?.ToString() : null;
+
+    private void FailedToStart(ActivityExecutionContext context, string reason)
+    {
+        InstanceId.Set(context, (string?)null);
+        DispatchStatus.Set(context, DetachedDispatch.StatusFailedToStart);
+        context.WorkflowExecutionContext.TransientProperties[$"{FailureKey}:{context.Activity.Id}"] = $"triage failed to start: {reason}";
+    }
 }

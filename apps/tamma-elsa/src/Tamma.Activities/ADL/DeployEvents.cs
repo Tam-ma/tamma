@@ -69,6 +69,12 @@ public static class DeployEvents
     /// </summary>
     public const string StageRejected = "DEPLOY.STAGE.REJECTED";
 
+    /// <summary>A non-prod stage (qa/uat) approval is still undecided past its window; a person is asked. The gate keeps waiting.</summary>
+    public const string StageApprovalEscalated = "DEPLOY.STAGE.APPROVAL_ESCALATED";
+
+    /// <summary>The production approval is still undecided past its window; a person is asked. The gate keeps waiting.</summary>
+    public const string ProductionApprovalEscalated = "DEPLOY.PRODUCTION.APPROVAL_ESCALATED";
+
     /// <summary>A production rollback began (revert to the previous release).</summary>
     public const string RollbackStarted = "DEPLOY.ROLLBACK.STARTED";
 

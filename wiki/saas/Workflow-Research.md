@@ -5,7 +5,7 @@
 | **Definition ID** | `research` |
 | **Class** | `ResearchWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/ResearchWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle), waiting for completion: to answer a question issue (`SingleIssueCycleWorkflow.cs:230`) and for an `investigation` task (`SingleIssueCycleWorkflow.cs:856`) |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle), waiting for completion: to answer a question issue (`SingleIssueCycleWorkflow.cs:246`) and for an `investigation` task (`SingleIssueCycleWorkflow.cs:1090`) |
 | **Waits** | Inside the child [Document Lifecycle](Workflow-Document-Lifecycle) (accept decision) |
 
 Line references without a path point into the source file above.
@@ -66,7 +66,7 @@ Investigates an issue or topic and produces a `findings` document: ranked findin
 
 ## Known gaps
 
-- Single Issue Cycle passes both the task (`topic`) and the issue's `workItemJson` (`SingleIssueCycleWorkflow.cs:862`). Because `workItemJson` wins (line 373), the task text is dropped and the research covers the whole issue.
+- Single Issue Cycle passes both the task (`topic`) and the issue's `workItemJson` (`SingleIssueCycleWorkflow.cs:1096`). Because `workItemJson` wins (line 373), the task text is dropped and the research covers the whole issue.
 - Single Issue Cycle uses the anchor `repository#issueNumber` for every investigation task. The question path and every investigation task share it, so a second run on the same issue re-enters the first one's accepted findings instead of doing new research.
 - `report` holds the document JSON even when the lifecycle did not accept it; check `status`.
 

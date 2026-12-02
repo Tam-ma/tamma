@@ -5,7 +5,7 @@
 | **Definition ID** | `ci-with-debug-retry` |
 | **Class** | `CiWithDebugRetryWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/CiWithDebugRetryWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) at the CI gate (`SingleIssueCycleWorkflow.cs:1498`) and [Merge Approval](Workflow-Merge-Approval) on a re-test (`MergeApprovalWorkflow.cs:272`). Both wait for completion. |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) at the CI gate (`SingleIssueCycleWorkflow.cs:2061`) and [Merge Approval](Workflow-Merge-Approval) on a re-test (`MergeApprovalWorkflow.cs:300`). Both wait for completion. |
 | **Waits** | None of its own. It waits on each child. |
 
 Line references without a path point into the source file above.

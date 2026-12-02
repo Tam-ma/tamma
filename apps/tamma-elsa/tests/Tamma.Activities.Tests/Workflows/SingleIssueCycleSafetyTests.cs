@@ -199,7 +199,8 @@ public class SingleIssueCycleSafetyTests
 
         HasEdge("DeployOk", "ReportSuccess", "True").Should().BeFalse(
             "success is reported via EmitCycleCompleted on the deploy-OK path");
-        HasEdge("DeployOk", "EmitCycleCompleted", "True").Should().BeTrue();
+        ReachableFromPort("DeployOk", "True").Should().Contain("EmitCycleCompleted",
+            "a deployed cycle reaches CYCLE.COMPLETED once the issue is confirmed closed");
         HasEdge("EmitCycleCompleted", "ReportSuccess").Should().BeTrue();
 
         ReachableFromPort("DeployOk", "False").Should().NotContain("ReportSuccess",
@@ -301,10 +302,11 @@ public class SingleIssueCycleSafetyTests
         emits.Should().Contain("EmitCycleCompleted", "the cycle must emit CYCLE.COMPLETED on success");
         emits.Should().Contain("EmitStepFailed", "the cycle must emit CYCLE.STEP_FAILED at the failure sink");
 
-        // STARTED sits on the validated plan path (after ValidateWorkItem → IssuePreRoute("Plan"), before GatherContext).
+        // STARTED sits on the validated plan path (after ValidateWorkItem → IssuePreRoute("Plan"),
+        // before the clarity check that precedes GatherContext).
         ReachableFromPort("ValidateWorkItem", "Valid").Should().Contain("EmitCycleStarted");
         HasEdge("IssuePreRoute", "EmitCycleStarted", "Plan").Should().BeTrue();
-        HasEdge("EmitCycleStarted", "GatherContext").Should().BeTrue();
+        HasEdge("EmitCycleStarted", "ScoreAmbiguity").Should().BeTrue();
     }
 
     // ── #386 mode/tenant threading into the deployment pipeline preserved ──
@@ -329,7 +331,7 @@ public class SingleIssueCycleSafetyTests
     private bool HasEdge(string sourceId, string targetId, string? port = null)
         => _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == sourceId &&
-            c.Target.Activity.Id == targetId &&
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == targetId &&
             (port == null || c.Source.Port == port));
 
     private HashSet<string> ReachableFromPort(string sourceId, string port)

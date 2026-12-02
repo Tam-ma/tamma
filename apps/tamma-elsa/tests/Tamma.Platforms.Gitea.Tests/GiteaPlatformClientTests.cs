@@ -15,6 +15,29 @@ namespace Tamma.Platforms.Gitea.Tests;
 [TestFixture]
 public class GiteaPlatformClientTests
 {
+    // ───────────── ListIssueCommentsAsync ─────────────
+
+    [Test]
+    public async Task ListIssueCommentsAsync_reads_all_60_comments_in_one_request()
+    {
+        // Gitea/Forgejo's issue-comments endpoint ignores page/limit and returns the whole
+        // thread. A paging loop would re-read the same list and wrongly hit too_many_comments.
+        var (client, _, handler, _) = GiteaTestFixtures.Build();
+        var json = "[" + string.Join(",", Enumerable.Range(1, 60).Select(i =>
+            $$"""{"id":{{i}},"body":"comment {{i}}","user":{"login":"u{{i}}","id":{{i}}},"created_at":"2026-01-01T00:00:00Z"}""")) + "]";
+        handler.EnqueueRepeating(HttpMethod.Get,
+            "https://gitea.example.com/api/v1/repos/octo/repo/issues/9/comments",
+            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") });
+
+        var result = await client.ListIssueCommentsAsync("octo", "repo", "9");
+
+        var list = result.Should().BeOfType<PlatformResult<IReadOnlyList<IssueComment>>.Ok>().Subject.Value;
+        list.Should().HaveCount(60);
+        list.Select(c => c.Id).Should().StartWith("1").And.EndWith("60");
+        handler.Requests.Count(r => r.Url.Contains("/issues/9/comments", StringComparison.Ordinal)).Should().Be(1,
+            "the endpoint returns the whole thread, so one request is enough");
+    }
+
     // ───────────── GetRepoAsync ─────────────
 
     [Test]

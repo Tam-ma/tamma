@@ -187,6 +187,60 @@ public class AgentRunResumerTests
         _engine.Bodies.Single().GetProperty("sessionId").GetString().Should().Be("s-new");
     }
 
+    // Reviews and scans of several issues are dispatched on the same base branch, so the
+    // branch alone no longer tells their runs apart. The run title names the session.
+
+    [Test]
+    public async Task A_run_that_names_its_session_resumes_only_that_sessions_wait()
+    {
+        // Two reviews dispatched seconds apart on the same ref. By dispatch time alone the
+        // first run would wake the LATER wait: the wrong pull request's review.
+        var first = Row(_tenantId, null, _tenantId, new DateTime(2026, 11, 1, 10, 0, 0, DateTimeKind.Utc), "adl-7-review-security-0");
+        var second = Row(_tenantId, null, _tenantId, new DateTime(2026, 11, 1, 10, 0, 20, DateTimeKind.Utc), "adl-9-review-security-0");
+        TenantRows(first, second);
+
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(
+            Completion() with { Title = "Tamma agent — issue #7 (review) [adl-7-review-security-0]" });
+
+        outcome.Should().Be(AgentRunResumeOutcome.Resumed);
+        _engine.Bodies.Single().GetProperty("sessionId").GetString().Should().Be("adl-7-review-security-0");
+        _waits.Verify(w => w.TryMarkReceivedByTenantAsync(_tenantId, first.Id, 991, It.IsAny<CancellationToken>()), Times.Once);
+        _waits.Verify(w => w.TryMarkReceivedByTenantAsync(_tenantId, second.Id, It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
+    public async Task A_run_that_names_a_session_with_no_pending_wait_resumes_nothing()
+    {
+        TenantRows(Row(_tenantId, null, _tenantId, session: "adl-9-review-security-0"));
+
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(
+            Completion() with { Title = "Tamma agent — issue #7 (review) [adl-7-review-security-0]" });
+
+        outcome.Should().Be(AgentRunResumeOutcome.NoMatch, "another issue's run must never wake this wait");
+        _engine.Bodies.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task A_run_with_no_session_in_its_title_keeps_the_dispatch_time_pick()
+    {
+        var row = Row(_tenantId, null, _tenantId);
+        TenantRows(row);
+
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion() with { Title = "Tamma agent — issue #7 (implement)" });
+
+        outcome.Should().Be(AgentRunResumeOutcome.Resumed, "an older runner's title names no session");
+    }
+
+    [TestCase("Tamma agent — issue #7 (review) [adl-7-review-security-0]", "adl-7-review-security-0")]
+    [TestCase("x [a] [adl-7-scan-0]  ", "adl-7-scan-0")]
+    [TestCase("Tamma agent — issue #7 (implement)", null)]
+    [TestCase("[adl-7-scan-0] trailing text", null)]
+    [TestCase("ends with []", null)]
+    [TestCase("", null)]
+    [TestCase(null, null)]
+    public void The_session_is_the_trailing_bracket_of_the_run_title(string? title, string? expected)
+        => AgentRunTitle.SessionOf(title).Should().Be(expected);
+
     [Test]
     public async Task Genuinely_ambiguous_match_logs_and_skips()
     {

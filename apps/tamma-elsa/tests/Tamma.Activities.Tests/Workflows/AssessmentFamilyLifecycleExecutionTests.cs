@@ -210,6 +210,25 @@ public class AssessmentFamilyLifecycleExecutionTests
     }
 
     [Test]
+    public async Task Design_FailedDelivery_EscalatesInsteadOfPublishingTheAcceptanceRequest()
+    {
+        Llm.Enqueue(ValidDesign());
+        Reviews.Enqueue(ApproveReview());
+
+        var capture = new CapturingHandler { FailIssueUpdates = true };
+        await using var provider = BuildProvider(capture);
+
+        var result = await RunParentToCompletionAsync(provider, "design-proposal", DesignInput());
+
+        provider.GetRequiredService<CapturingPublisher>().Last.Should().BeNull(
+            "no acceptance request may be published for a proposal that was never delivered");
+        CapturedTypes(capture).Should().NotContain("DESIGN.PROPOSAL.DELIVERED")
+            .And.Contain("DESIGN.PROPOSAL.FAILED");
+        Output(result, "approved").Should().NotBe("True");
+        Status(result).Should().NotBe("approved");
+    }
+
+    [Test]
     public async Task Design_Reject_ViaLegacyEndpoint_Rejects()
     {
         Llm.Enqueue(ValidDesign());
@@ -482,13 +501,24 @@ public class AssessmentFamilyLifecycleExecutionTests
     private sealed class CapturingHandler : HttpMessageHandler
     {
         public List<string> Bodies { get; } = new();
+
+        /// <summary>When true, the git issue PATCH (design delivery) answers a mediation failure.</summary>
+        public bool FailIssueUpdates { get; init; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(ct));
+            var isIssuePatch = request.Method == HttpMethod.Patch
+                && request.RequestUri!.AbsolutePath.Contains("/issues/", StringComparison.Ordinal);
+            if (isIssuePatch && FailIssueUpdates)
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent("{\"success\":false,\"failureCode\":\"issue-update-failed\",\"failureReason\":\"boom\"}"),
+                };
             return new HttpResponseMessage(HttpStatusCode.Created)
             {
-                Content = new StringContent("{\"ok\":true,\"persisted\":1}"),
+                Content = new StringContent("{\"ok\":true,\"persisted\":1,\"success\":true}"),
             };
         }
     }

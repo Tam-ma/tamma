@@ -379,6 +379,7 @@ public sealed record GitMergePrRequest
     [JsonPropertyName("branchName")] public string? BranchName { get; init; }
     [JsonPropertyName("autoDeleteBranch")] public bool AutoDeleteBranch { get; init; } = true;
     [JsonPropertyName("closeAssociatedIssue")] public bool CloseAssociatedIssue { get; init; } = true;
+    [JsonPropertyName("expectedHeadSha")] public string? ExpectedHeadSha { get; init; }
     [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
 }
 
@@ -682,6 +683,10 @@ public sealed record AgentRunResultsApiResponse
     [JsonPropertyName("agentLogSummary")] public string? AgentLogSummary { get; init; }
     [JsonPropertyName("agentProvider")] public string? AgentProvider { get; init; }
     [JsonPropertyName("agentVersion")] public string? AgentVersion { get; init; }
+    [JsonPropertyName("reviewDecision")] public string? ReviewDecision { get; init; }
+    [JsonPropertyName("reviewSummary")] public string? ReviewSummary { get; init; }
+    [JsonPropertyName("reviewComments")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.ReviewVerdictComment>? ReviewComments { get; init; }
+    [JsonPropertyName("securityScanJson")] public string? SecurityScanJson { get; init; }
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("platformStatusCode")] public int? PlatformStatusCode { get; init; }

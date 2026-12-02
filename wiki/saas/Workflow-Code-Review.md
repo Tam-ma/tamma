@@ -5,7 +5,7 @@
 | **Definition ID** | `code-review` |
 | **Class** | `CodeReviewWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/CodeReviewWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) (`SingleIssueCycleWorkflow.cs:1015`, fire and forget) and [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:400`, waits) |
+| **Started by** | [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:512`, waits). The [Single Issue Cycle](Workflow-Single-Issue-Cycle) uses [Code Review Panel](Workflow-Code-Review-Panel) instead. |
 | **Waits** | `MonitorReviewActivity` (review, default 24 h), `WaitForFixesActivity` (fixes, default 60 min), `EscalateReviewActivity` (a senior's decision) |
 
 Line references without a path point into the source file above.
@@ -66,7 +66,7 @@ Read in PascalCase or camelCase (lines 114-128).
 
 ## Known gaps
 
-- **No in-repo caller passes validation.** [Single Issue Cycle](Workflow-Single-Issue-Cycle) sends `repository`, `prNumber`, `branchName` and no `storyId`, `juniorId` or `repositoryUrl`. [Mentorship](Workflow-Mentorship) sends no `repositoryUrl`. Both runs end at step 2 (`apps/tamma-elsa/src/Tamma.Activities/Review/ValidateCodeReviewInputsActivity.cs:108`). The class comment says the issue-cycle payload is rejected on purpose until an LLM-review variant exists.
+- [Mentorship](Workflow-Mentorship) supplies no `repositoryUrl`, so its dispatch ends at input validation (`apps/tamma-elsa/src/Tamma.Activities/Review/ValidateCodeReviewInputsActivity.cs:108`).
 - If it did run from Single Issue Cycle, it would open a second PR and merge it itself, outside [Merge Approval](Workflow-Merge-Approval).
 
 ---

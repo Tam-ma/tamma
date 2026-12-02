@@ -16,6 +16,10 @@ public static class GitEventTypes
     public const string IssueUpdateOperation = "issue_update";
     public const string PrCommentsReadOperation = "pr_comments_read";
 
+    // Clarification answers: the people's replies on an issue since Tamma's latest
+    // clarification round (questions or hand-off), screened for who may answer.
+    public const string ClarificationAnswersReadOperation = "clarification_answers_read";
+
     // Story 43-12 — read a PR's details (base branch) before the merge gate decides
     // which per-target key (git.merge.dev|qa|main) applies. Same mediation plane.
     public const string PrDetailsReadOperation = "pr_details_read";
@@ -58,6 +62,9 @@ public static class GitEventTypes
 
     public const string PrCommentsReadSuccess = "GIT.PR_COMMENTS_READ.SUCCESS";
     public const string PrCommentsReadFailed = "GIT.PR_COMMENTS_READ.FAILED";
+
+    public const string ClarificationAnswersReadSuccess = "GIT.CLARIFICATION_ANSWERS_READ.SUCCESS";
+    public const string ClarificationAnswersReadFailed = "GIT.CLARIFICATION_ANSWERS_READ.FAILED";
 
     public const string PrDetailsReadSuccess = "GIT.PR_DETAILS_READ.SUCCESS";
     public const string PrDetailsReadFailed = "GIT.PR_DETAILS_READ.FAILED";
@@ -134,6 +141,9 @@ public static class GitFailureCodes
 
     /// <summary>The PR is not in a mergeable state.</summary>
     public const string NotMergeable = "NOT_MERGEABLE";
+
+    /// <summary>The merge was refused: the branch is not at the commit that was scanned and reviewed.</summary>
+    public const string HeadMoved = Tamma.Core.CodeReview.JudgedHead.HeadMovedCode;
 
     /// <summary>The referenced branch / PR / issue was not found.</summary>
     public const string NotFound = "NOT_FOUND";

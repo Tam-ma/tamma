@@ -55,6 +55,10 @@ public sealed record MergePrRequest
     public string? BranchName { get; init; }
     public bool AutoDeleteBranch { get; init; } = true;
     public bool CloseAssociatedIssue { get; init; } = true;
+
+    /// <summary>The commit the scan and review judged. When set, the merge happens only if
+    /// the branch is still at it; otherwise it fails with <c>HEAD_MOVED</c>.</summary>
+    public string? ExpectedHeadSha { get; init; }
     public string CorrelationId { get; init; } = string.Empty;
 }
 

@@ -5,7 +5,7 @@
 | **Definition ID** | `plan-generation` |
 | **Class** | `PlanGenerationWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/PlanGenerationWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) (`SingleIssueCycleWorkflow.cs:343`), waits for completion |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) (`SingleIssueCycleWorkflow.cs:573`), waits for completion |
 | **Waits** | Inside the child [Document Lifecycle](Workflow-Document-Lifecycle) (accept decision) |
 
 Line references without a path point into the source file above.
@@ -65,7 +65,7 @@ None of its own; see [Document Lifecycle](Workflow-Document-Lifecycle#events).
 
 ## Known gaps
 
-- Single Issue Cycle passes `conventions` (`SingleIssueCycleWorkflow.cs:353`); this workflow ignores it.
+- Single Issue Cycle passes `conventions` (`SingleIssueCycleWorkflow.cs:582`); this workflow ignores it.
 - `decision` only ever takes two values, so the defer, split and needs-modification branches in Single Issue Cycle cannot be reached.
 
 ---

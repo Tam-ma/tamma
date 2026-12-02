@@ -62,6 +62,15 @@ public static class GitEndpoints
         return result.ToHttpResult();
     }
 
+    public static async Task<IResult> GetClarificationAnswers(
+        string owner, string repo, int n, string? correlationId,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.ListClarificationAnswersAsync(
+            tenantContext.TenantId, Repo(owner, repo), n, correlationId ?? string.Empty, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
     public static async Task<IResult> UpdateIssue(
         string owner, string repo, int n, UpdateIssueRequest body,
         ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)

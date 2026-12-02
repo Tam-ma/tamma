@@ -32,19 +32,14 @@ namespace Tamma.ElsaServer.Workflows;
 /// makes the load-bearing guarantees graph-enforced:</para>
 ///
 /// <list type="bullet">
-///   <item><description><b>Forward-installed iteration-bound scaffolding</b> — an
-///     <c>Iteration</c> counter, a <c>MaxIterations</c> cap <see cref="FlowDecision"/>
-///     (<c>&gt;=MaxIterations</c> → <c>REVIEW_FIX.ESCALATED</c> failure terminal), and
-///     the escalate edge are wired AHEAD of the verify→regenerate retry loop they are
-///     meant to bound. There is NO back-edge today — the connections are strictly
-///     forward, so each invocation runs the analyze→generate→apply path at most once
-///     and the counter only ever reaches 1; the <c>&gt;=MaxIterations</c> cap therefore
-///     does NOT fire at runtime yet (it is structure, not yet a live loop guard). The
-///     escalate path becomes load-bearing only once the verify loop-back lands (the
-///     real file-write / verify / CI-retrigger step, deferred to Epic 38) and feeds a
-///     failed verification back to <c>IncrementIteration</c>. The cap mirrors the
-///     <c>PlanMaxRevisions</c>/<c>TaskMaxRevisions</c> / merge-approval test-loop bound
-///     so the eventual loop bounds out the same way.</description></item>
+///   <item><description><b>Verify → regenerate loop, bounded</b> — after fixes are applied,
+///     <c>VerifyFixes</c> checks every actionable review item has an applied fix for its
+///     file (<see cref="ReviewFixVerification"/>). If not, the analysis is narrowed to the
+///     unaddressed items and the run loops back to <c>IncrementIteration</c>; the
+///     <c>MaxIterations</c> cap (3 rounds, then <c>REVIEW_FIX.ESCALATED</c> failure
+///     terminal) bounds the loop, mirroring <c>PlanMaxRevisions</c>/<c>TaskMaxRevisions</c>.
+///     The check is coverage evidence (each comment got a fix), not a test run; the real
+///     commit / CI re-trigger is still Epic 38.</description></item>
 ///   <item><description><b>Explicit error / exhaustion path</b> —
 ///     <c>AnalyzeReview</c>'s <c>Error</c> outcome and a failed <c>llm-call</c>
 ///     (<c>success=false</c>, read from the dispatch result) each route to a loud
@@ -80,8 +75,8 @@ namespace Tamma.ElsaServer.Workflows;
 ///     ├─ Done  → EmitAnalyzeSuccess → HasActionable?
 ///     │            ├─ False → OutputSuccess (genuine: nothing to fix)
 ///     │            └─ True  → IncrementIteration → MaxIterations?
-///     │                         ├─ &gt;=Max → EmitEscalated → OutputFailure (loud)
-///     │                         └─ &lt;Max  → DispatchFixGeneration (llm-call) →
+///     │                         ├─ &gt;Max  → EmitEscalated → OutputFailure (loud)
+///     │                         └─ &lt;=Max → DispatchFixGeneration (llm-call) →
 ///     │                                      ExtractGenerateSuccess → GenerateSucceeded?
 ///     │                                        ├─ False → EmitGenerateFailed → OutputFailure
 ///     │                                        └─ True  → EmitGenerateSuccess → ApplyFixes
@@ -95,16 +90,11 @@ namespace Tamma.ElsaServer.Workflows;
 public class ReviewFixWorkflow : WorkflowBase
 {
     /// <summary>
-    /// Forward-installed cap on fix-generation attempts, mirroring PlanMaxRevisions /
-    /// TaskMaxRevisions (&gt;=3) in SingleIssueCycleWorkflow and the merge-approval
-    /// test-loop cap. NOTE: this cap is scaffolding — the verify→regenerate back-edge
-    /// it would bound does not exist yet (deferred to Epic 38), so today the counter
-    /// only reaches 1 and the <c>&gt;=MaxIterations</c> check never trips at runtime.
-    /// It becomes the live loop bound once the verify loop-back is wired.
+    /// Cap on fix-generation rounds, mirroring PlanMaxRevisions / TaskMaxRevisions (&gt;=3) in
+    /// SingleIssueCycleWorkflow and the merge-approval test-loop cap. Bounds the
+    /// verify → regenerate back-edge.
     /// </summary>
-    // TODO(Epic 38): wire the verify→regenerate back-edge (failed verification →
-    // IncrementIteration) that this cap is meant to bound; until then there is no loop.
-    private const int MaxIterations = 3;
+    internal const int MaxIterations = 3;
 
     protected override void Build(IWorkflowBuilder builder)
     {
@@ -128,6 +118,9 @@ public class ReviewFixWorkflow : WorkflowBase
         var prNumberVar = builder.WithVariable<int>("PrNumber", 0).Persisted();
         var issueNumberVar = builder.WithVariable<int>("IssueNumber", 0).Persisted();
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
+        // Review comments handed over by the caller (the cycle's review verdict). When set,
+        // they are analysed instead of the PR's platform comments.
+        var reviewCommentsJsonVar = builder.WithVariable<string>("ReviewCommentsJson", "").Persisted();
 
         var hasActionableVar = builder.WithVariable<bool>("HasActionable", false).Persisted();
         var analysisJsonVar = builder.WithVariable<string>("AnalysisJson", "").Persisted();
@@ -162,6 +155,7 @@ public class ReviewFixWorkflow : WorkflowBase
                 prNumberVar.Set(ctx, ctx.GetInput<int>("prNumber"));
                 issueNumberVar.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 tenantIdVar.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                reviewCommentsJsonVar.Set(ctx, ctx.GetInput<string>("reviewCommentsJson") ?? "");
                 return (object)repo;
             })
         };
@@ -175,6 +169,8 @@ public class ReviewFixWorkflow : WorkflowBase
             Id = "AnalyzeReview", Name = "Analyze Review",
             Repository = new Input<string>(ctx => repositoryVar.Get(ctx)),
             PrNumber = new Input<int>(ctx => prNumberVar.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantIdVar.Get(ctx)),
+            CommentsJson = new Input<string?>(ctx => reviewCommentsJsonVar.Get(ctx)),
             HasActionableComments = new Output<bool>(hasActionableVar),
             AnalysisJson = new Output<string?>(analysisJsonVar)
         };
@@ -198,11 +194,8 @@ public class ReviewFixWorkflow : WorkflowBase
         hasActionable.SetDisplayText("Has Actionable?");
 
         // ================================================================
-        // 3. Iteration-bound scaffolding — increment then cap-check BEFORE generating
-        //    fixes. This is forward-installed for the verify→regenerate retry loop
-        //    (deferred to Epic 38); with no back-edge today the counter only reaches 1,
-        //    so the >=MaxIterations cap is structure, not a live runtime guard yet. The
-        //    escalate path goes load-bearing once the verify loop-back lands.
+        // 3. Iteration bound — increment then cap-check BEFORE generating fixes. The
+        //    verify step (6b) loops back here, so this is the live bound on that loop.
         // ================================================================
         var incrementIteration = new SetVariable
         {
@@ -212,7 +205,9 @@ public class ReviewFixWorkflow : WorkflowBase
         };
         incrementIteration.SetDisplayText("Increment Iteration");
 
-        var maxIterations = new FlowDecision(ctx => iterationVar.Get(ctx) >= MaxIterations)
+        // Increment-then-check: the counter is the round about to run, so ">" allows exactly
+        // MaxIterations rounds (">=" allowed one fewer).
+        var maxIterations = new FlowDecision(ctx => iterationVar.Get(ctx) > MaxIterations)
         { Id = "MaxIterations", Name = "Max Iterations?" };
         maxIterations.SetDisplayText("Max Iterations?");
 
@@ -355,6 +350,46 @@ public class ReviewFixWorkflow : WorkflowBase
         updateCodeIndex.SetDisplayText("Update Code Index");
 
         // ================================================================
+        // 6b. Verify the round against the analysis. Every actionable review item must
+        //     have an applied fix for its file. Unaddressed items narrow the analysis and
+        //     loop back to IncrementIteration — the existing MaxIterations budget — so the
+        //     next round works on what is left, and an exhausted budget escalates.
+        // ================================================================
+        var unaddressedCountVar = builder.WithVariable<int>("UnaddressedCount", 0).Persisted();
+        var verifyFixes = new FlowDecision(ctx =>
+        {
+            var remaining = ReviewFixVerification.Unaddressed(analysisJsonVar.Get(ctx), fixResultVar.Get(ctx));
+            unaddressedCountVar.Set(ctx, remaining.Count);
+            return remaining.Count == 0;
+        })
+        { Id = "VerifyFixes", Name = "Every Comment Addressed?" };
+        verifyFixes.SetDisplayText("Every Comment Addressed?");
+
+        var emitVerified = EmitEvent(
+            "EmitVerified", "Emit REVIEW_FIX.VERIFIED.SUCCESS",
+            ReviewFixEvents.VerifiedSuccess, repositoryVar, prNumberVar, issueNumberVar, tenantIdVar,
+            ctx => JsonSerializer.Serialize(new Dictionary<string, object?> { ["iteration"] = iterationVar.Get(ctx) }));
+
+        var emitVerifyFailed = EmitEvent(
+            "EmitVerifyFailed", "Emit REVIEW_FIX.VERIFIED.FAILED",
+            ReviewFixEvents.VerifiedFailed, repositoryVar, prNumberVar, issueNumberVar, tenantIdVar,
+            ctx => JsonSerializer.Serialize(new Dictionary<string, object?>
+            {
+                ["iteration"] = iterationVar.Get(ctx),
+                ["unaddressed"] = unaddressedCountVar.Get(ctx),
+            }));
+
+        var narrowToRemaining = new SetVariable
+        {
+            Id = "NarrowToRemaining", Name = "Keep Unaddressed Comments",
+            Variable = analysisJsonVar,
+            Value = new Input<object?>(ctx => (object)ReviewFixVerification.Narrow(
+                analysisJsonVar.Get(ctx),
+                ReviewFixVerification.Unaddressed(analysisJsonVar.Get(ctx), fixResultVar.Get(ctx)))),
+        };
+        narrowToRemaining.SetDisplayText("Keep Unaddressed Comments");
+
+        // ================================================================
         // 7. Terminals — distinct success / failure output sequences. `success`
         //    reflects reality (never a constant true), and the failure terminal
         //    surfaces an errorReason.
@@ -391,7 +426,7 @@ public class ReviewFixWorkflow : WorkflowBase
         // ================================================================
         // Flowchart — every outcome routed to a terminal, no dangling edge / deadlock
         // ================================================================
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "ReviewFixFlowchart",
             Name = "Review Fix Flowchart",
@@ -404,7 +439,7 @@ public class ReviewFixWorkflow : WorkflowBase
                 generateFixes, extractGenerateSuccess, generateSucceeded,
                 emitGenerateSuccess, emitGenerateFailed,
                 applyFixes, fixesAppliedCheck, emitApplySuccess, emitApplyFailed,
-                updateCodeIndex,
+                updateCodeIndex, verifyFixes, emitVerified, emitVerifyFailed, narrowToRemaining,
                 outputSuccess, outputFailure, finish,
             },
             Connections =
@@ -421,12 +456,12 @@ public class ReviewFixWorkflow : WorkflowBase
                 // ── No actionable comments → genuine success (nothing to fix) ──
                 ConnectOutcome(hasActionable, "False", outputSuccess),
 
-                // ── Actionable → iteration-bound scaffolding (forward-only today) ──
+                // ── Actionable → iteration bound (also the target of the verify back-edge) ──
                 ConnectOutcome(hasActionable, "True", incrementIteration),
                 Connect(incrementIteration, maxIterations),
-                ConnectOutcome(maxIterations, "True", emitEscalated),   // over cap → loud escalate (only reachable once the Epic-38 verify back-edge exists)
+                ConnectOutcome(maxIterations, "True", emitEscalated),   // over cap → loud escalate (reached when verification keeps failing)
                 Connect(emitEscalated, outputFailure),
-                ConnectOutcome(maxIterations, "False", generateFixes),  // under cap → generate (always taken today: counter==1)
+                ConnectOutcome(maxIterations, "False", generateFixes),  // under cap → generate (first round, or a verify retry)
 
                 // ── Generate fixes → read success → branch ──
                 Connect(generateFixes, extractGenerateSuccess),
@@ -443,13 +478,25 @@ public class ReviewFixWorkflow : WorkflowBase
                 Connect(emitApplyFailed, outputFailure),
                 ConnectOutcome(fixesAppliedCheck, "True", emitApplySuccess),
                 Connect(emitApplySuccess, updateCodeIndex),
-                Connect(updateCodeIndex, outputSuccess),
+                Connect(updateCodeIndex, verifyFixes),
+                ConnectOutcome(verifyFixes, "True", emitVerified),
+                Connect(emitVerified, outputSuccess),
+                // ── Verification back-edge (bounded by MaxIterations) ──
+                ConnectOutcome(verifyFixes, "False", emitVerifyFailed),
+                Connect(emitVerifyFailed, narrowToRemaining),
+                Connect(narrowToRemaining, incrementIteration),
 
                 // ── Terminals → finish ──
                 Connect(outputSuccess, finish),
                 Connect(outputFailure, finish),
             }
         };
+
+        // Mutually exclusive branches converge here, and the verify loop means Elsa's
+        // implicit WaitAllActive joins would never fire after a retry round (the run then
+        // ends with the fail-closed default output). Explicit WaitAny joins (FlowJoins).
+        FlowJoins.WaitAny(flowchart, emitApplyFailed, outputSuccess, outputFailure, finish);
+        builder.Root = flowchart;
     }
 
     /// <summary>

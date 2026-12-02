@@ -84,7 +84,8 @@ public sealed class TaskFlowRouterTests
         // Docs → human-assigned deferral (no non-existent DefinitionId, never TddForTask)
         HasEdge("FlowSwitchByKind", "Docs", "EmitTaskDeferredDocs").Should().BeTrue();
         HasEdge("EmitTaskDeferredDocs", null, "NotifyDocsDeferred").Should().BeTrue();
-        HasEdge("EmitTaskDeferredDocs", null, "IncrementTask").Should().BeTrue();
+        HasEdge("EmitTaskDeferredDocs", null, "RecordDeferredDocs").Should().BeTrue();
+        HasEdge("RecordDeferredDocs", null, "IncrementTask").Should().BeTrue();
         ReachableWithinLoopFromPort("FlowSwitchByKind", "Docs").Should().NotContain("TddForTask");
 
         // Unknown → loud escalation through shared sink (never TddForTask, never IncrementTask)
@@ -161,7 +162,8 @@ public sealed class TaskFlowRouterTests
             .And.NotContain("GeneratePlan");
 
         HasEdge("IssuePreRoute", "Plan", "EmitCycleStarted").Should().BeTrue();
-        HasEdge("EmitCycleStarted", null, "GatherContext").Should().BeTrue();
+        // Planning starts only after the clarity check (ask for requirements before planning).
+        HasEdge("EmitCycleStarted", null, "ScoreAmbiguity").Should().BeTrue();
     }
 
     // ── AC5 & AC7: RouteEvents replay + ResumeBehavior preservation ───────
@@ -236,6 +238,34 @@ public sealed class TaskFlowRouterTests
     }
 
     [Test]
+    public async Task Runtime_Question_issue_whose_answer_post_fails_reports_error_not_success()
+    {
+        RouterStubs.Reset();
+        RouterStubs.IssueUpdateSucceeds = false;
+        await using var host = await BuildRuntimeHostAsync();
+
+        await RunCycleAsync(host, """{"number":80,"type":"question","title":"How does auth work?","labels":["question"]}""");
+
+        await WaitUntilAsync(() => RouterStubs.ReportedReasons.Contains("error"), "failed answer post reported error");
+        RouterStubs.ReportedReasons.Should().NotContain("success",
+            "an answer that was not posted and closed is not a delivered answer");
+    }
+
+    [Test]
+    public async Task Runtime_An_invalid_work_item_still_records_exactly_one_outcome()
+    {
+        // Ends at the validation terminal, before CYCLE.STARTED: it must still record its outcome.
+        RouterStubs.Reset();
+        await using var host = await BuildRuntimeHostAsync();
+        await RunCycleAsync(host, """{"title":"no number"}""");
+
+        await WaitUntilAsync(() => RouterStubs.EventTypes.Contains(CycleEvents.OutcomeRecorded), "the outcome row");
+        await Task.Delay(300);
+        RouterStubs.EventTypes.Count(t => t == CycleEvents.OutcomeRecorded).Should().Be(1);
+        RouterStubs.ReportedReasons.Should().Contain("error");
+    }
+
+    [Test]
     public async Task Runtime_Mixed_kind_plan_routes_test_investigation_design_and_defers_docs_without_TDD()
     {
         RouterStubs.Reset();
@@ -250,7 +280,9 @@ public sealed class TaskFlowRouterTests
         await using var host = await BuildRuntimeHostAsync();
         await RunCycleAsync(host, """{"number":78,"type":"docs","title":"Docs and research","labels":["docs"]}""");
 
-        await WaitUntilAsync(() => RouterStubs.Invoked.Contains("merge-approval"), "mixed-kind loop completed and reached merge-approval");
+        // The loop ends at the security scan and the review panel, which gate the merge approval.
+        await WaitUntilAsync(() => RouterStubs.Invoked.Contains("code-review-panel"), "mixed-kind loop completed and reached the review panel");
+        RouterStubs.Invoked.Should().Contain("security-scan", "the scan runs before the panel");
 
         // AC4: docs issue took the plan path!
         RouterStubs.Invoked.Should().Contain("plan-generation");
@@ -357,6 +389,7 @@ public sealed class TaskFlowRouterTests
         {
             elsa.AddActivitiesFrom<WaitForAgentRunActivity>();
             elsa.AddWorkflow<SingleIssueCycleWorkflow>();
+            elsa.AddWorkflow<RouterStubs.AmbiguityScoring>();
             elsa.AddWorkflow<RouterStubs.ContextGathering>();
             elsa.AddWorkflow<RouterStubs.PlanGeneration>();
             elsa.AddWorkflow<RouterStubs.PlanReview>();
@@ -370,6 +403,8 @@ public sealed class TaskFlowRouterTests
             elsa.AddWorkflow<RouterStubs.TddRetry>();
             elsa.AddWorkflow<RouterStubs.CiGate>();
             elsa.AddWorkflow<RouterStubs.CodeReview>();
+            elsa.AddWorkflow<RouterStubs.SecurityScan>();
+            elsa.AddWorkflow<RouterStubs.CodeReviewPanel>();
             elsa.AddWorkflow<RouterStubs.MergeApproval>();
             elsa.AddWorkflow<RouterStubs.CreateIssues>();
             elsa.AddWorkflow<RouterStubs.Deployment>();
@@ -420,7 +455,8 @@ public sealed class TaskFlowRouterTests
         public Task<Tamma.Activities.AgentDispatch.Models.AgentDispatchResult> DispatchAsync(
             Tamma.Activities.AgentDispatch.Models.AgentExecutionRequest request, CancellationToken ct = default)
         {
-            RouterStubs.CodingDispatches.Add(request.SessionId);
+            if (request.Task == "review") RouterStubs.ReviewDispatches.Add(request.SessionId);
+            else RouterStubs.CodingDispatches.Add(request.SessionId);
             return Task.FromResult(new Tamma.Activities.AgentDispatch.Models.AgentDispatchResult(
                 Success: true,
                 ErrorMessage: null,
@@ -441,11 +477,26 @@ public sealed class TaskFlowRouterTests
             var path = request.RequestUri?.AbsolutePath ?? "";
             var body = request.Content is null ? "" : await request.Content.ReadAsStringAsync(ct);
 
+            if (path.EndsWith("/api/engine/events", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(body))
+            {
+                using var doc = JsonDocument.Parse(body);
+                foreach (var e in doc.RootElement.GetProperty("events").EnumerateArray())
+                    RouterStubs.EventTypes.Enqueue(e.GetProperty("eventType").GetString() ?? "");
+            }
+
             if (path.Contains("/cycle-result", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrWhiteSpace(body))
             {
                 using var doc = JsonDocument.Parse(body);
                 if (doc.RootElement.TryGetProperty("exitReason", out var r) && r.GetString() is { } reason)
                     RouterStubs.ReportedReasons.Add(reason);
+            }
+
+            if (path.Contains("/api/prompts/", StringComparison.Ordinal) && path.EndsWith("/render", StringComparison.Ordinal))
+            {
+                return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+                {
+                    Content = new StringContent("""{"renderedTemplate":"Review this pull request.","renderedSystemPrompt":""}""", System.Text.Encoding.UTF8, "application/json"),
+                };
             }
 
             if (path.Contains("/capabilities", StringComparison.OrdinalIgnoreCase))
@@ -469,11 +520,17 @@ public sealed class TaskFlowRouterTests
         public static ConcurrentBag<string> ReportedReasons { get; } = new();
         public static ConcurrentBag<string> CodingDispatches { get; } = new();
         public static ConcurrentBag<int> ClosedIssues { get; } = new();
+        public static ConcurrentBag<string> ReviewDispatches { get; } = new();
+        public static ConcurrentQueue<string> EventTypes { get; } = new();
         public static string TasksJson { get; set; } = "[]";
+        public static bool IssueUpdateSucceeds { get; set; } = true;
 
         public static void Reset()
         {
             Invoked.Clear();
+            ReviewDispatches.Clear();
+            EventTypes.Clear();
+            IssueUpdateSucceeds = true;
             ReportedReasons.Clear();
             CodingDispatches.Clear();
             ClosedIssues.Clear();
@@ -509,6 +566,8 @@ public sealed class TaskFlowRouterTests
             protected override void Execute(ActivityExecutionContext context) => run(context);
         }
 
+        // A clear request: the cycle goes straight on to context gathering.
+        public sealed class AmbiguityScoring : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "ambiguity-scoring", () => new() { ["status"] = "scored", ["decision"] = "proceed" }); }
         public sealed class ContextGathering : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "context-gathering", () => new() { ["summary"] = "ok", ["contextIds"] = "c1" }); }
         public sealed class PlanGeneration : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "plan-generation", () => new() { ["planJson"] = """{"tasks":[]}""" }); }
         public sealed class PlanReview : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "plan-review", () => new() { ["decision"] = "approved" }); }
@@ -522,9 +581,11 @@ public sealed class TaskFlowRouterTests
         public sealed class TddRetry : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "tdd-with-debug-retry", () => new() { ["success"] = true }); }
         public sealed class CiGate : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "ci-with-debug-retry", () => new() { ["passed"] = true }); }
         public sealed class CodeReview : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review", () => new()); }
+        public sealed class SecurityScan : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "security-scan", () => new() { ["status"] = "passed", ["reported"] = true }); }
+        public sealed class CodeReviewPanel : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review-panel", () => new() { ["decision"] = "approve", ["findingsPosted"] = true }); }
         public sealed class MergeApproval : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "merge-approval", () => new() { ["outcome"] = "reject" }); }
         public sealed class CreateIssues : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "create-issues", () => new()); }
         public sealed class Deployment : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "deployment-pipeline", () => new() { ["deploymentStatus"] = "success" }); }
-        public sealed class UpdateIssueStatus : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "update-issue-status", () => new()); }
+        public sealed class UpdateIssueStatus : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "update-issue-status", () => new() { ["success"] = IssueUpdateSucceeds }); }
     }
 }

@@ -24,6 +24,8 @@ const saasWorkflowPages = [
   'Debug-Diagnosis',
   'Pull-Request',
   'Code-Review',
+  'Code-Review-Panel',
+  'Security-Scan',
   'Review-Fix',
   'Merge-Approval',
   'Merge',
@@ -106,8 +108,16 @@ export function wikiOf(pathname: string): Wiki | null {
 
 export const siteRoutes = new Set([...workflowIndexRoutes, ...publicPages.map(pageRoute)]);
 
+export function isWorkflowMapRoute(path: string): boolean {
+  return /\/workflows\/[\w-]+\/map$/.test(path) && siteRoutes.has(path.slice(0, -4));
+}
+
 // Pages renamed when the wiki split; the old slug points at the new one.
-const renamedWorkflows: Record<string, string> = { testing: 'testing-pipeline', triage: 'issue-triage' };
+const renamedWorkflows = new Map([
+  ['testing', 'testing-pipeline'],
+  ['triage', 'issue-triage'],
+  ['merge-complete', 'merge'],
+]);
 
 /**
  * Before the split every page lived at the site root (`/architecture`,
@@ -119,7 +129,7 @@ export function legacyRedirect(pathname: string): string | null {
   if (wikiOf(path)) return null;
   const workflow = /^\/workflows\/([\w-]+)(\/map)?$/.exec(path);
   if (workflow) {
-    const page = `/saas/workflows/${renamedWorkflows[workflow[1]] ?? workflow[1]}`;
+    const page = `/saas/workflows/${renamedWorkflows.get(workflow[1]) ?? workflow[1]}`;
     return siteRoutes.has(page) ? page + (workflow[2] ?? '') : null;
   }
   if (siteRoutes.has(path)) return null;

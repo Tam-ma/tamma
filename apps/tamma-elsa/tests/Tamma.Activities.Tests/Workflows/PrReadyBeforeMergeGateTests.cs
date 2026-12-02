@@ -55,20 +55,25 @@ public class PrReadyBeforeMergeGateTests
         var gate = flowchart.Activities.Single(a => a.Id == "MergeApprovalGate");
         var ciOk = flowchart.Activities.Single(a => a.Id == "CiOk");
 
-        // CI passed → the §4 check step (support decided BEFORE the action)
+        // CI passed → PR review → approved → the §4 check step (support decided BEFORE the action)
+        var reviewOk = flowchart.Activities.Single(a => a.Id == "ReviewApproved");
         flowchart.Connections.Should().Contain(
-            c => c.Source.Activity == ciOk && c.Source.Port == "True" && c.Target.Activity == check,
-            "the is-supported check step must hang off the CI-passed edge");
+            c => c.Source.Activity == reviewOk && c.Source.Port == "True" && c.Target.Activity == check,
+            "the is-supported check step must hang off the review-approved edge that follows CI");
 
         // check says supported → the action step runs as today
         flowchart.Connections.Should().Contain(
             c => c.Source.Activity == check && c.Source.Port == "Supported" && c.Target.Activity == markReady,
             "supported → the un-draft action runs exactly as before");
 
-        // un-draft succeeded → the merge gate
+        // un-draft succeeded → the judged-commit check → the merge gate
+        var headCheck = flowchart.Activities.Single(a => a.Id == "CheckJudgedHead");
         flowchart.Connections.Should().Contain(
-            c => c.Source.Activity == markReady && c.Source.Port == "DraftSet" && c.Target.Activity == gate,
-            "only a SUCCESSFUL un-draft may open the merge gate directly");
+            c => c.Source.Activity == markReady && c.Source.Port == "DraftSet" && c.Target.Activity == headCheck,
+            "only a SUCCESSFUL un-draft may go on to the merge gate");
+        flowchart.Connections.Should().Contain(
+            c => c.Source.Activity == headCheck && c.Source.Port == "Current" && c.Target.Activity == gate,
+            "the gate opens only while the branch is at the commit that was scanned and reviewed");
 
         // CI-passed must not reach the gate or the action directly
         flowchart.Connections.Should().NotContain(
@@ -101,10 +106,14 @@ public class PrReadyBeforeMergeGateTests
             "the check step's Unsupported edge must route to the defined alternative step, "
             + "never to the fail-the-cycle sink (that is the perma-fail §4 exists to prevent)");
 
+        var headCheck = flowchart.Activities.Single(a => a.Id == "CheckJudgedHead");
         flowchart.Connections.Should().Contain(
-            c => c.Source.Activity == skipped && c.Target.Activity == gate,
-            "the alternative step marks the un-draft satisfied and OPENS the merge gate — the "
+            c => c.Source.Activity == skipped && c.Target.Activity == headCheck,
+            "the alternative step marks the un-draft satisfied and goes on to the merge gate — the "
             + "gate itself is preserved");
+        flowchart.Connections.Should().Contain(
+            c => c.Source.Activity == headCheck && c.Source.Port == "Current" && c.Target.Activity == gate,
+            "the judged-commit check then opens the gate");
 
         flowchart.Connections.Should().NotContain(
             c => c.Source.Activity == check && c.Source.Port == "Unsupported" && c.Target.Activity.Id == "EmitStepFailed",
@@ -170,7 +179,7 @@ public class PrReadyBeforeMergeGateTests
         errorEdges.Should().NotContain(c => c.Target.Activity == gate,
             "a failed un-draft must NEVER open the merge gate — asking a human to approve a merge "
             + "that cannot complete is the exact failure this fix removes");
-        errorEdges.Should().Contain(c => c.Target.Activity.Id == "EmitStepFailed",
+        errorEdges.Should().Contain(c => WorkflowTestHelper.ResolvedTargetId(flowchart, c) == "EmitStepFailed",
             "it routes to the shared loud fail-the-cycle sink");
     }
 

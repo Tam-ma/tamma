@@ -549,7 +549,10 @@ function parseWorkflow(src, registry) {
       }
       return '';
     };
-    const rootIdx = src.search(/builder\.Root\s*=\s*new\s+(?:Flowchart|Sequence)/);
+    const rootVar = src.match(/builder\.Root\s*=\s*(\w+)\s*;/)?.[1];
+    const rootIdx = rootVar
+      ? src.search(new RegExp(String.raw`\bvar\s+${rootVar}\s*=\s*new\s+(?:Flowchart|Sequence)\b`))
+      : src.search(/builder\.Root\s*=\s*new\s+(?:Flowchart|Sequence)/);
     if (rootIdx >= 0) {
       const aIdx = src.indexOf('Activities =', rootIdx);
       if (aIdx >= 0) return balanced(aIdx + 'Activities ='.length);
@@ -618,11 +621,12 @@ function parseWorkflow(src, registry) {
     }
   }
   for (const block of connBlocks) {
-    // new(new FlowEndpoint(a, "o"?), new FlowEndpoint(b, "o"?))
-    let er = /new\(\s*new\s+FlowEndpoint\(\s*(\w+)\s*(?:,\s*"([^"]+)")?\s*\)\s*,\s*new\s+FlowEndpoint\(\s*(\w+)\s*(?:,\s*"[^"]*")?\s*\)\s*\)/g;
-    while ((m = er.exec(block)) !== null) pushEdge(m[1], m[3], m[2]);
-    // bare new(a, b)  — exclude the FlowEndpoint form already handled
-    er = /new\(\s*(\w+)\s*,\s*(\w+)\s*\)/g;
+    // FlowConnection accepts either Endpoint spelling and literal or const outcomes.
+    let er = /new(?:\s+FlowConnection)?\(\s*new\s+(?:FlowEndpoint|Endpoint)\(\s*(\w+)\s*(?:,\s*("[^"]+"|[\w.]+))?\s*\)\s*,\s*new\s+(?:FlowEndpoint|Endpoint)\(\s*(\w+)\s*(?:,\s*(?:"[^"]*"|[\w.]+))?\s*\)\s*\)/g;
+    while ((m = er.exec(block)) !== null) {
+      pushEdge(m[1], m[3], m[2] && resolveIdExpr(m[2], consts));
+    }
+    er = /new(?:\s+FlowConnection)?\(\s*(\w+)\s*,\s*(\w+)\s*\)/g;
     while ((m = er.exec(block)) !== null) {
       if (varToNode[m[1]] && varToNode[m[2]]) pushEdge(m[1], m[2]);
     }
@@ -785,10 +789,14 @@ function main() {
   const inventory = parseInventory();
 
   const wfFiles = collectCs(WORKFLOWS_DIR).filter((f) => /Workflow\.cs$/.test(basename(f)));
-  for (const file of wfFiles) {
-    const owner = basename(file, '.cs');
-    for (const [name, value] of Object.entries(localConsts(readFileSync(file, 'utf8')))) {
-      QUALIFIED_CONSTS[`${owner}.${name}`] = value;
+  const brainCellDir = join(dirname(WORKFLOWS_DIR), 'BrainCell');
+  const constFiles = [...wfFiles, ...collectCs(ACTIVITIES_DIR), ...collectCs(brainCellDir)];
+  for (const file of constFiles) {
+    const parts = readFileSync(file, 'utf8').split(/^\s*(?:public|internal|private|protected)\s+(?:(?:sealed|abstract|static|partial)\s+)*class\s+(\w+)\b/m);
+    for (let index = 1; index < parts.length; index += 2) {
+      for (const [name, value] of Object.entries(localConsts(parts[index + 1]))) {
+        QUALIFIED_CONSTS[`${parts[index]}.${name}`] = value;
+      }
     }
   }
   /** @type {Record<string, any>} */

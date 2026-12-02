@@ -229,6 +229,13 @@ internal sealed class GiteaIssueCommentDto
     public DateTimeOffset CreatedAt { get; set; }
 }
 
+internal sealed class GiteaPermissionDto
+{
+    /// <summary><c>owner</c> | <c>admin</c> | <c>write</c> | <c>read</c> | <c>none</c>.</summary>
+    [JsonPropertyName("permission")]
+    public string? Permission { get; set; }
+}
+
 internal sealed class GiteaCreateReviewDto
 {
     [JsonPropertyName("body")]
@@ -386,6 +393,7 @@ internal sealed class GiteaIssueDto
     [JsonPropertyName("state")] public string? State { get; set; }
     [JsonPropertyName("html_url")] public string? HtmlUrl { get; set; }
     [JsonPropertyName("labels")] public List<GiteaLabelDto>? Labels { get; set; }
+    [JsonPropertyName("user")] public GiteaUserDto? User { get; set; }
 
     /// <summary>Non-null when the row is actually a pull request (Gitea's
     /// issues endpoint can include PRs; <c>type=issues</c> plus this filter

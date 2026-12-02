@@ -688,6 +688,13 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         };
         dispatchDelivery.SetDisplayText("Dispatch Delivery");
 
+        // The delivery child must confirm the document reached the decider. A failed or
+        // missing delivery escalates (delivery-failed) instead of publishing an acceptance
+        // request nobody was shown.
+        var deliveryOkGate = new FlowDecision(ctx => IsDeliveryConfirmed(deliveryResult.Get(ctx)))
+        { Id = "DeliveryOkGate", Name = "Delivered?" };
+        deliveryOkGate.SetDisplayText("Delivered?");
+
         var applyGuardrails = new SetVariable
         {
             Id = "ApplyGuardrails", Name = "Apply Guardrails",
@@ -749,6 +756,8 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             escalateOutcome, DocumentLifecycleOutcome.RoundsExhausted);
         var seedUndecidable = SeedEscalate("SeedReviewUndecidable", "Seed Review Undecidable",
             escalateOutcome, DocumentLifecycleOutcome.ReviewUndecidable);
+        var seedDeliveryFailed = SeedEscalate("SeedDeliveryFailed", "Seed Delivery Failed",
+            escalateOutcome, DocumentLifecycleOutcome.DeliveryFailed);
 
         var emitAccepted = TerminalEmit("EmitAccepted", "Emit Accepted", DocumentEvents.Accepted,
             currentDocId, documentType, currentRound, issueId, correlationId, sessionId, tenantId, escalateOutcome, "Document accepted");
@@ -876,7 +885,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 emitReviewRequested, dispatchReview, ingestReview, emitReviewed,
                 routeAccept, routeRevise, routeRounds,
                 emitRevisionStarted, prepareRevision, dispatchRevise, ingestRevise,
-                buildAcceptanceRequest, hasDeliveryGate, deliveryReEntryGate, dispatchDelivery,
+                buildAcceptanceRequest, hasDeliveryGate, deliveryReEntryGate, dispatchDelivery, deliveryOkGate, seedDeliveryFailed,
                 publishRequest, waitForDecision, applyGuardrails,
                 acceptGate, rejectGate, reviseGate,
                 seedValidationExhausted, seedAmbiguity, seedRounds, seedUndecidable,
@@ -953,7 +962,9 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 ConnectOutcome(hasDeliveryGate, "False", publishRequest),
                 ConnectOutcome(deliveryReEntryGate, "True", dispatchDelivery),
                 ConnectOutcome(deliveryReEntryGate, "False", publishRequest),
-                Connect(dispatchDelivery, publishRequest),
+                Connect(dispatchDelivery, deliveryOkGate),
+                ConnectOutcome(deliveryOkGate, "True", publishRequest),
+                ConnectOutcome(deliveryOkGate, "False", seedDeliveryFailed),
                 Connect(publishRequest, waitForDecision),
                 ConnectOutcome(waitForDecision, "Accept", applyGuardrails),
                 ConnectOutcome(waitForDecision, "RequestRevision", applyGuardrails),
@@ -972,6 +983,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 Connect(seedAmbiguity, mintEscalatedEventId),
                 Connect(seedRounds, mintEscalatedEventId),
                 Connect(seedUndecidable, mintEscalatedEventId),
+                Connect(seedDeliveryFailed, mintEscalatedEventId),
 
                 // Terminals — mint id → emit → finalize (stamps the terminal
                 // DocumentState) → persist the final envelope → outputs. The persist
@@ -1087,6 +1099,21 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         };
         e.SetDisplayText(name);
         return e;
+    }
+
+    /// <summary>
+    /// True only when the delivery child explicitly reported <c>success=true</c>. A missing
+    /// result or a missing flag is not a delivery.
+    /// </summary>
+    internal static bool IsDeliveryConfirmed(IDictionary<string, object>? result)
+    {
+        if (result == null || !result.TryGetValue("success", out var s)) return false;
+        return s switch
+        {
+            bool b => b,
+            System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.True } => true,
+            _ => string.Equals(s?.ToString(), "true", StringComparison.OrdinalIgnoreCase),
+        };
     }
 
     private static SetVariable SeedEscalate(string id, string name, Variable<string> outcome, DocumentLifecycleOutcome value)

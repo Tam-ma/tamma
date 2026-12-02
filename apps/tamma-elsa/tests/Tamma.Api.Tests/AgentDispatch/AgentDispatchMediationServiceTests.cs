@@ -162,6 +162,257 @@ public class AgentDispatchMediationServiceTests
     }
 
     // ===================================================================
+    // task=review needs a runner with review mode (1.1.0+)
+    // ===================================================================
+
+    private void InstalledWorkflow(string content) => _client
+        .Setup(c => c.GetFileContentAsync(It.IsAny<GetFileContentRequest>(), It.IsAny<CancellationToken>()))
+        .ReturnsAsync(PlatformResult<byte[]>.FromOk(System.Text.Encoding.UTF8.GetBytes(content)));
+
+    // A review is dispatched on the base branch; the branch it reviews is only an input.
+    private const string BaseBranch = "main";
+    private const string WorkBranch = "tamma/issue-7";
+
+    private static DispatchAgentRunRequest ReviewBody() => DispatchBody() with
+    {
+        Ref = BaseBranch,
+        Inputs = new Dictionary<string, string> { ["task"] = "review", ["branch_name"] = WorkBranch },
+    };
+
+    [TestCase("# tamma-runner-version: 1.0.0\nname: Tamma Agent\n")]
+    [TestCase("# tamma-runner-version: 1.1.0\nname: Tamma Agent\n")]
+    [TestCase("name: Tamma Agent\n")]
+    [TestCase("# tamma-runner-version: banana\n")]
+    public async Task Trigger_Review_OnARunnerWithoutReviewMode_IsRefused_NeverDispatched(string installed)
+    {
+        Allow();
+        InstalledWorkflow(installed);
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ReviewBody());
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        result.FailureReason.Should().Contain("1.2.0");
+        _actions.DispatchCalls.Should().BeEmpty("an old runner implements and pushes, or runs the reviewed branch's own scripts");
+        _events.Appended.Should().ContainSingle().Which.Type.Should().Be(AgentDispatchEventTypes.RunTriggeredFailed);
+    }
+
+    [Test]
+    public async Task Trigger_Review_WhenTheRunnerCannotBeRead_IsRefused()
+    {
+        Allow();
+        _client
+            .Setup(c => c.GetFileContentAsync(It.IsAny<GetFileContentRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<byte[]>.FromError(new PlatformError.Unknown("boom")));
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ReviewBody());
+
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [TestCase("1.2.0")]
+    [TestCase("1.2.3")]
+    [TestCase("2.0.0")]
+    public async Task Trigger_Review_OnAReviewCapableRunner_Dispatches(string version)
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {version}\nname: Tamma Agent\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ReviewBody());
+
+        result.Success.Should().BeTrue();
+        _actions.DispatchCalls.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task Trigger_Implement_OnAnOldRunner_StillDispatches()
+    {
+        Allow();
+        InstalledWorkflow("# tamma-runner-version: 1.0.0\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo,
+            DispatchBody() with { Inputs = new Dictionary<string, string> { ["task"] = "implement" } });
+
+        result.Success.Should().BeTrue();
+    }
+
+    // ===================================================================
+    // task=security-scan needs a runner with the scan (1.2.0+)
+    // ===================================================================
+
+    private static DispatchAgentRunRequest ScanBody() => DispatchBody() with
+    {
+        Ref = BaseBranch,
+        Inputs = new Dictionary<string, string> { ["task"] = "security-scan", ["branch_name"] = WorkBranch },
+    };
+
+    // ===================================================================
+    // A review or scan never runs the workflow of the branch it judges
+    // ===================================================================
+
+    [TestCase("review")]
+    [TestCase("security-scan")]
+    public async Task Trigger_ReadOnlyTask_OnTheBranchItJudges_IsRefused_NeverDispatched(string task)
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, DispatchBody() with
+        {
+            Ref = WorkBranch,
+            Inputs = new Dictionary<string, string> { ["task"] = task, ["branch_name"] = WorkBranch },
+        });
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+        result.FailureReason.Should().Contain("base branch");
+        _actions.DispatchCalls.Should().BeEmpty("the branch under review would supply the workflow that judges it");
+    }
+
+    [TestCase("review")]
+    [TestCase("security-scan")]
+    public async Task Trigger_ReadOnlyTask_WithNoBranchToCompare_IsRefused(string task)
+    {
+        Allow();
+        var result = await _sut.TriggerRunAsync(_tenant, Repo,
+            DispatchBody() with { Inputs = new Dictionary<string, string> { ["task"] = task } });
+
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+        _actions.DispatchCalls.Should().BeEmpty("it cannot be shown that the run is not on the branch it judges");
+    }
+
+    [TestCase("review")]
+    [TestCase("security-scan")]
+    public async Task Trigger_ReadOnlyTask_ProbesTheRunnerVersionOnTheBaseBranch_AndDispatchesThere(string task)
+    {
+        Allow();
+        // The branch under review claims a new runner; the base branch has an old one.
+        _client
+            .Setup(c => c.GetFileContentAsync(It.Is<GetFileContentRequest>(r => r.Ref == WorkBranch), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<byte[]>.FromOk(System.Text.Encoding.UTF8.GetBytes("# tamma-runner-version: 9.9.9\n")));
+        _client
+            .Setup(c => c.GetFileContentAsync(It.Is<GetFileContentRequest>(r => r.Ref == BaseBranch), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<byte[]>.FromOk(System.Text.Encoding.UTF8.GetBytes("# tamma-runner-version: 1.0.0\n")));
+        var body = DispatchBody() with
+        {
+            Ref = BaseBranch,
+            Inputs = new Dictionary<string, string> { ["task"] = task, ["branch_name"] = WorkBranch },
+        };
+
+        var refused = await _sut.TriggerRunAsync(_tenant, Repo, body);
+
+        refused.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated,
+            "the version that counts is the base branch's; a crafted branch cannot pass the gate by claiming one");
+        _client.Verify(c => c.GetFileContentAsync(It.Is<GetFileContentRequest>(r => r.Ref == WorkBranch), It.IsAny<CancellationToken>()), Times.Never);
+
+        InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
+        var dispatched = await _sut.TriggerRunAsync(_tenant, Repo, body);
+
+        dispatched.Success.Should().BeTrue();
+        var call = _actions.DispatchCalls.Should().ContainSingle().Subject;
+        call.Request.Ref.Should().Be(BaseBranch, "the base branch's workflow file runs");
+        call.Request.Inputs!["branch_name"].Should().Be(WorkBranch, "the branch under review is passed as data");
+    }
+
+    [Test]
+    public void Discovery_PicksTheRunThatNamesTheSession_AndNeverAnotherSessionsRun()
+    {
+        var t0 = new DateTimeOffset(2026, 11, 1, 10, 0, 0, TimeSpan.Zero);
+        static WorkflowRun Run(string id, DateTimeOffset at, string? title) =>
+            new(id, "completed", "success", "u", at, at, null, ".github/workflows/tamma-agent.yml", "workflow_dispatch", title);
+        var runs = new[] // newest first, all on the shared base branch
+        {
+            Run("3", t0.AddSeconds(40), "Tamma agent — issue #9 (review) [adl-9-review-security-0]"),
+            Run("2", t0.AddSeconds(20), "Tamma agent — issue #7 (review) [adl-7-review-security-0]"),
+            Run("1", t0.AddMinutes(-30), "Tamma agent — issue #7 (review) [adl-7-review-security-0]"),
+        };
+
+        AgentDispatchMediationService.PickDiscoveredRun(runs, t0.UtcDateTime, "adl-7-review-security-0")!.RunId.Should().Be("2");
+        AgentDispatchMediationService.PickDiscoveredRun(runs, t0.UtcDateTime, "adl-9-review-security-0")!.RunId.Should().Be("3");
+        AgentDispatchMediationService.PickDiscoveredRun(runs, t0.UtcDateTime, "adl-8-review-security-0").Should().BeNull(
+            "a run that names another session is never taken as this one's");
+
+        // An older runner's run names no session: taken by dispatch time, as before.
+        var untitled = new[] { Run("5", t0.AddSeconds(5), "Tamma agent — issue #7 (implement)") };
+        AgentDispatchMediationService.PickDiscoveredRun(untitled, t0.UtcDateTime, "adl-7-task-0")!.RunId.Should().Be("5");
+    }
+
+    [TestCase("# tamma-runner-version: 1.1.0\nname: Tamma Agent\n")]
+    [TestCase("# tamma-runner-version: 1.0.0\nname: Tamma Agent\n")]
+    [TestCase("name: Tamma Agent\n")]
+    public async Task Trigger_SecurityScan_OnARunnerWithoutTheScan_IsRefused_NeverDispatched(string installed)
+    {
+        Allow();
+        InstalledWorkflow(installed);
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ScanBody());
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        result.FailureReason.Should().Contain("1.2.0").And.Contain("security scan");
+        _actions.DispatchCalls.Should().BeEmpty("an older runner would run the scan task as an implement run with write access");
+    }
+
+    [TestCase("1.2.0")]
+    [TestCase("2.0.0")]
+    public async Task Trigger_SecurityScan_OnAScanCapableRunner_Dispatches(string version)
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {version}\nname: Tamma Agent\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ScanBody());
+
+        result.Success.Should().BeTrue();
+        _actions.DispatchCalls.Should().ContainSingle();
+    }
+
+    [Test]
+    public void TheShippedRunner_SupportsBothReadOnlyTasks()
+    {
+        var shipped = new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version;
+        AgentDispatchMediationService.RunnerSupports(shipped, AgentDispatchMediationService.ReviewRunnerVersion).Should().BeTrue();
+        AgentDispatchMediationService.RunnerSupports(shipped, AgentDispatchMediationService.SecurityScanRunnerVersion).Should().BeTrue();
+        AgentDispatchMediationService.RequiredRunnerVersion(new Dictionary<string, string> { ["task"] = "implement" }).Should().BeNull();
+    }
+
+    // The engine's is-supported check and this refusal must name the same platforms: the
+    // engine skips the review panel (with an audit event) exactly where a review would be refused.
+    [TestCase("review")]
+    [TestCase("security-scan")]
+    public async Task ReadOnlyTasks_AreRefusedOnExactlyThePlatformsTheEngineSkips(string task)
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
+        foreach (var kind in Enum.GetValues<PlatformKind>())
+        {
+            _actions.DispatchCalls.Clear();
+            _resolver
+                .Setup(r => r.ResolveForMediationAsync(It.IsAny<Guid?>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(new MediationDriverResolution(
+                    new FakePlatformDriver(_client.Object, _actions) { Kind = kind },
+                    MediationCredentialSource.TenantInstallation));
+
+            var result = await _sut.TriggerRunAsync(_tenant, Repo, DispatchBody() with
+            {
+                Ref = BaseBranch,
+                Inputs = new Dictionary<string, string> { ["task"] = task, ["branch_name"] = WorkBranch },
+            });
+
+            var engineSkips = Tamma.Activities.ADL.CheckReadOnlyRunSupportedActivity.PlatformsWithoutReadOnlyRuns
+                .Contains(Tamma.Platforms.PlatformResolver.ToWireKind(kind));
+            result.Success.Should().Be(!engineSkips, $"{kind} / {task}");
+            if (engineSkips)
+            {
+                result.FailureCode.Should().Be(AgentDispatchFailureCodes.CapabilityUnsupported,
+                    "RUNNER_OUTDATED means \"upgrade the runner\"; there is none to upgrade here");
+                result.FailureReason.Should().Contain("no read-only");
+                _actions.DispatchCalls.Should().BeEmpty();
+            }
+        }
+    }
+
+    // ===================================================================
     // Cross-tenant guard (AC2) — FIRST, fail-closed
     // ===================================================================
 

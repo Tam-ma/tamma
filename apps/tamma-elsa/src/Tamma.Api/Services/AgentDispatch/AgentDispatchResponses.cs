@@ -68,6 +68,9 @@ public sealed record AgentRunStatusResult : IAgentDispatchResult
     /// <summary>What started the run (GitHub: <c>workflow_dispatch</c>, <c>push</c>, …).</summary>
     public string? Event { get; init; }
 
+    /// <summary>The run's display title (carries the Tamma session id on runner 1.2.0+).</summary>
+    public string? Title { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }
@@ -96,6 +99,14 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     public string? AgentLogSummary { get; init; }
     public string? AgentProvider { get; init; }
     public string? AgentVersion { get; init; }
+
+    /// <summary>task=review only: approve | request_changes (null = no verdict).</summary>
+    public string? ReviewDecision { get; init; }
+    public string? ReviewSummary { get; init; }
+    public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.ReviewVerdictComment>? ReviewComments { get; init; }
+
+    /// <summary>task=security-scan only: the scan report as JSON (null = the run produced none).</summary>
+    public string? SecurityScanJson { get; init; }
 
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }

@@ -19,9 +19,7 @@ Posts a drafted design proposal to the issue before a human is asked to accept i
 1. **Read Inputs** (line 42). Reads the inputs and counts the alternatives in `documentJson`.
 2. **Emit Proposal Generated** (line 60) → `DESIGN.PROPOSAL.GENERATED`.
 3. **Deliver Design Proposal** (line 71, `DeliverDesignProposalActivity`). Posts the proposal to the issue through the Tamma API.
-4. **Emit Proposal Delivered** (line 84) → `DESIGN.PROPOSAL.DELIVERED`, with the delivery channel (default `api`).
-
-It is a plain sequence. There is no failure branch.
+4. **Delivered?** (line 106). On confirmed delivery, emit `DESIGN.PROPOSAL.DELIVERED` and return the channel. Otherwise emit `DESIGN.PROPOSAL.FAILED` and return an error. The parent lifecycle escalates as `delivery-failed` before asking for an acceptance decision.
 
 ## Inputs
 
@@ -36,7 +34,7 @@ It is a plain sequence. There is no failure branch.
 
 ## Outputs
 
-None.
+`success` is true only when delivery succeeded. A successful run also returns `channel`. A failed run returns `error`.
 
 ## Dispatches
 
@@ -44,11 +42,7 @@ None.
 
 ## Events
 
-`DESIGN.PROPOSAL.GENERATED`, `DESIGN.PROPOSAL.DELIVERED`.
-
-## Known gaps
-
-- `DESIGN.PROPOSAL.DELIVERED` is emitted after the delivery step whatever its result. The workflow does not branch on `deliveryResult`; it only reads its channel (line 91).
+`DESIGN.PROPOSAL.GENERATED`, `DESIGN.PROPOSAL.DELIVERED`, `DESIGN.PROPOSAL.FAILED`.
 
 ---
 

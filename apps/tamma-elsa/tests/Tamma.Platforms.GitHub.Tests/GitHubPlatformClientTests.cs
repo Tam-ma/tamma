@@ -50,6 +50,55 @@ public sealed class GitHubPlatformClientTests
         """;
 
     // ================================================================
+    // Issue comments across pages + the App's own identity
+    // ================================================================
+
+    private static string CommentsJson(int from, int count, Func<int, string>? body = null) =>
+        "[" + string.Join(",", Enumerable.Range(from, count).Select(i =>
+            $$"""{"id":{{i}},"body":"{{(body?.Invoke(i) ?? $"comment {i}")}}","user":{"login":"u{{i}}","type":"User"},"author_association":"NONE","created_at":"2026-01-01T00:00:00Z"}""")) + "]";
+
+    [Test]
+    public async Task ListIssueCommentsAsync_reads_every_page_in_order()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/issues/5/comments?per_page=100&page=1", HttpStatusCode.OK,
+            CommentsJson(1, 100));
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/issues/5/comments?per_page=100&page=2", HttpStatusCode.OK,
+            CommentsJson(101, 2));
+
+        var result = await client.ListIssueCommentsAsync("o", "r", "5");
+
+        var list = ((PlatformResult<IReadOnlyList<IssueComment>>.Ok)result).Value;
+        list.Should().HaveCount(102, "a full first page means there is another page to read");
+        list.Select(c => c.Id).Should().StartWith(new[] { "1", "2" }).And.EndWith(new[] { "101", "102" });
+    }
+
+    [Test]
+    public async Task ListIssueCommentsAsync_fails_loudly_when_a_later_page_fails()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/issues/5/comments?per_page=100&page=1", HttpStatusCode.OK,
+            CommentsJson(1, 100));
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/issues/5/comments?per_page=100&page=2", HttpStatusCode.InternalServerError, "{}");
+
+        var result = await client.ListIssueCommentsAsync("o", "r", "5");
+
+        result.Should().NotBeOfType<PlatformResult<IReadOnlyList<IssueComment>>.Ok>(
+            "a partial read could miss the newest round and turn stale comments into answers");
+    }
+
+    [Test]
+    public async Task GetAuthenticatedLoginAsync_in_app_mode_makes_no_user_request()
+    {
+        var (client, handler) = Build(appMode: true);
+
+        var result = await client.GetAuthenticatedLoginAsync();
+
+        result.Should().NotBeOfType<PlatformResult<string>.Ok>();
+        handler.Requests.Should().BeEmpty("an App installation token cannot read /user; the [bot] rule covers the App");
+    }
+
+    // ================================================================
     // Story 40-1 AC7 — atomic multi-file commit (Git Data API)
     // ================================================================
 
@@ -389,6 +438,35 @@ public sealed class GitHubPlatformClientTests
         body.Should().Contain("\"commit_id\":\"headsha\"")
             .And.Contain("\"line\":12")
             .And.Contain("\"side\":\"RIGHT\"");
+    }
+
+    [Test]
+    public async Task MergePullRequest_with_an_expected_head_sends_it_so_github_refuses_a_moved_branch()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge",
+            HttpStatusCode.OK, """{ "merged": true, "sha": "mergesha" }""");
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7",
+            HttpStatusCode.OK, PrJson(state: "closed", merged: true));
+
+        await client.MergePullRequestAsync(
+            new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash, ExpectedHeadSha: " abc123 "));
+
+        handler.Requests.First().Body.Should().Contain("\"sha\":\"abc123\"");
+    }
+
+    [Test]
+    public async Task MergePullRequest_without_an_expected_head_sends_no_sha()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/merge",
+            HttpStatusCode.OK, """{ "merged": true, "sha": "mergesha" }""");
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7",
+            HttpStatusCode.OK, PrJson(state: "closed", merged: true));
+
+        await client.MergePullRequestAsync(new MergePullRequestRequest("o", "r", "7", MergeMethod.Squash));
+
+        handler.Requests.First().Body.Should().NotContain("\"sha\"");
     }
 
     [Test]

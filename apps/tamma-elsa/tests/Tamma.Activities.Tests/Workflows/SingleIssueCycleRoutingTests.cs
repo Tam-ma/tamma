@@ -67,7 +67,7 @@ public class SingleIssueCycleRoutingTests
         var hasConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ReviewOutcome" &&
             c.Source.Port == "Approved" &&
-            c.Target.Activity.Id == "CreateTasks");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CreateTasks");
 
         hasConnection.Should().BeTrue("Approved outcome should connect to CreateTasks");
     }
@@ -78,7 +78,7 @@ public class SingleIssueCycleRoutingTests
         var hasConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ReviewOutcome" &&
             c.Source.Port == "Defer" &&
-            c.Target.Activity.Id == "CreateDeferredIssues");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CreateDeferredIssues");
 
         hasConnection.Should().BeTrue("Defer outcome should connect to CreateDeferredIssues");
     }
@@ -88,7 +88,7 @@ public class SingleIssueCycleRoutingTests
     {
         var hasConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ReportDeferred" &&
-            c.Target.Activity.Id == "Finish");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "Finish");
 
         hasConnection.Should().BeTrue("ReportDeferred should connect to Finish");
     }
@@ -99,7 +99,7 @@ public class SingleIssueCycleRoutingTests
         var hasConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ReviewOutcome" &&
             c.Source.Port == "Split" &&
-            c.Target.Activity.Id == "CreateSplitIssues");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CreateSplitIssues");
 
         hasConnection.Should().BeTrue("Split outcome should connect to CreateSplitIssues");
     }
@@ -109,7 +109,7 @@ public class SingleIssueCycleRoutingTests
     {
         var hasConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ReportSplit" &&
-            c.Target.Activity.Id == "Finish");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "Finish");
 
         hasConnection.Should().BeTrue("ReportSplit should connect to Finish");
     }
@@ -155,7 +155,7 @@ public class SingleIssueCycleRoutingTests
         var hasConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ReviewOutcome" &&
             c.Source.Port == "NeedsHuman" &&
-            c.Target.Activity.Id == "ReportNeedsHuman");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "ReportNeedsHuman");
 
         hasConnection.Should().BeTrue("NeedsHuman outcome should connect to ReportNeedsHuman");
     }
@@ -167,11 +167,11 @@ public class SingleIssueCycleRoutingTests
         var hasIncrConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ReviewOutcome" &&
             c.Source.Port == "NeedsModification" &&
-            c.Target.Activity.Id == "IncrPlanRevision");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "IncrPlanRevision");
 
         var hasMaxCheck = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "IncrPlanRevision" &&
-            c.Target.Activity.Id == "PlanMaxRevisions");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "PlanMaxRevisions");
 
         hasIncrConnection.Should().BeTrue("NeedsModification should connect to IncrPlanRevision");
         hasMaxCheck.Should().BeTrue("IncrPlanRevision should connect to PlanMaxRevisions");
@@ -183,7 +183,7 @@ public class SingleIssueCycleRoutingTests
         var hasLoop = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "PlanMaxRevisions" &&
             c.Source.Port == "False" &&
-            c.Target.Activity.Id == "GeneratePlan");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "GeneratePlan");
 
         hasLoop.Should().BeTrue("PlanMaxRevisions=False should loop back to GeneratePlan");
     }
@@ -194,7 +194,7 @@ public class SingleIssueCycleRoutingTests
         var hasEscalation = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "PlanMaxRevisions" &&
             c.Source.Port == "True" &&
-            c.Target.Activity.Id == "ReportNeedsHuman");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "ReportNeedsHuman");
 
         hasEscalation.Should().BeTrue("PlanMaxRevisions=True should escalate to ReportNeedsHuman");
     }
@@ -221,7 +221,7 @@ public class SingleIssueCycleRoutingTests
         var hasConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TaskReviewOutcome" &&
             c.Source.Port == "Approved" &&
-            c.Target.Activity.Id == "CreateBranch");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CreateBranch");
 
         hasConnection.Should().BeTrue("Task Approved should connect to CreateBranch");
     }
@@ -232,7 +232,7 @@ public class SingleIssueCycleRoutingTests
         var hasConnection = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TaskReviewOutcome" &&
             c.Source.Port == "NeedsChanges" &&
-            c.Target.Activity.Id == "IncrTaskRevision");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "IncrTaskRevision");
 
         hasConnection.Should().BeTrue("Task NeedsChanges should connect to IncrTaskRevision");
     }
@@ -243,7 +243,7 @@ public class SingleIssueCycleRoutingTests
         var hasLoop = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TaskMaxRevisions" &&
             c.Source.Port == "False" &&
-            c.Target.Activity.Id == "CreateTasks");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CreateTasks");
 
         hasLoop.Should().BeTrue("TaskMaxRevisions=False should loop back to CreateTasks");
     }
@@ -254,7 +254,7 @@ public class SingleIssueCycleRoutingTests
         var hasEscalation = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TaskMaxRevisions" &&
             c.Source.Port == "True" &&
-            c.Target.Activity.Id == "ReportNeedsHuman");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "ReportNeedsHuman");
 
         hasEscalation.Should().BeTrue("TaskMaxRevisions=True should escalate to ReportNeedsHuman");
     }
@@ -269,7 +269,7 @@ public class SingleIssueCycleRoutingTests
     // ================================================================
 
     private bool Edge(string from, string? port, string to) => _flowchart.Connections.Any(c =>
-        c.Source.Activity.Id == from && (port is null || c.Source.Port == port) && c.Target.Activity.Id == to);
+        c.Source.Activity.Id == from && (port is null || c.Source.Port == port) && WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == to);
 
     [Test]
     public void TaskResume_SitsBetweenInitAndTheLoop()
@@ -340,7 +340,7 @@ public class SingleIssueCycleRoutingTests
         {
             _flowchart.Connections.Any(c =>
                 c.Source.Activity.Id == "TddForTask" && c.Source.Port == port &&
-                c.Target.Activity.Id == "TddWaitEscalate")
+                WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "TddWaitEscalate")
                 .Should().BeTrue($"TddForTask '{port}' must escalate");
             _flowchart.Connections.Any(c =>
                 c.Source.Activity.Id == "TddForTask" && c.Source.Port == port &&
@@ -349,9 +349,9 @@ public class SingleIssueCycleRoutingTests
         }
 
         _flowchart.Connections.Any(c => c.Source.Activity.Id == "TddWaitEscalate" && c.Source.Port == "False"
-                                        && c.Target.Activity.Id == "NotifyTddFailed").Should().BeTrue();
+                                        && WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "NotifyTddFailed").Should().BeTrue();
         _flowchart.Connections.Any(c => c.Source.Activity.Id == "TddWaitEscalate" && c.Source.Port == "False"
-                                        && c.Target.Activity.Id == "EmitStepFailed").Should().BeTrue();
+                                        && WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "EmitStepFailed").Should().BeTrue();
         _flowchart.Connections.Any(c => c.Source.Activity.Id == "TddWaitEscalate" && c.Source.Port == "True")
             .Should().BeFalse("the escalation gate has no success leg");
     }
@@ -410,13 +410,13 @@ public class SingleIssueCycleRoutingTests
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TddForTask" &&
             c.Source.Port == "Received" &&
-            c.Target.Activity.Id == "TddResultOk")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "TddResultOk")
             .Should().BeTrue("TddForTask 'Received' must go through the result gate");
 
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TddResultOk" &&
             c.Source.Port == "True" &&
-            c.Target.Activity.Id == "IncrementTask")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "IncrementTask")
             .Should().BeTrue("a successful agent run must advance the task loop to IncrementTask");
     }
 
@@ -430,20 +430,20 @@ public class SingleIssueCycleRoutingTests
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TddResultOk" &&
             c.Source.Port == "False" &&
-            c.Target.Activity.Id == "IncrementTask")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "IncrementTask")
             .Should().BeFalse(
                 "a failed TDD task must NOT advance the loop silently (the false-success hole)");
 
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TddResultOk" &&
             c.Source.Port == "False" &&
-            c.Target.Activity.Id == "DispatchTddRetry")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "DispatchTddRetry")
             .Should().BeTrue(
                 "a failed TDD task must route through the bounded tdd-with-debug-retry sub-workflow");
 
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TddForTask" &&
-            c.Target.Activity.Id == "IncrementTask")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "IncrementTask")
             .Should().BeFalse("no TddForTask outcome may advance the loop without the result gate");
     }
 
@@ -519,12 +519,12 @@ public class SingleIssueCycleRoutingTests
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "HasMoreTasks" &&
             c.Source.Port == "False" &&
-            c.Target.Activity.Id == "CheckCiSupported")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CheckCiSupported")
             .Should().BeTrue("the CI check step must be entered when the TDD loop is done");
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "CheckCiSupported" &&
             c.Source.Port == "Supported" &&
-            c.Target.Activity.Id == "CiGate")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CiGate")
             .Should().BeTrue("a supported platform runs the CI gate");
 
         // Reachability, not adjacency: the CI-passed edge now runs through the
@@ -535,14 +535,14 @@ public class SingleIssueCycleRoutingTests
         ReachableFromPort("CiOk", "True").Should().Contain("MergeApprovalGate",
             "only a CI pass may proceed to the merge-approval gate");
         _flowchart.Connections.Any(c =>
-            c.Source.Activity.Id == "CiOk" &&
+            c.Source.Activity.Id == "ReviewApproved" &&
             c.Source.Port == "True" &&
-            c.Target.Activity.Id == "CheckUndraftSupported")
-            .Should().BeTrue("the CI-passed edge runs the §4 is-supported check first");
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CheckUndraftSupported")
+            .Should().BeTrue("after CI passes and the review approves, the §4 is-supported check runs first");
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "CheckUndraftSupported" &&
             c.Source.Port == "Supported" &&
-            c.Target.Activity.Id == "MarkPrReadyForReview")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "MarkPrReadyForReview")
             .Should().BeTrue("a supported un-draft marks the draft PR ready before the gate");
     }
 
@@ -562,18 +562,18 @@ public class SingleIssueCycleRoutingTests
         // It must flow into ExtractGateOutcome → GateOutcomeSwitch and branch.
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "MergeApprovalGate" &&
-            c.Target.Activity.Id == "WaitForPRMerged")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "WaitForPRMerged")
             .Should().BeFalse(
                 "the gate must NOT connect directly to WaitForPRMerged — reject/escalate " +
                 "would then hang the cycle forever on a merge webhook that never fires");
 
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "MergeApprovalGate" &&
-            c.Target.Activity.Id == "ExtractGateOutcome")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "ExtractGateOutcome")
             .Should().BeTrue("the gate result must be captured for branching");
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ExtractGateOutcome" &&
-            c.Target.Activity.Id == "GateOutcomeSwitch")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "GateOutcomeSwitch")
             .Should().BeTrue("the cycle must branch on the gate outcome");
     }
 
@@ -603,13 +603,13 @@ public class SingleIssueCycleRoutingTests
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "GateOutcomeSwitch" &&
             c.Source.Port == "Merge" &&
-            c.Target.Activity.Id == "WaitForPRMerged")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "WaitForPRMerged")
             .Should().BeTrue("merge outcome must wait for the real merge webhook");
 
         // Exactly one edge into WaitForPRMerged, and it is the merge case (no
         // unconditional / non-merge edge can reach the hang point).
         var intoWait = _flowchart.Connections
-            .Where(c => c.Target.Activity.Id == "WaitForPRMerged")
+            .Where(c => WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "WaitForPRMerged")
             .ToList();
         intoWait.Should().HaveCount(1, "only the merge outcome may reach WaitForPRMerged");
         intoWait[0].Source.Activity.Id.Should().Be("GateOutcomeSwitch");
@@ -663,7 +663,7 @@ public class SingleIssueCycleRoutingTests
         // the switch — never wired unconditionally to createPR.
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ExtractBranch" &&
-            c.Target.Activity.Id == "BranchOutcomeSwitch")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "BranchOutcomeSwitch")
             .Should().BeTrue("the branch result must branch on success");
     }
 
@@ -704,16 +704,16 @@ public class SingleIssueCycleRoutingTests
         // ExtractBranch → CreatePR / NotifyBranchCreated edges must be gone.
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ExtractBranch" &&
-            c.Target.Activity.Id == "CreatePR")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CreatePR")
             .Should().BeFalse("createPR must be gated on branch success, not wired unconditionally");
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "ExtractBranch" &&
-            c.Target.Activity.Id == "NotifyBranchCreated")
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "NotifyBranchCreated")
             .Should().BeFalse("the branch-created notify must be gated on success");
 
         // Every edge into CreatePR originates at the Created branch outcome.
         var intoPr = _flowchart.Connections
-            .Where(c => c.Target.Activity.Id == "CreatePR")
+            .Where(c => WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CreatePR")
             .ToList();
         intoPr.Should().NotBeEmpty();
         intoPr.Should().OnlyContain(c =>

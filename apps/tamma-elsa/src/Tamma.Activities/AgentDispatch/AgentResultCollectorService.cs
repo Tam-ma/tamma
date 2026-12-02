@@ -113,7 +113,13 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
             AgentLogSummary: response.AgentLogSummary,
             AgentProvider: string.IsNullOrEmpty(response.AgentProvider) ? fallbackProvider : response.AgentProvider!,
             AgentVersion: response.AgentVersion,
-            ExecutionMode: ExecutionModeNames.GitHubActions);
+            ExecutionMode: ExecutionModeNames.GitHubActions,
+            ReviewDecision: response.ReviewDecision,
+            ReviewSummary: response.ReviewSummary,
+            ReviewCommentsJson: response.ReviewComments is null
+                ? null
+                : System.Text.Json.JsonSerializer.Serialize(response.ReviewComments),
+            SecurityScanJson: response.SecurityScanJson);
     }
 
     private static bool TryParseRepository(string? repository)

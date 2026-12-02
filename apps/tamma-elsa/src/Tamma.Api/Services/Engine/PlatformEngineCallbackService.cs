@@ -228,8 +228,10 @@ public sealed class PlatformEngineCallbackService : IEngineGitCallbackService
         var client = await ResolveClientAsync(tenantId, owner, repo, ct).ConfigureAwait(false);
         if (client is null) return GitHubCallbackResult<IssueCommentResult>.NotConfigured();
 
+        // Every comment Tamma posts carries the hidden marker, so the issue-comment webhook
+        // never reads Tamma's own comment back as a person's answer (IssueReplyWebhookHandler).
         var res = await client.CreateIssueCommentAsync(
-            owner, repo, issueNumber.ToString(), body, ct).ConfigureAwait(false);
+            owner, repo, issueNumber.ToString(), Tamma.Core.Requirements.TammaCommentMarker.Append(body), ct).ConfigureAwait(false);
         if (res is not PlatformResult<PModels.IssueComment>.Ok ok)
             return Fail<IssueCommentResult>(res);
 

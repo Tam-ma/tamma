@@ -466,6 +466,11 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         {
             body["commit_message"] = request.CommitMessage;
         }
+        if (!string.IsNullOrWhiteSpace(request.ExpectedHeadSha))
+        {
+            // GitHub refuses the merge (409) unless the PR head is still this commit.
+            body["sha"] = request.ExpectedHeadSha.Trim();
+        }
 
         var mergeResult = await _http
             .PutJsonAsync<GitHubMergeResultDto>(path, body, ct)
@@ -991,6 +996,67 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     }
 
     /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<IssueComment>>> ListIssueCommentsAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
+        const int perPage = 100;
+        var all = new List<IssueComment>();
+        for (var page = 1; page <= IGitPlatformClient.MaxIssueCommentPages; page++)
+        {
+            var result = await _http
+                .GetJsonAsync<List<GitHubCommentDto>>(
+                    $"{IssuePath(owner, repoName, issueNumber)}/comments?per_page={perPage}&page={page}", ct)
+                .ConfigureAwait(false);
+            if (result is not PlatformResult<List<GitHubCommentDto>>.Ok ok)
+                return result.Map(_ => (IReadOnlyList<IssueComment>)all);
+            all.AddRange(ok.Value.Select(MapIssueComment));
+            if (ok.Value.Count < perPage) return PlatformResult<IReadOnlyList<IssueComment>>.FromOk(all);
+        }
+        return PlatformResult<IReadOnlyList<IssueComment>>.FromError(new PlatformError.InvalidRequest(
+            "too_many_comments", $"the issue has more than {IGitPlatformClient.MaxIssueCommentPages * perPage} comments"));
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<string>> GetIssueAuthorAsync(
+        string owner, string repoName, string issueNumber, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(issueNumber);
+        var result = await _http
+            .GetJsonAsync<GitHubIssueDto>(IssuePath(owner, repoName, issueNumber), ct)
+            .ConfigureAwait(false);
+        return result.Map(i => i.User?.Login ?? string.Empty);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>A GitHub App installation token cannot read <c>/user</c>; that answer is a
+    /// failure and the caller relies on the <c>[bot]</c> login check instead.</remarks>
+    public async Task<PlatformResult<string>> GetAuthenticatedLoginAsync(CancellationToken ct = default)
+    {
+        // A GitHub App posts as its own {slug}[bot] account, and its installation token cannot
+        // read /user. Callers exclude every [bot] login, which covers the App; no request.
+        if (_appMode)
+            return PlatformResult<string>.FromError(new PlatformError.InvalidRequest(
+                "app_installation", "a GitHub App acts as its {slug}[bot] account; excluded by the [bot] rule"));
+        var result = await _http.GetJsonAsync<GitHubOwnerDto>("/user", ct).ConfigureAwait(false);
+        return result.Map(u => u.Login ?? string.Empty);
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<RepoPermission>> GetRepoPermissionAsync(
+        string owner, string repoName, string userLogin, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(userLogin);
+        var result = await _http
+            .GetJsonAsync<GitHubPermissionDto>(
+                $"/repos/{Encode(owner)}/{Encode(repoName)}/collaborators/{Encode(userLogin)}/permission", ct)
+            .ConfigureAwait(false);
+        return result.Map(p => MapPermission(p.Permission));
+    }
+
+    /// <inheritdoc />
     /// <remarks>GitHub issues and PRs share one number space and one
     /// discussion-comment surface (<c>/issues/{n}/comments</c>), so the PR
     /// verb IS the issue verb here — the split exists for GitLab, whose MR
@@ -1233,7 +1299,19 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         Id: dto.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
         Body: dto.Body ?? string.Empty,
         AuthorLogin: dto.User?.Login ?? "unknown",
-        CreatedAt: dto.CreatedAt);
+        CreatedAt: dto.CreatedAt,
+        AuthorAssociation: dto.AuthorAssociation,
+        AuthorIsBot: string.Equals(dto.User?.Type, "Bot", StringComparison.OrdinalIgnoreCase)
+            || (dto.User?.Login?.EndsWith("[bot]", StringComparison.OrdinalIgnoreCase) ?? false));
+
+    /// <summary>GitHub's collaborator permission wire, coarsened.</summary>
+    internal static RepoPermission MapPermission(string? wire) => wire?.ToLowerInvariant() switch
+    {
+        "admin" => RepoPermission.Admin,
+        "maintain" or "write" => RepoPermission.Write,
+        "triage" or "read" => RepoPermission.Read,
+        _ => RepoPermission.None,
+    };
 
     internal static Issue MapIssue(GitHubIssueDto dto) => new(
         Number: dto.Number.ToString(System.Globalization.CultureInfo.InvariantCulture),

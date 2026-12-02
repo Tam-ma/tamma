@@ -1,0 +1,495 @@
+using System.Diagnostics.Metrics;
+using Elsa.Common.Entities;
+using Elsa.Common.Models;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Management.Entities;
+using Elsa.Workflows.Management.Enums;
+using Elsa.Workflows.Management.Filters;
+using Elsa.Workflows.Management.Models;
+using Medallion.Threading;
+using Tamma.ElsaServer.Workflows;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>One Desktop workflow instance as the retention rules see it.</summary>
+/// <param name="RootId">The run's root instance: the instance's parent when it has one (a fan-out
+/// child), otherwise itself. The bridge creates every child with <c>ParentId</c> = the root, and
+/// runs are one level deep: a subtask cannot fan out (<c>DesktopCyclePolicy</c>). If that ever
+/// changes, a grandchild must be grouped under its root here.</param>
+public sealed record RetentionInstance(string Id, string RootId, DateTimeOffset CreatedAt, DateTimeOffset LastUpdated)
+{
+    public static RetentionInstance From(WorkflowInstance i) => new(
+        i.Id,
+        string.IsNullOrEmpty(i.ParentWorkflowInstanceId) ? i.Id : i.ParentWorkflowInstanceId,
+        i.CreatedAt,
+        i.UpdatedAt);
+}
+
+/// <summary>The two instants a sweep compares against.</summary>
+/// <param name="Idle">A run whose instances were all last updated strictly before this is idle.</param>
+/// <param name="MaxAge">A run created strictly before this is past the hard cap, however fresh.</param>
+public sealed record RetentionCutoffs(DateTimeOffset Idle, DateTimeOffset MaxAge);
+
+/// <summary>A run to delete: its root id and every instance id in it.</summary>
+public sealed record ExpiredRun(string RootId, IReadOnlyList<string> InstanceIds);
+
+/// <summary>
+/// The pure rules of Desktop-cell run retention. A <b>run</b> is a root
+/// <c>desktop-issue-cycle</c> instance plus the fan-out <c>desktop-subtask</c> children whose
+/// parent it is. Runs are keyed by the root's instance id, never by correlation id: the bridge
+/// scopes a run id per tenant, so two tenants may share one.
+///
+/// <para>A run expires when either holds:</para>
+/// <list type="bullet">
+///   <item><b>Idle</b>: every instance in it was last updated before <see cref="RetentionCutoffs.Idle"/>.
+///   A parent parked at fan-in is kept while a child is still progressing.</item>
+///   <item><b>Hard cap</b>: the run was created before <see cref="RetentionCutoffs.MaxAge"/>. Elsa's
+///   interrupted-workflow restarts and heartbeats can keep a stuck instance looking fresh forever,
+///   so freshness alone is not enough.</item>
+/// </list>
+/// <para>Running and suspended instances are included.</para>
+/// </summary>
+public static class DesktopRunRetention
+{
+    /// <summary>Elsa definitions whose instances hold Desktop (Tamma AI) run data.</summary>
+    public static readonly IReadOnlyList<string> DefinitionIds = new[]
+    {
+        DesktopIssueCycleWorkflow.WorkflowDefinitionId,
+        DesktopSubtaskWorkflow.WorkflowDefinitionId,
+    };
+
+    /// <summary>Both cutoffs for a sweep at <paramref name="now"/>.</summary>
+    public static RetentionCutoffs Cutoffs(DateTimeOffset now, int retentionHours, int maxAgeHours)
+    {
+        if (retentionHours < 1)
+            throw new ArgumentOutOfRangeException(nameof(retentionHours), "Retention must be at least 1 hour.");
+        if (maxAgeHours < 1)
+            throw new ArgumentOutOfRangeException(nameof(maxAgeHours), "Maximum run age must be at least 1 hour.");
+        return new RetentionCutoffs(now - TimeSpan.FromHours(retentionHours), now - TimeSpan.FromHours(maxAgeHours));
+    }
+
+    /// <summary>Whether one run (all its instances) is past retention.</summary>
+    public static bool IsExpired(IReadOnlyCollection<RetentionInstance> run, RetentionCutoffs cutoffs)
+        => run.Count > 0
+           && (run.All(i => i.LastUpdated < cutoffs.Idle) || run.Min(i => i.CreatedAt) < cutoffs.MaxAge);
+
+    /// <summary>
+    /// Groups <paramref name="members"/> (every instance of the runs being judged) by root and
+    /// returns the expired runs, ordered by root id.
+    /// </summary>
+    public static IReadOnlyList<ExpiredRun> SelectExpired(IEnumerable<RetentionInstance> members, RetentionCutoffs cutoffs)
+        => members
+            .DistinctBy(i => i.Id, StringComparer.Ordinal)
+            .GroupBy(i => i.RootId, StringComparer.Ordinal)
+            .Select(run => run.ToList())
+            .Where(run => IsExpired(run, cutoffs))
+            .Select(run => new ExpiredRun(run[0].RootId, run.Select(i => i.Id).Order(StringComparer.Ordinal).ToList()))
+            .OrderBy(r => r.RootId, StringComparer.Ordinal)
+            .ToList();
+}
+
+/// <summary>
+/// Counters for Desktop-cell retention. Self-registering meter (the
+/// <c>DimensionalProjectionMetrics</c> pattern): registering the singleton makes it discoverable.
+/// </summary>
+public sealed class DesktopCellRetentionMetrics : IDisposable
+{
+    public const string MeterName = "Tamma.BrainCell.Retention";
+
+    private readonly Meter _meter;
+    private readonly Counter<long> _deleted;
+    private readonly Counter<long> _sweeps;
+    private readonly Counter<long> _failures;
+    private readonly Counter<long> _busy;
+
+    public DesktopCellRetentionMetrics()
+    {
+        _meter = new Meter(MeterName, "1.0.0");
+        _deleted = _meter.CreateCounter<long>("tamma.brain_cell.retention.instances_deleted",
+            description: "Desktop workflow instances deleted because their run passed the retention window.");
+        _sweeps = _meter.CreateCounter<long>("tamma.brain_cell.retention.sweeps",
+            description: "Completed Desktop retention sweeps.");
+        _failures = _meter.CreateCounter<long>("tamma.brain_cell.retention.failures",
+            description: "Desktop retention failures: a sweep that failed or was stopped, or a run that could not be read or deleted. "
+                + "Non-zero means some run data may be kept past the retention promise; alert on it.");
+        _busy = _meter.CreateCounter<long>("tamma.brain_cell.retention.runs_busy",
+            description: "Expired Desktop runs left for the next sweep because a run instance was locked.");
+    }
+
+    public void RecordSweep(long deleted)
+    {
+        _sweeps.Add(1);
+        if (deleted > 0) _deleted.Add(deleted);
+    }
+
+    public void RecordFailure() => _failures.Add(1);
+
+    public void RecordBusy(long runs)
+    {
+        if (runs > 0) _busy.Add(runs);
+    }
+
+    public void Dispose() => _meter.Dispose();
+}
+
+/// <summary>
+/// Deletes Tamma AI run data from a <b>Desktop-pool</b> cell (see <see cref="DesktopRunRetention"/>
+/// for when a run expires). With the defaults (46 h idle window, 166 h cap, 30-minute sweep) a
+/// run's data is gone within 47 hours of its last update and 167 hours of its start, even if it
+/// is busy at one sweep: inside the policy's 48 hours and 7 days.
+///
+/// <para>Deletion goes through <see cref="IWorkflowInstanceManager.BulkDeleteAsync"/>, which
+/// publishes Elsa's <c>WorkflowInstancesDeleting</c> notification; Elsa 3.5's runtime handlers
+/// then delete the instances' bookmarks, activity execution records and workflow execution log
+/// records before the instance rows go. Everything the Desktop bridge keeps per run (issue
+/// JSON, tenant/seat properties, step mailbox, event ledger) lives in the instance's
+/// <c>WorkflowState</c> and goes with it.</para>
+///
+/// <para>A run is deleted all or nothing. The sweep takes the bridge's per-instance lock
+/// (<c>workflow-instance:{id}</c>) on the root first (a child can only be spawned under it),
+/// then on every child, re-reads the run under those locks, re-checks that it is still expired,
+/// and deletes exactly the instance ids it read. A run whose lock is busy is left for the next
+/// sweep.</para>
+///
+/// <para>Work is bounded: each sweep takes a fixed snapshot of at most
+/// <see cref="MaxCandidatesPerSweep"/> candidates (oldest first, ties broken by id) and works
+/// through it in batches of <see cref="BatchSize"/>. Logs carry counts only. In any other pool
+/// (or with the bridge off) the service does nothing.</para>
+/// </summary>
+public sealed class DesktopCellRetentionService(
+    IServiceScopeFactory scopeFactory,
+    BrainCellOptions options,
+    TimeProvider time,
+    DesktopCellRetentionMetrics metrics,
+    ILogger<DesktopCellRetentionService> logger) : BackgroundService
+{
+    public const int BatchSize = 100;
+
+    /// <summary>
+    /// A sweep stops after this many batches in a row in which not one candidate could be read:
+    /// the store itself is then failing. A single unreadable batch (for example 100 runs whose
+    /// state no longer deserializes) is skipped, so it cannot block the runs behind it.
+    /// </summary>
+    public const int MaxUnreadableBatchesInARow = 2;
+    public const int MaxCandidatesPerSweep = 5000;
+
+    /// <summary>How long a sweep waits for a run instance's lock before leaving the run for later.</summary>
+    public static readonly TimeSpan LockTimeout = TimeSpan.FromSeconds(30);
+
+    /// <summary>The privacy policy's bound: run data is gone within this many hours of the last update.</summary>
+    public const int PromisedHours = 48;
+
+    /// <summary>The privacy policy's cap: run data is never kept more than this many hours after the run starts.</summary>
+    public const int PromisedMaxAgeHours = 24 * 7;
+
+    /// <summary>Whether this cell keeps Desktop run data and so must enforce retention.</summary>
+    public static bool AppliesTo(BrainCellOptions options)
+        => options.Enabled && options.Pool == CellPool.Desktop;
+
+    /// <summary>
+    /// Worst case from a run's last update to its deletion: the idle window plus two sweep
+    /// intervals (the sweep that first sees it expired can start up to one interval late, and a
+    /// run busy at that sweep waits for the next).
+    /// </summary>
+    public static TimeSpan EffectiveBound(BrainCellOptions options)
+        => TimeSpan.FromHours(options.RunRetentionHours) + 2 * TimeSpan.FromMinutes(options.RetentionSweepMinutes);
+
+    /// <summary>Worst case from a run's start to its deletion under the hard cap, on the same terms.</summary>
+    public static TimeSpan EffectiveMaxAge(BrainCellOptions options)
+        => TimeSpan.FromHours(options.RunMaxAgeHours) + 2 * TimeSpan.FromMinutes(options.RetentionSweepMinutes);
+
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        if (!AppliesTo(options))
+        {
+            logger.LogDebug("Desktop run retention is off: this is not a Desktop-pool cell.");
+            return;
+        }
+
+        logger.LogInformation(
+            "Desktop run retention on: deleting runs idle for {RetentionHours}h or started over {MaxAgeHours}h ago, sweeping every {SweepMinutes} min.",
+            options.RunRetentionHours, options.RunMaxAgeHours, options.RetentionSweepMinutes);
+        if (EffectiveBound(options) > TimeSpan.FromHours(PromisedHours))
+        {
+            logger.LogWarning(
+                "Desktop run retention can keep run data up to {BoundHours:0.##}h after its last update "
+                + "(RunRetentionHours {RetentionHours} + 2 × RetentionSweepMinutes {SweepMinutes}); the privacy policy promises {PromisedHours}h.",
+                EffectiveBound(options).TotalHours, options.RunRetentionHours, options.RetentionSweepMinutes, PromisedHours);
+        }
+        if (EffectiveMaxAge(options) > TimeSpan.FromHours(PromisedMaxAgeHours))
+        {
+            logger.LogWarning(
+                "Desktop run retention can keep run data up to {BoundHours:0.##}h after the run starts "
+                + "(RunMaxAgeHours {MaxAgeHours} + 2 × RetentionSweepMinutes {SweepMinutes}); the privacy policy promises {PromisedHours}h.",
+                EffectiveMaxAge(options).TotalHours, options.RunMaxAgeHours, options.RetentionSweepMinutes, PromisedMaxAgeHours);
+        }
+
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(options.RetentionSweepMinutes), time);
+        do
+        {
+            try
+            {
+                await SweepOnceAsync(stoppingToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                metrics.RecordFailure();
+                logger.LogError("Desktop run retention sweep failed ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+            }
+        }
+        while (await WaitNextAsync(timer, stoppingToken).ConfigureAwait(false));
+    }
+
+    private static async Task<bool> WaitNextAsync(PeriodicTimer timer, CancellationToken ct)
+    {
+        try { return await timer.WaitForNextTickAsync(ct).ConfigureAwait(false); }
+        catch (OperationCanceledException) { return false; }
+    }
+
+    /// <summary>
+    /// Runs one bounded sweep and returns how many workflow instances were deleted. A no-op
+    /// (returns 0) when <see cref="AppliesTo"/> is false.
+    /// </summary>
+    public async Task<long> SweepOnceAsync(CancellationToken ct)
+    {
+        if (!AppliesTo(options)) return 0;
+
+        var cutoffs = DesktopRunRetention.Cutoffs(time.GetUtcNow(), options.RunRetentionHours, options.RunMaxAgeHours);
+        var candidateIds = await SnapshotCandidatesAsync(cutoffs, ct).ConfigureAwait(false);
+
+        long deleted = 0, busy = 0, failed = 0;
+        var unreadableInARow = 0;
+        var judgedRoots = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var batch in candidateIds.Chunk(BatchSize))
+        {
+            // One unreadable or undeletable run must not block the runs after it: candidates are
+            // sorted oldest first, so a run that always fails would otherwise stop every sweep at
+            // the same place. A batch that fails is retried one id at a time; a run that fails is
+            // counted and skipped.
+            var expired = await SelectExpiredAsync(batch, judgedRoots, cutoffs, ct).ConfigureAwait(false);
+            if (expired is null)
+            {
+                expired = new List<ExpiredRun>();
+                var readable = 0;
+                foreach (var id in batch)
+                {
+                    var one = await SelectExpiredAsync(new[] { id }, judgedRoots, cutoffs, ct).ConfigureAwait(false);
+                    if (one is null) failed++;
+                    else { readable++; expired.AddRange(one); }
+                }
+                // Not one id of the batch could be read. Skip it so it cannot block the runs
+                // behind it, but if that keeps happening the store itself is failing: stop this
+                // sweep instead of sending one failing query per remaining candidate.
+                if (readable == 0 && ++unreadableInARow >= MaxUnreadableBatchesInARow)
+                {
+                    failed++;
+                    logger.LogWarning("Desktop run retention stopped this sweep: {Batches} batches in a row could not be read; retrying next sweep.", unreadableInARow);
+                    break;
+                }
+                if (readable > 0) unreadableInARow = 0;
+            }
+            else
+            {
+                unreadableInARow = 0;
+            }
+
+            foreach (var run in expired)
+            {
+                long? result;
+                try
+                {
+                    result = await DeleteRunAsync(run.RootId, cutoffs, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+                {
+                    failed++;
+                    logger.LogWarning("Desktop run retention could not delete a run ({ErrorType}); retrying next sweep.", ex.GetType().Name);
+                    continue;
+                }
+                if (result is null) busy++;
+                else deleted += result.Value;
+            }
+        }
+
+        metrics.RecordSweep(deleted);
+        metrics.RecordBusy(busy);
+        for (var i = 0; i < failed; i++) metrics.RecordFailure();
+        if (deleted > 0 || busy > 0 || failed > 0)
+            logger.LogInformation(
+                "Desktop run retention deleted {Count} workflow instance(s); {Busy} expired run(s) were busy and {Failed} failed, left for the next sweep.",
+                deleted, busy, failed);
+        return deleted;
+    }
+
+    /// <summary>
+    /// The expired runs among the candidate ids whose root has not been judged yet this sweep, or
+    /// <c>null</c> when they could not be read (the roots are then not marked judged).
+    /// </summary>
+    private async Task<List<ExpiredRun>?> SelectExpiredAsync(
+        IReadOnlyCollection<string> ids, HashSet<string> judgedRoots, RetentionCutoffs cutoffs, CancellationToken ct)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+            var found = await store.FindManyAsync(DesktopFilter(ids: ids.ToList()), ct).ConfigureAwait(false);
+            var roots = found
+                .Select(i => RetentionInstance.From(i).RootId)
+                .Where(r => !judgedRoots.Contains(r))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (roots.Count == 0) return new List<ExpiredRun>();
+
+            var members = await LoadRunsAsync(store, roots, ct).ConfigureAwait(false);
+            var expired = DesktopRunRetention.SelectExpired(members, cutoffs).ToList();
+            judgedRoots.UnionWith(roots);
+            return expired;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            logger.LogWarning("Desktop run retention could not read {Count} candidate(s) ({ErrorType}).", ids.Count, ex.GetType().Name);
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Candidate instance ids for this sweep: idle instances (oldest update first) and instances
+    /// started before the hard cap (oldest first), each capped at
+    /// <see cref="MaxCandidatesPerSweep"/>. Read once, sorted by (timestamp, id), so batching
+    /// does not drift as runs are deleted.
+    /// </summary>
+    private async Task<IReadOnlyList<string>> SnapshotCandidatesAsync(RetentionCutoffs cutoffs, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetRequiredService<IWorkflowInstanceStore>();
+        var page = PageArgs.FromRange(0, MaxCandidatesPerSweep);
+
+        var idleFilter = DesktopFilter();
+        idleFilter.BeforeLastUpdated = cutoffs.Idle;
+        var idle = (await store.SummarizeManyAsync(idleFilter, page,
+                new WorkflowInstanceOrder<DateTimeOffset>(x => x.UpdatedAt, OrderDirection.Ascending), ct)
+            .ConfigureAwait(false)).Items;
+
+        var oldFilter = DesktopFilter();
+        oldFilter.TimestampFilters = new List<TimestampFilter>
+        {
+            // Elsa treats a midnight timestamp as "the whole day"; step one tick off midnight so
+            // LessThan stays a plain "CreatedAt < cutoff".
+            new() { Column = nameof(WorkflowInstance.CreatedAt), Operator = TimestampFilterOperator.LessThan, Timestamp = OffMidnight(cutoffs.MaxAge) },
+        };
+        var old = (await store.SummarizeManyAsync(oldFilter, page,
+                new WorkflowInstanceOrder<DateTimeOffset>(x => x.CreatedAt, OrderDirection.Ascending), ct)
+            .ConfigureAwait(false)).Items;
+
+        if (idle.Count >= MaxCandidatesPerSweep || old.Count >= MaxCandidatesPerSweep)
+            logger.LogWarning("Desktop run retention found over {Max} candidates; the rest wait for the next sweep.", MaxCandidatesPerSweep);
+
+        return old.Select(s => (At: s.CreatedAt, s.Id))
+            .Concat(idle.Select(s => (At: s.UpdatedAt ?? s.CreatedAt, s.Id)))
+            .OrderBy(c => c.At)
+            .ThenBy(c => c.Id, StringComparer.Ordinal)
+            .Select(c => c.Id)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private static DateTimeOffset OffMidnight(DateTimeOffset t) => t.TimeOfDay == TimeSpan.Zero ? t.AddTicks(-1) : t;
+
+    private static WorkflowInstanceFilter DesktopFilter(ICollection<string>? ids = null, ICollection<string>? parentIds = null) => new()
+    {
+        DefinitionIds = DesktopRunRetention.DefinitionIds.ToList(),
+        Ids = ids,
+        ParentWorkflowInstanceIds = parentIds,
+    };
+
+    /// <summary>Every instance of the given runs: the roots themselves and their children.</summary>
+    private static async Task<List<RetentionInstance>> LoadRunsAsync(
+        IWorkflowInstanceStore store, IReadOnlyCollection<string> rootIds, CancellationToken ct)
+    {
+        var roots = await store.FindManyAsync(DesktopFilter(ids: rootIds.ToList()), ct).ConfigureAwait(false);
+        var children = await store.FindManyAsync(DesktopFilter(parentIds: rootIds.ToList()), ct).ConfigureAwait(false);
+        return roots.Concat(children).Select(RetentionInstance.From).ToList();
+    }
+
+    /// <summary>
+    /// Deletes one run under its instance locks. Returns the number of instances deleted (0 when
+    /// the run is no longer expired or already gone), or <c>null</c> when a lock was busy.
+    /// </summary>
+    private async Task<long?> DeleteRunAsync(string rootId, RetentionCutoffs cutoffs, CancellationToken ct)
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var sp = scope.ServiceProvider;
+        var store = sp.GetRequiredService<IWorkflowInstanceStore>();
+        var distributed = sp.GetService<IDistributedLockProvider>();
+        var local = sp.GetService<BrainCellInstanceLocks>();
+
+        var held = new Stack<IAsyncDisposable>();
+        try
+        {
+            // Root first: the bridge spawns children only while holding the root's lock, so the
+            // set of children cannot grow once we hold it. Then the children, in id order.
+            held.Push(await AcquireAsync(distributed, local, rootId, ct).ConfigureAwait(false));
+            var run = await LoadRunsAsync(store, new[] { rootId }, ct).ConfigureAwait(false);
+            foreach (var childId in run.Select(i => i.Id).Where(id => id != rootId).Order(StringComparer.Ordinal))
+                held.Push(await AcquireAsync(distributed, local, childId, ct).ConfigureAwait(false));
+
+            // Re-read under every lock: nothing in the run can change now.
+            run = await LoadRunsAsync(store, new[] { rootId }, ct).ConfigureAwait(false);
+            if (!DesktopRunRetention.IsExpired(run, cutoffs)) return 0;
+
+            var manager = sp.GetRequiredService<IWorkflowInstanceManager>();
+            return await manager.BulkDeleteAsync(DesktopFilter(ids: run.Select(i => i.Id).ToList()), ct).ConfigureAwait(false);
+        }
+        catch (TimeoutException)
+        {
+            return null;
+        }
+        finally
+        {
+            while (held.Count > 0)
+                await held.Pop().DisposeAsync().ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The bridge's per-instance lock, waiting at most <see cref="LockTimeout"/>.</summary>
+    private static async Task<IAsyncDisposable> AcquireAsync(
+        IDistributedLockProvider? distributed, BrainCellInstanceLocks? local, string instanceId, CancellationToken ct)
+    {
+        var key = WorkflowInstanceLock.KeyForInstance(instanceId);
+        if (distributed is not null)
+            return await distributed.AcquireLockAsync(key, LockTimeout, ct).ConfigureAwait(false);
+        if (local is null)
+            return NoLock.Instance;
+
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(LockTimeout);
+        try
+        {
+            var handle = await local.AcquireAsync(key, timeout.Token).ConfigureAwait(false);
+            return new LocalLock(handle);
+        }
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        {
+            throw new TimeoutException($"Timed out waiting for {key}.");
+        }
+    }
+
+    private sealed class LocalLock(IDisposable inner) : IAsyncDisposable
+    {
+        public ValueTask DisposeAsync()
+        {
+            inner.Dispose();
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class NoLock : IAsyncDisposable
+    {
+        public static readonly NoLock Instance = new();
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
+}

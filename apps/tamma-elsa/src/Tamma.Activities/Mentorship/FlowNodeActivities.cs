@@ -403,6 +403,9 @@ public class ReviewPlanActivity : Activity
     [Input(Description = "Maximum plan review iterations", DefaultValue = 2)]
     public Input<int> MaxIterations { get; set; } = new(2);
 
+    [Input(Description = "Status of the plan's acceptance decision (plan-generation: accepted / rejected / escalated)")]
+    public Input<string?> PlanStatus { get; set; } = new((string?)null);
+
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var logger = context.GetRequiredService<ILogger<ReviewPlanActivity>>();
@@ -427,20 +430,10 @@ public class ReviewPlanActivity : Activity
                 StateTo = MentorshipState.REVIEW_PLAN
             });
 
-            // Simulate review (in production, this would use Claude AI or human review)
-            var roll = Random.Shared.Next(100);
-            if (roll < 70) // 70% approval
-            {
-                await context.CompleteActivityWithOutcomesAsync("Approved");
-            }
-            else if (iteration >= maxIterations)
-            {
-                await context.CompleteActivityWithOutcomesAsync("MaxRetries");
-            }
-            else
-            {
-                await context.CompleteActivityWithOutcomesAsync("NeedsAdjustment");
-            }
+            // The workflow does not approve plans. It routes on the answer to the plan's
+            // acceptance request (plan-generation → document lifecycle → orchestrator / person).
+            await context.CompleteActivityWithOutcomesAsync(
+                MentorshipRouting.PlanReview(PlanStatus.GetOrDefault(context), iteration, maxIterations));
         }
         catch (Exception ex)
         {
@@ -589,12 +582,12 @@ public class DetectPatternActivity : Activity
 
 /// <summary>
 /// Auto-fixes quality issues found by the quality gate.
-/// Routes to "Fixed" (retry quality gate) or "ManualFixNeeded".
+/// Routes to "ManualFixNeeded" (no automated fixer is wired) or "Error".
 /// </summary>
 [Activity("Tamma.Mentorship", "Auto Fix Issues",
     "Attempt automatic fix for quality gate failures",
     Kind = ActivityKind.Task)]
-[FlowNode("Fixed", "ManualFixNeeded", "Error")]
+[FlowNode("ManualFixNeeded", "Error")]
 public class AutoFixIssuesActivity : Activity
 {
     [Input(Description = "Mentorship session ID")]
@@ -630,14 +623,9 @@ public class AutoFixIssuesActivity : Activity
                 StateTo = MentorshipState.AUTO_FIX_ISSUES
             });
 
-            // Simulate auto-fix result
-            var fixSucceeded = Random.Shared.Next(100) < 70;
-
-            if (fixSucceeded)
-            {
-                await context.CompleteActivityWithOutcomesAsync("Fixed");
-            }
-            else if (attempt >= maxAttempts)
+            // No automated fixer is wired into this flow, so nothing is ever reported as
+            // fixed here; the issues go to a manual fix. (Previously a random 70% "Fixed".)
+            if (attempt >= maxAttempts)
             {
                 // Wave C.4 §3 — auto-fix retry envelope exhausted;
                 // downstream outcome routes to manual fix. Emit the
@@ -658,7 +646,7 @@ public class AutoFixIssuesActivity : Activity
             }
             else
             {
-                await context.CompleteActivityWithOutcomesAsync("Fixed");
+                await context.CompleteActivityWithOutcomesAsync("ManualFixNeeded");
             }
         }
         catch (Exception ex)
@@ -671,12 +659,12 @@ public class AutoFixIssuesActivity : Activity
 
 /// <summary>
 /// Manual fix required for complex issues that auto-fix cannot handle.
-/// Routes to "FixApplied" (back to quality gate) or "NeedHelp" (to guidance).
+/// Routes to "NeedHelp" (a senior takes over) or "Error".
 /// </summary>
 [Activity("Tamma.Mentorship", "Manual Fix Required",
     "Guide junior through manual fix for quality issues",
     Kind = ActivityKind.Task)]
-[FlowNode("FixApplied", "NeedHelp", "Error")]
+[FlowNode("NeedHelp", "Error")]
 public class ManualFixRequiredActivity : Activity
 {
     [Input(Description = "Mentorship session ID")]
@@ -702,8 +690,9 @@ public class ManualFixRequiredActivity : Activity
                 StateTo = MentorshipState.MANUAL_FIX_REQUIRED
             });
 
-            var fixApplied = Random.Shared.Next(100) < 70;
-            await context.CompleteActivityWithOutcomesAsync(fixApplied ? "FixApplied" : "NeedHelp");
+            // A manual fix needs a person; this node has no evidence one was applied, so it
+            // hands over (NeedHelp → senior) instead of a random "FixApplied".
+            await context.CompleteActivityWithOutcomesAsync("NeedHelp");
         }
         catch (Exception ex)
         {
@@ -1016,9 +1005,12 @@ public class TimeoutSessionActivity : Activity
 [Activity("Tamma.Mentorship", "Assess Junior (Flow)",
     "Assess junior's understanding with flowchart routing",
     Kind = ActivityKind.Task)]
-[FlowNode("Correct", "Partial", "Incorrect", "Error")]
+[FlowNode("Correct", "Partial", "Incorrect", "Timeout", "Error")]
 public class AssessJuniorFlowActivity : Activity
 {
+    [Input(Description = "Outputs of the assessment child workflow (reads 'status')")]
+    public Input<IDictionary<string, object>?> AssessmentResult { get; set; } = new((IDictionary<string, object>?)null);
+
     [Input(Description = "Mentorship session ID")]
     public Input<Guid> SessionId { get; set; } = default!;
 
@@ -1060,16 +1052,10 @@ public class AssessJuniorFlowActivity : Activity
                 StateTo = MentorshipState.ASSESS_JUNIOR_CAPABILITY
             });
 
-            // Simulate assessment based on skill level vs complexity
-            var successChance = (junior.SkillLevel * 20) - (story.Complexity * 10) + 50;
-            var roll = Random.Shared.Next(100);
-
-            if (roll < successChance)
-                await context.CompleteActivityWithOutcomesAsync("Correct");
-            else if (roll < successChance + 25)
-                await context.CompleteActivityWithOutcomesAsync("Partial");
-            else
-                await context.CompleteActivityWithOutcomesAsync("Incorrect");
+            // Decided from the assessment child's reported status (Correct / Partial /
+            // Incorrect / Timeout) instead of a random roll; anything else is an Error.
+            await context.CompleteActivityWithOutcomesAsync(
+                MentorshipRouting.Assessment(AssessmentResult.GetOrDefault(context)));
         }
         catch (Exception ex)
         {
@@ -1081,12 +1067,12 @@ public class AssessJuniorFlowActivity : Activity
 
 /// <summary>
 /// FlowNode wrapper for MonitorImplementationActivity.
-/// Routes to "Steady", "Complete", "Stalled", "Circular", "Slowing", or "Error".
+/// Routes to "Complete" (TDD succeeded), "Stalled" (it did not) or "Error".
 /// </summary>
 [Activity("Tamma.Mentorship", "Monitor Progress (Flow)",
     "Monitor implementation progress with flowchart routing",
     Kind = ActivityKind.Task)]
-[FlowNode("Steady", "Complete", "Stalled", "Circular", "Slowing", "Error")]
+[FlowNode("Complete", "Stalled", "Error")]
 public class MonitorProgressFlowActivity : Activity
 {
     [Input(Description = "Mentorship session ID")]
@@ -1097,6 +1083,9 @@ public class MonitorProgressFlowActivity : Activity
 
     [Input(Description = "ID of the junior developer")]
     public Input<string> JuniorId { get; set; } = default!;
+
+    [Input(Description = "Outputs of the TDD child workflow (reads 'success')")]
+    public Input<IDictionary<string, object>?> TddResult { get; set; } = new((IDictionary<string, object>?)null);
 
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
@@ -1117,18 +1106,11 @@ public class MonitorProgressFlowActivity : Activity
                 StateTo = MentorshipState.MONITOR_PROGRESS
             });
 
-            // Simulate progress check
-            var roll = Random.Shared.Next(100);
-            if (roll < 30)
-                await context.CompleteActivityWithOutcomesAsync("Complete");
-            else if (roll < 60)
-                await context.CompleteActivityWithOutcomesAsync("Steady");
-            else if (roll < 75)
-                await context.CompleteActivityWithOutcomesAsync("Slowing");
-            else if (roll < 90)
-                await context.CompleteActivityWithOutcomesAsync("Stalled");
-            else
-                await context.CompleteActivityWithOutcomesAsync("Circular");
+            // Decided from the TDD child's result: Complete only on a reported success,
+            // otherwise Stalled (→ blocker diagnosis). Steady / Slowing / Circular were random
+            // and are no longer produced.
+            await context.CompleteActivityWithOutcomesAsync(
+                MentorshipRouting.Progress(TddResult.GetOrDefault(context)));
         }
         catch (Exception ex)
         {
@@ -1157,6 +1139,12 @@ public class DiagnoseBlockerFlowActivity : Activity
     [Input(Description = "ID of the junior developer")]
     public Input<string> JuniorId { get; set; } = default!;
 
+    [Input(Description = "How many times this session has already been helped with a blocker")]
+    public Input<int> PriorInterventions { get; set; } = new(0);
+
+    [Output(Description = "Interventions including this one")]
+    public Output<int> Interventions { get; set; } = default!;
+
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var logger = context.GetRequiredService<ILogger<DiagnoseBlockerFlowActivity>>();
@@ -1176,16 +1164,12 @@ public class DiagnoseBlockerFlowActivity : Activity
                 StateTo = MentorshipState.DIAGNOSE_BLOCKER
             });
 
-            // Route based on simulated severity
-            var roll = Random.Shared.Next(100);
-            if (roll < 30)
-                await context.CompleteActivityWithOutcomesAsync("Hint");
-            else if (roll < 60)
-                await context.CompleteActivityWithOutcomesAsync("Guidance");
-            else if (roll < 85)
-                await context.CompleteActivityWithOutcomesAsync("Assistance");
-            else
-                await context.CompleteActivityWithOutcomesAsync("Escalate");
+            // Fixed escalation ladder (hint → guidance → assistance → senior) by prior help
+            // count, instead of a random severity roll. The count only grows, so a blocker
+            // that keeps returning always ends with a senior.
+            var prior = PriorInterventions.GetOrDefault(context);
+            Interventions.Set(context, prior + 1);
+            await context.CompleteActivityWithOutcomesAsync(MentorshipRouting.BlockerLadder(prior));
         }
         catch (Exception ex)
         {
@@ -1331,6 +1315,9 @@ public class QualityGateFlowActivity : Activity
     [Input(Description = "ID of the story")]
     public Input<string> StoryId { get; set; } = default!;
 
+    [Input(Description = "Outputs of the testing-pipeline child workflow (reads 'passed')")]
+    public Input<IDictionary<string, object>?> TestingResult { get; set; } = new((IDictionary<string, object>?)null);
+
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var logger = context.GetRequiredService<ILogger<QualityGateFlowActivity>>();
@@ -1350,9 +1337,9 @@ public class QualityGateFlowActivity : Activity
                 StateTo = MentorshipState.QUALITY_GATE_CHECK
             });
 
-            // Simulate quality gate result
-            var passed = Random.Shared.Next(100) < 75;
-            await context.CompleteActivityWithOutcomesAsync(passed ? "Passed" : "Failed");
+            // Decided from the testing pipeline's result (which now runs BEFORE this gate).
+            await context.CompleteActivityWithOutcomesAsync(
+                MentorshipRouting.QualityGate(TestingResult.GetOrDefault(context)));
         }
         catch (Exception ex)
         {
@@ -1409,11 +1396,17 @@ public class PrepareCodeReviewFlowActivity : Activity
 [Activity("Tamma.Mentorship", "Monitor Review (Flow)",
     "Monitor code review status with flowchart routing",
     Kind = ActivityKind.Task)]
-[FlowNode("Approved", "ChangesRequested", "Pending", "Error")]
+[FlowNode("Approved", "ChangesRequested", "Pending", "TimedOut", "Error")]
 public class MonitorReviewFlowActivity : Activity
 {
     [Input(Description = "Mentorship session ID")]
     public Input<Guid> SessionId { get; set; } = default!;
+
+    [Input(Description = "Outputs of the code-review child workflow (reads 'result')")]
+    public Input<IDictionary<string, object>?> ReviewResult { get; set; } = new((IDictionary<string, object>?)null);
+
+    [Output(Description = "Merge commit sha reported by the code-review child (empty unless approved and merged)")]
+    public Output<string?> MergeSha { get; set; } = default!;
 
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
@@ -1433,14 +1426,14 @@ public class MonitorReviewFlowActivity : Activity
                 StateTo = MentorshipState.MONITOR_REVIEW
             });
 
-            // Simulate review status
-            var roll = Random.Shared.Next(100);
-            if (roll < 50)
-                await context.CompleteActivityWithOutcomesAsync("Approved");
-            else if (roll < 80)
-                await context.CompleteActivityWithOutcomesAsync("ChangesRequested");
-            else
-                await context.CompleteActivityWithOutcomesAsync("Pending");
+            // Decided from the code-review child's result. The child runs the whole
+            // review / change-request / merge loop itself, so this node is Approved only
+            // for an approved review that produced a merge commit, TimedOut for a review
+            // that timed out, and Error otherwise (escalate). It no longer emits a random
+            // ChangesRequested or Pending.
+            var (outcome, mergeSha) = MentorshipRouting.CodeReview(ReviewResult.GetOrDefault(context));
+            MergeSha.Set(context, mergeSha);
+            await context.CompleteActivityWithOutcomesAsync(outcome);
         }
         catch (Exception ex)
         {
@@ -1502,6 +1495,9 @@ public class MergeAndCompleteFlowActivity : Activity
     [Input(Description = "Mentorship session ID")]
     public Input<Guid> SessionId { get; set; } = default!;
 
+    [Input(Description = "Merge commit sha of the merged PR (empty = not merged)")]
+    public Input<string?> MergeSha { get; set; } = new((string?)null);
+
     protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
         var logger = context.GetRequiredService<ILogger<MergeAndCompleteFlowActivity>>();
@@ -1509,6 +1505,16 @@ public class MergeAndCompleteFlowActivity : Activity
         var sessionId = SessionId.Get(context);
 
         logger.LogInformation("Merging and completing session {SessionId}", sessionId);
+
+        // This node does not merge; the code-review child does. It records MergeCompleted
+        // only when that merge is proven by a merge commit sha, and fails otherwise.
+        var mergeSha = MergeSha.GetOrDefault(context);
+        if (MentorshipRouting.Merge(mergeSha) != "Merged")
+        {
+            logger.LogWarning("Session {SessionId} reached merge without a merge commit; not recording MergeCompleted", sessionId);
+            await context.CompleteActivityWithOutcomesAsync("Error");
+            return;
+        }
 
         try
         {
@@ -1610,5 +1616,27 @@ public class UpdateSkillProfileFlowActivity : Activity
             logger.LogError(ex, "Error updating skill profile for session {SessionId}", sessionId);
             await context.CompleteActivityWithOutcomesAsync("Error");
         }
+    }
+}
+
+/// <summary>
+/// Reads the session after a long-running child step and stops the flow when the session
+/// was cancelled (the API's cancel endpoint marks it) or timed out. Routes to "Active",
+/// "Cancelled" or "TimedOut", so the cancel / timeout terminals are reachable.
+/// </summary>
+[Activity("Tamma.Mentorship", "Check Session (Flow)",
+    "Stop the flow when the mentorship session was cancelled or timed out",
+    Kind = ActivityKind.Task)]
+[FlowNode("Active", "Cancelled", "TimedOut")]
+public class CheckMentorshipSessionActivity : Activity
+{
+    [Input(Description = "Mentorship session ID")]
+    public Input<Guid> SessionId { get; set; } = default!;
+
+    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
+    {
+        var repository = context.GetRequiredService<IMentorshipSessionRepository>();
+        var session = await repository.GetByIdAsync(SessionId.Get(context));
+        await context.CompleteActivityWithOutcomesAsync(MentorshipRouting.Session(session));
     }
 }

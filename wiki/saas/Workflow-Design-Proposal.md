@@ -5,7 +5,7 @@
 | **Definition ID** | `design-proposal` |
 | **Class** | `DesignProposalWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DesignProposalWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) for a `design` task (`SingleIssueCycleWorkflow.cs:893`), waits for completion |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) for a `design` task (`SingleIssueCycleWorkflow.cs:1128`), waits for completion |
 | **Waits** | Inside the child [Document Lifecycle](Workflow-Document-Lifecycle) (accept decision) |
 
 Line references without a path point into the source file above.

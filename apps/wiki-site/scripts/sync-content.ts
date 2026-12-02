@@ -52,7 +52,8 @@ for (const page of allowed) {
 dataset.workflows = dataset.workflows.filter((w) => w.wikiPage && allowed.has(w.wikiPage));
 // Every published workflow page must show a diagram.
 const withoutDiagram = [...allowed].filter((page) =>
-  !dataset.workflows.some((w) => w.wikiPage === page && w.nodes.length > 0));
+  !dataset.workflows.some((w) => w.wikiPage === page
+    && (w.nodes.length === 1 || w.edges.length > 0)));
 if (withoutDiagram.length) throw new Error(`Workflow pages without a parsed C# graph: ${withoutDiagram.join(', ')}`);
 const ids = new Set(dataset.workflows.map((w) => w.id));
 for (const workflow of dataset.workflows) {

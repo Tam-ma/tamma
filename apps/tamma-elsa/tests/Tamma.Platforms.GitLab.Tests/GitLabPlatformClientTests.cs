@@ -432,6 +432,53 @@ public sealed class GitLabPlatformClientTests
     }
 
     [Test]
+    public async Task RegisterWebhookAsync_subscribes_note_events_for_issue_replies()
+    {
+        var (client, handler) = TestFactory.BuildClient();
+        string? capturedBody = null;
+        handler.AddRoute(HttpMethod.Post, "/hooks", req =>
+        {
+            capturedBody = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            return FakeHttpMessageHandler.Json(HttpStatusCode.Created,
+                """{"id":12,"url":"https://tamma.example.com/wh","note_events":true}""");
+        });
+
+        var result = await client.RegisterWebhookAsync(
+            new RegisterWebhookRequest("g", "p", "https://tamma.example.com/wh", new[] { "issue", "note" }, "sekret"));
+
+        capturedBody.Should().Contain("\"note_events\":true");
+        ((PlatformResult<WebhookRegistration>.Ok)result).Value.Events.Should().Contain("note");
+    }
+
+    [Test]
+    public async Task ListIssueCommentsAsync_skips_system_notes_and_flags_bots()
+    {
+        var (client, handler) = TestFactory.BuildClient();
+        handler.AddRoute(HttpMethod.Get, "/issues/5/notes", _ => FakeHttpMessageHandler.Json(HttpStatusCode.OK,
+            """[{"id":1,"body":"changed the label","system":true,"author":{"username":"carol"},"created_at":"2026-01-01T00:00:00Z"},{"id":2,"body":"use SSO via Okta","system":false,"author":{"username":"carol"},"created_at":"2026-01-01T00:01:00Z"},{"id":3,"body":"automated","system":false,"author":{"username":"project_1_bot","bot":true},"created_at":"2026-01-01T00:02:00Z"}]"""));
+
+        var result = await client.ListIssueCommentsAsync("g", "p", "5");
+
+        var list = ((PlatformResult<IReadOnlyList<IssueComment>>.Ok)result).Value;
+        list.Select(c => c.Id).Should().Equal("2", "3");
+        list[0].AuthorLogin.Should().Be("carol");
+        list[1].AuthorIsBot.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task GetRepoPermissionAsync_maps_the_exact_member_access_level()
+    {
+        var (client, handler) = TestFactory.BuildClient();
+        handler.AddRoute(HttpMethod.Get, "/members/all", _ => FakeHttpMessageHandler.Json(HttpStatusCode.OK,
+            """[{"username":"carol2","access_level":50},{"username":"carol","access_level":30}]"""));
+
+        var result = await client.GetRepoPermissionAsync("g", "p", "carol");
+
+        ((PlatformResult<RepoPermission>.Ok)result).Value.Should().Be(RepoPermission.Write,
+            "a developer (30) can write; the similarly named owner is not the commenter");
+    }
+
+    [Test]
     public async Task ListAccessibleReposAsync_paginates_via_link_header()
     {
         var (client, handler) = TestFactory.BuildClient();

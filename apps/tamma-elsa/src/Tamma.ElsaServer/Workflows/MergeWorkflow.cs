@@ -69,12 +69,15 @@ public class MergeWorkflow : WorkflowBase
         var branchNameVar = builder.WithVariable<string>("BranchName", "").Persisted();
         var mergeStrategyVar = builder.WithVariable<string>("MergeStrategy", MergePullRequestActivity.DefaultStrategy).Persisted();
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
+        var closeAssociatedIssueVar = builder.WithVariable<bool>("CloseAssociatedIssue", true).Persisted();
 
         var mergeShaVar = builder.WithVariable<string>("MergeSha", "").Persisted();
         var issueClosedVar = builder.WithVariable<bool>("IssueClosed", false).Persisted();
         var branchDeletedVar = builder.WithVariable<bool>("BranchDeleted", false).Persisted();
         var alreadyMergedVar = builder.WithVariable<bool>("AlreadyMerged", false).Persisted();
         var failureCodeVar = builder.WithVariable<string>("FailureCode", "").Persisted();
+        // The commit the scan and review judged; the merge happens only if the branch is still at it.
+        var expectedHeadShaVar = builder.WithVariable<string>("ExpectedHeadSha", "").Persisted();
         var failureReasonVar = builder.WithVariable<string>("FailureReason", "").Persisted();
         var startedAtTicksVar = builder.WithVariable<long>("StartedAtTicks", 0).Persisted();
 
@@ -99,6 +102,8 @@ public class MergeWorkflow : WorkflowBase
                 mergeStrategyVar.Set(ctx, MergePullRequestActivity.NormalizeStrategy(strategy));
 
                 tenantIdVar.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
+                expectedHeadShaVar.Set(ctx, ctx.GetInput<string>("expectedHeadSha") ?? "");
+                closeAssociatedIssueVar.Set(ctx, UpdateIssueStatusWorkflow.ReadOptionalBool(ctx.GetInput<object>("closeAssociatedIssue"), true));
                 startedAtTicksVar.Set(ctx, DateTime.UtcNow.Ticks);
                 return (object)repo;
             })
@@ -116,6 +121,8 @@ public class MergeWorkflow : WorkflowBase
             IssueNumber = new Input<int>(ctx => issueNumberVar.Get(ctx)),
             BranchName = new Input<string>(ctx => branchNameVar.Get(ctx)),
             MergeStrategy = new Input<string>(ctx => mergeStrategyVar.Get(ctx)),
+            CloseAssociatedIssue = new Input<bool>(ctx => closeAssociatedIssueVar.Get(ctx)),
+            ExpectedHeadSha = new Input<string?>(ctx => expectedHeadShaVar.Get(ctx)),
             MergeSha = new Output<string?>(mergeShaVar),
             IssueClosed = new Output<bool>(issueClosedVar),
             BranchDeleted = new Output<bool>(branchDeletedVar),

@@ -468,8 +468,18 @@ public class WorkflowStructureTests
         // IssuePreRoute, question answer+close terminal) and the per-task FlowSwitchByKind
         // with per-kind dispatches, gates, docs deferral, unknown-kind escalation, and
         // ROUTE.* event emissions, taking it to 119.
-        flowchart.Activities.Count.Should().BeLessThan(130,
-            "SingleIssueCycleWorkflow should not exceed 130 activities");
+        // 130 → 145: the dead-end fixes add the awaited PR review (agent run, two gates and
+        // its WaitAny join), checked answer-post / issue-close gates, the deferred-work
+        // branch with its partial-delivery notice, and three delivery acknowledgements,
+        // taking it to 131.
+        // 145 → 175: the real review (prompt resolution, verdict and fix-round gates,
+        // review-fix, needs-human report) plus close-then-post-resolved and the explicit
+        // WaitAny joins on the shared sinks, taking it to 146.
+        // 175 → 200: the requirements stage (ambiguity scoring, clarifying questions, the
+        // hand-off and the automation verdict, #591) and the two pull-request gates with
+        // the judged-commit check (#592) landed together, taking it to 179.
+        flowchart.Activities.Count.Should().BeLessThan(200,
+            "SingleIssueCycleWorkflow should not exceed 200 activities");
     }
 
     [Test]
@@ -516,7 +526,7 @@ public class WorkflowStructureTests
 
         // In the redesigned workflow, exit paths use ReportCycleResultActivity
         var reports = flowchart.Activities
-            .Where(a => a.Id?.StartsWith("Report") == true)
+            .Where(a => a.Id?.StartsWith("Report") == true && a is not Elsa.Workflows.Activities.Flowchart.Activities.FlowJoin)
             .Select(a => a.Id!)
             .ToList();
 
@@ -566,7 +576,7 @@ public class WorkflowStructureTests
 
         // All Report* activities should connect to the Finish node
         var reportNodes = flowchart.Activities
-            .Where(a => a.Id?.StartsWith("Report") == true)
+            .Where(a => a.Id?.StartsWith("Report") == true && a is not Elsa.Workflows.Activities.Flowchart.Activities.FlowJoin)
             .ToList();
 
         reportNodes.Should().HaveCountGreaterOrEqualTo(3,

@@ -52,7 +52,9 @@ public sealed class AgentDispatchService : IAgentDispatchService
         var apiRequest = new AgentDispatchRunApiRequest
         {
             WorkflowFileName = workflowFile,
-            Ref = request.BranchName,
+            // The ref whose workflow file runs. For a review or a scan this is the PR's base
+            // branch; the work branch travels only as the `branch_name` input (data).
+            Ref = request.RunRef,
             Inputs = BuildDispatchInputs(request),
             CorrelationId = request.SessionId,
             BookmarkName = request.BookmarkName,
@@ -88,7 +90,8 @@ public sealed class AgentDispatchService : IAgentDispatchService
             Success: response.Success,
             WorkflowRunUrl: response.WorkflowRunUrl,
             ErrorMessage: response.Success ? null : response.FailureReason,
-            DispatchedAt: response.DispatchedAt == default ? DateTime.UtcNow : response.DispatchedAt);
+            DispatchedAt: response.DispatchedAt == default ? DateTime.UtcNow : response.DispatchedAt,
+            ErrorCode: response.Success ? null : response.FailureCode);
     }
 
     private static Dictionary<string, string> BuildDispatchInputs(AgentExecutionRequest request)

@@ -1,10 +1,10 @@
-# tamma-runner-version: 1.0.0
+# tamma-runner-version: 1.2.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
 #
 # INSTALL: copy this file to .github/workflows/tamma-agent.yml in YOUR repository,
-# together with .github/tamma/scripts/{run-claude-code.sh,collect-results.sh}.
+# together with .github/tamma/scripts/{run-claude-code.sh,run-security-scan.sh,collect-results.sh}.
 # `apps/tamma-elsa/runner/github-actions/install-runner.sh` does that for you.
 # See apps/tamma-elsa/runner/github-actions/README.md for the required secrets.
 #
@@ -20,7 +20,9 @@
 # Both directions are pinned by RunnerContractTests (Tamma.Activities.Tests).
 
 name: Tamma Agent
-run-name: Tamma agent — issue #${{ inputs.issue_number }} (${{ inputs.task }})
+# The session id closes the title: Tamma reads it back to match a finished run to
+# the wait it belongs to (reviews and scans of several issues share one ref).
+run-name: Tamma agent — issue #${{ inputs.issue_number }} (${{ inputs.task }}) [${{ inputs.tamma_session_id }}]
 
 # Dispatch-only: Tamma triggers this through the GitHub App installation token.
 # It must never run on push/PR — an agent run is always a deliberate dispatch.
@@ -34,7 +36,7 @@ on:
         required: true
         type: string
       task:
-        description: 'Task type: implement, fix, debug, review, test'
+        description: 'Task type: implement, fix, debug, review, test, security-scan'
         required: true
         type: string
       plan_json:
@@ -70,14 +72,26 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.0.0'
+  TAMMA_RUNNER_VERSION: '1.2.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
+  # SHA-256 of the three runner scripts as shipped with this version. A review
+  # or a security scan runs the scripts only when they match (step 2): a token
+  # with contents:write can change a script on the base branch but not this
+  # file, which needs the separate `workflows` permission. If you customize a
+  # script, put its new hash here in the same commit.
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '2c53868d6bba3a78d60e214f1b22543723357d1eb977e55b576a71547e98312d'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '9019092cf289b491ed2981b31e3854e5a2632d2aac549c47cb6c295c6bb14cbf'
+  TAMMA_SHA256_COLLECT_RESULTS: '81fcdea4999971b5e608b899f6b79d4d0632d6bb31c4e15ae658078dadc8b25e'
 
 jobs:
+  # Two jobs, one set of steps (the YAML anchor below): GitHub sets token
+  # permissions per job, and a review or a security scan must never hold write
+  # access.
   tamma-agent:
+    if: inputs.task != 'review' && inputs.task != 'security-scan'
     # Self-hosted runners: set the repo/org variable TAMMA_RUNNER_LABEL to your
     # label (e.g. `self-hosted`). Unset → GitHub-hosted ubuntu-latest.
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
@@ -90,27 +104,72 @@ jobs:
       pull-requests: write
       issues: write
 
-    steps:
+    steps: &tamma-steps
       # ── 1. Check out the branch Tamma already created for this issue. ──
-      # fetch-depth: 0 so collect-results.sh can diff against the branch point.
-      # persist-credentials keeps the token for the push in step 6.
+      # fetch-depth: 0 fetches every branch, so a review can diff against the
+      # base branch without credentials. Credentials are kept only for the push
+      # in step 6; a review or a scan keeps none (it has nothing to push).
       - name: Checkout branch
         uses: actions/checkout@v4
         with:
           ref: ${{ inputs.branch_name }}
           fetch-depth: 0
-          persist-credentials: true
+          persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' }}
 
       # ── 2. Fail loud on a stale or partial install. ──
       # The scripts carry the same tamma-runner-version marker as this file; a
       # mismatch means only half the template was upgraded.
+      #
+      # A review or a security scan judges the checked-out branch, so that branch
+      # must not supply what judges it. Tamma dispatches those runs on the pull
+      # request's BASE branch: this file is then the base's copy, and the scripts
+      # are taken from the same commit (GITHUB_SHA) into a directory outside the
+      # checkout. The branch under review is data only. Every later step runs
+      # the scripts from TAMMA_RUN_SCRIPTS_DIR.
       - name: Verify runner installation
+        env:
+          TASK: ${{ inputs.task }}
+          BRANCH_NAME: ${{ inputs.branch_name }}
         run: |
           set -euo pipefail
           echo "tamma-runner-version=${TAMMA_RUNNER_VERSION}"
           echo "tamma-runner-version \`${TAMMA_RUNNER_VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
-          for script in run-claude-code.sh collect-results.sh; do
-            path="${TAMMA_SCRIPTS_DIR}/${script}"
+          scripts_dir="$TAMMA_SCRIPTS_DIR"
+          if [ "$TASK" = "review" ] || [ "$TASK" = "security-scan" ]; then
+            if [ "${GITHUB_REF_NAME:-}" = "$BRANCH_NAME" ]; then
+              echo "::error::A ${TASK} run must be dispatched on the base branch, not on '${BRANCH_NAME}', the branch it judges."
+              exit 1
+            fi
+            scripts_dir="${RUNNER_TEMP}/tamma-runner-scripts"
+            rm -rf "$scripts_dir"
+            mkdir -p "$scripts_dir"
+            for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do
+              if ! git show "${GITHUB_SHA}:${TAMMA_SCRIPTS_DIR}/${script}" > "${scripts_dir}/${script}" 2>/dev/null; then
+                echo "::error::Missing ${TAMMA_SCRIPTS_DIR}/${script} on ${GITHUB_REF_NAME:-the dispatched ref}. Reinstall the Tamma runner there (runner/github-actions/README.md)."
+                exit 1
+              fi
+              # The base branch can be pushed to by anything that holds
+              # contents:write, the implement run included. The script must be
+              # the one this workflow file pins, or nothing runs.
+              case "$script" in
+                run-claude-code.sh) pinned="$TAMMA_SHA256_RUN_CLAUDE_CODE" ;;
+                run-security-scan.sh) pinned="$TAMMA_SHA256_RUN_SECURITY_SCAN" ;;
+                *) pinned="$TAMMA_SHA256_COLLECT_RESULTS" ;;
+              esac
+              if command -v sha256sum >/dev/null 2>&1; then
+                actual="$(sha256sum "${scripts_dir}/${script}" | cut -d' ' -f1)"
+              else
+                actual="$(shasum -a 256 "${scripts_dir}/${script}" | cut -d' ' -f1)"
+              fi
+              if [ -z "$actual" ] || [ "$actual" != "$pinned" ]; then
+                echo "::error::${TAMMA_SCRIPTS_DIR}/${script} on ${GITHUB_REF_NAME:-the dispatched ref} is not the script this workflow pins (SHA-256 mismatch), so the ${TASK} does not run. Reinstall the Tamma runner there, or update the pinned hash if the change is yours."
+                exit 1
+              fi
+            done
+          fi
+          echo "TAMMA_RUN_SCRIPTS_DIR=${scripts_dir}" >> "$GITHUB_ENV"
+          for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do
+            path="${scripts_dir}/${script}"
             if [ ! -f "$path" ]; then
               echo "::error::Missing ${path}. Reinstall the Tamma runner (runner/github-actions/README.md)."
               exit 1
@@ -165,6 +224,74 @@ jobs:
           git rev-parse HEAD > "$TAMMA_DIR/base-sha"
           date +%s > "$TAMMA_DIR/start-epoch"
 
+          # ── task=security-scan: no agent runs. run-security-scan.sh reads the
+          # base branch from plan.json and scans what the branch adds. ──
+          if [ "$TASK" = "security-scan" ]; then
+            echo "Security scan of branch ${BRANCH_NAME}: no agent instructions." > "$TAMMA_DIR/INSTRUCTIONS.md"
+            exit 0
+          fi
+
+          # ── task=review: a READ-ONLY review with a structured verdict. ──
+          # plan_json carries the rendered review prompt (senior_developer/code-review),
+          # the base branch and the PR. The agent reads the branch diff, changes
+          # nothing, and ends with one JSON verdict that run-claude-code.sh extracts
+          # into .tamma/review.json. The commit step is skipped for reviews.
+          if [ "$TASK" = "review" ]; then
+            # A review that cannot see the change must not run: a missing base,
+            # a failed diff or an empty diff fails here with the reason.
+            review_fail() { printf '%s\n' "$1" > "$TAMMA_DIR/agent-error.txt"; echo "::error::$1"; exit 1; }
+            command -v jq >/dev/null 2>&1 || review_fail "A review run needs jq on the runner."
+            BASE_BRANCH="$(jq -r '.baseBranch // "main"' "$TAMMA_DIR/plan.json" 2>/dev/null || echo main)"
+            if ! git rev-parse --verify --quiet "origin/${BASE_BRANCH}^{commit}" >/dev/null; then
+              git fetch --no-tags origin "$BASE_BRANCH" >/dev/null 2>&1 || true
+            fi
+            git rev-parse --verify --quiet "origin/${BASE_BRANCH}^{commit}" >/dev/null \
+              || review_fail "The review cannot find the base branch origin/${BASE_BRANCH}, so it has no diff to review."
+            git diff "origin/${BASE_BRANCH}...HEAD" > "$TAMMA_DIR/review.full.diff" 2>/dev/null \
+              || review_fail "git diff against origin/${BASE_BRANCH} failed, so the review has no diff."
+            [ -s "$TAMMA_DIR/review.full.diff" ] \
+              || review_fail "The branch has no changes against origin/${BASE_BRANCH}; there is nothing to review."
+            DIFF_BYTES="$(wc -c < "$TAMMA_DIR/review.full.diff" | tr -dc '0-9')"
+            DIFF_LIMIT=200000
+            rm -f "$TAMMA_DIR/review.diff.truncated"
+            if [ "$DIFF_BYTES" -gt "$DIFF_LIMIT" ]; then
+              head -c "$DIFF_LIMIT" "$TAMMA_DIR/review.full.diff" > "$TAMMA_DIR/review.diff"
+              # run-claude-code.sh reads this marker: an APPROVE of a cut diff fails.
+              echo "$DIFF_BYTES" > "$TAMMA_DIR/review.diff.truncated"
+            else
+              cp "$TAMMA_DIR/review.full.diff" "$TAMMA_DIR/review.diff"
+            fi
+            {
+              echo "# Tamma code review"
+              echo
+              echo "You are reviewing pull request work on branch \`${BRANCH_NAME}\` for issue #${ISSUE_NUMBER}."
+              echo "This is a READ-ONLY review: do not edit, create or delete any file, and do not run git commands that change state."
+              echo "You can read any file in the checkout to understand the change."
+              echo
+              jq -r '.reviewPrompt // ""' "$TAMMA_DIR/plan.json"
+              echo
+              if [ -f "$TAMMA_DIR/review.diff.truncated" ]; then
+                echo "## Diff against \`${BASE_BRANCH}\` — TRUNCATED"
+                echo
+                echo "TRUNCATED: only the first ${DIFF_LIMIT} of ${DIFF_BYTES} bytes are shown below. You have NOT seen the whole change."
+                echo "You must not APPROVE a truncated diff: answer REQUEST_CHANGES and say the change is too large to review in one pass."
+              else
+                echo "## Diff against \`${BASE_BRANCH}\` (complete)"
+              fi
+              echo
+              echo '```diff'
+              cat "$TAMMA_DIR/review.diff"
+              echo '```'
+              echo
+              echo "## Verdict (required)"
+              echo
+              echo "End your answer with the JSON object the review prompt describes, and put nothing after it:"
+              echo '{"issues":[{"file":"path","line":"12","severity":"critical|major|minor|style","category":"bug|security|performance|convention|test-coverage","issue":"...","fix":"..."}],"summary":{"decision":"APPROVE|REQUEST_CHANGES","text":"...","filesReviewed":0,"issuesBySeverity":{"critical":0,"major":0,"minor":0,"style":0}}}'
+              echo "Use REQUEST_CHANGES whenever any critical or major issue remains. COMMENT is read as REQUEST_CHANGES."
+            } > "$TAMMA_DIR/INSTRUCTIONS.md"
+            exit 0
+          fi
+
           {
             echo "# Tamma task"
             echo
@@ -208,6 +335,7 @@ jobs:
       # with no artifact and have to guess (AC5, fail-safe).
       - name: Run coding agent
         id: agent
+        if: inputs.task != 'security-scan'
         continue-on-error: true
         timeout-minutes: ${{ fromJSON(vars.TAMMA_AGENT_TIMEOUT_MINUTES || '25') }}
         env:
@@ -228,7 +356,7 @@ jobs:
           # Adding an agent = add a script + a case branch; nothing else moves.
           case "$AGENT_PROVIDER" in
             claude-code)
-              "${TAMMA_SCRIPTS_DIR}/run-claude-code.sh"
+              "${TAMMA_RUN_SCRIPTS_DIR}/run-claude-code.sh"
               ;;
             mock)
               # Self-test provider: proves the dispatch → artifact → collect loop
@@ -245,13 +373,36 @@ jobs:
               ;;
           esac
 
+      # ── 5b. task=security-scan: the deterministic scan, in place of the agent. ──
+      # No agent key is in this step's environment: the scan runs no model. The
+      # token here can only read; the scan script withholds even that from
+      # `dotnet restore`, which is off unless TAMMA_SCAN_DOTNET is true because
+      # it runs code from the branch under scan.
+      - name: Run security scan
+        id: scan
+        if: inputs.task == 'security-scan'
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(vars.TAMMA_AGENT_TIMEOUT_MINUTES || '25') }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAMMA_GITLEAKS_VERSION: ${{ vars.TAMMA_GITLEAKS_VERSION }}
+          TAMMA_SEMGREP_CONFIG: ${{ vars.TAMMA_SEMGREP_CONFIG }}
+          TAMMA_SCAN_DOTNET: ${{ vars.TAMMA_SCAN_DOTNET }}
+          TAMMA_SCAN_NPM_REGISTRY: ${{ vars.TAMMA_SCAN_NPM_REGISTRY }}
+        run: |
+          set -euo pipefail
+          "${TAMMA_RUN_SCRIPTS_DIR}/run-security-scan.sh"
+
       # ── 6. Commit and push whatever the agent changed. ──
       # The per-task call pushes to the branch Tamma already created; it never
       # opens a pull request (the Tamma cycle does that before the task loop).
       # Nothing changed → no commit, no push, no error.
       - name: Commit and push
         id: push
-        if: always() && steps.agent.outcome == 'success'
+        # A review never commits or pushes (run-claude-code.sh also fails a review
+        # run that left the working tree dirty).
+        if: always() && steps.agent.outcome == 'success' && inputs.task != 'review' && inputs.task != 'security-scan'
         env:
           BRANCH_NAME: ${{ inputs.branch_name }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
@@ -286,15 +437,38 @@ jobs:
           TAMMA_BRANCH_NAME: ${{ inputs.branch_name }}
           TAMMA_SESSION_ID: ${{ inputs.tamma_session_id }}
           TAMMA_AGENT_PROVIDER: ${{ inputs.agent_provider }}
-          TAMMA_AGENT_OUTCOME: ${{ steps.agent.outcome }}
+          # A scan run reports the scan step's outcome in the agent's place.
+          TAMMA_AGENT_OUTCOME: ${{ inputs.task == 'security-scan' && steps.scan.outcome || steps.agent.outcome }}
           TAMMA_PUSH_OUTCOME: ${{ steps.push.outcome }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
+          # Here only so collect-results.sh can remove their values from the
+          # result before it is uploaded. Nothing in this step calls a model.
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           set -euo pipefail
           mkdir -p "$TAMMA_DIR"
-          chmod +x "${TAMMA_SCRIPTS_DIR}/collect-results.sh" 2>/dev/null || true
-          "${TAMMA_SCRIPTS_DIR}/collect-results.sh"
+          scripts_dir="${TAMMA_RUN_SCRIPTS_DIR:-}"
+          if [ -z "$scripts_dir" ]; then
+            # The install check did not finish, so no script directory was chosen.
+            if [ "$TAMMA_TASK" = "review" ] || [ "$TAMMA_TASK" = "security-scan" ]; then
+              # Never fall back to the scripts of the branch under review. Report
+              # the failure with fixed text only.
+              jq -n --arg task "$TAMMA_TASK" --arg branch "$TAMMA_BRANCH_NAME" --arg session "$TAMMA_SESSION_ID" \
+                --arg provider "$TAMMA_AGENT_PROVIDER" --arg issue "$TAMMA_ISSUE_NUMBER" '{
+                  success: false, task: $task, issue_number: ($issue | tonumber? // 0), branch_name: $branch,
+                  tamma_session_id: $session, files_changed: [], pr_number: null, commit_sha: "",
+                  error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
+                  agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
+                  agent_version: null, review: null, security_scan: null
+                }' > "$TAMMA_DIR/result.json"
+              exit 0
+            fi
+            scripts_dir="$TAMMA_SCRIPTS_DIR"
+          fi
+          chmod +x "${scripts_dir}/collect-results.sh" 2>/dev/null || true
+          "${scripts_dir}/collect-results.sh"
 
       # ── 8. Hand the result to Tamma. ──
       # Name and entry filename are read verbatim by ActionsResultAggregator.
@@ -310,8 +484,10 @@ jobs:
           if-no-files-found: error
 
       # ── 9. Human-readable trace on the issue. Never fails the run. ──
+      # Not for a review or a scan: Tamma posts their results on the pull request
+      # itself, and a panel review would add one issue comment per reviewer.
       - name: Post issue comment
-        if: always()
+        if: always() && inputs.task != 'review' && inputs.task != 'security-scan'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -352,3 +528,16 @@ jobs:
             echo "::error::Agent run failed: $(jq -r '.error_message // "no error_message"' "$TAMMA_DIR/result.json" 2>/dev/null || echo 'unreadable result.json')"
             exit 1
           fi
+
+  # task=review and task=security-scan: the same steps with a read-only token
+  # and no stored git credentials. Neither can push or comment. For a review,
+  # run-claude-code.sh and collect-results.sh also fail the run if HEAD, the
+  # working tree or the remote branch moved.
+  tamma-review:
+    if: inputs.task == 'review' || inputs.task == 'security-scan'
+    runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: ${{ fromJSON(vars.TAMMA_RUNNER_TIMEOUT_MINUTES || '30') }}
+    permissions:
+      contents: read
+      pull-requests: read
+    steps: *tamma-steps

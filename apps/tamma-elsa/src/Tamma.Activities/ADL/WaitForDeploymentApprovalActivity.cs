@@ -4,6 +4,7 @@ using Elsa.Workflows;
 using Elsa.Workflows.Activities.Flowchart.Attributes;
 using Elsa.Workflows.Attributes;
 using Elsa.Workflows.Models;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.Core;
 
@@ -38,6 +39,13 @@ namespace Tamma.Activities.ADL;
 ///     to a deploy.</description></item>
 /// </list></para>
 ///
+/// <para><b>No silent expiry.</b> This gate runs after the PR is merged, so it must not fail
+/// delivered work by timing out. When nobody has decided within
+/// <see cref="EscalationConfigKey"/> (default <see cref="DefaultEscalationMinutes"/>) it emits
+/// <c>DEPLOY.*.APPROVAL_ESCALATED</c> (needs a person), keeps the decision bookmark armed, and
+/// reminds again on the <see cref="WaitReminders"/> back-off schedule. Cancelling is an
+/// explicit decision: <c>cancel</c> (or <c>reject</c>) ends the stage without deploying.</para>
+///
 /// <para>Events: this is a <see cref="TammaOutcomeActivity"/> with
 /// <c>EventType = DEPLOY.PRODUCTION.APPROVAL_REQUESTED</c>, so the engine
 /// auto-emits <c>DEPLOY.PRODUCTION.APPROVAL_REQUESTED.STARTED</c> at suspend and
@@ -55,6 +63,15 @@ namespace Tamma.Activities.ADL;
 [FlowNode("Approve", "Reject", "Invalid")]
 public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
 {
+    /// <summary>Config key: minutes without a decision before the gate escalates.</summary>
+    public const string EscalationConfigKey = "Deployment:ApprovalEscalationMinutes";
+
+    /// <summary>Default escalation window (24h).</summary>
+    public const int DefaultEscalationMinutes = 1440;
+
+    /// <summary>The explicit cancel decision: ends the stage without deploying.</summary>
+    public const string DecisionCancel = "cancel";
+
     /// <summary>Recognised decisions (case-insensitive). Anything else → <c>Invalid</c>.</summary>
     public const string DecisionApprove = "approve";
     public const string DecisionReject = "reject";
@@ -235,7 +252,60 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
                 IncludeActivityInstanceId = false,
             });
 
+        // Durable escalation timer (EF-persisted Delay bookmark, re-armed after a restart).
+        context.DelayFor(TimeSpan.FromMinutes(WaitReminders.NextDelayMinutes(ResolveEscalationMinutes(context), 0)), OnEscalationDueAsync);
+
         return Task.CompletedTask;
+    }
+
+    private static int ResolveEscalationMinutes(ActivityExecutionContext context)
+        => context.GetService<IConfiguration>()?.GetValue<int?>(EscalationConfigKey) ?? DefaultEscalationMinutes;
+
+    /// <summary>
+    /// Nobody decided in time. Escalate to a person and keep waiting: the decision
+    /// bookmark stays armed (a late approve / reject / cancel still resumes it) and the
+    /// next reminder is scheduled with back-off. Never a failure, never a deploy.
+    /// </summary>
+    private ValueTask OnEscalationDueAsync(ActivityExecutionContext context)
+    {
+        var sent = WaitReminders.MarkSent(context);
+        var stage = ResolveCanonicalStage(context);
+        TammaEventEmitter.Emit(context, this, Logger, BuildEscalationEvent(
+            stage, IssueNumber.Get(context), Repository.GetOrDefault(context), MergeSha.GetOrDefault(context),
+            TenantId.GetOrDefault(context), sent));
+        Logger?.LogWarning(
+            "{Stage} deploy approval for issue #{IssueNumber} still undecided — escalated (reminder {Sent}); the gate keeps waiting",
+            stage, IssueNumber.Get(context), sent);
+        context.DelayFor(TimeSpan.FromMinutes(WaitReminders.NextDelayMinutes(ResolveEscalationMinutes(context), sent)), OnEscalationDueAsync);
+        return ValueTask.CompletedTask;
+    }
+
+    /// <summary>The needs-you event for an undecided approval. Pure; exposed for tests.</summary>
+    public static TammaEvent BuildEscalationEvent(
+        string stage, int issueNumber, string? repository, string? mergeSha, string? tenantId, int remindersSent)
+    {
+        var isProd = string.Equals(stage, StageProduction, StringComparison.OrdinalIgnoreCase);
+        var tags = new Dictionary<string, object?>
+        {
+            ["issueNumber"] = issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            ["stage"] = stage,
+        };
+        if (!string.IsNullOrWhiteSpace(repository)) tags["repository"] = repository;
+        if (Guid.TryParse(tenantId, out var t)) tags["tenantId"] = t.ToString("D");
+        return new TammaEvent
+        {
+            EventType = isProd ? DeployEvents.ProductionApprovalEscalated : DeployEvents.StageApprovalEscalated,
+            Status = "started",
+            Tags = tags,
+            Data = new Dictionary<string, object?>
+            {
+                ["stage"] = stage,
+                ["mergeSha"] = mergeSha,
+                ["remindersSent"] = remindersSent,
+                ["needsHuman"] = true,
+                ["resumeWith"] = new[] { DecisionApprove, DecisionReject, DecisionCancel },
+            },
+        };
     }
 
     private async ValueTask OnDeployDecisionAsync(ActivityExecutionContext context)
@@ -279,6 +349,7 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
         {
             DecisionApprove => ("Approve", DecisionApprove),
             DecisionReject => ("Reject", DecisionReject),
+            DecisionCancel => ("Reject", DecisionCancel),
             _ => ("Invalid", "invalid"),
         };
 

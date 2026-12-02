@@ -27,7 +27,7 @@ public class ReportCycleResultActivity : TammaAsyncActivity
     private readonly IHttpClientFactory? _httpClientFactory;
     private readonly IConfiguration? _configuration;
 
-    [Input(Description = "Exit reason: success, error, deferred, split, needsHuman")]
+    [Input(Description = "Exit reason: success, partial (merged and deployed, some work deferred to a human), error, deferred (plan deferred to new issues), split, needsHuman")]
     public Input<string> Reason { get; set; } = default!;
 
     [Input(Description = "Issue number")]
