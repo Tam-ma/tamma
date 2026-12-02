@@ -485,11 +485,11 @@ public class SingleIssueCycleCrashReEntryTests
 
         var note = Stubs.Calls.Single(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
                                            && (m as string ?? "").Contains("Upgrade the Tamma runner"));
-        ((string)note.Input["message"]).Should().Contain("Upgrade the Tamma runner to 1.2.0 to enable code review and security scan")
+        ((string)note.Input["message"]).Should().Contain("Upgrade the Tamma runner to 1.3.0 to enable code review and security scan")
             .And.Contain("/runner/install").And.Contain("install-runner.sh --upgrade");
         ((string[])note.Input["addLabels"]).Should().Contain("needs-human");
         _world.PrComments.Should().ContainSingle().Which.Should().Contain("security scan: could not run")
-            .And.Contain("Upgrade the Tamma runner to 1.2.0");
+            .And.Contain("Upgrade the Tamma runner to 1.3.0");
         var recorded = _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle().Subject;
         Data(recorded).GetProperty("outcome").GetString().Should().Be("runner_outdated");
         await WaitUntilAsync(() => _world.Events(CycleEvents.OutcomeRecorded).Any(), "the attempt's outcome row");
@@ -510,7 +510,7 @@ public class SingleIssueCycleCrashReEntryTests
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
         Stubs.Invoked.Should().NotContain("merge-approval");
         _world.PrComments.Should().Contain(c => c.Contains("code review panel: did not run")
-                                                && c.Contains("Upgrade the Tamma runner to 1.2.0") && c.Contains("not an approval"));
+                                                && c.Contains("Upgrade the Tamma runner to 1.3.0") && c.Contains("not an approval"));
         _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle();
     }
 
@@ -875,6 +875,7 @@ public class SingleIssueCycleCrashReEntryTests
             elsa.AddWorkflow<Stubs.TestCaseCreation>();
             elsa.AddWorkflow<Stubs.TddRetry>();
             elsa.AddWorkflow<Stubs.CiGate>();
+            elsa.AddWorkflow<Stubs.BranchSync>();
             elsa.AddWorkflow<Stubs.CodeReview>();
             elsa.AddWorkflow<Stubs.ReviewFix>();
             elsa.AddWorkflow<Stubs.MergeApproval>();
@@ -1213,6 +1214,11 @@ public class SingleIssueCycleCrashReEntryTests
         public class TestCaseCreation : Stub { protected override string Id => "test-case-creation"; }
         public class TddRetry : Stub { protected override string Id => "tdd-with-debug-retry"; }
         public class CiGate : Stub { protected override string Id => "ci-with-debug-retry"; }
+        public class BranchSync : Stub
+        {
+            protected override string Id => "branch-sync";
+            protected override Dictionary<string, Func<object>> Outputs => new() { ["outcome"] = () => "up_to_date", ["changed"] = () => false };
+        }
         public class CodeReview : Stub { protected override string Id => "code-review"; }
         public class ReviewFix : Stub { protected override string Id => "review-fix"; }
         public class CreateIssues : Stub { protected override string Id => "create-issues"; }

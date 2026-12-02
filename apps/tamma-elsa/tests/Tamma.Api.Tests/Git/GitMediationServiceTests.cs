@@ -138,6 +138,106 @@ public class GitMediationServiceTests
         .ReturnsAsync(Ok<IReadOnlyList<PullRequest>>(Array.Empty<PullRequest>()));
 
     // ===================================================================
+    // Branch sync
+    // ===================================================================
+
+    private static SyncBranchRequest SyncBody(bool rebase = false, bool conflictsOnly = false)
+        => new() { Rebase = rebase, ConflictsOnly = conflictsOnly, CorrelationId = "corr-sync" };
+
+    private void PrWithState(string state, bool? mergeable = true) => _client
+        .Setup(c => c.GetPullRequestAsync("acme", "widgets", "15", It.IsAny<CancellationToken>()))
+        .ReturnsAsync(Ok(Pr(mergeable: mergeable, source: "tamma/7-x") with { MergeableState = state }));
+
+    [Test]
+    public async Task SyncBranch_Clean_IsUpToDate_NoUpdateCall()
+    {
+        Allow(); ResolveDriver(GitCredentialSources.Byok); PrWithState("clean");
+
+        var result = await _sut.SyncPullRequestBranchAsync(_tenant, Repo, 15, SyncBody());
+
+        result.Success.Should().BeTrue();
+        result.Outcome.Should().Be("UpToDate");
+        _client.Verify(c => c.UpdateBranchFromBaseAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+        _events.Appended.Single().Type.Should().Be(GitEventTypes.BranchSyncSuccess);
+    }
+
+    [Test]
+    public async Task SyncBranch_Dirty_IsConflict()
+    {
+        Allow(); ResolveDriver(GitCredentialSources.Byok); PrWithState("dirty", mergeable: false);
+
+        var result = await _sut.SyncPullRequestBranchAsync(_tenant, Repo, 15, SyncBody());
+
+        result.Outcome.Should().Be("Conflict");
+    }
+
+    [Test]
+    public async Task SyncBranch_Behind_MergesBaseIn()
+    {
+        Allow(); ResolveDriver(GitCredentialSources.Byok); PrWithState("behind");
+        _client.Setup(c => c.UpdateBranchFromBaseAsync("acme", "widgets", "15", null, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(true));
+
+        var result = await _sut.SyncPullRequestBranchAsync(_tenant, Repo, 15, SyncBody());
+
+        result.Outcome.Should().Be("Updated");
+        result.AppliedMergeStrategy.Should().Be("merge");
+    }
+
+    [Test]
+    public async Task SyncBranch_Behind_ConflictsOnly_DoesNothing()
+    {
+        Allow(); ResolveDriver(GitCredentialSources.Byok); PrWithState("behind");
+
+        var result = await _sut.SyncPullRequestBranchAsync(_tenant, Repo, 15, SyncBody(conflictsOnly: true));
+
+        result.Outcome.Should().Be("UpToDate");
+        _client.Verify(c => c.UpdateBranchFromBaseAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<bool>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestCase("tamma-agent[bot]", true)]
+    [TestCase("alice", false)]
+    public async Task SyncBranch_Rebase_OnlyWhenEveryCommitIsTammas(string author, bool rebase)
+    {
+        Allow(); ResolveDriver(GitCredentialSources.Byok); PrWithState("behind");
+        _client.Setup(c => c.ListCommitsAsync(It.IsAny<ListCommitsRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok<IReadOnlyList<Commit>>(new[] { new Commit("a", "m", author, DateTimeOffset.UtcNow) }));
+        _client.Setup(c => c.UpdateBranchFromBaseAsync("acme", "widgets", "15", null, rebase, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(true));
+
+        var result = await _sut.SyncPullRequestBranchAsync(_tenant, Repo, 15, SyncBody(rebase: true));
+
+        result.AppliedMergeStrategy.Should().Be(rebase ? "rebase" : "merge");
+    }
+
+    [Test]
+    public async Task SyncBranch_UpdateHitsAConflict_IsConflict()
+    {
+        Allow(); ResolveDriver(GitCredentialSources.Byok); PrWithState("behind");
+        _client.Setup(c => c.UpdateBranchFromBaseAsync("acme", "widgets", "15", null, false, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Fail<bool>(new PlatformError.InvalidRequest("merge_conflict", null)));
+
+        var result = await _sut.SyncPullRequestBranchAsync(_tenant, Repo, 15, SyncBody());
+
+        result.Outcome.Should().Be("Conflict");
+    }
+
+    [Test]
+    public async Task SyncBranch_ClosedPr_Fails()
+    {
+        Allow(); ResolveDriver(GitCredentialSources.Byok);
+        _client.Setup(c => c.GetPullRequestAsync("acme", "widgets", "15", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(Pr(state: PullRequestState.Closed, mergeable: true)));
+
+        var result = await _sut.SyncPullRequestBranchAsync(_tenant, Repo, 15, SyncBody());
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(GitFailureCodes.NotMergeable);
+    }
+
+    // ===================================================================
     // Cross-tenant guard (AC2) — FIRST, fail-closed
     // ===================================================================
 

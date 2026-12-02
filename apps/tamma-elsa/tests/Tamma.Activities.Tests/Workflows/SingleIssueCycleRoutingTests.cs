@@ -516,11 +516,18 @@ public class SingleIssueCycleRoutingTests
         // completion enters the check step; Supported runs the CI gate; ONLY a
         // CI pass proceeds to the merge-approval gate (an Unsupported platform
         // takes the DG-7 alternative step onto the HUMAN merge gate).
+        // branch-sync sits first: the TDD loop completion syncs the branch with its
+        // base, and only a synced branch enters the CI check step.
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "HasMoreTasks" &&
             c.Source.Port == "False" &&
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "BranchSync")
+            .Should().BeTrue("the branch is synced with its base when the TDD loop is done");
+        _flowchart.Connections.Any(c =>
+            c.Source.Activity.Id == "BranchSyncRoute" &&
+            c.Source.Port == "Synced" &&
             WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "CheckCiSupported")
-            .Should().BeTrue("the CI check step must be entered when the TDD loop is done");
+            .Should().BeTrue("the CI check step must be entered once the branch is synced");
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "CheckCiSupported" &&
             c.Source.Port == "Supported" &&

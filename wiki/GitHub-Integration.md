@@ -14,6 +14,12 @@ Only the issue author, the repository owner, or someone with write access can an
 
 The coding agent, the code review and the security scan run in the team's own GitHub Actions, through a workflow Tamma installs in the repository: `.github/workflows/tamma-agent.yml` and the scripts under `.github/tamma/scripts/`. Agent keys are repository secrets. They stay on the runner; Tamma never sees them.
 
+### Runner 1.3.0: conflict resolution
+
+Runner 1.3.0 adds the `resolve-conflicts` task used by [Branch Sync](Workflow-Branch-Sync). The runner merges the base branch into the pull request branch, starts the agent on the conflicted files, and checks the agent's report (`.tamma/conflicts.json`). Any file marked `unsure`, or any conflict markers left, fails the run and the branch goes to a person. Branch Sync needs 1.3.0 on the repository's default branch; with an older runner, Tamma does not dispatch the run and hands the branch to a person. The upgrade steps are the same as below.
+
+A push to a base branch now also matters: Tamma listens to GitHub `push` events and runs Branch Sync for each open, non-draft Tamma pull request into that branch that now has conflicts.
+
 ### Upgrading to runner 1.2.0
 
 Runner 1.2.0 is needed for the [Code Review Panel](Workflow-Code-Review-Panel) and the [Security Scan](Workflow-Security-Scan). Both run the copy of the runner on the pull request's **base branch**, so that is where 1.2.0 has to be.
@@ -35,7 +41,7 @@ How to upgrade:
 - With the GitHub App: `POST /api/v1/repos/{owner}/{repo}/runner/install` with the body `{"upgrade": true}`. It opens a pull request with the new files. The runner is upgraded once that pull request is merged into the base branch.
 - Without the App: run `apps/tamma-elsa/runner/github-actions/install-runner.sh --repo <path> --upgrade` from a Tamma checkout, commit the files, and merge them into the base branch.
 
-Until the base branch has 1.2.0, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.2.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
+Until the base branch has 1.2.0, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.3.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
 
 Optional repository variables for the scan:
 

@@ -386,6 +386,15 @@ public class TammaApiClient
         return SendJsonAsync<GitCallResponse>(HttpMethod.Put, url, request, tenantId, ct);
     }
 
+    /// <summary>branch-sync — <c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync</c>.</summary>
+    [PerformsEffect(ExternalEffect.GitPullRequestSyncBranch)]
+    public virtual Task<GitCallResponse?> SyncPullRequestBranchAsync(
+        string repo, int prNumber, GitSyncBranchRequest request, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/pull-requests/{prNumber}/sync";
+        return SendJsonAsync<GitCallResponse>(HttpMethod.Post, url, request, tenantId, ct);
+    }
+
     /// <summary>Story 38-1 (AC5) — <c>PATCH /api/v1/git/{owner}/{repo}/issues/{n}</c>.</summary>
     [PerformsEffect(ExternalEffect.GitIssuePatch)]
     public Task<GitCallResponse?> UpdateIssueStatusAsync(

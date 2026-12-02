@@ -1568,6 +1568,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["expectedHeadSha"] = judgedSha.Get(ctx) ?? "",
                 // The merge must not close the issue: the cycle closes it after deploying.
                 ["closeAssociatedIssue"] = false,
+                // branch-sync at the gate needs the base and the work item (conflict prompt).
+                ["baseBranch"] = baseBranch.Get(ctx) ?? "",
+                ["workItemJson"] = workItemJson.Get(ctx) ?? "",
             }),
             WaitForCompletion = new(true), // block until the human decides + the gate acts
             Result = new(subResult),       // capture the gate's outputs (incl. `outcome`)
@@ -1602,10 +1605,16 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 new FlowSwitchCase("Reject", ctx => gateOutcome.Get(ctx) == "reject"),
                 // The merge was refused: the branch moved after it was scanned and reviewed.
                 new FlowSwitchCase("Stale", ctx => gateOutcome.Get(ctx) == MergeApprovalWorkflow.StaleOutcome),
+                // The branch was updated from its base at the gate (CI re-ran): nothing was
+                // merged. Re-scan and re-review the new commit, then ask the person again.
+                new FlowSwitchCase("Synced", ctx => gateOutcome.Get(ctx) == MergeApprovalWorkflow.SyncedOutcome),
                 new FlowSwitchCase("Escalated", ctx => true), // escalated + any unknown
             },
         };
         gateOutcomeSwitch.SetDisplayText("Gate Outcome");
+
+        var notifyBranchSyncedAtGate = NotifyIssue("NotifyBranchSyncedAtGate", repository, issueNumber,
+            "🔄 The base branch moved, so Tamma brought the pull request up to date before merging and re-ran the tests. It will scan and review the new commit and then ask for merge approval again.");
 
         // Non-merge terminals: reject = human handoff; escalated = error report.
         var notifyMergeRejected = NotifyIssue("NotifyMergeRejected", repository, issueNumber,
@@ -2048,6 +2057,58 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             ctx => tddAgentError.Get(ctx) ?? "the agent run timed out or could not be dispatched");
 
         // ================================================================
+        // branch-sync — right before the CI gate, bring the branch up to date with
+        // its base (only when the platform says the merge needs it) and resolve
+        // conflicts. Everything after (CI, scan, review panel, merge gate) then
+        // sees the synced code, so the child does not re-run CI itself (reTest=false).
+        // Synced → the CI gate. A person is needed → needs-human. Anything else →
+        // the loud sink.
+        // ================================================================
+        var branchSync = new DispatchWorkflow
+        {
+            Id = "BranchSync",
+            Name = "Branch Sync",
+            WorkflowDefinitionId = new(BranchSyncWorkflow.DefinitionId),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["prNumber"] = prNumber.Get(ctx),
+                ["branchName"] = branchName.Get(ctx),
+                ["baseBranch"] = baseBranch.Get(ctx) ?? "",
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+                ["workItemJson"] = workItemJson.Get(ctx) ?? "",
+                ["reTest"] = false,
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        branchSync.SetDisplayText("Branch Sync");
+
+        var branchSyncRoute = new FlowSwitch
+        {
+            Id = "BranchSyncRoute",
+            Name = "Branch Sync Result",
+            Cases =
+            {
+                new FlowSwitchCase("Synced", ctx =>
+                    Tamma.Core.BranchSync.BranchSyncOutcome.IsSynced(ReadString(subResult.Get(ctx), "outcome"))),
+                new FlowSwitchCase("NeedsHuman", ctx =>
+                    ReadString(subResult.Get(ctx), "outcome") == Tamma.Core.BranchSync.BranchSyncOutcome.NeedsHuman),
+            },
+        };
+        branchSyncRoute.SetDisplayText("Branch Sync Result");
+
+        var branchSyncUnknown = StepGate("BranchSyncUnknown", "Branch Sync Result Unknown",
+            _ => false, failedStepId, failedDetail, "branch-sync",
+            ctx => $"branch-sync returned no outcome the cycle can route: '{ReadString(subResult.Get(ctx), "outcome")}'");
+
+        var notifyBranchSyncNeedsHuman = NotifyIssue("NotifyBranchSyncNeedsHuman", repository, issueNumber,
+            "⚠️ Tamma could not bring the pull request branch up to date with its base branch. The reason is on the pull request. A person needs to resolve the conflicts.",
+            new[] { "needs-human" });
+        var reportBranchSyncNeedsHuman = NeedsHumanReport("ReportBranchSyncNeedsHuman", "Report Branch Sync Needs Human", issueNumber);
+
+        // ================================================================
         // CI gate after the TDD loop, before approval (Phase A §Missing #4) —
         // dispatch the EXISTING ci-with-debug-retry sub-workflow (bounded CI
         // debug-retry) for the PR branch. Passed → code review + merge gate;
@@ -2181,6 +2242,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 tddForTask, incrementTask,
                 tddResultOk, tddWaitEscalate,
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
+                branchSync, branchSyncRoute, branchSyncUnknown, notifyBranchSyncNeedsHuman, reportBranchSyncNeedsHuman,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
                 securityScan, securityScanOk, securityScanRoute, securityScanRouteUnknown, notifySecurityBlocked, reportSecurityBlocked,
                 scanRunnerOutdatedCheck, notifyRunnerOutdatedAtScan, emitRunnerOutdatedAtScan, reportRunnerOutdatedAtScan,
@@ -2190,6 +2252,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 notifySecurityUnavailable, codeReviewPanel, reviewPanelOk,
                 reviewApproved,
                 reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
+                notifyBranchSyncedAtGate,
                 extractGateOutcome, gateOutcomeSwitch,
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
                 waitForMerged, closeIssue, closeIssueOk, postResolved, postResolvedOk, deploymentPipeline, deployOk,
@@ -2458,7 +2521,15 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // the CI gate exactly as today; unsupported → the DG-7
                 // alternative step (skip-with-audit → code review + the HUMAN
                 // merge gate; never an auto-merge without CI).
-                ConnectOutcome(hasMoreTasks, "False", checkCiSupported),
+                // branch-sync first: the CI gate and everything after see the synced code.
+                ConnectOutcome(hasMoreTasks, "False", branchSync),
+                Connect(branchSync, branchSyncRoute),
+                ConnectOutcome(branchSyncRoute, "Synced", checkCiSupported),
+                ConnectOutcome(branchSyncRoute, "NeedsHuman", notifyBranchSyncNeedsHuman),
+                ConnectOutcome(branchSyncRoute, "NeedsHuman", reportBranchSyncNeedsHuman),
+                Connect(reportBranchSyncNeedsHuman, finish),
+                ConnectOutcome(branchSyncRoute, "Default", branchSyncUnknown),
+                ConnectOutcome(branchSyncUnknown, "False", emitStepFailed),
                 ConnectOutcome(checkCiSupported, "Supported", ciGate),
                 ConnectOutcome(checkCiSupported, "Unsupported", markCiSkipped),
                 // The CI gate's result routes through the §4.3 safety net
@@ -2549,6 +2620,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
 
                 // reject → human-handoff terminal (loud), never waitForMerged
                 // Refused right before the merge because the branch moved: a person takes over.
+                // synced → tell the issue, then the scan → review → gate path again.
+                ConnectOutcome(gateOutcomeSwitch, "Synced", notifyBranchSyncedAtGate),
+                ConnectOutcome(gateOutcomeSwitch, "Synced", securityScan),
                 ConnectOutcome(gateOutcomeSwitch, "Stale", notifyJudgedHeadStaleAtMerge),
                 ConnectOutcome(gateOutcomeSwitch, "Stale", emitJudgedHeadStaleAtMerge),
                 Connect(emitJudgedHeadStaleAtMerge, reportJudgedHeadStaleAtMerge),

@@ -295,6 +295,26 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     // ================================================================
 
     /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<PullRequest>>> ListOpenPullRequestsAsync(
+        string owner, string repoName, string targetBranch, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(targetBranch);
+
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}/pulls" +
+                   $"?state=open&base={Encode(targetBranch)}&per_page=100";
+        var result = await _http
+            .GetJsonAsync<List<GitHubPullRequestDto>>(path, ct)
+            .ConfigureAwait(false);
+        return result.Map(list =>
+        {
+            IReadOnlyList<PullRequest> prs = list.Select(MapPullRequest).ToList();
+            return prs;
+        });
+    }
+
+    /// <inheritdoc />
     public async Task<PlatformResult<IReadOnlyList<PullRequest>>> ListOpenPullRequestsForBranchAsync(
         string owner, string repoName, string sourceBranch, string targetBranch,
         CancellationToken ct = default)
@@ -932,6 +952,60 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
                 $"/repos/{Encode(request.Owner)}/{Encode(request.RepoName)}/issues", body, ct)
             .ConfigureAwait(false);
         return result.Map(MapIssue);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>Merge: REST <c>PUT /pulls/{n}/update-branch</c>, answered 202; GitHub writes
+    /// the merge commit shortly after. Rebase: the GraphQL <c>updatePullRequestBranch</c>
+    /// mutation with <c>updateMethod: REBASE</c> (REST has no rebase). A conflict is mapped
+    /// to the <c>merge_conflict</c> code so callers do not have to read GitHub's wording.</remarks>
+    public async Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+        string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+        bool rebase = false, CancellationToken ct = default)
+    {
+        PlatformResult<bool> result;
+        if (!rebase)
+        {
+            var body = new Dictionary<string, object?>();
+            if (!string.IsNullOrWhiteSpace(expectedHeadSha))
+            {
+                body["expected_head_sha"] = expectedHeadSha.Trim();
+            }
+            result = await _http
+                .SendNoContentAsync(HttpMethod.Put, $"{PullPath(owner, repoName, prNumber)}/update-branch", body, ct)
+                .ConfigureAwait(false);
+        }
+        else
+        {
+            var pr = await _http
+                .GetJsonAsync<GitHubPullRequestDto>(PullPath(owner, repoName, prNumber), ct)
+                .ConfigureAwait(false);
+            if (pr is not PlatformResult<GitHubPullRequestDto>.Ok prOk)
+            {
+                return pr.Map(_ => false);
+            }
+            if (string.IsNullOrWhiteSpace(prOk.Value.NodeId))
+            {
+                return PlatformResult<bool>.FromError(new PlatformError.InvalidRequest(
+                    "invalid_request", $"could not resolve node_id for PR #{prNumber}"));
+            }
+            const string mutation =
+                "mutation($pullRequestId: ID!, $expectedHeadOid: GitObjectID) { updatePullRequestBranch(input: { pullRequestId: $pullRequestId, expectedHeadOid: $expectedHeadOid, updateMethod: REBASE }) { pullRequest { number } } }";
+            var gql = await _http
+                .PostGraphQlAsync(mutation, new
+                {
+                    pullRequestId = prOk.Value.NodeId,
+                    expectedHeadOid = string.IsNullOrWhiteSpace(expectedHeadSha) ? null : expectedHeadSha.Trim(),
+                }, ct)
+                .ConfigureAwait(false);
+            result = gql.Map(_ => true);
+        }
+
+        return result is PlatformResult<bool>.Failed { Error: PlatformError.InvalidRequest invalid }
+            && invalid.Code is "validation_failed" or "graphql_errors"
+            && (invalid.Hint ?? "").Contains("conflict", StringComparison.OrdinalIgnoreCase)
+            ? PlatformResult<bool>.FromError(new PlatformError.InvalidRequest("merge_conflict", invalid.Hint))
+            : result;
     }
 
     /// <inheritdoc />

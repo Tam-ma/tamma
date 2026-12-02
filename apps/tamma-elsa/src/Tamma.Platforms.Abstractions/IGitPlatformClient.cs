@@ -61,6 +61,22 @@ public interface IGitPlatformClient
         CommitFilesRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// Bring a pull request's branch up to date by merging its base branch into it
+    /// (GitHub <c>PUT /pulls/{n}/update-branch</c>). The update is accepted, not finished:
+    /// the platform writes the merge commit shortly after. When the base and the branch
+    /// conflict the result is <see cref="PlatformError.InvalidRequest"/> with code
+    /// <c>"merge_conflict"</c>. <paramref name="expectedHeadSha"/> (optional) refuses the
+    /// update when the branch has moved. <paramref name="rebase"/> replays the branch's
+    /// commits on the base instead of merging (the caller decides when that is safe).
+    /// Capability:
+    /// <see cref="PlatformCapability.UpdateBranch"/>; a driver without it MUST return
+    /// <see cref="PlatformError.InvalidRequest"/> with code <c>"capability_unsupported"</c>.
+    /// </summary>
+    Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+        string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+        bool rebase = false, CancellationToken ct = default);
+
+    /// <summary>
     /// Create a new branch from an existing SHA.
     /// </summary>
     Task<PlatformResult<Branch>> CreateBranchAsync(
@@ -100,6 +116,19 @@ public interface IGitPlatformClient
     Task<PlatformResult<IReadOnlyList<PullRequest>>> ListOpenPullRequestsForBranchAsync(
         string owner, string repoName, string sourceBranch, string targetBranch,
         CancellationToken ct = default);
+
+    /// <summary>
+    /// List the OPEN pull requests that target <paramref name="targetBranch"/> (first page,
+    /// up to 100). branch-sync uses it when the base branch moves. Capability:
+    /// <see cref="PlatformCapability.UpdateBranch"/>; a driver without it answers
+    /// <see cref="PlatformError.InvalidRequest"/> with code <c>"capability_unsupported"</c>
+    /// (the default here).
+    /// </summary>
+    Task<PlatformResult<IReadOnlyList<PullRequest>>> ListOpenPullRequestsAsync(
+        string owner, string repoName, string targetBranch, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<PullRequest>>.FromError(
+            new PlatformError.InvalidRequest("capability_unsupported",
+                "this git platform driver does not list pull requests by base branch")));
 
     /// <summary>
     /// Update an existing PR's title and/or body (null = leave as-is).

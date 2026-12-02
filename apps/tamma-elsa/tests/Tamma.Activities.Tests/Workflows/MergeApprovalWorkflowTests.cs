@@ -111,7 +111,9 @@ public class MergeApprovalWorkflowTests
     {
         HasEdge("WaitMergeApproval", "Merge", "EmitMergeRequested").Should().BeTrue(
             "the Merge decision must first emit a MERGE.REQUESTED DCB event");
-        HasEdge("EmitMergeRequested", null, "DispatchMerge").Should().BeTrue();
+        // branch-sync runs first; only an up-to-date branch reaches the merge.
+        HasEdge("EmitMergeRequested", null, "DispatchBranchSync").Should().BeTrue();
+        Reachable("DispatchBranchSync").Should().Contain("DispatchMerge");
 
         var dispatch = _flowchart.Activities
             .OfType<DispatchWorkflow>()

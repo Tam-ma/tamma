@@ -486,6 +486,63 @@ public sealed class GitHubPlatformClientTests
     }
 
     [Test]
+    public async Task UpdateBranchFromBase_puts_update_branch_with_the_expected_head()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/update-branch",
+            HttpStatusCode.Accepted, """{ "message": "Updating pull request branch." }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7", " abc123 ");
+
+        result.Should().BeOfType<PlatformResult<bool>.Ok>();
+        handler.Requests.First().Body.Should().Contain("\"expected_head_sha\":\"abc123\"");
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_conflict_maps_to_merge_conflict()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/update-branch",
+            HttpStatusCode.UnprocessableEntity, """{ "message": "merge conflict between base and head" }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7");
+
+        var err = result.Should().BeOfType<PlatformResult<bool>.Failed>().Subject.Error;
+        err.Should().BeOfType<PlatformError.InvalidRequest>()
+            .Which.Code.Should().Be("merge_conflict");
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_rebase_runs_the_graphql_rebase_update()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7", HttpStatusCode.OK, PrJson());
+        handler.EnqueueJson(HttpMethod.Post, $"{Api}/graphql", HttpStatusCode.OK,
+            """{ "data": { "updatePullRequestBranch": { "pullRequest": { "number": 7 } } } }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7", "abc", rebase: true);
+
+        result.Should().BeOfType<PlatformResult<bool>.Ok>();
+        var gql = handler.Requests.Single(r => r.Url == $"{Api}/graphql");
+        gql.Body.Should().Contain("updateMethod: REBASE").And.Contain("PR_node1").And.Contain("abc");
+        handler.Requests.Should().NotContain(r => r.Url.EndsWith("/update-branch"));
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_other_validation_errors_stay_validation_failed()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/update-branch",
+            HttpStatusCode.UnprocessableEntity, """{ "message": "expected head sha didn't match current head ref." }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7", "abc");
+
+        var err = result.Should().BeOfType<PlatformResult<bool>.Failed>().Subject.Error;
+        err.Should().BeOfType<PlatformError.InvalidRequest>()
+            .Which.Code.Should().Be("validation_failed");
+    }
+
+    [Test]
     public async Task MergePullRequest_405_maps_to_not_mergeable()
     {
         var (client, handler) = Build();

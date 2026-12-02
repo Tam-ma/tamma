@@ -83,6 +83,8 @@ public class BrainCellBridgeExecutionTests
         r = await NextAsync(r, "implement", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "verify");
         r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        ExpectExecute(r, "sync");
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "review");
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
         r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
@@ -127,6 +129,12 @@ public class BrainCellBridgeExecutionTests
         r = await NextAsync(r, "repair", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "verify");
         r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        ExpectExecute(r, "sync");
+        // The base moved: sync merged it in, so verify runs again before review.
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded, changed: true));
+        ExpectExecute(r, "verify");
+        r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded, testsPassed: true));
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded, changed: false));
         ExpectExecute(r, "review").Role.Should().Be(BrainRole.Reviewer);
 
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
@@ -657,6 +665,7 @@ public class BrainCellBridgeExecutionTests
             spawn.Children.Select(c => new InternalChildResult { ElsaInstanceId = c.ElsaInstanceId, Outcome = ChildOutcome.Completed }).ToList());
         ExpectExecute(r, "verify");
         r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "open_pull_request", Receipt(ReceiptStatus.Succeeded));
@@ -1008,7 +1017,7 @@ public class BrainCellBridgeExecutionTests
     private async Task<InternalCellDirectiveResponse> DriveToAsync(string title, string stage, List<string>? labels = null)
     {
         var r = await StartAsync(title, labels);
-        foreach (var s in new[] { "plan", "implement", "verify", "review", "push", "open_pull_request", "merge" })
+        foreach (var s in new[] { "plan", "implement", "verify", "sync", "review", "push", "open_pull_request", "merge" })
         {
             if (s == stage) return r;
             r = await NextAsync(r, s, Receipt(ReceiptStatus.Succeeded));
@@ -1085,7 +1094,7 @@ public class BrainCellBridgeExecutionTests
 
     private static StepReceipt Receipt(
         ReceiptStatus status, bool? testsPassed = null, bool? reviewApproved = null, string? notes = null,
-        ActionOutcome? actionOutcome = null, string? actionKey = null) => new()
+        ActionOutcome? actionOutcome = null, string? actionKey = null, bool? changed = null) => new()
     {
         Status = status,
         Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
@@ -1094,6 +1103,7 @@ public class BrainCellBridgeExecutionTests
         Notes = notes,
         ActionOutcome = actionOutcome,
         ActionKey = actionKey,
+        Changed = changed,
     };
 
     private static ProviderOffer Offer(string provider, ModelTier tier)

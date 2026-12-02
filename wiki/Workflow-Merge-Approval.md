@@ -14,7 +14,10 @@ The Merge Approval workflow is the human gate before a merge. It waits on a book
 
 ```
 Read Inputs -> Wait Merge Approval (bookmark: a person decides)
-   |-- Merge   -> Emit MERGE.REQUESTED -> Dispatch Merge (waits) -> Merge Succeeded?
+   |-- Merge   -> Emit MERGE.REQUESTED -> Branch Sync (waits, re-runs CI if it changed the branch)
+   |              |-- changed, or the head moved from the judged commit -> outcome = "synced"
+   |              |-- needs a person -> escalate -> outcome = "escalated"
+   |              '-- up to date -> Dispatch Merge (waits) -> Merge Succeeded?
    |                |-- yes -> outcome = "merge"
    |                '-- no  -> Emit MERGE.FAILED -> Refused: Head Moved?
    |                             |-- yes -> outcome = "stale"
@@ -25,6 +28,12 @@ Read Inputs -> Wait Merge Approval (bookmark: a person decides)
    |-- Invalid -> escalate -> outcome = "escalated"
    '-- TimedOut (no decision within the approval time limit) -> escalate -> outcome = "escalated"
 ```
+
+## Branch sync before the merge
+
+When a person picks **Merge**, the gate first runs [Branch Sync](Workflow-Branch-Sync). If the branch was already up to date and still at the judged commit, the merge goes ahead. If the sync changed the branch, nothing is merged: the gate reports `synced`. The [Single Issue Cycle](Workflow-Single-Issue-Cycle) then scans and reviews the new commit and opens this gate again, so a person always approves the commit that is merged. If the sync needs a person (unsure conflict, failed CI), the gate escalates.
+
+The caller passes `baseBranch` and `workItemJson` for the sync.
 
 ## The head check before the merge
 
@@ -46,6 +55,7 @@ When `expectedHeadSha` is empty (nothing was judged for a commit), the merge has
 | `merge` | A person chose merge and the merge succeeded |
 | `reject` | A person rejected the pull request |
 | `stale` | A person chose merge, but the branch moved after it was scanned and reviewed. Nothing was merged |
+| `synced` | A person chose merge, and branch sync changed the branch (or found it moved). Nothing was merged; the caller re-judges the new commit and asks again |
 | `escalated` | The merge failed for another reason, the decision was invalid, nobody decided in time, or the test loop hit its limit. Also the value when the gate returns nothing readable |
 
 The workflow sets `outcome = "escalated"` before anything else runs, so a fault inside the gate can never read as a merge.
@@ -67,13 +77,15 @@ The workflow sets `outcome = "escalated"` before anything else runs, so a fault 
 | `prUrl` | string | Pull request URL |
 | `tenantId` | string | Owning tenant |
 | `expectedHeadSha` | string | The commit that was scanned and reviewed. The merge happens only if the branch is still at it. Empty means no condition |
+| `baseBranch` | string | The pull request's base branch, for branch sync |
+| `workItemJson` | string | The issue, for the conflict-resolution prompt |
 | `closeAssociatedIssue` | bool | Whether the merge closes the issue. The Single Issue Cycle passes `false` and closes the issue itself after deploying |
 
 ## Outputs
 
 | Output | Type | Description |
 |--------|------|-------------|
-| `outcome` | string | `merge`, `reject`, `stale` or `escalated` |
+| `outcome` | string | `merge`, `reject`, `stale`, `synced` or `escalated` |
 | `decision` | string | The person's decision |
 | `feedback` | string | The person's feedback text |
 | `approver` | string | Who decided |

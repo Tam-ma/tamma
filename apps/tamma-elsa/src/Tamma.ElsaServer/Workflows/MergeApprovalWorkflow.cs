@@ -92,6 +92,9 @@ public class MergeApprovalWorkflow : WorkflowBase
         var mergeFailureCodeVar = builder.WithVariable<string>("MergeFailureCode", "").Persisted();
         var breakingChangeVar = builder.WithVariable<bool>("BreakingChange", false).Persisted();
         var closeAssociatedIssueVar = builder.WithVariable<bool>("CloseAssociatedIssue", true).Persisted();
+        var baseBranchVar = builder.WithVariable<string>("BaseBranch", "").Persisted();
+        var workItemJsonVar = builder.WithVariable<string>("WorkItemJson", "").Persisted();
+        var syncOutcomeVar = builder.WithVariable<string>("BranchSyncOutcome", "").Persisted();
 
         var decisionVar = builder.WithVariable<string>("Decision", "").Persisted();
         var feedbackVar = builder.WithVariable<string>("Feedback", "").Persisted();
@@ -144,6 +147,8 @@ public class MergeApprovalWorkflow : WorkflowBase
                 expectedHeadShaVar.Set(ctx, ctx.GetInput<string>("expectedHeadSha") ?? "");
                 breakingChangeVar.Set(ctx, ctx.GetInput<bool>("breakingChange"));
                 closeAssociatedIssueVar.Set(ctx, UpdateIssueStatusWorkflow.ReadOptionalBool(ctx.GetInput<object>("closeAssociatedIssue"), true));
+                baseBranchVar.Set(ctx, ctx.GetInput<string>("baseBranch") ?? "");
+                workItemJsonVar.Set(ctx, ctx.GetInput<string>("workItemJson") ?? "");
                 return (object)repo;
             })
         };
@@ -176,6 +181,74 @@ public class MergeApprovalWorkflow : WorkflowBase
             "EmitMergeRequested", "Emit MERGE.REQUESTED",
             MergeApprovalEvents.MergeRequested,
             issueNumberVar, prNumberVar, tenantIdVar, decisionVar, approverVar, feedbackVar);
+
+        // branch-sync before the merge: the human approved THIS revision. Up to date →
+        // merge it. Changed (updated from the base or conflicts resolved, CI re-run) →
+        // "synced": the cycle re-runs the scan and the review on the new commit and comes
+        // back to this gate, instead of merging a revision nobody approved. A person is
+        // needed → the escalate terminal.
+        var dispatchBranchSync = new DispatchWorkflow
+        {
+            Id = "DispatchBranchSync", Name = "Branch Sync Before Merge",
+            WorkflowDefinitionId = new(BranchSyncWorkflow.DefinitionId),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["prNumber"] = prNumberVar.Get(ctx),
+                ["branchName"] = branchName.Get(ctx),
+                ["baseBranch"] = baseBranchVar.Get(ctx) ?? "",
+                ["issueNumber"] = issueNumberVar.Get(ctx),
+                ["tenantId"] = tenantIdVar.Get(ctx) ?? "",
+                ["workItemJson"] = workItemJsonVar.Get(ctx) ?? "",
+                ["reTest"] = true,
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        dispatchBranchSync.SetDisplayText("Branch Sync Before Merge");
+
+        var branchSyncRoute = new FlowSwitch
+        {
+            Id = "BranchSyncRoute", Name = "Branch Sync Result",
+            Cases =
+            {
+                new Elsa.Workflows.Activities.Flowchart.Models.FlowSwitchCase("UpToDate", ctx =>
+                {
+                    var o = subResult.Get(ctx) is { } r && r.TryGetValue("outcome", out var v) ? v?.ToString() ?? "" : "";
+                    syncOutcomeVar.Set(ctx, o);
+                    return o == Tamma.Core.BranchSync.BranchSyncOutcome.UpToDate;
+                }),
+                new Elsa.Workflows.Activities.Flowchart.Models.FlowSwitchCase("Changed", ctx => Tamma.Core.BranchSync.BranchSyncOutcome.Changed(syncOutcomeVar.Get(ctx))),
+                new Elsa.Workflows.Activities.Flowchart.Models.FlowSwitchCase("NeedsHuman", ctx => true), // needs_human + any unknown → escalate
+            },
+        };
+        branchSyncRoute.SetDisplayText("Branch Sync Result");
+
+        // Up to date, but the branch may still have moved since the scan and review
+        // judged it (a base-push branch-sync resolved conflicts while the gate waited).
+        // Moved → "synced" too: re-judge, never merge a revision nobody approved. Unknown
+        // → the merge itself refuses a moved head.
+        var checkHeadBeforeMerge = new CheckJudgedHeadActivity
+        {
+            Id = "CheckHeadBeforeMerge", Name = "Still At The Judged Commit?",
+            Repository = new Input<string>(ctx => repository.Get(ctx)),
+            BranchName = new Input<string>(ctx => branchName.Get(ctx)),
+            ScannedSha = new Input<string?>(ctx => expectedHeadShaVar.Get(ctx)),
+            ReviewedSha = new Input<string?>(ctx => expectedHeadShaVar.Get(ctx)),
+            IssueNumber = new Input<int>(ctx => issueNumberVar.Get(ctx)),
+            PrNumber = new Input<int>(ctx => prNumberVar.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantIdVar.Get(ctx)),
+        };
+        checkHeadBeforeMerge.SetDisplayText("Still At The Judged Commit?");
+
+        var headPinned = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(expectedHeadShaVar.Get(ctx)))
+        {
+            Id = "HeadPinned", Name = "Merge Pinned To A Commit?",
+        };
+        headPinned.SetDisplayText("Merge Pinned To A Commit?");
+
+        var syncedOutputs = OutputsSequence(
+            "SyncedOutputs", "Synced Outputs", SyncedOutcome, decisionVar, feedbackVar, approverVar);
 
         var dispatchMerge = new DispatchWorkflow
         {
@@ -358,7 +431,7 @@ public class MergeApprovalWorkflow : WorkflowBase
         // ================================================================
         // Flowchart — typed-outcome branching, no dangling edge, no fall-through
         // ================================================================
-        builder.Root = new Flowchart
+        var flowchart = new Flowchart
         {
             Id = "MergeApprovalFlowchart",
             Name = "Merge Approval Flowchart",
@@ -366,7 +439,7 @@ public class MergeApprovalWorkflow : WorkflowBase
             Activities =
             {
                 defaultOutcome, readInputs, waitMerge,
-                emitMergeRequested, dispatchMerge,
+                emitMergeRequested, dispatchBranchSync, branchSyncRoute, headPinned, checkHeadBeforeMerge, syncedOutputs, dispatchMerge,
                 extractMergeSuccess, mergeSucceededCheck,
                 emitMerged, mergeOutputs, emitMergeFailed, mergeRefusedStale, staleOutputs,
                 emitTestDecision, incrementTestIteration, testMaxIterationsCheck,
@@ -385,7 +458,17 @@ public class MergeApprovalWorkflow : WorkflowBase
                 //   success → DECISION.MERGED → merge outputs → finish
                 //   failure → MERGE.FAILED → escalate terminal (loud), never success
                 ConnectOutcome(waitMerge, "Merge", emitMergeRequested),
-                Connect(emitMergeRequested, dispatchMerge),
+                Connect(emitMergeRequested, dispatchBranchSync),
+                Connect(dispatchBranchSync, branchSyncRoute),
+                ConnectOutcome(branchSyncRoute, "UpToDate", headPinned),
+                ConnectOutcome(headPinned, "False", dispatchMerge),
+                ConnectOutcome(headPinned, "True", checkHeadBeforeMerge),
+                ConnectOutcome(checkHeadBeforeMerge, "Current", dispatchMerge),
+                ConnectOutcome(checkHeadBeforeMerge, "Unknown", dispatchMerge),
+                ConnectOutcome(checkHeadBeforeMerge, "Moved", syncedOutputs),
+                ConnectOutcome(branchSyncRoute, "Changed", syncedOutputs),
+                Connect(syncedOutputs, finish),
+                ConnectOutcome(branchSyncRoute, "NeedsHuman", emitEscalated),
                 Connect(dispatchMerge, extractMergeSuccess),
                 Connect(extractMergeSuccess, mergeSucceededCheck),
                 ConnectOutcome(mergeSucceededCheck, "True", emitMerged),
@@ -438,6 +521,10 @@ public class MergeApprovalWorkflow : WorkflowBase
                 Connect(escalateOutputs, finish),
             }
         };
+        // The merge and the synced terminal are each reached from mutually exclusive
+        // branches after the branch-sync: proceed on whichever one ran.
+        FlowJoins.WaitAny(flowchart, dispatchMerge, syncedOutputs);
+        builder.Root = flowchart;
     }
 
     /// <summary>
@@ -541,6 +628,10 @@ public class MergeApprovalWorkflow : WorkflowBase
 
     /// <summary>The gate's outcome when the merge was refused because the branch moved after it was scanned and reviewed.</summary>
     public const string StaleOutcome = "stale";
+
+    /// <summary>The branch was brought up to date with its base at the merge gate (and CI
+    /// re-ran). Nothing was merged; the caller re-judges the new commit and asks again.</summary>
+    public const string SyncedOutcome = "synced";
 
     /// <summary>True for the merge failure code that means "the branch is not at the judged commit".</summary>
     public static bool IsHeadMoved(string? mergeFailureCode)

@@ -2,7 +2,7 @@
 
 Tamma uses [ELSA Workflows](https://elsa-workflows.github.io/elsa-core/) (C# .NET 8) as its orchestration engine. All workflows are **code-first** (defined in C# classes extending `WorkflowBase`) and rendered as visual flowcharts in ELSA Studio.
 
-This page is the index for the 37 development-orchestration workflows in the system. Five additional platform/operations workflows (tenant provisioning, secret rotation, analytics rollup) are listed [at the end](#platform--operations-workflows) without dedicated pages — see [Multi-Tenant Provisioning](Multi-Tenant-Provisioning) for the tenant lifecycle ones.
+This page is the index for the 39 development-orchestration workflows in the system. Five additional platform/operations workflows (tenant provisioning, secret rotation, analytics rollup) are listed [at the end](#platform--operations-workflows) without dedicated pages — see [Multi-Tenant Provisioning](Multi-Tenant-Provisioning) for the tenant lifecycle ones.
 
 ## Workflow Inventory
 
@@ -45,6 +45,8 @@ This page is the index for the 37 development-orchestration workflows in the sys
 | 35 | **Design Proposal** | `design-proposal` | Generate design proposal (alternatives + trade-offs), deliver to issue, human approve/reject gate | [Details](Workflow-Design-Proposal) |
 | 36 | **Security Scan** | `security-scan` | Deterministic scan of a pull request (secrets, vulnerable dependencies, static analysis); a high or critical finding blocks | [Details](Workflow-Security-Scan) |
 | 37 | **Code Review Panel** | `code-review-panel` | Read-only review of a pull request diff by several roles; every member must approve | [Details](Workflow-Code-Review-Panel) |
+| 38 | **Branch Sync** | `branch-sync` | Bring a pull request branch up to date with its base; an agent resolves conflicts, unsure files go to a person | [Details](Workflow-Branch-Sync) |
+| 39 | **Desktop Issue Cycle** | `desktop-issue-cycle` | One issue on a person's machine through Tamma Desktop: plan, implement, verify, sync with the base, review, deliver | [Details](Workflow-Desktop-Issue-Cycle) |
 
 ## Dependency Diagram
 
@@ -87,16 +89,22 @@ ADL Orchestrator (selects work items, manages concurrency)
         |     +-- Debugging
         |           +-- LLM Call
         |           +-- Testing Pipeline
+        +-- Branch Sync (wait) — update from base, resolve conflicts
         +-- CI with Debug Retry (wait)
         +-- Security Scan (wait) — runner scan; a block stops the cycle
         +-- Code Review Panel (wait) — one read-only runner review per role
         +-- Merge Approval (wait) — a person decides
+        |     +-- Branch Sync (wait) — on Merge; a changed branch goes back to scan + review
         |     +-- Merge Complete (wait) — only if the branch is still at the judged commit
         +-- WaitForPRMerged (bookmark, blocks)
         +-- Deployment Pipeline (wait)
               +-- QA stage
               +-- UAT stage
               +-- Production stage
+
+GitHub push to a base branch (webhook)
+  |
+  +-- Branch Sync (one per conflicting Tamma pull request into that base)
 
 Mentorship (independent top-level)
   |

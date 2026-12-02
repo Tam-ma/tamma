@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.2.0
+# tamma-runner-version: 1.3.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -36,7 +36,7 @@ on:
         required: true
         type: string
       task:
-        description: 'Task type: implement, fix, debug, review, test, security-scan'
+        description: 'Task type: implement, fix, debug, review, test, security-scan, resolve-conflicts'
         required: true
         type: string
       plan_json:
@@ -72,7 +72,7 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.2.0'
+  TAMMA_RUNNER_VERSION: '1.3.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
@@ -82,9 +82,9 @@ env:
   # with contents:write can change a script on the base branch but not this
   # file, which needs the separate `workflows` permission. If you customize a
   # script, put its new hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '2c53868d6bba3a78d60e214f1b22543723357d1eb977e55b576a71547e98312d'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '9019092cf289b491ed2981b31e3854e5a2632d2aac549c47cb6c295c6bb14cbf'
-  TAMMA_SHA256_COLLECT_RESULTS: '81fcdea4999971b5e608b899f6b79d4d0632d6bb31c4e15ae658078dadc8b25e'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '3f747562d9a17c173a89a648d2fdfffc459698ac0b1a6d410e9c217388627b3e'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: 'e4a0fb307537a88ea3a8d02179f49ca3c443294b911141c80c938b234b611df5'
+  TAMMA_SHA256_COLLECT_RESULTS: 'a6398dc3057dc25717e1645f8219188b9ed3598f0a0fce861376872f76f5a7fe'
 
 jobs:
   # Two jobs, one set of steps (the YAML anchor below): GitHub sets token
@@ -231,6 +231,43 @@ jobs:
             exit 0
           fi
 
+          # ── task=resolve-conflicts (runner 1.3.0+, branch-sync): merge the base
+          # branch into this branch WITHOUT committing, list the conflicted files,
+          # and hand them to the agent with the rendered developer/resolve-conflicts
+          # prompt. The agent edits files and writes .tamma/conflicts.json; the agent
+          # step then refuses to push unless every conflicted file is reported
+          # resolved and holds no conflict marker. The commit step commits the merge. ──
+          if [ "$TASK" = "resolve-conflicts" ]; then
+            resolve_fail() { printf '%s\n' "$1" > "$TAMMA_DIR/agent-error.txt"; echo "::error::$1"; exit 1; }
+            command -v jq >/dev/null 2>&1 || resolve_fail "A conflict resolution run needs jq on the runner."
+            BASE_BRANCH="$(jq -r '.baseBranch // "main"' "$TAMMA_DIR/plan.json")"
+            git fetch --no-tags origin "$BASE_BRANCH" \
+              || resolve_fail "Could not fetch the base branch origin/${BASE_BRANCH}."
+            # A conflicting merge exits non-zero but leaves MERGE_HEAD; any other
+            # failure (unrelated histories, a dirty tree) leaves none and stops here.
+            if ! git -c user.name="tamma-agent[bot]" -c user.email="tamma-agent[bot]@users.noreply.github.com" \
+                merge --no-commit --no-ff "origin/${BASE_BRANCH}" > "$TAMMA_DIR/merge.log" 2>&1; then
+              [ -f .git/MERGE_HEAD ] || resolve_fail "git could not start the merge of origin/${BASE_BRANCH}."
+            fi
+            git diff --name-only --diff-filter=U > "$TAMMA_DIR/conflicts.txt"
+            {
+              echo "# Tamma conflict resolution"
+              echo
+              echo "You are on branch \`${BRANCH_NAME}\` for issue #${ISSUE_NUMBER}. The runner has merged \`origin/${BASE_BRANCH}\` into it without committing."
+              echo
+              jq -r '.resolvePrompt // ""' "$TAMMA_DIR/plan.json"
+              echo
+              echo "## Files with conflicts"
+              echo
+              if [ -s "$TAMMA_DIR/conflicts.txt" ]; then
+                sed 's/^/- /' "$TAMMA_DIR/conflicts.txt"
+              else
+                echo "(none: the merge applied cleanly; write an empty report)"
+              fi
+            } > "$TAMMA_DIR/INSTRUCTIONS.md"
+            exit 0
+          fi
+
           # ── task=review: a READ-ONLY review with a structured verdict. ──
           # plan_json carries the rendered review prompt (senior_developer/code-review),
           # the base branch and the PR. The agent reads the branch diff, changes
@@ -372,6 +409,36 @@ jobs:
               exit 64
               ;;
           esac
+
+          # task=resolve-conflicts: push only a complete resolution. Every conflicted
+          # file must be reported "resolved" in .tamma/conflicts.json and hold no
+          # conflict marker; anything else fails the run and a person takes over.
+          if [ "$TAMMA_TASK" = "resolve-conflicts" ]; then
+            if [ ! -f "$TAMMA_DIR/conflicts.txt" ]; then
+              echo "unsure: the conflict list is missing" | tee "$TAMMA_DIR/agent-error.txt"
+              exit 1
+            fi
+            unsure=""
+            while IFS= read -r f; do
+              [ -n "$f" ] || continue
+              if ! jq -e --arg p "$f" '[.files[]? | select(.path == $p and .status == "resolved")] | length > 0' \
+                  "$TAMMA_DIR/conflicts.json" >/dev/null 2>&1; then
+                unsure="${unsure}${unsure:+, }${f}"
+              elif [ -f "$f" ] && grep -qE '^(<<<<<<<|>>>>>>>)( |$)' "$f"; then
+                unsure="${unsure}${unsure:+, }${f} (conflict markers left)"
+              else
+                git add -- "$f"
+              fi
+            done < "$TAMMA_DIR/conflicts.txt"
+            if [ -n "$unsure" ]; then
+              printf 'unsure: %s\n' "$unsure" | tee "$TAMMA_DIR/agent-error.txt"
+              exit 1
+            fi
+            if [ -n "$(git diff --name-only --diff-filter=U)" ]; then
+              echo "unsure: files are still unmerged" | tee "$TAMMA_DIR/agent-error.txt"
+              exit 1
+            fi
+          fi
 
       # ── 5b. task=security-scan: the deterministic scan, in place of the agent. ──
       # No agent key is in this step's environment: the scan runs no model. The

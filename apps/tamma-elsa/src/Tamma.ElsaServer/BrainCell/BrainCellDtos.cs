@@ -158,6 +158,11 @@ public sealed class StepReceipt
     [JsonPropertyName("action_key")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActionKey { get; init; }
+
+    /// <summary>Sync stage: true when the branch got new commits from its base (verify runs again).</summary>
+    [JsonPropertyName("changed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Changed { get; init; }
 }
 
 public sealed class InternalCellStartRequest

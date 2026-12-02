@@ -80,6 +80,8 @@ public enum AgentAction
     // free-text (developer, context-scan) so the Findings-producing triage-context
     // use is a document contract while ContextGatheringWorkflow keeps context-scan free-text.
     [Wire("triage-context-scan")] TriageContextScan,
+    // branch-sync — resolve merge conflicts after the base branch is merged into a Tamma branch.
+    [Wire("resolve-conflicts")] ResolveConflicts,
 
     // tester
     [Wire("plan-test-strategy")] PlanTestStrategy,

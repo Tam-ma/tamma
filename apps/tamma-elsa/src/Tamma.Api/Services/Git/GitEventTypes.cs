@@ -48,6 +48,9 @@ public static class GitEventTypes
     public const string PrLabelsUpdateOperation = "pr_labels_update";
     public const string PrDraftSetOperation = "pr_draft_set";
 
+    // branch-sync — bring a PR branch up to date with its base.
+    public const string BranchSyncOperation = "branch_sync";
+
     public const string BranchCreatedSuccess = "GIT.BRANCH_CREATED.SUCCESS";
     public const string BranchCreatedFailed = "GIT.BRANCH_CREATED.FAILED";
 
@@ -102,6 +105,9 @@ public static class GitEventTypes
 
     public const string PrDraftSetSuccess = "GIT.PR_DRAFT_SET.SUCCESS";
     public const string PrDraftSetFailed = "GIT.PR_DRAFT_SET.FAILED";
+
+    public const string BranchSyncSuccess = "GIT.BRANCH_SYNC.SUCCESS";
+    public const string BranchSyncFailed = "GIT.BRANCH_SYNC.FAILED";
 
     // ── Epic 31 P5 M2 — §4 degradation audit events (silent skips are
     //    forbidden; every alternative-step trip is on the record). These are
