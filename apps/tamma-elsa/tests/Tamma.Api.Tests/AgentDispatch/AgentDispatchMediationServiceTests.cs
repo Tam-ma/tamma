@@ -283,13 +283,13 @@ public class AgentDispatchMediationServiceTests
     };
 
     [Test]
-    public async Task Trigger_Review_OfTheDefaultBranchItself_IsDispatched_OnRunner160()
+    public async Task Trigger_Review_OfTheDefaultBranchItself_IsDispatched_OnRunner170()
     {
         // Final acceptance on a split parent: the children are merged, so the trusted
         // default branch is what is judged.
         Allow();
         DefaultBranchIs(BaseBranch);
-        InstalledWorkflow("# tamma-runner-version: 1.6.0\n");
+        InstalledWorkflow("# tamma-runner-version: 1.7.0\n");
 
         var result = await _sut.TriggerRunAsync(_tenant, Repo, DefaultBranchReview());
 
@@ -302,12 +302,12 @@ public class AgentDispatchMediationServiceTests
     {
         Allow();
         DefaultBranchIs(BaseBranch);
-        InstalledWorkflow("# tamma-runner-version: 1.5.0\n");
+        InstalledWorkflow("# tamma-runner-version: 1.6.0\n");
 
         var result = await _sut.TriggerRunAsync(_tenant, Repo, DefaultBranchReview());
 
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.6.0");
+        result.FailureReason.Should().Contain("1.7.0");
         _actions.DispatchCalls.Should().BeEmpty("an older runner refuses a review with no diff");
     }
 
@@ -316,7 +316,7 @@ public class AgentDispatchMediationServiceTests
     {
         Allow();
         DefaultBranchIs("trunk");
-        InstalledWorkflow("# tamma-runner-version: 1.6.0\n");
+        InstalledWorkflow("# tamma-runner-version: 1.7.0\n");
 
         var review = await _sut.TriggerRunAsync(_tenant, Repo, DefaultBranchReview());
         review.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
@@ -442,7 +442,7 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.6.0");
+        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.7.0");
         _actions.DispatchCalls.Should().BeEmpty();
     }
 

@@ -269,7 +269,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             // a review runner).
             if (RequiredRunnerVersion(body.Inputs) is { } readOnlyFloor)
             {
-                // Only 1.6.0+ reviews a branch with no diff against its base (default-branch inspection).
+                // Only 1.7.0+ reviews a branch with no diff against its base (default-branch inspection).
                 var required = inspectsDefaultBranch ? DefaultBranchReviewRunnerVersion : readOnlyFloor;
                 var what = ReadOnlyTaskName(body.Inputs);
                 var installed = probe is PlatformResult<byte[]>.Ok read
@@ -444,10 +444,10 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
-    internal const string ShippedRunnerVersion = "1.6.0";
+    internal const string ShippedRunnerVersion = "1.7.0";
 
     /// <summary>The first runner version that reviews the default branch itself (no diff against its base).</summary>
-    internal const string DefaultBranchReviewRunnerVersion = "1.6.0";
+    internal const string DefaultBranchReviewRunnerVersion = "1.7.0";
     internal const string RolePromptRunnerVersion = "1.5.0";
 
     /// <summary>

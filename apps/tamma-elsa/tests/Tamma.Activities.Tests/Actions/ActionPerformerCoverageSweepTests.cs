@@ -129,7 +129,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:assess-technical-risk"] = new("Awaiting tech-debt/risk triage workflow.", "41-11"),
             ["agent-action:assess-vulnerability"] = new("Awaiting security audit workflow.", "41-20"),
             ["agent-action:audit-accessibility"] = new("Awaiting design/accessibility review workflow.", "41-28"),
-            ["agent-action:audit-dependencies"] = new("Awaiting dependency audit workflow.", "41-20"),
             ["agent-action:audit-secrets"] = new("Awaiting security audit workflow (metadata-only pin owned by 42-10 AC7).", "41-20"),
             ["agent-action:author-ui-spec"] = new("Awaiting UX/UI spec authoring workflow.", "41-27"),
             ["agent-action:coordinate-release"] = new("Awaiting release coordination workflow.", "41-24"),
@@ -490,6 +489,19 @@ public class ActionPerformerCoverageSweepTests
                 PlaneDispatch,
                 $"agent-action:{wire}",
                 "ResolveConflictsPromptActivity -> runner task resolve-conflicts (branch-sync)"));
+        }
+
+        //        - agent-action:audit-dependencies -> dependency-updates scan run (task deps-scan)
+        var dependencyUpdatesCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DependencyUpdatesWorkflow.cs"));
+        if (dependencyUpdatesCs.Contains("AgentAction.AuditDependencies.ToWire()", StringComparison.Ordinal))
+        {
+            var wire = AgentAction.AuditDependencies.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "DependencyUpdatesWorkflow -> runner task deps-scan (dependency-updates)"));
         }
 
         // 4d. In-process non-HTTP effects verified directly against live code.

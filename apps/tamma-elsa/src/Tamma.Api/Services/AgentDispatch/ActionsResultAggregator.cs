@@ -177,6 +177,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             ReviewSummary = review?.Summary,
             ReviewComments = review?.Comments,
             SecurityScanJson = scan?.ToJson(),
+            ReportJson = unusable is null ? artifact?.Report : null,
             CorrelationId = request.CorrelationId,
         };
     }

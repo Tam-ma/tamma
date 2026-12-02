@@ -19,7 +19,7 @@ Branch names are `tamma/{issueNumber}-{title-slug}` (for example `tamma/42-add-o
 ## Steps
 
 1. **Read Inputs** (line 71). Reads the inputs. When `issueTitle` is empty, it takes the title from `workItemJson` (`title`, `Title`, `name` or `Name`). Defaults: `baseBranch` = `main`, `conflictStrategy` = `suffix`.
-2. **Create Branch** (line 101, `CreateBranchActivity`). Builds a candidate name from the issue number and title, then asks the Tamma API to create it. The API resolves name conflicts with the chosen strategy (`suffix`, `timestamp` or `abort`). Outcomes: `Created` or `Error`.
+2. **Create Branch** (line 101, `CreateBranchActivity`). Builds a candidate name from the issue number and title, then asks the Tamma API to create it. The API resolves name conflicts with the chosen strategy (`suffix`, `timestamp`, `reuse` or `abort`; `reuse` uses an existing branch as it is). Outcomes: `Created` or `Error`.
 3. **Created** → **Emit BRANCH.CREATED.SUCCESS** (line 120) → **Success Outputs** (line 133) → finish.
 4. **Error** → **Failure Outputs** (line 151) → **Emit BRANCH.CREATED.FAILED** (line 167) → finish (line 205).
 
@@ -32,7 +32,7 @@ Branch names are `tamma/{issueNumber}-{title-slug}` (for example `tamma/42-add-o
 | `issueTitle` | string | Optional. Used for the branch name. |
 | `workItemJson` | string | Optional. Title source when `issueTitle` is empty. |
 | `baseBranch` | string | Optional. Default `main`. |
-| `conflictStrategy` | string | Optional. `suffix` (default), `timestamp` or `abort`. |
+| `conflictStrategy` | string | Optional. `suffix` (default), `timestamp`, `reuse` (Dependency Updates) or `abort`. |
 | `tenantId` | string | Optional. Tenant scope for the events. |
 
 ## Outputs

@@ -158,7 +158,7 @@ After CI, two awaited sub-workflows run before a person is asked to approve the 
 
 ### When the Tamma runner is too old
 
-Both gates need runner 1.2.0 on the pull request's base branch. If the runner there is older, the cycle does not end in an error. It comments on the issue and the pull request — "Upgrade the Tamma runner to 1.5.0 to enable code review and security scan", with the upgrade command — adds `needs-human`, and records `REVIEW_GATES.RUNNER.OUTDATED`. The cycle waits for the issue update before reporting `needsHuman` and stopping. See [GitHub Integration](GitHub-Integration) for the upgrade steps.
+Both gates need runner 1.2.0 on the pull request's base branch. If the runner there is older, the cycle does not end in an error. It comments on the issue and the pull request — "Upgrade the Tamma runner to 1.7.0 to enable code review and security scan", with the upgrade command — adds `needs-human`, and records `REVIEW_GATES.RUNNER.OUTDATED`. The cycle waits for the issue update before reporting `needsHuman` and stopping. See [GitHub Integration](GitHub-Integration) for the upgrade steps.
 
 ## Only the judged commit is merged
 

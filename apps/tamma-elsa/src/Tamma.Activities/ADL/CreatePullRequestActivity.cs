@@ -589,6 +589,8 @@ public class CreatePullRequestActivity : Activity
             if (lower.Contains("breaking")) labels.Add("breaking-change");
             if (lower.Contains("doc")) labels.Add("documentation");
             if (lower.Contains("performance") || lower.Contains("perf")) labels.Add("performance");
+            // The dependency flow's labels go on its pull request as they are.
+            if (lower.StartsWith("tamma:deps", StringComparison.Ordinal)) labels.Add(lower);
         }
 
         if (changeSummary is not null)
