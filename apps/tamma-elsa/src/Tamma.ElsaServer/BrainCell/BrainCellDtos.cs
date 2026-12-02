@@ -188,6 +188,10 @@ public sealed class InternalCellStartRequest
     [JsonPropertyName("protocol_version")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ProtocolVersion { get; init; }
+
+    [JsonPropertyName("trigger")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Trigger { get; init; }
 }
 
 public sealed class InternalChildResult

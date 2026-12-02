@@ -71,9 +71,11 @@ public class RepoGitBridgeTests
         wait.Options.Select(o => o.Id).Should().Equal("approve", "decline");
 
         r = await RespondAsync(r, wait.WaitId, "approve");
-        ExpectExecute(r, "commit");
+        ExpectExecute(r, "commit").ExactCalls.Should().ContainSingle().Which
+            .Should().Be(new ExactCall.GitAction("git-commit-push.commit"));
         r = await NextAsync(r, "commit", Receipt("committed"));
-        ExpectExecute(r, "push");
+        ExpectExecute(r, "push").ExactCalls.Should().ContainSingle().Which
+            .Should().Be(new ExactCall.GitAction("git-commit-push.push"));
         r = await NextAsync(r, "push", Receipt("pushed"));
 
         r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
@@ -85,11 +87,35 @@ public class RepoGitBridgeTests
     {
         var r = await StartAsync(RepoGitPolicy.GitCommitPushId);
         r = await NextAsync(r, "stage", Receipt("staged"));
+        var preBlock = r;
         r = await NextAsync(r, "hygiene-check", Receipt("secret-staged", ReceiptStatus.Blocked, secret: 1));
 
         r.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
             .Which.Directive.ReasonCode.Should().Be("blocked-secret");
         (await OutcomeAsync(r)).Should().Be("blocked-secret");
+
+        var approval = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run-1",
+            Caller = Caller(),
+            ElsaInstanceId = r.ElsaInstanceId,
+            BookmarkToken = preBlock.BookmarkToken,
+            WaitId = "approve",
+            Choice = "approve",
+        }, default));
+        approval.Error.Should().Be("instance_finished");
+    }
+
+    [TestCase("pushed", "pushed")]
+    [TestCase("blocked-secret", "blocked-secret")]
+    [TestCase("not-requested", "failed")]
+    public async Task AgentPush_starts_at_the_checked_push_and_never_stages(string receipt, string expected)
+    {
+        var r = await StartAsync(RepoGitPolicy.GitCommitPushId, RepoGitPolicy.AgentPushTrigger);
+        ExpectExecute(r, "push").ExactCalls.Should().ContainSingle().Which
+            .Should().Be(new ExactCall.GitAction("git-commit-push.push"));
+        r = await NextAsync(r, "push", Receipt(receipt));
+        (await OutcomeAsync(r)).Should().Be(expected);
     }
 
     [Test]
@@ -147,9 +173,9 @@ public class RepoGitBridgeTests
         return await call(scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>());
     }
 
-    private async Task<InternalCellDirectiveResponse> StartAsync(string workflowId)
+    private async Task<InternalCellDirectiveResponse> StartAsync(string workflowId, string? trigger = null)
     {
-        var result = await Bridge(b => b.StartAsync(StartRequest(workflowId, "v2"), default));
+        var result = await Bridge(b => b.StartAsync(StartRequest(workflowId, "v2", trigger), default));
         result.Ok.Should().BeTrue($"start failed: {result.StatusCode} {result.Error}");
         return result.Value!;
     }
@@ -204,13 +230,14 @@ public class RepoGitBridgeTests
     private static InternalCaller Caller()
         => new() { TenantId = Tenant, SeatId = Seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
-    private static InternalCellStartRequest StartRequest(string workflowId, string protocolVersion) => new()
+    private static InternalCellStartRequest StartRequest(string workflowId, string protocolVersion, string? trigger = null) => new()
     {
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
         WorkflowId = workflowId,
         Issue = new IssueContext { Title = "Commit agent changes" },
         ProtocolVersion = protocolVersion,
+        Trigger = trigger,
     };
 
     private static StepReceipt Receipt(

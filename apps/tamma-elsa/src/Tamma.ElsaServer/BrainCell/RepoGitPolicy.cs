@@ -18,6 +18,8 @@ public sealed record RepoGitState
     /// <summary>The step whose outcome ended the run (for the failure event type).</summary>
     public string? EndedAtStep { get; init; }
 
+    public bool PushOnly { get; init; }
+
     /// <summary>repo-hygiene: a secret is already tracked, so it stays in history after any fix.</summary>
     public bool SecretTracked { get; init; }
 
@@ -52,6 +54,9 @@ public static class RepoGitPolicy
 {
     public const string GitCommitPushId = "git-commit-push";
     public const string RepoHygieneId = "repo-hygiene";
+    public const string AgentCommitTrigger = "agent-commit";
+    public const string AgentPushTrigger = "agent-push";
+    public const string TriggerInput = "trigger";
 
     // Step ids.
     public const string Stage = "stage";
@@ -87,9 +92,14 @@ public static class RepoGitPolicy
         public const string Failed = "failed";
     }
 
-    public static RepoGitState Initial(string workflowId) => workflowId switch
+    public static bool IsRepoWorkflow(string? workflowId) => workflowId is GitCommitPushId or RepoHygieneId;
+
+    public static RepoGitState Initial(string workflowId, bool pushOnly = false) => workflowId switch
     {
-        GitCommitPushId => new RepoGitState { WorkflowId = workflowId, Step = Stage },
+        GitCommitPushId => new RepoGitState
+        {
+            WorkflowId = workflowId, Step = pushOnly ? Push : Stage, PushOnly = pushOnly,
+        },
         RepoHygieneId => new RepoGitState { WorkflowId = workflowId, Step = HygieneCheck },
         _ => throw new ArgumentOutOfRangeException(nameof(workflowId), workflowId, "unknown repo workflow"),
     };
@@ -97,6 +107,36 @@ public static class RepoGitPolicy
     /// <summary>The approval step's outcome from the human wait.</summary>
     public static string ApprovalOutcome(string? choice, bool timedOut)
         => !timedOut && string.Equals(choice, ChoiceApprove, StringComparison.Ordinal) ? "approved" : "declined";
+
+    // Project onto the repo workflow contract before passing the input to Elsa.
+    // The generic receipt also accepts notes, document summaries and arbitrary action keys.
+    public static string ReceiptJsonFor(string step, StepReceipt receipt)
+    {
+        var outcome = (step, receipt.Outcome) switch
+        {
+            (HygieneCheck, "secret-staged" or "secret-tracked") or (Push, "blocked-secret") => receipt.Outcome,
+            _ when receipt.Status != ReceiptStatus.Succeeded
+                || receipt.ActionOutcome is ActionOutcome.Denied or ActionOutcome.NeedsApproval => "failed",
+            (Stage, "staged" or "nothing-to-commit") or (HygieneCheck, "clean" or "gaps-found")
+                or (Propose, "proposed" or "nothing-to-propose") or (Apply, "applied" or "skipped")
+                or (Commit, "committed") or (Push, "pushed" or "not-requested") => receipt.Outcome,
+            _ => "failed",
+        };
+        var counts = new Dictionary<string, int>();
+        foreach (var category in new[] { "secret", "generated", "local" })
+        {
+            if (receipt.Counts?.TryGetValue(category, out var count) == true && count >= 0)
+                counts[category] = count;
+        }
+        return BrainCellWire.Serialize(new
+        {
+            status = outcome == "failed" ? "failed" : "succeeded",
+            outcome,
+            counts,
+            rules_added = receipt.RulesAdded is >= 0 ? receipt.RulesAdded : null,
+            files_untracked = receipt.FilesUntracked is >= 0 ? receipt.FilesUntracked : null,
+        });
+    }
 
     /// <summary>
     /// Reads a receipt JSON: the contract <c>outcome</c> string plus counts. A missing
@@ -110,18 +150,22 @@ public static class RepoGitPolicy
             using var doc = JsonDocument.Parse(receiptJson);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return new RepoGitReceipt("failed");
-            if (root.TryGetProperty("status", out var status) && status.ValueKind == JsonValueKind.String
-                && status.GetString() == "failed")
-                return new RepoGitReceipt("failed");
             var outcome = root.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String
                 ? o.GetString()
                 : null;
+            var status = root.TryGetProperty("status", out var statusValue) && statusValue.ValueKind == JsonValueKind.String
+                ? statusValue.GetString()
+                : null;
+            var isSecretBlock = status == "blocked" && outcome is "secret-staged" or "secret-tracked" or "blocked-secret";
+            if (status != "succeeded" && !isSecretBlock)
+                outcome = "failed";
+            static int? nonnegative(JsonElement n) =>
+                n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out var value) && value >= 0 ? value : null;
             int? counts(string name) =>
                 root.TryGetProperty("counts", out var c) && c.ValueKind == JsonValueKind.Object
-                && c.TryGetProperty(name, out var n) && n.ValueKind == JsonValueKind.Number
-                    ? n.GetInt32() : null;
+                && c.TryGetProperty(name, out var n) ? nonnegative(n) : null;
             int? number(string name) =>
-                root.TryGetProperty(name, out var n) && n.ValueKind == JsonValueKind.Number ? n.GetInt32() : null;
+                root.TryGetProperty(name, out var n) ? nonnegative(n) : null;
             return new RepoGitReceipt(
                 string.IsNullOrWhiteSpace(outcome) ? "failed" : outcome!,
                 counts("secret"), counts("generated"), counts("local"),
@@ -151,7 +195,7 @@ public static class RepoGitPolicy
     private static RepoGitState AdvanceGit(RepoGitState s, string outcome) => (s.Step, outcome) switch
     {
         // Fail closed: a secret count blocks even if the outcome string says otherwise.
-        (HygieneCheck, _) when s.Secret > 0 => End(s, GitOutcomes.BlockedSecret),
+        (HygieneCheck or Commit or Push, _) when s.Secret > 0 => End(s, GitOutcomes.BlockedSecret),
         (Stage, "staged") => s with { Step = HygieneCheck },
         (Stage, "nothing-to-commit") => End(s, GitOutcomes.NothingToCommit),
         (HygieneCheck, "clean" or "gaps-found") => s with { Step = Approve },
@@ -161,7 +205,7 @@ public static class RepoGitPolicy
         (Approve, _) => End(s, GitOutcomes.Declined),
         (Commit, "committed") => s with { Step = Push },
         (Push, "pushed") => End(s, GitOutcomes.Pushed),
-        (Push, "not-requested") => End(s, GitOutcomes.Committed),
+        (Push, "not-requested") when !s.PushOnly => End(s, GitOutcomes.Committed),
         (Push, "blocked-secret") => End(s, GitOutcomes.BlockedSecret),
         _ => End(s, GitOutcomes.Failed),
     };
@@ -170,14 +214,14 @@ public static class RepoGitPolicy
     {
         (HygieneCheck, "clean") => End(s, HygieneOutcomes.Clean),
         (HygieneCheck, "gaps-found") => s with { Step = Propose },
-        (HygieneCheck, "secret-staged" or "secret-tracked") => s with { Step = Propose, SecretTracked = true },
+        (HygieneCheck, "secret-staged") => s with { Step = Propose },
+        (HygieneCheck, "secret-tracked") => s with { Step = Propose, SecretTracked = true },
         (Propose, "proposed") => s with { Step = Approve },
-        (Propose, "nothing-to-propose") => End(s, s.SecretTracked ? HygieneOutcomes.SecretTrackedRotate : HygieneOutcomes.Clean),
+        (Propose, "nothing-to-propose") or (Approve, "declined") or (Apply, "skipped")
+            => End(s, s.SecretTracked ? HygieneOutcomes.SecretTrackedRotate : HygieneOutcomes.NeedsYou),
         (Approve, "approved") => s with { Step = Apply },
-        (Approve, _) => End(s, HygieneOutcomes.NeedsYou),
         // secret-tracked-rotate wins over fixed: the secret stays in history.
         (Apply, "applied") => End(s, s.SecretTracked ? HygieneOutcomes.SecretTrackedRotate : HygieneOutcomes.Fixed),
-        (Apply, "skipped") => End(s, HygieneOutcomes.NeedsYou),
         _ => End(s, HygieneOutcomes.Failed),
     };
 
@@ -195,11 +239,17 @@ public static class RepoGitPolicy
             HygieneCheck => "Run the shared secret-path check over the repository and the staged paths. Report counts only.",
             Propose => "Propose .gitignore additions and files to untrack. Report counts only.",
             Apply => "Apply the approved .gitignore additions and untrack the approved files. Do not rewrite history.",
-            Commit => "Commit the staged changes.",
+            Commit => "Commit only the approved staged snapshot. Recheck its paths locally before writing. "
+                + "If a secret is present, report failed and the secret count. If the approval is stale, do not commit.",
             Push => "Push the commit if the run asked for it. Recheck the pushed paths against the secret-path list first.",
             _ => s.Step,
         },
-        ExactCalls = new List<ExactCall> { new ExactCall.GitAction(s.Step) },
+        // The existing unscoped commit and push actions belong to the issue cycle.
+        // They must never serve as a fallback for a client without the repo safety checks.
+        ExactCalls = new List<ExactCall>
+        {
+            new ExactCall.GitAction(s.Step is Commit or Push ? $"{s.WorkflowId}.{s.Step}" : s.Step),
+        },
         MaxRetries = 0,
     };
 

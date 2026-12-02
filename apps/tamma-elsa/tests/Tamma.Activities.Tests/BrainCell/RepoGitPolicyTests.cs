@@ -86,11 +86,15 @@ public class RepoGitPolicyTests
 
     [TestCase(new[] { "clean" }, HygieneOutcomes.Clean)]
     [TestCase(new[] { "gaps-found", "proposed", "approved", "applied" }, HygieneOutcomes.Fixed)]
-    [TestCase(new[] { "gaps-found", "nothing-to-propose" }, HygieneOutcomes.Clean)]
+    [TestCase(new[] { "gaps-found", "nothing-to-propose" }, HygieneOutcomes.NeedsYou)]
     [TestCase(new[] { "gaps-found", "proposed", "declined" }, HygieneOutcomes.NeedsYou)]
     [TestCase(new[] { "gaps-found", "proposed", "approved", "skipped" }, HygieneOutcomes.NeedsYou)]
     [TestCase(new[] { "secret-tracked", "proposed", "approved", "applied" }, HygieneOutcomes.SecretTrackedRotate)]
     [TestCase(new[] { "secret-tracked", "nothing-to-propose" }, HygieneOutcomes.SecretTrackedRotate)]
+    [TestCase(new[] { "secret-tracked", "proposed", "declined" }, HygieneOutcomes.SecretTrackedRotate)]
+    [TestCase(new[] { "secret-tracked", "proposed", "approved", "skipped" }, HygieneOutcomes.SecretTrackedRotate)]
+    [TestCase(new[] { "secret-staged", "nothing-to-propose" }, HygieneOutcomes.NeedsYou)]
+    [TestCase(new[] { "secret-staged", "proposed", "approved", "applied" }, HygieneOutcomes.Fixed)]
     [TestCase(new[] { "gaps-found", "proposed", "approved", "failed" }, HygieneOutcomes.Failed)]
     [TestCase(new[] { "failed" }, HygieneOutcomes.Failed)]
     [TestCase(new[] { "bogus" }, HygieneOutcomes.Failed)]
@@ -115,6 +119,52 @@ public class RepoGitPolicyTests
         ReadReceipt("not json").Outcome.Should().Be("failed");
         ReadReceipt("{\"status\":\"succeeded\"}").Outcome.Should().Be("failed");
         ReadReceipt("{\"status\":\"failed\",\"outcome\":\"staged\"}").Outcome.Should().Be("failed");
+    }
+
+    [TestCase(ReceiptStatus.Blocked)]
+    [TestCase(ReceiptStatus.NeedsRevision)]
+    public void Unsuccessful_hygiene_receipt_cannot_request_approval(ReceiptStatus status)
+    {
+        var check = Advance(Initial(GitCommitPushId), new RepoGitReceipt("staged"));
+        var json = ReceiptJsonFor(HygieneCheck, new StepReceipt { Status = status, Outcome = "clean" });
+
+        Advance(check, ReadReceipt(json)).Outcome.Should().Be(GitOutcomes.Failed);
+    }
+
+    [Test]
+    public void Repo_receipt_forwards_only_step_outcomes_and_allowlisted_counts()
+    {
+        const string path = "workspace/.env";
+        var json = ReceiptJsonFor(HygieneCheck, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Outcome = path,
+            ActionKey = path,
+            Notes = path,
+            Counts = new() { [path] = 1, ["secret"] = 1, ["local"] = -1 },
+            Documents = new() { new() { Kind = default, Summary = path, Sha256 = path, ByteLen = 1 } },
+        });
+
+        json.Should().NotContain(path);
+        ReadReceipt(json).Should().Be(new RepoGitReceipt("failed", Secret: 1));
+    }
+
+    [TestCase(Commit, "failed")]
+    [TestCase(Push, "pushed")]
+    public void Checkout_secret_report_blocks_after_approval(string step, string outcome)
+    {
+        var state = Run(GitCommitPushId, "staged", "clean", "approved");
+        if (step == Push)
+            state = Advance(state, new RepoGitReceipt("committed"));
+
+        var json = ReceiptJsonFor(step, new StepReceipt
+        {
+            Status = step == Commit ? ReceiptStatus.Failed : ReceiptStatus.Succeeded,
+            Outcome = outcome,
+            Counts = new() { ["secret"] = 1 },
+        });
+
+        Advance(state, ReadReceipt(json)).Outcome.Should().Be(GitOutcomes.BlockedSecret);
     }
 
     [TestCase(GitOutcomes.Pushed, DesktopDirectiveKinds.Complete)]

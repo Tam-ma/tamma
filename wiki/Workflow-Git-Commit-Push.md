@@ -9,7 +9,7 @@ title: "Workflow: Git Commit Push"
 
 ## Purpose
 
-Commits and pushes changes without ever committing a secret file. A client starts it through the Tamma Brain bridge (`/internal/brain/v1/workflows/start`, protocol `v2`). It runs in both the Desktop and the SaaS pools.
+Coordinates a checked commit and optional push. A client starts it through the Tamma Brain bridge (`/internal/brain/v1/workflows/start`, protocol `v2`). It runs in both the Desktop and the SaaS pools. The optional `agent-push` trigger starts at `push`. An omitted trigger defaults to `agent-commit`.
 
 Every step except `approve` runs on the computer that holds the checkout. The workflow sends one step at a time and reads back a receipt that holds the step outcome and counts. It never sees paths, file names, diffs or commit messages.
 
@@ -35,11 +35,13 @@ Secret files are found by path and file name only, never by reading content. The
 | `stage` | client (`git_action: stage`) | `staged`, `nothing-to-commit` | `hygiene-check`, or end |
 | `hygiene-check` | client (`git_action: hygiene-check`) | `clean`, `gaps-found`, `secret-staged`, `secret-tracked` | `approve`, or end `blocked-secret` |
 | `approve` | cell (`WaitForHumanResponseActivity`, `action_approval`, options `approve` / `decline`) | `approve`, `decline`, expiry | `commit`, or end `declined` |
-| `commit` | client (`git_action: commit`) | `committed` | `push` |
-| `push` | client (`git_action: push`) | `pushed`, `not-requested`, `blocked-secret` | end |
+| `commit` | client (`git_action: git-commit-push.commit`) | `committed`, `failed` | `push`, or end |
+| `push` | client (`git_action: git-commit-push.push`) | `pushed`, `not-requested`, `blocked-secret` | end |
 | `report` | cell | — | sets the output, records the event, writes the terminal directive |
 
-A missing receipt, a `failed` status, or an outcome not in this table ends the run as `failed`. A `secret` count above zero at `hygiene-check` also blocks, whatever the outcome string says.
+A positive `secret` count at `hygiene-check`, `commit`, or `push` ends the run as `blocked-secret`. A missing receipt or unexpected outcome ends the run as `failed`.
+
+The client must implement the scoped Git actions. Commit checks the approved staged snapshot against the shared list before writing. Push checks the paths added in the push range before sending it.
 
 ## Receipts
 

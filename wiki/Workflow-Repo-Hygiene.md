@@ -23,7 +23,7 @@ Files are classified by path and file name only, using `secret-paths.v1.json` (s
 +-------+-------+                         +----+----+            +----+----+            +---+---+
         | clean                                | nothing-to-propose    | decline / expired  | applied → fixed
         v                                      v                       v                    | (secret-tracked-rotate if a
-      clean              clean (or secret-tracked-rotate)          needs-you                |  secret was tracked)
+      clean              needs-you (or secret-tracked-rotate)      needs-you                |  secret was tracked)
                                                                                             | skipped → needs-you
                                                                                             | failed → failed
                                    all paths end at: report
@@ -39,7 +39,7 @@ Files are classified by path and file name only, using `secret-paths.v1.json` (s
 | `apply` | client (`git_action: apply`) | `applied`, `skipped` | end |
 | `report` | cell | — | sets the output, records the event, writes the terminal directive |
 
-A missing receipt, a `failed` status, or an outcome not in this table ends the run as `failed`. A secret found at `hygiene-check` makes the best result `secret-tracked-rotate`, which wins over `fixed`.
+A missing receipt, a `failed` status, or an unexpected outcome ends the run as `failed`. When the check reports an already tracked secret, the run reports `secret-tracked-rotate` even if the fix is applied, skipped, or declined.
 
 ## Outputs
 

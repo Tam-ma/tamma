@@ -65,7 +65,12 @@ public abstract class RepoGitWorkflowBase : WorkflowBase
         var timedOut = builder.WithVariable<bool>("ApprovalTimedOut", false).Persisted();
         var workflowId = DefinitionId;
 
-        var init = new Inline(ctx => state.Set(ctx, RepoGitPolicy.Serialize(RepoGitPolicy.Initial(workflowId))))
+        var init = new Inline(ctx =>
+        {
+            var pushOnly = ctx.WorkflowInput.TryGetValue(RepoGitPolicy.TriggerInput, out var trigger)
+                && trigger is RepoGitPolicy.AgentPushTrigger;
+            state.Set(ctx, RepoGitPolicy.Serialize(RepoGitPolicy.Initial(workflowId, pushOnly)));
+        })
         {
             Id = "InitRepoGit",
             Name = "Init",

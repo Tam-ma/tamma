@@ -154,25 +154,26 @@ public class CommitChangesActivity : CodeActivity<CommitResult>
             var secretCount = SecretPaths.CountSecrets(allFiles);
             if (secretCount > 0)
             {
+                const string outcome = "blocked-secret";
+                var data = new Dictionary<string, object?>
+                {
+                    ["outcome"] = outcome,
+                    ["storyId"] = storyId,
+                    ["sessionId"] = sessionId,
+                    ["counts"] = new Dictionary<string, int> { ["secret"] = secretCount },
+                    ["fileCount"] = allFiles.Count,
+                };
                 TammaEventEmitter.Emit(context, this, _logger, new TammaEvent
                 {
                     EventType = EventCommitBlocked,
                     Status = "error",
-                    Error = "blocked-secret",
-                    Data = new Dictionary<string, object?>
-                    {
-                        ["outcome"] = "blocked-secret",
-                        ["storyId"] = storyId,
-                        ["sessionId"] = sessionId,
-                        ["counts"] = new Dictionary<string, int> { ["secret"] = secretCount },
-                        ["fileCount"] = allFiles.Count,
-                    },
+                    Error = outcome,
+                    Data = data,
                     Tags = new Dictionary<string, object?> { ["storyId"] = storyId, ["sessionId"] = sessionId },
                 });
-                throw Fail(context, storyId, sessionId, commitMessage, branchName,
-                    repositoryUrl, new List<string>(), ErrorBlockedSecret,
+                throw new TammaError(ErrorBlockedSecret,
                     $"Commit blocked: {secretCount} file(s) match the secret-path list",
-                    retryable: false);
+                    data, false, TammaErrorSeverity.High);
             }
 
             var callbackUrl = configuration?["Engine:CallbackUrl"];
@@ -212,7 +213,7 @@ public class CommitChangesActivity : CodeActivity<CommitResult>
         }
         catch (TammaError)
         {
-            // Already emitted its own COMMIT.CREATED.FAILED with the precise reason.
+            // The precise commit failure was already recorded.
             throw;
         }
         catch (Exception ex)
