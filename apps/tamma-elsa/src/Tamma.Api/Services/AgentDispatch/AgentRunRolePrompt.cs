@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Tamma.Activities.LlmCall.Tools;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.PromptStore;
 
@@ -42,7 +43,7 @@ public sealed class PromptStoreAgentRunPromptRenderer : IAgentRunPromptRenderer
 /// <summary>
 /// Pure helpers for the role and action on an agent dispatch. The prompt travels inside the
 /// existing <c>plan_json</c> input (keys <see cref="RoleKey"/>, <see cref="ActionKey"/>,
-/// <see cref="PromptKey"/>), so a runner that predates them still accepts the dispatch.
+/// <see cref="PromptKey"/>). The API checks that the installed runner reads these keys.
 /// </summary>
 public static class AgentRunRolePrompt
 {
@@ -50,8 +51,8 @@ public static class AgentRunRolePrompt
     public const string ActionKey = "tammaAction";
     public const string PromptKey = "tammaPrompt";
 
-    /// <summary>GitHub caps one workflow_dispatch input at 65,535 characters.</summary>
-    public const int MaxInputChars = 65_535;
+    /// <summary>GitHub caps the workflow_dispatch inputs payload at 65,535 characters.</summary>
+    public const int MaxInputsPayloadLength = 65_535;
 
     /// <summary>The work item in the prompt is capped so a long issue cannot push the plan past the input limit.</summary>
     internal const int MaxWorkItemChars = 16_000;
@@ -69,9 +70,9 @@ public static class AgentRunRolePrompt
         if (string.IsNullOrWhiteSpace(role) || string.IsNullOrWhiteSpace(action))
             return "An agent run needs both a role and an action, or neither.";
         if (!RolePhaseMap.ValidRoles.Contains(role.Trim()))
-            return $"Unknown agent role '{role}'.";
+            return "Unknown agent role.";
         if (!RolePhaseMap.ValidActions.Contains(action.Trim()))
-            return $"Unknown agent action '{action}'.";
+            return "Unknown agent action.";
         if (!RolePhaseMap.IsRoleEligibleForPhase(action.Trim(), role.Trim()))
             return $"Role '{role}' may not perform action '{action}'.";
         return null;
@@ -98,32 +99,71 @@ public static class AgentRunRolePrompt
         };
     }
 
-    /// <summary>
-    /// Adds the role, action and prompt to the plan JSON object. Returns the new plan, or
-    /// the reason it could not (the plan is not a JSON object, or the result is too big
-    /// for one dispatch input).
-    /// </summary>
     public static (string? Plan, string? Error) AddToPlan(string? planJson, string role, string action, string prompt)
     {
-        JsonObject plan;
         try
         {
-            plan = JsonNode.Parse(string.IsNullOrWhiteSpace(planJson) ? "{}" : planJson) as JsonObject
-                   ?? throw new JsonException("not an object");
+            var plan = JsonNode.Parse(string.IsNullOrWhiteSpace(planJson) ? "{}" : planJson) as JsonObject;
+            if (plan is null)
+                return (null, "The agent run's plan_json must be a JSON object.");
+            if (ContainsSecret(plan))
+                return (null, "The agent run's plan contains a possible credential.");
+
+            plan[RoleKey] = role;
+            plan[ActionKey] = action;
+            plan[PromptKey] = prompt;
+            return (plan.ToJsonString(), null);
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            return (null, "The agent run's plan_json must be a valid JSON object with unique keys.");
+        }
+    }
+
+    public static bool HasRoleMetadata(string? planJson)
+    {
+        if (string.IsNullOrWhiteSpace(planJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(planJson);
+            var root = doc.RootElement;
+            return root.ValueKind == JsonValueKind.Object
+                && (root.TryGetProperty(RoleKey, out _) || root.TryGetProperty(ActionKey, out _)
+                    || root.TryGetProperty(PromptKey, out _));
         }
         catch (JsonException)
         {
-            return (null, "The agent run's plan_json is not a JSON object, so the role prompt cannot be added.");
+            // Legacy role-free runs can pass a plan that the API does not parse.
+            return false;
         }
-
-        plan[RoleKey] = role;
-        plan[ActionKey] = action;
-        plan[PromptKey] = prompt;
-        var text = plan.ToJsonString();
-        return text.Length > MaxInputChars
-            ? (null, $"The plan with the {role}/{action} prompt is {text.Length} characters; one dispatch input holds {MaxInputChars}.")
-            : (text, null);
     }
+
+    public static bool ContainsSecret(string value) => ToolOutputHelper.RedactSecrets(value) != value;
+
+    public static bool ContextContainsSecret(string context)
+    {
+        if (ContainsSecret(context)) return true;
+        try
+        {
+            return ContainsSecret(JsonNode.Parse(context));
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        {
+            // The engine can also send plain-text work item context or conventions.
+            return false;
+        }
+    }
+
+    private static bool ContainsSecret(JsonNode? value) => value switch
+    {
+        JsonObject obj => obj.Any(property => property.Value is JsonValue scalar
+            && scalar.TryGetValue<string>(out var text)
+                ? ContainsSecret($"{property.Key}={text}")
+                : ContainsSecret(property.Value)),
+        JsonArray array => array.Any(ContainsSecret),
+        JsonValue scalar when scalar.TryGetValue<string>(out var text) => ContainsSecret(text),
+        _ => false,
+    };
 
     private static string Input(IReadOnlyDictionary<string, string>? inputs, string key)
         => inputs is not null && inputs.TryGetValue(key, out var v) && v is not null ? v : string.Empty;

@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.3.0
+# tamma-runner-version: 1.3.1
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -73,17 +73,17 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.3.0'
+  TAMMA_RUNNER_VERSION: '1.3.1'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '3f747562d9a17c173a89a648d2fdfffc459698ac0b1a6d410e9c217388627b3e'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: 'e4a0fb307537a88ea3a8d02179f49ca3c443294b911141c80c938b234b611df5'
-  TAMMA_SHA256_COLLECT_RESULTS: 'c148291480591b3b933c081221eccb71fbffd70a3f9f4db58b4f148f64c3fb39'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '3bc2d39202bfc12175d87f5131e624dd8936480bfdc9ba527d3caa06cf64bdca'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '5f31a47d387d141c029a3c87766a7b6fdb799a5c15a47fe12dfe9148973e11d1'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: 'd11e7364697fc7793430b896e40a3d11477792ed6b530fed3afe85c9146ace7a'
+  TAMMA_SHA256_COLLECT_RESULTS: '97dbc2bf9370c5cb48ef675b89153760626dd1c94a636570795414913099447f'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: 'f586afa42199bedde8bcf238e2bb5047450157651a717ed7ecbeb2cb9c93ef14'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
 jobs:
@@ -182,20 +182,31 @@ jobs:
           node-version: '22'
 
       # ── 4. Materialize the task for the agent. ──
-      # Every Tamma input is passed through `env` and never interpolated into the
-      # shell body: plan_json is untrusted, attacker-shaped text, and `${{ }}`
-      # inside a run block is a script-injection sink.
+      # Read prompt-bearing inputs from the event file so they stay out of the
+      # step's environment listing. Other inputs travel through env as data.
       - name: Prepare workspace
         id: prepare
         env:
-          PLAN_JSON: ${{ inputs.plan_json }}
-          AGENT_CONFIG_JSON: ${{ inputs.agent_config_json }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           TASK: ${{ inputs.task }}
           BRANCH_NAME: ${{ inputs.branch_name }}
           SESSION_ID: ${{ inputs.tamma_session_id }}
         run: |
           set -euo pipefail
+          # Git ignores only untracked paths. Refuse to write the prompt and plan
+          # over tracked files or links before they can enter a commit.
+          scratch=("$TAMMA_DIR"/{plan.json,agent-config.json,plan-slice.json,role-prompt.md,INSTRUCTIONS.md})
+          tracked="$(git ls-files -- "${scratch[@]}")" || exit 1
+          if [ -n "$tracked" ] || [ -L "$TAMMA_DIR" ]; then
+            echo "::error::The runner's prompt and plan files must be untracked scratch files."
+            exit 1
+          fi
+          for path in "${scratch[@]}"; do
+            if [ -L "$path" ]; then
+              echo "::error::The runner's prompt and plan files must not be links."
+              exit 1
+            fi
+          done
           mkdir -p "$TAMMA_DIR"
           rm -f "$TAMMA_DIR/hygiene.json"
 
@@ -205,8 +216,12 @@ jobs:
           mkdir -p .git/info
           grep -qxF "/${TAMMA_DIR}/" .git/info/exclude 2>/dev/null || echo "/${TAMMA_DIR}/" >> .git/info/exclude
 
-          printf '%s' "$PLAN_JSON" > "$TAMMA_DIR/plan.json"
-          printf '%s' "$AGENT_CONFIG_JSON" > "$TAMMA_DIR/agent-config.json"
+          prepare_fail() { printf '%s\n' "$1" > "$TAMMA_DIR/agent-error.txt"; echo "::error::$1"; exit 1; }
+          command -v jq >/dev/null 2>&1 || prepare_fail "Preparing a Tamma run needs jq on the runner."
+          jq -er '.inputs.plan_json | strings' "$GITHUB_EVENT_PATH" > "$TAMMA_DIR/plan.json" \
+            || prepare_fail "The workflow event has no plan_json input."
+          jq -er '(.inputs.agent_config_json // "{}") | strings' "$GITHUB_EVENT_PATH" > "$TAMMA_DIR/agent-config.json" \
+            || prepare_fail "Could not read the agent configuration from the workflow event."
 
           # Record where the branch started so collect-results.sh reports the
           # files THIS run changed rather than everything on the branch.
@@ -229,7 +244,6 @@ jobs:
             # A review that cannot see the change must not run: a missing base,
             # a failed diff or an empty diff fails here with the reason.
             review_fail() { printf '%s\n' "$1" > "$TAMMA_DIR/agent-error.txt"; echo "::error::$1"; exit 1; }
-            command -v jq >/dev/null 2>&1 || review_fail "A review run needs jq on the runner."
             BASE_BRANCH="$(jq -r '.baseBranch // "main"' "$TAMMA_DIR/plan.json" 2>/dev/null || echo main)"
             if ! git rev-parse --verify --quiet "origin/${BASE_BRANCH}^{commit}" >/dev/null; then
               git fetch --no-tags origin "$BASE_BRANCH" >/dev/null 2>&1 || true
@@ -287,12 +301,16 @@ jobs:
           AGENT_ROLE=developer
           AGENT_ACTION=implement-feature
           : > "$TAMMA_DIR/role-prompt.md"
-          cp "$TAMMA_DIR/plan.json" "$TAMMA_DIR/plan-slice.json"
-          if command -v jq >/dev/null 2>&1 && jq -e 'type == "object" and ((.tammaPrompt // "") | length > 0)' "$TAMMA_DIR/plan.json" >/dev/null 2>&1; then
-            AGENT_ROLE="$(jq -r '.tammaRole // "developer"' "$TAMMA_DIR/plan.json")"
-            AGENT_ACTION="$(jq -r '.tammaAction // "implement-feature"' "$TAMMA_DIR/plan.json")"
-            jq -r '.tammaPrompt' "$TAMMA_DIR/plan.json" > "$TAMMA_DIR/role-prompt.md"
-            jq 'del(.tammaRole, .tammaAction, .tammaPrompt)' "$TAMMA_DIR/plan.json" > "$TAMMA_DIR/plan-slice.json"
+          PLAN_SLICE="$TAMMA_DIR/plan.json"
+          if jq -e 'objects | has("tammaRole") or has("tammaAction") or has("tammaPrompt")' "$PLAN_SLICE" >/dev/null 2>&1; then
+            AGENT_ROLE="$(jq -er '.tammaRole | strings | select(length > 0)' "$PLAN_SLICE")" \
+              || prepare_fail "The role prompt has no role."
+            AGENT_ACTION="$(jq -er '.tammaAction | strings | select(length > 0)' "$PLAN_SLICE")" \
+              || prepare_fail "The role prompt has no action."
+            jq -er '.tammaPrompt | strings | select(length > 0)' "$PLAN_SLICE" > "$TAMMA_DIR/role-prompt.md" \
+              || prepare_fail "The role prompt is missing."
+            PLAN_SLICE="$TAMMA_DIR/plan-slice.json"
+            jq 'del(.tammaRole, .tammaAction, .tammaPrompt)' "$TAMMA_DIR/plan.json" > "$PLAN_SLICE"
           fi
 
           {
@@ -317,7 +335,7 @@ jobs:
             echo "## Plan slice"
             echo
             echo '```json'
-            cat "$TAMMA_DIR/plan-slice.json"
+            cat "$PLAN_SLICE"
             echo
             echo '```'
             echo

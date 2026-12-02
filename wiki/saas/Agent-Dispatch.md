@@ -93,11 +93,11 @@ ExecuteAgentActivity
 
 A dispatch can name a role and an action (`WaitForAgentRunActivity` inputs `Role` and `Action`). The classic cycle sets them from the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure` (`PlanRouting.CodingAgentFor`).
 
-- The engine sends `role`, `action` and the work item on the dispatch request to the API. They are not new runner inputs.
-- The API (`AgentDispatchMediationService`) checks the pair against `RolePhaseMap`, renders the tenant's prompt for it (tenant override, then the system default), and adds `tammaRole`, `tammaAction` and `tammaPrompt` to the run's `plan_json`.
-- The runner (`tamma-agent.yml`) puts that prompt at the top of the agent's instructions and shows the plan slice without those keys. A runner that predates this still accepts the dispatch and just shows the keys in the plan.
-- An invalid pair, a missing tenant, a prompt that cannot be resolved or a plan over 65,535 characters fails the dispatch with `DISPATCH_REJECTED`. Nothing runs.
-- No role and no action: the inputs go out unchanged and the runner uses its built-in instructions (developer / implement-feature).
+- The engine sends `role`, `action` and the work item to the API in the dispatch request. The runner input names stay the same.
+- The API checks the pair against `RolePhaseMap`, renders the acting tenant's override or the system default, and writes `tammaRole`, `tammaAction` and `tammaPrompt` into `plan_json`.
+- The dispatch ref needs runner 1.3.1 or later. The runner puts the prompt at the top of the agent's instructions and removes the prompt fields from the task slice it displays. Upgrade the installed runner as a set and bring existing work branches up to date before retrying.
+- The API rejects an invalid pair, an unresolved prompt, a possible credential in the role-bearing inputs, or an oversized dispatch. GitHub's 65,535-character limit applies to the full inputs payload. Tamma checks the serialized inputs before sending them.
+- Runs that omit both fields keep their existing runner instructions and version requirements.
 
 ## Security hardening (from code-review 2026-04-20)
 

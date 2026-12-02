@@ -26,6 +26,7 @@ using Tamma.Api.Dtos.Engine;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.AgentDispatch;
 using Tamma.Core.AgentDispatch.Resume;
+using Tamma.Core.CodeReview;
 using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -420,10 +421,11 @@ public class SingleIssueCycleCrashReEntryTests
         var moved = _world.Events(ReviewGateEvents.HeadMoved).Should().ContainSingle().Subject;
         Data(moved).GetProperty("detail").GetString().Should().Contain("merge gate was about to open")
             .And.Contain(JudgedCommit[..12]).And.Contain("111111111111");
-        Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
-                             && (m as string ?? "").Contains("changed after the security scan and code review ran")
-                             && (m as string ?? "").Contains("did not merge"))
-            .Should().BeTrue("the issue says plainly why nothing was merged");
+        await WaitUntilAsync(() => Stubs.Calls.Any(c => c.Id == "update-issue-status"
+                && c.Input.TryGetValue("message", out var message) && message is string text
+                && text.Contains("changed after the security scan and code review ran")
+                && text.Contains("did not merge")),
+            "the issue says why nothing was merged");
     }
 
     [Test]
@@ -485,11 +487,10 @@ public class SingleIssueCycleCrashReEntryTests
 
         var note = Stubs.Calls.Single(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
                                            && (m as string ?? "").Contains("Upgrade the Tamma runner"));
-        ((string)note.Input["message"]).Should().Contain("Upgrade the Tamma runner to 1.3.0 to enable code review and security scan")
-            .And.Contain("/runner/install").And.Contain("install-runner.sh --upgrade");
+        ((string)note.Input["message"]).Should().Contain(CodeReviewPanel.RunnerUpgradeNote);
         ((string[])note.Input["addLabels"]).Should().Contain("needs-human");
         _world.PrComments.Should().ContainSingle().Which.Should().Contain("security scan: could not run")
-            .And.Contain("Upgrade the Tamma runner to 1.3.0");
+            .And.Contain(CodeReviewPanel.RunnerUpgradeNote);
         var recorded = _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle().Subject;
         Data(recorded).GetProperty("outcome").GetString().Should().Be("runner_outdated");
         await WaitUntilAsync(() => _world.Events(CycleEvents.OutcomeRecorded).Any(), "the attempt's outcome row");
@@ -510,7 +511,7 @@ public class SingleIssueCycleCrashReEntryTests
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
         Stubs.Invoked.Should().NotContain("merge-approval");
         _world.PrComments.Should().Contain(c => c.Contains("code review panel: did not run")
-                                                && c.Contains("Upgrade the Tamma runner to 1.3.0") && c.Contains("not an approval"));
+                                                && c.Contains(CodeReviewPanel.RunnerUpgradeNote) && c.Contains("not an approval"));
         _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle();
     }
 

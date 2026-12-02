@@ -246,9 +246,13 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.3.0 to enable code review and security scan" with the upgrade
+runner to 1.3.1 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
+
+## Coding roles and actions
+
+A dispatch that specifies a coding role and action needs runner 1.3.1 or later on the dispatched ref. The API renders the tenant's prompt and sends it inside the existing plan input. Update the runner as a set, then sync existing work branches with their base before retrying. Runs that omit both fields retain their existing version requirements.
 
 ## The merge is for the commit that was judged
 
