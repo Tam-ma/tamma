@@ -213,6 +213,12 @@ public class TaxonomyDriftBuildTests
             // ReviewerSelectionHelper.Resolve. The panel + router workflows dispatch only
             // the review-single-reviewer / review-panel sub-workflows (not llm-call), so
             // they contribute ZERO llm-call dispatch pairs and appear nowhere here.
+            // ci-health — the broken-main diagnosis is a role-only passthrough (devops role,
+            // ci-health's own prompt and output shape, no action). The store's
+            // devops/diagnose-incident cell is the triage panel's lens, so it is not reused.
+            [("CiHealthWorkflow", "DiagnoseIncident")] =
+                "role-only passthrough (devops, no action): ci-health builds its own prompt and parses " +
+                "{cause, culpritSha, summary} with CiHealthPlan.ParseDiagnosis; there is no store cell to bind.",
             [("SingleReviewerWorkflow", "DispatchReviewerCall")] =
                 "input-driven (ReviewerRole/ReviewerAction workflow variables default to \"\"); the pair is " +
                 "resolved + validated fail-loud at Init via ReviewerSelectionHelper.Resolve (39-7 D3/D9).",
