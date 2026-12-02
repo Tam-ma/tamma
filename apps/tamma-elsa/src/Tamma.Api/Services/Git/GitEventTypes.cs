@@ -162,6 +162,9 @@ public static class GitFailureCodes
     /// <summary>Any other expected platform failure (permission, rate-limit, transient).</summary>
     public const string PlatformError = "PLATFORM_ERROR";
 
+    /// <summary>ci-health: CI on the default branch is red, so Tamma holds its merges into the repo.</summary>
+    public const string MainRed = "MAIN_RED";
+
     /// <summary>The per-tenant git token could not be resolved (fail-closed, AC3/AC6).</summary>
     public const string TokenUnavailable = "GIT_TOKEN_UNAVAILABLE";
 
