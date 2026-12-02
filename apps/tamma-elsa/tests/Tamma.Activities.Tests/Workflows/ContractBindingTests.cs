@@ -414,9 +414,11 @@ public class ContractBindingTests
             [("developer", "debug")] =
                 "DebuggingWorkflow.applyFix reads only the llm-call success flag (fix files come from the " +
                 "selected hypothesis, not the reply)",
-            [("developer", "address-review-comments")] =
-                "ReviewFixWorkflow.ExtractGenerateSuccess reads only the llm-call success flag; " +
-                "ApplyReviewFixesActivity consumes the response as patch text",
+
+            // ---- per-thread sort with a conservative default ------------------------
+            [("senior_developer", "triage-pr")] =
+                "PrReviewFeedbackWorkflow: ReviewFeedbackPlan.ParseTriage reads a cell-local per-thread " +
+                "shape and degrades every missing or unknown thread to the default needs-human",
 
             // ---- context scans: free-text findings stored verbatim -------------------
             // Story 39-15 (D5) — the SPLIT: (developer, context-scan) now serves ONLY

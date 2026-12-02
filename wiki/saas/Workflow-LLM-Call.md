@@ -5,7 +5,7 @@
 | **Definition ID** | `llm-call` |
 | **Class** | `LlmCallWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/LlmCallWorkflow.cs` |
-| **Started by** | Almost every AI step, waiting for completion: [Document Lifecycle](Workflow-Document-Lifecycle), [Review Single Reviewer](Workflow-Review-Single-Reviewer), [Context Gathering](Workflow-Context-Gathering), [Task Review](Workflow-Task-Review), [Testing Pipeline](Workflow-Testing-Pipeline), [Debugging](Workflow-Debugging), [Pull Request](Workflow-Pull-Request), [Code Review](Workflow-Code-Review), [Review Fix](Workflow-Review-Fix), [Deployment Pipeline](Workflow-Deployment-Pipeline), [Mentorship](Workflow-Mentorship), [Assessment](Workflow-Assessment), [Blocker Diagnosis](Workflow-Blocker-Diagnosis) |
+| **Started by** | Almost every AI step, waiting for completion: [Document Lifecycle](Workflow-Document-Lifecycle), [Review Single Reviewer](Workflow-Review-Single-Reviewer), [Context Gathering](Workflow-Context-Gathering), [Task Review](Workflow-Task-Review), [Testing Pipeline](Workflow-Testing-Pipeline), [Debugging](Workflow-Debugging), [Pull Request](Workflow-Pull-Request), [Code Review](Workflow-Code-Review), [PR Review Feedback](Workflow-PR-Review-Feedback), [Deployment Pipeline](Workflow-Deployment-Pipeline), [Mentorship](Workflow-Mentorship), [Assessment](Workflow-Assessment), [Blocker Diagnosis](Workflow-Blocker-Diagnosis) |
 | **Waits** | Only in the concurrency wait loop |
 
 Line references without a path point into the source file above.

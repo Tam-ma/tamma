@@ -88,30 +88,6 @@ public class AdlModelsTests
         limits.MaxCycleDuration.Should().Be(TimeSpan.FromHours(2));
     }
 
-    [Test]
-    public void ReviewAnalysisResult_DefaultValues_ShouldBeCorrect()
-    {
-        var result = new ReviewAnalysisResult();
-
-        result.HasActionableComments.Should().BeFalse();
-        result.TotalComments.Should().Be(0);
-        result.ActionableComments.Should().Be(0);
-        result.FixItems.Should().BeEmpty();
-        result.Summary.Should().BeNull();
-    }
-
-    [Test]
-    public void ReviewFixItem_DefaultValues_ShouldBeCorrect()
-    {
-        var item = new ReviewFixItem();
-
-        item.FilePath.Should().BeEmpty();
-        item.Line.Should().BeNull();
-        item.Comment.Should().BeEmpty();
-        item.SuggestedFix.Should().BeNull();
-        item.Priority.Should().Be("normal");
-    }
-
     [TestCase(CycleExitReason.Success)]
     [TestCase(CycleExitReason.NoIssues)]
     [TestCase(CycleExitReason.PlanRejected)]

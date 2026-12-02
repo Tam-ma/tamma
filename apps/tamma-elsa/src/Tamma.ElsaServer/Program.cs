@@ -783,6 +783,13 @@ app.MapPost("/elsa/api/adl/issue-reply/resume",
     Tamma.ElsaServer.Endpoints.IssueReplyResumeEndpoint.Resume)
     .RequireAuthorization();
 
+// pr-review-feedback start: Tamma.Api's pull_request_review webhook handler (and later a
+// Desktop or dashboard trigger) starts one run per PR here. Same auth model and engine-internal
+// ungoverned-route accounting as the resume seams above.
+app.MapPost("/elsa/api/adl/review-feedback/start",
+    Tamma.ElsaServer.Endpoints.ReviewFeedbackStartEndpoint.Start)
+    .RequireAuthorization();
+
 // Epic 31 P3 (DG-5) — the engine-side half of the CI completion poller.
 // Tamma.Api's CiCompletionPollerService enumerates suspended CI-result waits
 // here (the WaitForCIResultsActivity bookmark under the common
