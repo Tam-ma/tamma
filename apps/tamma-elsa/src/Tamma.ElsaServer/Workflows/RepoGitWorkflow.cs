@@ -111,21 +111,22 @@ public abstract class RepoGitWorkflowBase : WorkflowBase
             Name = "Advance",
         };
 
-        var loop = new While(ctx => !RepoGitPolicy.Deserialize(state.Get(ctx)).IsTerminal,
-            new Sequence
+        var loopBody = new Sequence
+        {
+            Id = "RepoGitStepBody",
+            Activities =
             {
-                Id = "RepoGitStepBody",
-                Activities =
+                new If(ctx => RepoGitPolicy.Deserialize(state.Get(ctx)).Step == RepoGitPolicy.Approve)
                 {
-                    new If(ctx => RepoGitPolicy.Deserialize(state.Get(ctx)).Step == RepoGitPolicy.Approve)
-                    {
-                        Id = "IsApprovalStep",
-                        Then = approve,
-                        Else = step,
-                    },
-                    advance,
+                    Id = "IsApprovalStep",
+                    Then = approve,
+                    Else = step,
                 },
-            })
+                advance,
+            },
+        };
+
+        var loop = new While(ctx => !RepoGitPolicy.Deserialize(state.Get(ctx)).IsTerminal, loopBody)
         {
             Id = "RepoGitLoop",
             Name = "Step Loop",
