@@ -43,13 +43,16 @@ public sealed class GitMediationService : IGitMediationService
     private readonly IPlatformResolver _platformResolver;
     private readonly IEventRepository _events;
     private readonly ILogger<GitMediationService> _logger;
+    private readonly Tamma.Api.Services.CiHealth.ICiMergeHold? _mergeHold;
 
     public GitMediationService(
         IGitRepoAuthorizer authorizer,
         IPlatformResolver platformResolver,
         IEventRepository events,
-        ILogger<GitMediationService> logger)
+        ILogger<GitMediationService> logger,
+        Tamma.Api.Services.CiHealth.ICiMergeHold? mergeHold = null)
     {
+        _mergeHold = mergeHold;
         _authorizer = authorizer ?? throw new ArgumentNullException(nameof(authorizer));
         _platformResolver = platformResolver ?? throw new ArgumentNullException(nameof(platformResolver));
         _events = events ?? throw new ArgumentNullException(nameof(events));
@@ -489,6 +492,25 @@ public sealed class GitMediationService : IGitMediationService
         if (cred is null)
             return await TokenUnavailableAsync(tenantId, repo, op, GitEventTypes.PrMergeFailed, body.CorrelationId, ct).ConfigureAwait(false);
 
+        // ci-health: while main is red, Tamma does not merge into this repo (people still
+        // can, on the platform). The fix for Tamma's own ci-broken issue is not held.
+        if (_mergeHold is not null
+            && await _mergeHold.IsHeldAsync(tenantId, repo, body.IssueNumber, ct).ConfigureAwait(false))
+        {
+            await EmitAsync(GitEventTypes.PrMergeFailed, op, tenantId, repo, body.CorrelationId, cred.Source, GitFailureCodes.MainRed,
+                new { prNumber, issueNumber = body.IssueNumber }, ct).ConfigureAwait(false);
+            return new GitMediationResult
+            {
+                Success = false,
+                CredentialSource = cred.Source,
+                Outcome = "Error",
+                Merged = false,
+                FailureCode = GitFailureCodes.MainRed,
+                FailureReason = "CI on the default branch is red, so Tamma holds its merges into this repository until it is green",
+                CorrelationId = body.CorrelationId,
+            };
+        }
+
         var strategy = MergePullRequestActivity.NormalizeStrategy(body.MergeStrategy);
 
         var outcome = await MergePullRequestActivity.ExecuteCoreAsync(
@@ -529,7 +551,7 @@ public sealed class GitMediationService : IGitMediationService
             }
 
             await EmitAsync(GitEventTypes.PrMergedSuccess, op, tenantId, repo, body.CorrelationId, cred.Source, null,
-                new { prNumber, issueNumber = body.IssueNumber, alreadyMerged = outcome.AlreadyMerged, outcome = outcome.Outcome, appliedStrategy = outcome.AppliedStrategy }, ct).ConfigureAwait(false);
+                new { prNumber, issueNumber = body.IssueNumber, alreadyMerged = outcome.AlreadyMerged, outcome = outcome.Outcome, appliedStrategy = outcome.AppliedStrategy, mergeSha = outcome.MergeSha }, ct).ConfigureAwait(false);
             return ok;
         }
 

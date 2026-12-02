@@ -500,9 +500,10 @@ public class SingleIssueCycleCrashReEntryTests
     {
         _world.RunnerOutdatedFor = "security-scan";
         await using var host = await HostAsync("github_actions");
-        await StartCycleAsync(host);
+        var instanceId = await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
-        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(host, instanceId, TimeSpan.FromSeconds(30));
+        state.SubStatus.Should().Be(WorkflowSubStatus.Finished);
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" }, "an old runner is something a person fixes, not a cycle error");
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
@@ -511,7 +512,8 @@ public class SingleIssueCycleCrashReEntryTests
 
         var note = Stubs.Calls.Single(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
                                            && (m as string ?? "").Contains("Upgrade the Tamma runner"));
-        ((string)note.Input["message"]).Should().Contain(CodeReviewPanel.RunnerUpgradeNote);
+        note.Input["message"].Should().BeOfType<string>().Which.Should().Contain(CodeReviewPanel.RunnerUpgradeNote);
+        note.Input["tenantId"].Should().Be(Tenant.ToString());
         ((string[])note.Input["addLabels"]).Should().Contain("needs-human");
         _world.PrComments.Should().ContainSingle().Which.Should().Contain("security scan: could not run")
             .And.Contain(CodeReviewPanel.RunnerUpgradeNote);
@@ -526,14 +528,20 @@ public class SingleIssueCycleCrashReEntryTests
     {
         _world.RunnerOutdatedFor = "review";
         await using var host = await HostAsync("github_actions");
-        await StartCycleAsync(host);
+        var instanceId = await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
         await DeliverScanAsync(host);
-        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(host, instanceId, TimeSpan.FromSeconds(30));
+        state.SubStatus.Should().Be(WorkflowSubStatus.Finished);
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" });
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
         Stubs.Invoked.Should().NotContain("merge-approval");
+        var note = Stubs.Calls.Single(c => c.Id == "update-issue-status"
+            && c.Input.TryGetValue("message", out var message)
+            && message is string text && text.Contains(CodeReviewPanel.RunnerUpgradeNote));
+        note.Input["tenantId"].Should().Be(Tenant.ToString());
+        ((string[])note.Input["addLabels"]).Should().Contain("needs-human");
         _world.PrComments.Should().Contain(c => c.Contains("code review panel: did not run")
                                                 && c.Contains(CodeReviewPanel.RunnerUpgradeNote) && c.Contains("not an approval"));
         _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle();
