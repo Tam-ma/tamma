@@ -8,12 +8,12 @@ import rehypeRaw from 'rehype-raw';
 import { parseFragment, type DefaultTreeAdapterTypes } from 'parse5';
 import { toString } from 'mdast-util-to-string';
 import { visit } from 'unist-util-visit';
-import { headingId, pageRoute, publicPages } from '../src/public-pages';
+import { headingId, pageRoute, publicPages, workflowIndexRoutes } from '../src/public-pages';
 import { parser } from './content-links';
 
 const publicDir = join(import.meta.dirname, '../public');
 const origin = 'https://wiki.tamma.dev';
-const targets = new Map<string, Set<string>>([['/workflows', new Set()]]);
+const targets = new Map<string, Set<string>>(workflowIndexRoutes.map((route) => [route, new Set()]));
 const links: { route: string; href: string }[] = [];
 function readLinks(node: DefaultTreeAdapterTypes.ChildNode, route: string) {
   if ('attrs' in node) {

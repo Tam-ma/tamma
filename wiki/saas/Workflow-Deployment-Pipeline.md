@@ -1,0 +1,71 @@
+# Workflow: Deployment Pipeline
+
+| | |
+|---|---|
+| **Definition ID** | `deployment-pipeline` |
+| **Class** | `DeploymentPipelineWorkflow` |
+| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow.cs` |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) after the PR is merged (`SingleIssueCycleWorkflow.cs:1746`), waits for completion |
+| **Waits** | `WaitForDeploymentApprovalActivity` at a stage gate when the autonomy dial does not automate it. No timeout. |
+
+Line references without a path point into the source file above.
+
+## Purpose
+
+Promotes a merged change through QA, UAT and production, then cuts a release. Each stage has an autonomy gate, a deploy step and up to 3 retries (line 111). A failed production deploy is rolled back. `deploymentStatus` starts as `failed` and changes only on full success.
+
+## Steps
+
+1. **Initialize** (line 172). The run needs a valid `tenantId` GUID; without one it faults (`apps/tamma-elsa/src/Tamma.Activities/Core/TenantRunScope.cs:5`).
+2. **QA stage.**
+   - **Check QA Deploy Gate** (line 198, `effect:deploy.qa`). `Denied` → fail. Not automated → **Wait QA Approval** (line 229); `Reject` or `Invalid` → fail.
+   - `DEPLOY.STAGE.STARTED` → **QA Deploy** (line 255) → read the result (line 258). Only an explicit `status: "success"` counts.
+   - Success → `DEPLOY.STAGE.SUCCESS`. Failure → retry while under 3, then `DEPLOY.STAGE.FAILED` → fail.
+3. **UAT stage** (lines 284-357). Same shape, with `effect:deploy.uat`.
+4. **Production.**
+   - **Check Prod Deploy Gate** (line 434, `effect:deploy.prod`). `Denied` → `DEPLOY.PRODUCTION.REJECTED` → fail.
+   - Approval needed when `requireProdApproval` is set or the gate does not automate (line 463). Then `DEPLOY.PRODUCTION.APPROVAL_REQUESTED` → **Wait Prod Approval** (line 485) → `APPROVED` or `REJECTED`.
+   - **Prod Deploy** (line 514). Failure after retries → `DEPLOY.ROLLBACK.STARTED` → **Rollback** (line 547) → `DEPLOY.ROLLBACK.SUCCESS/FAILED` → fail.
+5. **Release.** Tag `deploy-{first 7 of mergeSha}` (line 573) → **Create Release** (line 593) through the Tamma API. A release failure sets `releaseStatus = failed` but does not undo the deploy.
+6. **Success** (line 644): `deploymentStatus = success` → `DEPLOY.PIPELINE.SUCCESS`. Failure paths end with `DEPLOY.PIPELINE.FAILED`.
+
+Every deploy and rollback step is an [LLM Call](Workflow-LLM-Call) as `devops` / `deploy` (or `rollback`) with tools on (line 883). There is no dedicated deploy activity.
+
+## Inputs
+
+| Input | Type | Description |
+|-------|------|-------------|
+| `repository` | string | `owner/repo` |
+| `mergeSha` | string | Merged commit |
+| `issueNumber` | int | Issue |
+| `branchName` | string | Source branch |
+| `tenantId` | string | Required tenant GUID |
+| `requireProdApproval` | bool | Force a human production approval |
+
+## Outputs
+
+| Output | Description |
+|--------|-------------|
+| `deploymentStatus` | `success` or `failed` |
+| `completedStages` | JSON list of stages that succeeded |
+| `releaseTag`, `releaseStatus`, `releaseUrl` | Release result |
+| `rollbackStatus` | Set when a rollback ran |
+
+## Dispatches
+
+| Child | When |
+|-------|------|
+| [LLM Call](Workflow-LLM-Call) | Each deploy attempt per stage, and the rollback. Waits. |
+
+## Events
+
+`DEPLOY.STAGE.STARTED/SUCCESS/FAILED`, `DEPLOY.STAGE.APPROVAL_REQUESTED/APPROVED/REJECTED`, `DEPLOY.PRODUCTION.APPROVAL_REQUESTED/APPROVED/REJECTED`, `DEPLOY.ROLLBACK.STARTED/SUCCESS/FAILED`, `DEPLOY.PIPELINE.SUCCESS/FAILED` (`apps/tamma-elsa/src/Tamma.Activities/ADL/DeployEvents.cs:30`), and `RELEASE.CREATED.SUCCESS/FAILED` from Create Release.
+
+## Known gaps
+
+- Approval waits stay open. After `Deployment:ApprovalEscalationMinutes` (24 hours by default), the wait emits an escalation event and continues waiting for a decision.
+- A post-deploy health check, per-stage timeouts and notifications are listed as follow-ups in the class comment.
+
+---
+
+_See also: [Single Issue Cycle](Workflow-Single-Issue-Cycle) · [Merge](Workflow-Merge) · [Workflows](Workflows)_

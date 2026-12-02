@@ -7,8 +7,10 @@ using FluentAssertions;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
 using NUnit.Framework;
 using Tamma.Activities.Core;
+using Tamma.Activities.TDD;
 
 namespace Tamma.Activities.Tests.Core;
 
@@ -63,6 +65,44 @@ public class EventPersistencePipelineTests
             "the activity's COMPLETED event must land in domain_events via the drain");
     }
 
+    [Test]
+    public async Task Secret_path_blocks_the_commit_callback_and_emits_only_counts()
+    {
+        const string secretPath = "settings/.env";
+        const string commitMessage = "private commit message";
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture, useBroken: false);
+        using var scope = provider.CreateScope();
+        var factory = new Mock<IHttpClientFactory>(MockBehavior.Strict);
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Engine:CallbackUrl"] = "http://engine.test" })
+            .Build();
+        var activity = new CommitChangesActivity(NullLogger<CommitChangesActivity>.Instance, factory.Object, config)
+        {
+            SessionId = new(Guid.NewGuid()),
+            StoryId = new("feature"),
+            TaskDescription = new(commitMessage),
+            RepositoryUrl = new("http://private.test/repo"),
+            BranchName = new("private-branch"),
+            TestFiles = new(new List<string> { "tests/a.cs" }),
+            ImplementationFiles = new(new List<string> { secretPath }),
+        };
+
+        var runner = scope.ServiceProvider.GetRequiredService<IWorkflowRunner>();
+        var result = await runner.RunAsync(activity);
+
+        result.WorkflowState.Incidents.Should().ContainSingle()
+            .Which.Exception!.Message.Should().Contain("Commit blocked");
+        factory.VerifyNoOtherCalls();
+        var body = capture.Bodies.Should().ContainSingle().Subject;
+        body.Should().NotContain(secretPath).And.NotContain(commitMessage)
+            .And.NotContain("private-branch").And.NotContain("private.test");
+        using var doc = JsonDocument.Parse(body);
+        var gitEvent = doc.RootElement.GetProperty("events").EnumerateArray().Should().ContainSingle().Subject;
+        gitEvent.GetProperty("eventType").GetString().Should().Be(CommitChangesActivity.EventCommitBlocked);
+        gitEvent.GetProperty("data").GetProperty("counts").GetProperty("secret").GetInt32().Should().Be(1);
+    }
+
     /// <summary>
     /// Pins the C1 bug: the ORIGINAL registration
     /// (<c>app.Services.ConfigureDefaultActivityExecutionPipeline(p =&gt; p.Use(...))</c>)
@@ -107,6 +147,7 @@ public class EventPersistencePipelineTests
         services.AddElsa(elsa =>
         {
             elsa.AddActivity<SideEffectActivity>();
+            elsa.AddActivity<CommitChangesActivity>();
             if (!useBroken)
                 elsa.UseWorkflows(w => w.UseTammaEventPersistence());
         });
