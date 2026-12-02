@@ -39,7 +39,7 @@ How to upgrade:
 - With the GitHub App: `POST /api/v1/repos/{owner}/{repo}/runner/install` with the body `{"upgrade": true}`. It opens a pull request with the new files. The runner is upgraded once that pull request is merged into the base branch.
 - Without the App: run `apps/tamma-elsa/runner/github-actions/install-runner.sh --repo <path> --upgrade` from a Tamma checkout, commit the files, and merge them into the base branch.
 
-Until the base branch has 1.2.0, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.3.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
+Until the base branch has 1.2.0, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.4.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
 
 Optional repository variables for the scan:
 
