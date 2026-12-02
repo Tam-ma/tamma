@@ -48,8 +48,9 @@ public class WebhookHandlerTests
         var dispatcher = provider.GetRequiredService<IWebhookEventDispatcher>();
 
         // 2 GitHub installation patterns + 4 CI-wake handlers + 4 merged-PR
-        // handlers + 4 issue-reply handlers (GitHub, Gitea, Forgejo, GitLab).
-        dispatcher.HandlerCount.Should().Be(14,
+        // handlers + 4 issue-reply handlers (GitHub, Gitea, Forgejo, GitLab)
+        // + 1 PR-review handler (GitHub, pr-review-feedback).
+        dispatcher.HandlerCount.Should().Be(15,
             "P4 M1/M2 register the production handlers; before this milestone "
             + "the dispatcher had ZERO and verified deliveries were dropped");
     }
@@ -83,6 +84,7 @@ public class WebhookHandlerTests
             (PlatformKind.Gitea, "issue_comment.created"),
             (PlatformKind.Forgejo, "issue_comment.created"),
             (PlatformKind.GitLab, "note"),
+            (PlatformKind.GitHub, "pull_request_review.submitted"),
         });
     }
 
