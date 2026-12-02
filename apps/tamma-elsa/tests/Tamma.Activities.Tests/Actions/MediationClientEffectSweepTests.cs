@@ -985,8 +985,8 @@ public class MediationClientEffectSweepTests
             .Where(m => m.GetCustomAttributes<PerformsEffectAttribute>(inherit: false).Any())
             .ToList();
 
-        attributed.Should().HaveCount(26),
-            "all 25 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
+        attributed.Should().HaveCount(26,
+            "all 26 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
             + "PR-lifecycle verbs + branch-sync's sync-branch + pr-review-feedback's thread reply; the merge method carries three since Story 43-12's per-target "
             + "split, but it is still ONE method). If this is 0 the attributes were stripped and the "
             + "agreement check below is vacuous; if it is higher, a method was attributed without a "
