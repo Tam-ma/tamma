@@ -30,12 +30,14 @@ path (`git diff --cached --name-only -z`, deletions excluded) against
 file. If a secret file is staged, nothing is committed or pushed, the commit
 step fails, and `result.json` reports `success: false` with
 `hygiene.workflow_outcome: "blocked-secret"` (step `hygiene-check`, outcome
-`secret-staged`). Logs and the result carry counts only, never paths. The
-contract is tamma-desktop `docs/spec/REPO-HYGIENE-CONTRACT.md`.
+`secret-staged`). A blocked run reports counts and omits the changed-file list
+and agent log summary. The contract is tamma-desktop
+`docs/spec/REPO-HYGIENE-CONTRACT.md`.
 
 `secret-paths.v1.json` is a byte copy of tamma-desktop's file at the commit in
 `SECRET_PATHS_PIN` (top of `check-secret-paths.sh`). CI compares the two. To
-update it, copy the new file, change the pin, and re-run
+update it, copy the new file, change the pin, update the workflow's hashes for
+the checker and list, and re-run
 `tests/check-secret-paths.test.sh` with `TAMMA_CHECK_PIN=1`.
 
 ## Install (SaaS / GitHub App)
@@ -129,7 +131,7 @@ tools, and they read only the checkout.
   that judge it. Tamma refuses to dispatch a review on the branch it reviews, and
   the job refuses to run if it is.
 - **The scripts must be the pinned ones.** `tamma-agent.yml` pins the SHA-256
-  of the three scripts. A review or scan job compares the base branch's scripts
+  of the runner files. A review or scan job compares the base branch's scripts
   with those hashes before it runs anything. On a mismatch nothing runs: the
   review is unreadable and the scan is unavailable. If you change a script on
   purpose, put its new hash in `tamma-agent.yml` in the same commit.

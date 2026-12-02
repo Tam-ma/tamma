@@ -61,34 +61,6 @@ TOKENS=0
 AGENT_VERSION=""
 [ -f "${TAMMA_DIR}/agent-version" ] && AGENT_VERSION="$(head -c 200 "${TAMMA_DIR}/agent-version" | tr -d '\r\n')"
 
-# ── Git state ──────────────────────────────────────────────────────────────
-# files_changed is what THIS run added on top of the branch point, so a re-run
-# on an already-implemented task reports [] instead of the whole branch.
-COMMIT_SHA=""
-FILES_FILE="${TAMMA_DIR}/files-changed.txt"
-: > "$FILES_FILE"
-if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
-  COMMIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo '')"
-  BASE_SHA=""
-  [ -f "${TAMMA_DIR}/base-sha" ] && BASE_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
-  if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "$COMMIT_SHA" ]; then
-    git diff --name-only "${BASE_SHA}" HEAD 2>/dev/null | head -n "$MAX_FILES" > "$FILES_FILE" || true
-  fi
-  # Uncommitted edits mean the agent ran but the push step did not (failure or
-  # cancellation) — still report them, they are what the agent touched.
-  git diff --name-only 2>/dev/null | head -n "$MAX_FILES" >> "$FILES_FILE" || true
-  sort -u -o "$FILES_FILE" "$FILES_FILE" 2>/dev/null || true
-fi
-
-# ── PR number (optional) ───────────────────────────────────────────────────
-# The Tamma cycle opens the PR before the task loop, so this is a convenience:
-# null is a valid answer and the collector falls back to its own PR lookup.
-PR_NUMBER="null"
-if [ -n "$BRANCH" ] && command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN:-}" ]; then
-  found="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' 2>/dev/null || echo '')"
-  case "$found" in (''|*[!0-9]*) : ;; (*) PR_NUMBER="$found" ;; esac
-fi
-
 # ── Hygiene check (repo-hygiene contract, git-commit-push) ───────────────
 # check-secret-paths.sh writes .tamma/hygiene.json in the commit step. It holds
 # step ids, outcomes and counts only — never paths. Absent → the check never
@@ -103,10 +75,48 @@ if [ -f "${TAMMA_DIR}/hygiene.json" ] && command -v jq >/dev/null 2>&1; then
   case "$HYGIENE_OUTCOME" in (clean|secret-staged) : ;; (*) HYGIENE_OUTCOME=failed ;; esac
 fi
 
+# A blocked commit can leave a tracked secret in the worktree diff or in the
+# agent's log. Suppress both, including when the commit failed before a receipt.
+REPORT_WORKSPACE_DETAILS=true
+if [[ "$HYGIENE_OUTCOME" == "secret-staged" || "$HYGIENE_OUTCOME" == "failed" ]] ||
+   [[ -z "$HYGIENE_OUTCOME" && "$PUSH_OUTCOME" == "failure" ]]; then
+  REPORT_WORKSPACE_DETAILS=false
+fi
+
+# ── Git state ──────────────────────────────────────────────────────────────
+# files_changed is what THIS run added on top of the branch point, so a re-run
+# on an already-implemented task reports [] instead of the whole branch.
+COMMIT_SHA=""
+FILES_FILE="${TAMMA_DIR}/files-changed.txt"
+: > "$FILES_FILE"
+if command -v git >/dev/null 2>&1 && git rev-parse --git-dir >/dev/null 2>&1; then
+  COMMIT_SHA="$(git rev-parse HEAD 2>/dev/null || echo '')"
+  if [ "$REPORT_WORKSPACE_DETAILS" = true ]; then
+    BASE_SHA=""
+    [ -f "${TAMMA_DIR}/base-sha" ] && BASE_SHA="$(tr -dc '0-9a-f' < "${TAMMA_DIR}/base-sha")"
+    if [ -n "$BASE_SHA" ] && [ "$BASE_SHA" != "$COMMIT_SHA" ]; then
+      git diff --name-only "${BASE_SHA}" HEAD 2>/dev/null | head -n "$MAX_FILES" > "$FILES_FILE" || true
+    fi
+    # Uncommitted edits mean the agent ran but the push step did not (failure or
+    # cancellation) — still report them, they are what the agent touched.
+    git diff --name-only 2>/dev/null | head -n "$MAX_FILES" >> "$FILES_FILE" || true
+    sort -u -o "$FILES_FILE" "$FILES_FILE" 2>/dev/null || true
+  fi
+fi
+
+# ── PR number (optional) ───────────────────────────────────────────────────
+# The Tamma cycle opens the PR before the task loop, so this is a convenience:
+# null is a valid answer and the collector falls back to its own PR lookup.
+PR_NUMBER="null"
+if [ -n "$BRANCH" ] && command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN:-}" ]; then
+  found="$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number' 2>/dev/null || echo '')"
+  case "$found" in (''|*[!0-9]*) : ;; (*) PR_NUMBER="$found" ;; esac
+fi
+
 # ── Verdict ────────────────────────────────────────────────────────────────
 SUCCESS=false
 ERROR_MESSAGE=""
-if [ -f "${TAMMA_DIR}/agent-error.txt" ]; then
+if [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -f "${TAMMA_DIR}/agent-error.txt" ]; then
   ERROR_MESSAGE="$(head -c 2000 "${TAMMA_DIR}/agent-error.txt" | tr '\r\n' '  ')"
 fi
 case "$AGENT_OUTCOME" in
@@ -202,7 +212,7 @@ fi
 
 # ── Log summary ────────────────────────────────────────────────────────────
 LOG_SUMMARY=""
-if [ -f "${TAMMA_DIR}/agent.log" ]; then
+if [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -f "${TAMMA_DIR}/agent.log" ]; then
   LOG_SUMMARY="$(tail -c "$MAX_LOG_CHARS" "${TAMMA_DIR}/agent.log")"
 fi
 
@@ -332,5 +342,4 @@ else
 EOF
 fi
 
-echo "Wrote ${RESULT_PATH}:"
-sed -e 's/^/  /' "$RESULT_PATH" | head -n 40
+echo "Wrote ${RESULT_PATH}."

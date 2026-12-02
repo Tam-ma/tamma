@@ -78,14 +78,13 @@ env:
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
-  # SHA-256 of the three runner scripts as shipped with this version. A review
-  # or a security scan runs the scripts only when they match (step 2): a token
-  # with contents:write can change a script on the base branch but not this
-  # file, which needs the separate `workflows` permission. If you customize a
-  # script, put its new hash here in the same commit.
+  # SHA-256 of the runner files from the dispatched commit. If you customize
+  # a file, update its hash here in the same commit.
   TAMMA_SHA256_RUN_CLAUDE_CODE: '3f747562d9a17c173a89a648d2fdfffc459698ac0b1a6d410e9c217388627b3e'
   TAMMA_SHA256_RUN_SECURITY_SCAN: 'e4a0fb307537a88ea3a8d02179f49ca3c443294b911141c80c938b234b611df5'
-  TAMMA_SHA256_COLLECT_RESULTS: 'b6c1cb0a606b2e5bfc68e9b883e8232a1dd47fc09231cc4153859cd79b2ed959'
+  TAMMA_SHA256_COLLECT_RESULTS: 'c148291480591b3b933c081221eccb71fbffd70a3f9f4db58b4f148f64c3fb39'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '3bc2d39202bfc12175d87f5131e624dd8936480bfdc9ba527d3caa06cf64bdca'
+  TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
 jobs:
   # Two jobs, one set of steps (the YAML anchor below): GitHub sets token
@@ -117,16 +116,9 @@ jobs:
           fetch-depth: 0
           persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' }}
 
-      # ── 2. Fail loud on a stale or partial install. ──
-      # The scripts carry the same tamma-runner-version marker as this file; a
-      # mismatch means only half the template was upgraded.
-      #
-      # A review or a security scan judges the checked-out branch, so that branch
-      # must not supply what judges it. Tamma dispatches those runs on the pull
-      # request's BASE branch: this file is then the base's copy, and the scripts
-      # are taken from the same commit (GITHUB_SHA) into a directory outside the
-      # checkout. The branch under review is data only. Every later step runs
-      # the scripts from TAMMA_RUN_SCRIPTS_DIR.
+      # ── 2. Verify and copy the runner files outside the working tree. ──
+      # Reviews and scans dispatch on the base branch. Committing runs also use
+      # the dispatched commit so agent edits cannot change their own check.
       - name: Verify runner installation
         env:
           TASK: ${{ inputs.task }}
@@ -135,67 +127,48 @@ jobs:
           set -euo pipefail
           echo "tamma-runner-version=${TAMMA_RUNNER_VERSION}"
           echo "tamma-runner-version \`${TAMMA_RUNNER_VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
-          scripts_dir="$TAMMA_SCRIPTS_DIR"
+          files=(run-claude-code.sh run-security-scan.sh collect-results.sh)
           if [ "$TASK" = "review" ] || [ "$TASK" = "security-scan" ]; then
             if [ "${GITHUB_REF_NAME:-}" = "$BRANCH_NAME" ]; then
               echo "::error::A ${TASK} run must be dispatched on the base branch, not on '${BRANCH_NAME}', the branch it judges."
               exit 1
             fi
-            scripts_dir="${RUNNER_TEMP}/tamma-runner-scripts"
-            rm -rf "$scripts_dir"
-            mkdir -p "$scripts_dir"
-            for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do
-              if ! git show "${GITHUB_SHA}:${TAMMA_SCRIPTS_DIR}/${script}" > "${scripts_dir}/${script}" 2>/dev/null; then
-                echo "::error::Missing ${TAMMA_SCRIPTS_DIR}/${script} on ${GITHUB_REF_NAME:-the dispatched ref}. Reinstall the Tamma runner there (runner/github-actions/README.md)."
-                exit 1
-              fi
-              # The base branch can be pushed to by anything that holds
-              # contents:write, the implement run included. The script must be
-              # the one this workflow file pins, or nothing runs.
-              case "$script" in
-                run-claude-code.sh) pinned="$TAMMA_SHA256_RUN_CLAUDE_CODE" ;;
-                run-security-scan.sh) pinned="$TAMMA_SHA256_RUN_SECURITY_SCAN" ;;
-                *) pinned="$TAMMA_SHA256_COLLECT_RESULTS" ;;
-              esac
-              if command -v sha256sum >/dev/null 2>&1; then
-                actual="$(sha256sum "${scripts_dir}/${script}" | cut -d' ' -f1)"
-              else
-                actual="$(shasum -a 256 "${scripts_dir}/${script}" | cut -d' ' -f1)"
-              fi
-              if [ -z "$actual" ] || [ "$actual" != "$pinned" ]; then
-                echo "::error::${TAMMA_SCRIPTS_DIR}/${script} on ${GITHUB_REF_NAME:-the dispatched ref} is not the script this workflow pins (SHA-256 mismatch), so the ${TASK} does not run. Reinstall the Tamma runner there, or update the pinned hash if the change is yours."
-                exit 1
-              fi
-            done
+          else
+            files+=(check-secret-paths.sh secret-paths.v1.json)
           fi
-          echo "TAMMA_RUN_SCRIPTS_DIR=${scripts_dir}" >> "$GITHUB_ENV"
-          for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do
-            path="${scripts_dir}/${script}"
-            if [ ! -f "$path" ]; then
-              echo "::error::Missing ${path}. Reinstall the Tamma runner (runner/github-actions/README.md)."
+          scripts_dir="$(mktemp -d "${RUNNER_TEMP}/tamma-runner-scripts.XXXXXX")"
+          for file in "${files[@]}"; do
+            path="${scripts_dir}/${file}"
+            if ! git show "${GITHUB_SHA}:${TAMMA_SCRIPTS_DIR}/${file}" > "$path" 2>/dev/null; then
+              echo "::error::Missing ${TAMMA_SCRIPTS_DIR}/${file} on the dispatched ref. Reinstall the Tamma runner there (runner/github-actions/README.md)."
               exit 1
             fi
-            chmod +x "$path"
-            version="$(sed -n 's/^# tamma-runner-version: //p' "$path" | head -n1)"
-            if [ "$version" != "$TAMMA_RUNNER_VERSION" ]; then
-              echo "::error::${path} is version '${version}' but this workflow is '${TAMMA_RUNNER_VERSION}'. Reinstall the runner as a set."
+            case "$file" in
+              run-claude-code.sh) pinned="$TAMMA_SHA256_RUN_CLAUDE_CODE" ;;
+              run-security-scan.sh) pinned="$TAMMA_SHA256_RUN_SECURITY_SCAN" ;;
+              collect-results.sh) pinned="$TAMMA_SHA256_COLLECT_RESULTS" ;;
+              check-secret-paths.sh) pinned="$TAMMA_SHA256_CHECK_SECRET_PATHS" ;;
+              secret-paths.v1.json) pinned="$TAMMA_SHA256_SECRET_PATHS_SPEC" ;;
+            esac
+            if command -v sha256sum >/dev/null 2>&1; then
+              actual="$(sha256sum "$path" | cut -d' ' -f1)"
+            else
+              actual="$(shasum -a 256 "$path" | cut -d' ' -f1)"
+            fi
+            if [ "$actual" != "$pinned" ]; then
+              echo "::error::${TAMMA_SCRIPTS_DIR}/${file} on the dispatched ref does not match this workflow (SHA-256 mismatch). Reinstall the Tamma runner there, or update the pinned hash if the change is yours."
               exit 1
+            fi
+            if [[ "$file" == *.sh ]]; then
+              version="$(sed -n 's/^# tamma-runner-version: //p' "$path" | head -n1)"
+              if [ "$version" != "$TAMMA_RUNNER_VERSION" ]; then
+                echo "::error::${file} does not match runner version ${TAMMA_RUNNER_VERSION}. Reinstall the runner as a set."
+                exit 1
+              fi
+              chmod +x "$path"
             fi
           done
-          # The secret-file check runs before every commit (step 6). Reviews and
-          # scans never commit, so only the committing tasks need it.
-          if [ "$TASK" != "review" ] && [ "$TASK" != "security-scan" ]; then
-            if [ ! -f "${scripts_dir}/secret-paths.v1.json" ]; then
-              echo "::error::Missing ${scripts_dir}/secret-paths.v1.json. Reinstall the Tamma runner (runner/github-actions/README.md)."
-              exit 1
-            fi
-            path="${scripts_dir}/check-secret-paths.sh"
-            if [ ! -f "$path" ] || [ "$(sed -n 's/^# tamma-runner-version: //p' "$path" | head -n1)" != "$TAMMA_RUNNER_VERSION" ]; then
-              echo "::error::${path} is missing or not version '${TAMMA_RUNNER_VERSION}'. Reinstall the runner as a set."
-              exit 1
-            fi
-            chmod +x "$path"
-          fi
+          echo "TAMMA_RUN_SCRIPTS_DIR=${scripts_dir}" >> "$GITHUB_ENV"
           for tool in git jq; do
             command -v "$tool" >/dev/null 2>&1 || echo "::warning::'${tool}' not found on this runner; results will be degraded."
           done
@@ -224,6 +197,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p "$TAMMA_DIR"
+          rm -f "$TAMMA_DIR/hygiene.json"
 
           # Keep Tamma's scratch files out of the agent's commit. `git add -A`
           # runs later; .git/info/exclude hides these untracked files from it
@@ -430,7 +404,11 @@ jobs:
           git config user.name "tamma-agent[bot]"
           git config user.email "tamma-agent[bot]@users.noreply.github.com"
 
-          if [ -z "$(git status --porcelain)" ]; then
+          if ! status="$(git status --porcelain --ignore-submodules=dirty 2>/dev/null)"; then
+            echo "::error::Could not read worktree status. Nothing was committed or pushed."
+            exit 1
+          fi
+          if [ -z "$status" ]; then
             echo "No changes produced by the agent — nothing to commit."
             exit 0
           fi
@@ -438,16 +416,19 @@ jobs:
           # Idempotency: a re-dispatch of the same session that produced no new
           # edits stops above; one that did produce edits gets its own commit,
           # trailer-tagged so a replay is identifiable in `git log`.
-          git add -A
+          if ! git add -A >/dev/null 2>&1; then
+            echo "::error::Could not stage changes. Nothing was committed or pushed."
+            exit 1
+          fi
           # hygiene-check: path and file name only, logs counts only. Exit 3 =
           # secret staged, anything else non-zero = the check could not run.
           # Either way nothing is committed (fail closed).
           if ! "${TAMMA_RUN_SCRIPTS_DIR}/check-secret-paths.sh"; then
-            git reset -q
+            git reset -q >/dev/null 2>&1 || true
             echo "::error::Commit blocked by hygiene-check. Nothing was committed or pushed."
             exit 1
           fi
-          git commit -m "tamma(${TASK}): issue #${ISSUE_NUMBER}" \
+          git commit -q -m "tamma(${TASK}): issue #${ISSUE_NUMBER}" \
                      -m "Tamma-Session: ${SESSION_ID}"
           git push origin "HEAD:${BRANCH_NAME}"
 
@@ -476,23 +457,18 @@ jobs:
           mkdir -p "$TAMMA_DIR"
           scripts_dir="${TAMMA_RUN_SCRIPTS_DIR:-}"
           if [ -z "$scripts_dir" ]; then
-            # The install check did not finish, so no script directory was chosen.
-            if [ "$TAMMA_TASK" = "review" ] || [ "$TAMMA_TASK" = "security-scan" ]; then
-              # Never fall back to the scripts of the branch under review. Report
-              # the failure with fixed text only.
-              jq -n --arg task "$TAMMA_TASK" --arg branch "$TAMMA_BRANCH_NAME" --arg session "$TAMMA_SESSION_ID" \
-                --arg provider "$TAMMA_AGENT_PROVIDER" --arg issue "$TAMMA_ISSUE_NUMBER" '{
-                  success: false, task: $task, issue_number: ($issue | tonumber? // 0), branch_name: $branch,
-                  tamma_session_id: $session, files_changed: [], pr_number: null, commit_sha: "",
-                  error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
-                  agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
-                  agent_version: null, review: null, security_scan: null
-                }' > "$TAMMA_DIR/result.json"
-              exit 0
-            fi
-            scripts_dir="$TAMMA_SCRIPTS_DIR"
+            # The install check failed. Emit a fixed result without using files
+            # from the unverified working tree.
+            jq -n --arg task "$TAMMA_TASK" --arg branch "$TAMMA_BRANCH_NAME" --arg session "$TAMMA_SESSION_ID" \
+              --arg provider "$TAMMA_AGENT_PROVIDER" --arg issue "$TAMMA_ISSUE_NUMBER" '{
+                success: false, task: $task, issue_number: ($issue | tonumber? // 0), branch_name: $branch,
+                tamma_session_id: $session, files_changed: [], pr_number: null, commit_sha: "",
+                error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
+                agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
+                agent_version: null, review: null, security_scan: null, hygiene: null
+              }' > "$TAMMA_DIR/result.json"
+            exit 0
           fi
-          chmod +x "${scripts_dir}/collect-results.sh" 2>/dev/null || true
           "${scripts_dir}/collect-results.sh"
 
       # ── 8. Hand the result to Tamma. ──
@@ -505,6 +481,7 @@ jobs:
         with:
           name: tamma-result
           path: .tamma/result.json
+          include-hidden-files: true
           retention-days: 1
           if-no-files-found: error
 

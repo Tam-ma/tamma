@@ -30,9 +30,11 @@ new_repo() {
 check_one() {
   local repo
   repo="$(new_repo "$(basename -- "$(mktemp -d "${WORK}/case.XXXXXX")")")"
-  mkdir -p "${repo}/$(dirname -- "$1")"
-  printf 'x' > "${repo}/$1"
-  git -C "$repo" add -- "$1"
+  case "$1" in
+    (*/*) mkdir -p "${repo}/${1%/*}" || return 1 ;;
+  esac
+  printf 'x' > "${repo}/$1" || return 1
+  git -C "$repo" add -A || return 1
   (cd "$repo" && TAMMA_DIR=.tamma "$CHECK" >/dev/null 2>&1)
   echo $?
 }
@@ -47,11 +49,13 @@ secret_cases=(
   ".ssh/known_hosts" "home/.aws/config" ".gnupg/pubring.kbx" ".docker/config.json"
   ".kube/config" ".config/gcloud/application_default_credentials.json"
   ".config/gh/hosts.yml" 'windows\path\.env' "My Docs/Server.PEM"
+  $'-directory\nwith a tab\t/key.PEM' $'.ssh/known\nhosts'
 )
 clean_cases=(
   ".env.example" ".env.sample" "app/.env.template" "id_rsa.pub" "keys/deploy.pub"
   "src/main.rs" "README.md" "package.json" "environment.ts" "keys.ts"
   ".docker/Dockerfile" ".config/other/x.json" "*.env.md"
+  $'notes.pem\n' $'.ssh\n/README.md'
 )
 
 for p in "${secret_cases[@]}"; do
@@ -66,7 +70,9 @@ done
 # ── Receipt and log: counts only, never paths ──
 repo="$(new_repo receipt)"
 mkdir -p "${repo}/src"
-printf 'API_KEY=hunter2' > "${repo}/.env.production"
+printf 'placeholder\n' > "${repo}/.env.production"
+git -C "$repo" add -- .env.production && git -C "$repo" commit -qm init
+printf 'API_KEY=fixture-value\n' > "${repo}/.env.production"
 printf 'x' > "${repo}/src/app.ts"
 printf 'k' > "${repo}/server.pem"
 git -C "$repo" add -A
@@ -77,19 +83,42 @@ receipt="$(cat "${repo}/.tamma/hygiene.json")"
 [ "$(jq -r '.step_id' <<< "$receipt")" = "hygiene-check" ] || fail "receipt step_id: ${receipt}"
 [ "$(jq -r '.workflow_id' <<< "$receipt")" = "git-commit-push" ] || fail "receipt workflow_id: ${receipt}"
 [ "$(jq -r '.counts.secret' <<< "$receipt")" = "2" ] || fail "receipt count: ${receipt}"
-for leak in ".env" "server.pem" "app.ts" "hunter2"; do
+for leak in ".env" "server.pem" "app.ts" "fixture-value"; do
   case "${out}${receipt}" in (*"$leak"*) fail "output or receipt leaks '${leak}'" ;; esac
 done
 
-# collect-results.sh turns that receipt into a blocked-secret result, no paths.
-(cd "$repo" && TAMMA_AGENT_OUTCOME=success TAMMA_PUSH_OUTCOME=failure TAMMA_AGENT_PROVIDER=mock \
-  "${SCRIPTS}/collect-results.sh" >/dev/null 2>&1)
+# Model the blocked workflow: reset the index and leave the modified tracked
+# file and any agent log in the worktree.
+git -C "$repo" reset -q
+printf 'Updated .env.production with fixture-value\n' > "${repo}/.tamma/agent.log"
+collect_out="$(cd "$repo" && TAMMA_AGENT_OUTCOME=success TAMMA_PUSH_OUTCOME=failure TAMMA_AGENT_PROVIDER=mock \
+  "${SCRIPTS}/collect-results.sh" 2>&1)"
 result="${repo}/.tamma/result.json"
 [ "$(jq -r '.success' "$result")" = "false" ] || fail "blocked run reported success"
 [ "$(jq -r '.hygiene.workflow_outcome' "$result")" = "blocked-secret" ] || fail "result hygiene: $(jq -c '.hygiene' "$result")"
 [ "$(jq -r '.hygiene.counts.secret' "$result")" = "2" ] || fail "result secret count"
 case "$(jq -r '.error_message' "$result")" in (blocked-secret:*) : ;; (*) fail "error_message: $(jq -r '.error_message' "$result")" ;; esac
-case "$(cat "$result")" in (*server.pem*|*.env.production*) fail "result.json leaks a secret path" ;; esac
+[ "$(jq -c '[.files_changed, .agent_log_summary]' "$result")" = '[[],null]' ] || fail "blocked result includes workspace details"
+case "${collect_out}$(cat "$result")" in
+  (*server.pem*|*.env.production*|*fixture-value*) fail "collector leaked secret file details" ;;
+esac
+
+# A rename is checked by its destination.
+repo="$(new_repo rename)"
+printf 'x' > "${repo}/notes.txt"
+git -C "$repo" add -A && git -C "$repo" commit -qm init
+git -C "$repo" mv notes.txt notes.pem
+(cd "$repo" && "$CHECK" >/dev/null 2>&1); rc=$?
+[ "$rc" = 3 ] || fail "rename to a secret path: expected exit 3, got ${rc}"
+
+# A submodule commit stages a gitlink, which has a path of its own.
+repo="$(new_repo gitlink)"
+git -C "$repo" commit -q --allow-empty -m init
+sha="$(git -C "$repo" rev-parse HEAD)"
+git -C "$repo" update-index --add --cacheinfo "160000,${sha},credentials"
+git -C "$repo" config diff.ignoreSubmodules all
+(cd "$repo" && "$CHECK" >/dev/null 2>&1); rc=$?
+[ "$rc" = 3 ] || fail "staged gitlink: expected exit 3, got ${rc}"
 
 # A deleted secret file is not a new secret: removing one must not be blocked.
 repo="$(new_repo delete)"

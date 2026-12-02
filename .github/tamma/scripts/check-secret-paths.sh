@@ -28,12 +28,15 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 SPEC="${SCRIPT_DIR}/secret-paths.v1.json"
 TAMMA_DIR="${TAMMA_DIR:-.tamma}"
 RECEIPT="${TAMMA_DIR}/hygiene.json"
-mkdir -p "$TAMMA_DIR"
+mkdir -p "$TAMMA_DIR" 2>/dev/null || {
+  echo "hygiene-check: could not create the receipt directory. Nothing will be committed."
+  exit 1
+}
 
 receipt() {
   # $1 = outcome, $2 = secret count. Fixed strings and an integer only.
   printf '{"workflow_id":"git-commit-push","step_id":"hygiene-check","outcome":"%s","counts":{"secret":%d}}\n' \
-    "$1" "$2" > "$RECEIPT"
+    "$1" "$2" 2>/dev/null > "$RECEIPT"
 }
 
 fail() {
@@ -49,7 +52,7 @@ command -v jq >/dev/null 2>&1 || fail "jq is not installed"
 [ "$(jq -r '.version' "$SPEC" 2>/dev/null)" = "1" ] || fail "secret-paths.v1.json is not version 1"
 
 # One rule list per line, lowercased (matching is ASCII case-insensitive).
-load() { jq -r "$1" "$SPEC" | lower; }
+load() { jq -er "$1 | strings | select(length > 0)" "$SPEC" 2>/dev/null | lower; }
 TEMPLATES="$(load '.secret.templates[]')" || fail "bad spec"
 NEVER_SUFFIXES="$(load '.secret.never_secret_suffixes[]')" || fail "bad spec"
 NAMES="$(load '.secret.names[]')" || fail "bad spec"
@@ -81,9 +84,11 @@ ends_with_any() {
 
 # Same rules as Tamma.Core SecretPaths.IsSecret and tamma-desktop's matcher.
 is_secret() {
-  local path raw=() parts=() part name i j rule rule_parts hit
-  path="$(printf '%s' "$1" | tr '\\\n' '/ ' | lower)"
-  IFS='/' read -r -a raw <<< "$path"
+  local LC_ALL=C path raw=() parts=() part name i j rule rule_parts hit
+  # Keep newlines as filename bytes. The appended slash protects a final
+  # newline from command substitution and is ignored when splitting the path.
+  path="$(printf '%s/' "${1//\\//}" | lower)" || return 2
+  IFS='/' read -r -d '' -a raw < <(printf '%s\0' "$path") || return 2
   for ((i = 0; i < ${#raw[@]}; i++)); do
     part="${raw[i]}"
     [ -z "$part" ] || [ "$part" = "." ] || parts+=("$part")
@@ -117,14 +122,22 @@ is_secret() {
 
 STAGED="$(mktemp)" || fail "mktemp"
 trap 'rm -f "$STAGED"' EXIT
-git diff --cached --name-only -z --diff-filter=d > "$STAGED" 2>/dev/null || fail "git diff --cached failed"
+# Check destination paths as additions and include gitlinks even when
+# diff.ignoreSubmodules or .gitmodules would otherwise hide their changes.
+git diff --cached --name-only -z --diff-filter=d --no-renames --ignore-submodules=none \
+  > "$STAGED" 2>/dev/null || fail "git diff --cached failed"
 
 total=0
 secret=0
 while IFS= read -r -d '' path; do
   total=$((total + 1))
-  if is_secret "$path"; then secret=$((secret + 1)); fi
-done < "$STAGED"
+  if is_secret "$path"; then
+    secret=$((secret + 1))
+  elif [ "$?" -ne 1 ]; then
+    fail "could not match a staged path"
+  fi
+done < "$STAGED" || fail "could not read staged paths"
+[ -z "$path" ] || fail "incomplete staged path"
 
 if [ "$secret" -gt 0 ]; then
   receipt secret-staged "$secret"
@@ -132,6 +145,6 @@ if [ "$secret" -gt 0 ]; then
   exit 3
 fi
 
-receipt clean 0
+receipt clean 0 || fail "could not write the receipt"
 echo "hygiene-check: clean — ${total} staged file(s) checked."
 exit 0
