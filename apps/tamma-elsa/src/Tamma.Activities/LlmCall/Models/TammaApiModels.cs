@@ -538,6 +538,9 @@ public sealed record GitCallResponse
     [JsonPropertyName("commits")] public IReadOnlyList<GitCommitSummaryDto>? Commits { get; init; }
     [JsonPropertyName("fileChanges")] public IReadOnlyList<GitFileChangeDto>? FileChanges { get; init; }
 
+    // branch-cleanup scan.
+    [JsonPropertyName("cleanupBranches")] public IReadOnlyList<GitCleanupBranchDto>? CleanupBranches { get; init; }
+
     // Epic 38 follow-up #21 — release create.
     [JsonPropertyName("releaseId")] public long? ReleaseId { get; init; }
     [JsonPropertyName("releaseUrl")] public string? ReleaseUrl { get; init; }
@@ -562,6 +565,26 @@ public sealed record GitCapabilitiesResponse
     [JsonPropertyName("credentialSource")] public string? CredentialSource { get; init; }
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
+}
+
+/// <summary>One Tamma branch from the branch-cleanup scan. Mirrors
+/// <c>Tamma.Api.Services.Git.GitCleanupBranchDto</c>.</summary>
+public sealed record GitCleanupBranchDto
+{
+    [JsonPropertyName("name")] public string Name { get; init; } = string.Empty;
+    [JsonPropertyName("protected")] public bool Protected { get; init; }
+    [JsonPropertyName("isDefault")] public bool IsDefault { get; init; }
+    [JsonPropertyName("factsComplete")] public bool FactsComplete { get; init; }
+    [JsonPropertyName("commitAuthors")] public IReadOnlyList<string>? CommitAuthors { get; init; }
+    [JsonPropertyName("pullRequests")] public IReadOnlyList<GitCleanupPrDto>? PullRequests { get; init; }
+    [JsonPropertyName("lastCommitAt")] public DateTime? LastCommitAt { get; init; }
+}
+
+/// <summary>A PR from the branch-cleanup scan. Mirrors <c>Tamma.Api.Services.Git.GitCleanupPrDto</c>.</summary>
+public sealed record GitCleanupPrDto
+{
+    [JsonPropertyName("state")] public string State { get; init; } = string.Empty;
+    [JsonPropertyName("closedAt")] public DateTime? ClosedAt { get; init; }
 }
 
 /// <summary>A key-free PR review comment. Mirrors <c>Tamma.Api.Services.Git.PrCommentDto</c>.</summary>

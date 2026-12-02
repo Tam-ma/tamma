@@ -35,6 +35,9 @@ public static class SchedulableDefinitions
         "security-audit",
         // 41-23 — capacity & health review
         "capacity-review",
+        // branch-cleanup — delete Tamma branches that are no longer needed
+        // (input_json carries {"repository":"owner/name"}).
+        "branch-cleanup",
     };
 }
 

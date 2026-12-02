@@ -3732,6 +3732,12 @@ app.MapGet("/api/v1/git/{owner}/{repo}/commits", GitEndpoints.GetCommits)
 app.MapGet("/api/v1/git/{owner}/{repo}/file-changes", GitEndpoints.GetFileChanges)
     .RequireAuthorization("EngineServiceOnly")
     .WithName("GitGetFileChanges");
+// branch-cleanup — one read of every Tamma branch's facts (PRs, own-commit authors,
+// newest commit). A GET read on the same engine-only plane; the deletes go through the
+// governed DELETE /branches route below.
+app.MapGet("/api/v1/git/{owner}/{repo}/branch-cleanup-scan", GitEndpoints.ScanBranchesForCleanup)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitScanBranchesForCleanup");
 // Epic 31 P2 (plan §4) — the READ-ONLY capability probe consumed by the engine's
 // CheckPlatformCapabilityActivity before each capability-gated action step. A GET
 // (no mutation) on the same engine-only plane as the mediation reads above — it

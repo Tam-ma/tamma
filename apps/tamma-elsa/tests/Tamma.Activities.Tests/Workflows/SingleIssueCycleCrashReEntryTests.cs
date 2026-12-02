@@ -470,6 +470,7 @@ public class SingleIssueCycleCrashReEntryTests
     [Test]
     public async Task A_merge_time_sync_rechecks_the_new_head_once_and_then_hands_off()
     {
+        _world.SupportsCi = true;
         Stubs.GateOutcome = MergeApprovalWorkflow.SyncedOutcome;
         await using var host = await HostAsync("github_actions");
         await RunToTheGatesAsync(host);
@@ -791,6 +792,7 @@ public class SingleIssueCycleCrashReEntryTests
         public int ScansDispatched;
         /// <summary>What the capability probe names as the platform.</summary>
         public string PlatformKind { get; set; } = "test";
+        public bool SupportsCi { get; set; }
         /// <summary>False makes the platform refuse pull-request comments.</summary>
         public bool PrCommentsAccepted { get; set; } = true;
         /// <summary>Summary comments posted on the PR, in order.</summary>
@@ -1102,7 +1104,7 @@ public class SingleIssueCycleCrashReEntryTests
                 return Json(HttpStatusCode.OK, new { renderedTemplate = "Review this pull request.", renderedSystemPrompt = "" });
             }
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
-                return Json(HttpStatusCode.OK, new { success = true, platformKind = world.PlatformKind, capabilities = Array.Empty<string>() });
+                return Json(HttpStatusCode.OK, new { success = true, platformKind = world.PlatformKind, capabilities = world.SupportsCi ? new[] { "ci-trigger", "ci-monitor" } : Array.Empty<string>() });
             if (path.EndsWith("/commits", StringComparison.Ordinal))
                 return world.BranchHead is null
                     ? Json(HttpStatusCode.OK, new { success = false, outcome = "platform_error" })
@@ -1236,7 +1238,11 @@ public class SingleIssueCycleCrashReEntryTests
 
         public class TestCaseCreation : Stub { protected override string Id => "test-case-creation"; }
         public class TddRetry : Stub { protected override string Id => "tdd-with-debug-retry"; }
-        public class CiGate : Stub { protected override string Id => "ci-with-debug-retry"; }
+        public class CiGate : Stub
+        {
+            protected override string Id => "ci-with-debug-retry";
+            protected override Dictionary<string, Func<object>> Outputs => new() { ["passed"] = () => true };
+        }
         public class BranchSync : Stub
         {
             protected override string Id => "branch-sync";

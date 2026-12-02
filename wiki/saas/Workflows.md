@@ -92,7 +92,8 @@ Each page below was checked against the C# source. A page says who starts the wo
 | # | Workflow | Definition ID | Description | Page |
 |---|----------|---------------|-------------|------|
 | 52 | **Git Commit Push** | `git-commit-push` | Coordinates a secret-path check, approval, commit, and optional push | [Details](Workflow-Git-Commit-Push) |
-| 53 | **Branch Sync** | `branch-sync` | Update a Tamma branch from its base, or resolve conflicts and rerun CI | [Details](Workflow-Branch-Sync) |
+| 53 | **Branch Cleanup** | `branch-cleanup` | Scheduled, no model calls: deletes Tamma branches (`tamma/`, `adl/`) that are no longer needed | [Details](Workflow-Branch-Cleanup) |
+| 54 | **Branch Sync** | `branch-sync` | Update a Tamma branch from its base, or resolve conflicts and rerun CI | [Details](Workflow-Branch-Sync) |
 
 ## Who starts what
 
@@ -128,6 +129,7 @@ Mentorship (no in-repo caller) → Context Gathering, Assessment, Plan Generatio
 
 Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
+Started by a tenant schedule: Branch Cleanup
 Create Tenant has no in-repo starter.
 ```
 

@@ -892,6 +892,52 @@ public sealed class GitHubPlatformClientTests
         handler.Requests.Should().Contain(r => r.Url.Contains("/compare/trunk...feat"));
     }
 
+    [Test]
+    public async Task ListPullRequestsForBranch_reads_every_state_for_the_head_branch()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get,
+            $"{Api}/repos/o/r/pulls?state=all&head=o%3Atamma%2F1-a&sort=updated&direction=desc&per_page=100",
+            HttpStatusCode.OK,
+            """[ { "number": 5, "state": "closed", "merged_at": "2026-11-01T00:00:00Z", "head": { "ref": "tamma/1-a" }, "base": { "ref": "main" }, "created_at": "2026-10-01T00:00:00Z", "updated_at": "2026-11-20T00:00:00Z", "closed_at": "2026-11-01T00:00:00Z" } ]""");
+
+        var result = await client.ListPullRequestsForBranchAsync("o", "r", "tamma/1-a");
+
+        var prs = result.GetValueOrDefault()!;
+        prs.Should().ContainSingle();
+        prs[0].State.Should().Be(PullRequestState.Merged);
+        prs[0].SourceBranch.Should().Be("tamma/1-a");
+        prs[0].ClosedAt.Should().Be(new DateTimeOffset(2026, 11, 1, 0, 0, 0, TimeSpan.Zero));
+    }
+
+    [Test]
+    public async Task ListBranchOnlyCommits_reads_the_compare_commits()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/compare/main...feat",
+            HttpStatusCode.OK,
+            """{ "total_commits": 1, "files": [], "commits": [ { "sha": "c1", "commit": { "message": "m", "author": { "name": "tamma-agent[bot]", "date": "2026-11-01T00:00:00Z" } } } ] }""");
+
+        var result = await client.ListBranchOnlyCommitsAsync("o", "r", "feat", "main");
+
+        var commits = result.GetValueOrDefault()!;
+        commits.Should().ContainSingle();
+        commits[0].AuthorName.Should().Be("tamma-agent[bot]");
+    }
+
+    [Test]
+    public async Task ListBranchOnlyCommits_fails_when_the_compare_list_is_cut()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/compare/main...feat",
+            HttpStatusCode.OK,
+            """{ "total_commits": 300, "commits": [ { "sha": "c1", "commit": { "author": { "name": "tamma-agent[bot]" } } } ] }""");
+
+        var result = await client.ListBranchOnlyCommitsAsync("o", "r", "feat", "main");
+
+        result.IsOk.Should().BeFalse();
+    }
+
     // ================================================================
     // Comments / webhooks / repo listing
     // ================================================================
