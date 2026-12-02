@@ -35,7 +35,8 @@ namespace Tamma.ElsaServer.Workflows;
 ///
 /// <para>Inputs: <c>repository</c>, <c>issueNumber</c>, <c>branchName</c>, <c>baseBranch</c>,
 /// <c>prNumber</c>, <c>prUrl</c>, <c>workItemJson</c>, <c>conventions</c>, <c>tenantId</c>,
-/// <c>testResults</c>, <c>canRevise</c> (revision budget left), <c>round</c>.</para>
+/// <c>testResults</c>, <c>canRevise</c> (revision budget left), <c>round</c>, and optional
+/// <c>diffNote</c> (replaces the diff in the verifier's prompt; used for a split parent).</para>
 ///
 /// <para>Outputs: <c>decision</c> (accept | gaps | needs_human | error), <c>detail</c>,
 /// <c>gapsJson</c>, <c>criteria</c>, <c>met</c>, <c>unmet</c>, <c>untested</c>,
@@ -69,6 +70,8 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var reviewedSha = builder.WithVariable<string>("ReviewedSha", "").Persisted();
         var round = builder.WithVariable<int>("Round", 0).Persisted();
         var runKey = builder.WithVariable<string>("RunKey", "").Persisted();
+        // Optional text that replaces the diff in the verifier's prompt (a split parent has no single diff).
+        var diffNote = builder.WithVariable<string>("DiffNote", "").Persisted();
 
         var criteriaFound = builder.WithVariable<bool>("CriteriaFound", false).Persisted();
         var criteriaDocJson = builder.WithVariable<string>("CriteriaDocJson", "{}").Persisted();
@@ -126,6 +129,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 canRevise.Set(ctx, ReadBool(ctx.GetInput<object>("canRevise")));
                 reviewedSha.Set(ctx, ctx.GetInput<string>("reviewedSha") ?? "");
                 round.Set(ctx, ctx.GetInput<int>("round"));
+                diffNote.Set(ctx, ctx.GetInput<string>("diffNote") ?? "");
                 runKey.Set(ctx, Guid.NewGuid().ToString("N"));
                 return (object)(ctx.GetInput<string>("repository") ?? "");
             }),
@@ -228,12 +232,8 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Role = new Input<string?>(_ => AgentRole.Tester.ToWire()),
             Action = new Input<string?>(_ => AgentAction.VerifyAcceptance.ToWire()),
-            ExtraVariablesJson = new Input<string?>(ctx => JsonSerializer.Serialize(new Dictionary<string, string>
-            {
-                ["request"] = workItemJson.Get(ctx) ?? "",
-                ["acceptanceCriteria"] = criteriaText.Get(ctx) ?? "",
-                ["testResults"] = string.IsNullOrWhiteSpace(testResults.Get(ctx)) ? "No test results were reported." : testResults.Get(ctx)!,
-            })),
+            ExtraVariablesJson = new Input<string?>(ctx => JsonSerializer.Serialize(VerifyVariables(
+                workItemJson.Get(ctx), criteriaText.Get(ctx), testResults.Get(ctx), diffNote.Get(ctx)))),
             ReviewPlanJson = new Output<string?>(verifyPlanJson),
             Error = new Output<string?>(promptError),
         };
@@ -568,6 +568,22 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         // Mutually exclusive branches meet here (FlowJoins).
         FlowJoins.WaitAny(flowchart, record, setVerifyFailed, setRecordFailed, outputs);
         builder.Root = flowchart;
+    }
+
+    /// <summary>
+    /// The verifier prompt's extra variables. A non-empty <paramref name="diffNote"/> replaces
+    /// the diff placeholder (used for a split parent, whose children are already merged). Pure.
+    /// </summary>
+    public static Dictionary<string, string> VerifyVariables(string? request, string? criteria, string? testResults, string? diffNote)
+    {
+        var variables = new Dictionary<string, string>
+        {
+            ["request"] = request ?? "",
+            ["acceptanceCriteria"] = criteria ?? "",
+            ["testResults"] = string.IsNullOrWhiteSpace(testResults) ? "No test results were reported." : testResults,
+        };
+        if (!string.IsNullOrWhiteSpace(diffNote)) variables["diff"] = diffNote;
+        return variables;
     }
 
     /// <summary>The verifier run's session id: one per issue and acceptance round.</summary>

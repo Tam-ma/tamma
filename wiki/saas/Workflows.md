@@ -36,6 +36,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 24 | **Security Scan** | `security-scan` | Checks a pull request for leaked credentials and vulnerable dependencies | [Details](Workflow-Security-Scan) |
 | 25 | **Code Review Panel** | `code-review-panel` | Read-only review of a pull request by several roles | [Details](Workflow-Code-Review-Panel) |
 | 26 | **Final Acceptance** | `final-acceptance` | Checks each acceptance criterion against the change; accepts, sends gaps back to implement, or asks a person | [Details](Workflow-Final-Acceptance) |
+| | **Split Parent Acceptance** | `split-parent-acceptance` | When all children of a split issue are closed, runs final acceptance on the parent and closes it or asks a person | [Details](Workflow-Split-Parent-Acceptance) |
 
 ### Triage
 
@@ -111,6 +112,8 @@ ADL Orchestrator (restarts itself)
 │   └── Dependency Updates (fire and forget, Dependabot alerts)
 │       ├── Triage Context Gathering → Document Lifecycle
 │       └── Triage PO Decision → Document Lifecycle
+├── Split Parent Acceptance (fire and forget; a split parent whose children are all closed)
+│   └── Final Acceptance; then Update Issue Status (close, or tamma:error)
 └── Single Issue Cycle (fire and forget)
     ├── Ambiguity Scoring → Clarifying Questions (when needed)
     ├── Context Gathering → LLM Call

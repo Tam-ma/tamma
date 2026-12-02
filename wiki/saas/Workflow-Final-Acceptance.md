@@ -9,7 +9,7 @@ title: "Workflow: Final Acceptance"
 
 ## Purpose
 
-Final acceptance checks that the delivered change does what the issue asked, criterion by criterion, before anything is delivered. The [Single Issue Cycle](Workflow-Single-Issue-Cycle) runs it after the [Code Review Panel](Workflow-Code-Review-Panel) approves and before the pull request is marked ready for the merge gate. Tamma Desktop runs the same check as the `accept` stage of the [Desktop Issue Cycle](../desktop/Workflow-Desktop-Issue-Cycle).
+Final acceptance checks that the delivered change does what the issue asked, criterion by criterion, before anything is delivered. The [Single Issue Cycle](Workflow-Single-Issue-Cycle) runs it after the [Code Review Panel](Workflow-Code-Review-Panel) approves and before the pull request is marked ready for the merge gate. [Split Parent Acceptance](Workflow-Split-Parent-Acceptance) runs it on a split parent once all its children are closed. Tamma Desktop runs the same check as the `accept` stage of the [Desktop Issue Cycle](../desktop/Workflow-Desktop-Issue-Cycle).
 
 It checks only the acceptance criteria written at triage (the accepted `acceptance-criteria` document). It never invents, adds, splits or rewords criteria. An issue with no criteria goes to a person.
 
@@ -68,6 +68,7 @@ Read accepted acceptance criteria, triage decision, findings
 | `canRevise` | bool | Whether the cycle's revision budget has a round left |
 | `reviewedSha` | string | Commit named by the code review panel, when available |
 | `round` | int | The rework round. Each workflow run starts a fresh verifier session |
+| `diffNote` | string | Optional. Replaces the diff in the verifier's prompt. Split Parent Acceptance uses it: the children are already merged, so the verifier checks the base branch |
 
 ## Outputs
 

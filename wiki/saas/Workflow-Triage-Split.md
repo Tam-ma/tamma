@@ -28,7 +28,7 @@ Links are written into the child issue body, so they work on every platform. Git
 | `childrenJson` | `[{ key, title, number, created }]` |
 | `comment` | The list of children, posted on the parent |
 
-The parent keeps its labels plus `tamma:split`, stays open, and is not picked up for work. Closing the parent after its children are done (with a final acceptance check) is a follow-up.
+The parent keeps its labels plus `tamma:split`, stays open, and is not worked as an issue. When all its children are closed, [Split Parent Acceptance](Workflow-Split-Parent-Acceptance) runs final acceptance on the parent: it closes the parent if the parent's criteria are met, or hands it to a person with the gaps listed. The parent is never re-triaged or re-split.
 
 ---
 
