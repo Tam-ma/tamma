@@ -49,6 +49,9 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
 
+    [Input(Description = "Tenant id for the engine callback")]
+    public Input<string?> TenantId { get; set; } = new((string?)null);
+
     [Input(Description = "Labels that mark issues for Tamma")]
     public Input<string[]> AutoLabels { get; set; } = new(new[] { "tamma:auto" });
 
@@ -147,7 +150,8 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
             }
             else
             {
-                var query = new WorkIntakeQuery(repo, autoLabels, excludeLabels, bot);
+                var query = new WorkIntakeQuery(repo, autoLabels, excludeLabels, bot,
+                    TenantId: CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context)));
                 foreach (var source in sources)
                 {
                     var res = await source.FetchAsync(query, context.CancellationToken);

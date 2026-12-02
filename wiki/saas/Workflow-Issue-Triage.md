@@ -71,7 +71,7 @@ Triages one item at a time: mark `tamma:triaging` → context → ambiguity → 
 | Decision | [Triage PO Decision](Workflow-Triage-PO-Decision) (4-role panel inside the `TriageDecision` lifecycle) |
 | Split | [Triage Split](Workflow-Triage-Split) (wraps [Issue Decomposition](Workflow-Issue-Decomposition)) |
 
-Desktop runs the same steps in the brain cell: [Desktop Triage](Workflow-Desktop-Triage).
+Desktop runs the same steps in the brain cell: [Desktop Triage](/desktop/workflows/desktop-triage).
 
 ### Which items are triaged
 

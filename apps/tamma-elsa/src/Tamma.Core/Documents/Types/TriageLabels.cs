@@ -43,6 +43,18 @@ public static class TriageLabels
         return labels;
     }
 
+    private static readonly System.Text.RegularExpressions.Regex s_partOf = new(
+        @"^Part of #(?<number>\d+)[ \t\r]*$",
+        System.Text.RegularExpressions.RegexOptions.Multiline);
+
+    public static int? ParentNumber(string? body)
+    {
+        var matches = s_partOf.Matches(body ?? "");
+        return matches.Count > 0 && int.TryParse(matches[^1].Groups["number"].Value, out var parent) && parent > 0
+            ? parent
+            : null;
+    }
+
     private static readonly System.Text.RegularExpressions.Regex s_blockedBy = new(
         @"^\s*Blocked by\s+(?<refs>#\d+(?:\s*,\s*#\d+)*)\s*$",
         System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Multiline);

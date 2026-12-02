@@ -6,7 +6,7 @@
 
 ## Purpose
 
-The Desktop version of [Triage Item Cycle](Workflow-Triage-Item-Cycle). It runs in the tamma-brain cell. The cell holds the steps, counters and the fixed label values. The user's computer runs every step and keeps the issue text, questions, answers and documents. Step briefs never contain issue text.
+The Desktop version of [Triage Item Cycle](/saas/workflows/triage-item-cycle). It runs in the tamma-brain cell. The cell holds the steps, counters and the fixed label values. The user's computer runs every step and keeps the issue text, questions, answers and documents. Step briefs never contain issue text.
 
 ## Steps
 
@@ -19,10 +19,11 @@ The Desktop version of [Triage Item Cycle](Workflow-Triage-Item-Cycle). It runs 
 | `ambiguity.fold` | Fold the answers into a clarified requirement. |
 | `decision.ac` | Write acceptance criteria when the issue has none. |
 | `decision.draft` | Report `kind`, `priority` (`p0`–`p3`), `automation` (`auto`, `assist`, `needs-human`), `split`. |
-| `decision.review` | Panel review (developer, tester, security, devops). Up to 2 revise rounds, then `tamma:needs-human`. |
+| `decision.review.<role>` | Developer, tester, security and devops vote separately. Three votes approve the decision. Up to two revision rounds, then `tamma:needs-human`. |
 | `split.decompose` | Break into 2–8 children; report `child_count`. Outside that range keeps the issue whole. |
 | `split.create` | Create children with the parent's labels, parent and blocked-by links, and a scoped context scan each. |
-| `labels.write` | Add exactly the `tamma:` labels the cell lists, remove `tamma:triaging`, post a short result. |
+| `labels.write` | Add the listed `tamma:` labels and post a short result. |
+| `triage.unmark` | Remove `tamma:triaging`. |
 
 The user's answer to the questions is one of: **answer** (fold the answers in), **skip** (carry on as written; noted in the result comment) or **needs-human** (label `tamma:needs-human`). Clients on protocol v1 cannot be asked, so they carry on as written.
 
@@ -30,8 +31,8 @@ The triage fields come back on the step receipt under `triage` (`clarity`, `kind
 
 ## Failures
 
-A step that fails 3 times ends at `labels.write` with `tamma:error`. If `labels.write` itself fails, the run escalates. An issue that already has a `tamma:` kind and automation label (a split child) ends at once with `already_triaged`.
+A step that fails 3 times ends at `labels.write` with `tamma:error`. If writing labels fails, the run still requests marker removal before it escalates. Expired runs also request marker removal when the client returns. An issue that already has a `tamma:` kind and automation label (a split child) ends at once with `already_triaged`.
 
 ---
 
-_See also: [Triage Item Cycle](Workflow-Triage-Item-Cycle) | [Workflows Index](Workflows)_
+_See also: [Triage Item Cycle](/saas/workflows/triage-item-cycle) | [Workflows Index](Workflows)_

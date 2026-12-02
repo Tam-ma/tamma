@@ -16,7 +16,7 @@ It reuses the [Assessment](Workflow-Assessment) skeleton (llm-call â†’ deliver â
 
 **Who calls it.** The [Single Issue Cycle](Workflow-Single-Issue-Cycle) runs it when `ambiguity-scoring` returns `decision = clarify`, after the pre-route and before any planning. See [Asking for requirements before planning](Workflow-Single-Issue-Cycle#asking-for-requirements-before-planning).
 
-[Triage Ambiguity](/workflows/triage-ambiguity) runs it during triage too. When nobody answers in time, triage carries on with the issue as written and posts a note saying so (it does not hand off to a person).
+[Triage Ambiguity](/saas/workflows/triage-ambiguity) runs it during triage too. When nobody answers in time, triage carries on with the issue as written and posts a note saying so (it does not hand off to a person).
 
 ## Current flow
 

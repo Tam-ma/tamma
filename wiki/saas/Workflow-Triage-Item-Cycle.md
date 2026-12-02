@@ -50,7 +50,7 @@ An item is **triaged** when it has a `tamma:` kind label and a `tamma:` automati
 
 ## Failures
 
-Every failure still ends at the label step, so `tamma:triaging` is always removed:
+Each failure path attempts to write its failure label and remove `tamma:triaging`. A tracker that fails to confirm removal yields a failed triage result:
 
 | Failure | Label |
 |---|---|
@@ -76,7 +76,7 @@ Every failure still ends at the label step, so `tamma:triaging` is always remove
 
 ## Desktop
 
-Desktop runs the same steps in the brain cell, one step at a time on the user's computer. See [Desktop Triage](Workflow-Desktop-Triage).
+Desktop runs the same steps in the brain cell, one step at a time on the user's computer. See [Desktop Triage](/desktop/workflows/desktop-triage).
 
 ---
 

@@ -101,6 +101,7 @@ public class CreateIssuesWorkflow : WorkflowBase
             Id = "CreateIssues", Name = "Create Issues",
             Repository = new Input<string>(ctx => repositoryVar.Get(ctx)),
             IssuesJson = new Input<string>(ctx => issuesJsonVar.Get(ctx)),
+            TenantId = new(ctx => tenantIdVar.Get(ctx)),
             CreatedCount = new Output<int>(createdCountVar),
             FailedCount = new Output<int>(failedCountVar),
             SkippedCount = new Output<int>(skippedCountVar),

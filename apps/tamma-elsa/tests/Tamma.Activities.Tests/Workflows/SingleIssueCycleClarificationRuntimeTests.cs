@@ -65,6 +65,20 @@ public class SingleIssueCycleClarificationRuntimeTests
     public void TearDown() => _api.Dispose();
 
     [Test]
+    public async Task A_split_child_plans_with_its_scoped_triage_findings()
+    {
+        _reEntry.TriageFindings = """{"summary":"Findings from triage for this child"}""";
+        await using var host = await HostAsync();
+        await StartCycleAsync(host, triaged: true);
+
+        await UntilAsync(() => Stubs.Calls.Any(c => c.Id == "plan-generation"), "planning with triage findings");
+
+        Stubs.Invoked.Should().NotContain("ambiguity-scoring").And.NotContain("context-gathering");
+        Stubs.Calls.First(c => c.Id == "plan-generation").Input["poSummary"].ToString()
+            .Should().Contain("Findings from triage for this child");
+    }
+
+    [Test]
     public async Task A_clear_request_records_the_verdict_and_plans_without_asking()
     {
         Stubs.AmbiguityDecision = "proceed";
@@ -399,7 +413,7 @@ public class SingleIssueCycleClarificationRuntimeTests
         return provider;
     }
 
-    private static async Task StartCycleAsync(IServiceProvider provider)
+    private static async Task StartCycleAsync(IServiceProvider provider, bool triaged = false)
     {
         var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync();
         await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
@@ -410,7 +424,9 @@ public class SingleIssueCycleClarificationRuntimeTests
                 ["repository"] = Repo,
                 ["issueNumber"] = Issue,
                 ["tenantId"] = Tenant.ToString(),
-                ["workItemJson"] = $"{{\"number\":{Issue},\"type\":\"feature\",\"title\":\"make it fast\"}}",
+                ["workItemJson"] = triaged
+                    ? $$"""{"number":{{Issue}},"type":"issue","title":"Child","labels":["tamma:feature","tamma:auto"]}"""
+                    : $"{{\"number\":{Issue},\"type\":\"feature\",\"title\":\"make it fast\"}}",
             },
         });
     }
@@ -540,7 +556,9 @@ public class SingleIssueCycleClarificationRuntimeTests
     private sealed class ReEntry : ILifecycleReEntryService
     {
         private static readonly Guid DocId = Guid.Parse("0c0c0c0c-1111-2222-3333-444444444444");
+        private static readonly Guid FindingsId = Guid.Parse("0c0c0c0c-1111-2222-3333-555555555555");
         public string? AcceptedClarification { get; set; }
+        public string? TriageFindings { get; set; }
 
         public Task<LifecycleResumePosition> ReconstructAsync(Guid? tenantId, string issueId, string documentTypeKey, CancellationToken ct)
             => Task.FromResult(documentTypeKey == "clarification" && AcceptedClarification is not null
@@ -551,13 +569,25 @@ public class SingleIssueCycleClarificationRuntimeTests
                     ExistingDocumentId = DocId,
                     Basis = "accepted clarification on the issue",
                 }
-                : LifecycleResumePosition.Fresh(documentTypeKey, "fresh"));
+                : documentTypeKey == "findings" && issueId == $"{Repo}#{Issue}#triage-context"
+                    && tenantId == Tenant && TriageFindings is not null
+                    ? new LifecycleResumePosition
+                    {
+                        DocumentTypeKey = documentTypeKey,
+                        ResumeAt = LifecycleResumeStage.Complete,
+                        ExistingDocumentId = FindingsId,
+                        Basis = "accepted triage findings",
+                    }
+                    : LifecycleResumePosition.Fresh(documentTypeKey, "fresh"));
 
         public Task<DocumentEnvelope?> GetDocumentBodyAsync(Guid? tenantId, Guid documentId, CancellationToken ct)
-            => Task.FromResult<DocumentEnvelope?>(AcceptedClarification is null ? null : new DocumentEnvelope
+        {
+            var findings = documentId == FindingsId;
+            var json = findings ? TriageFindings : AcceptedClarification;
+            return Task.FromResult<DocumentEnvelope?>(json is null ? null : new DocumentEnvelope
             {
-                Id = DocId,
-                Type = "clarification",
+                Id = documentId,
+                Type = findings ? "findings" : "clarification",
                 SchemaVersion = 1,
                 IssueId = $"{Repo}#{Issue}",
                 CorrelationId = $"{Repo}#{Issue}",
@@ -565,8 +595,9 @@ public class SingleIssueCycleClarificationRuntimeTests
                 State = DocumentState.Accepted,
                 CreatedAt = DateTimeOffset.UtcNow,
                 UpdatedAt = DateTimeOffset.UtcNow,
-                Payload = JsonDocument.Parse(AcceptedClarification).RootElement.Clone(),
+                Payload = JsonDocument.Parse(json).RootElement.Clone(),
             });
+        }
     }
 
     private sealed class SingleClientFactory(HttpMessageHandler handler) : IHttpClientFactory

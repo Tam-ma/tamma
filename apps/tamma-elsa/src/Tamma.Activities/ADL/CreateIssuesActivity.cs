@@ -9,6 +9,7 @@ using Elsa.Workflows.Models;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.Core;
+using Tamma.Core.Documents.Types;
 
 namespace Tamma.Activities.ADL;
 
@@ -55,7 +56,7 @@ public readonly record struct IssueCreateResult(bool Success, int StatusCode, in
 
 /// <summary>One existing platform issue, as returned by the engine list route —
 /// the dedupe read (40-8 D3).</summary>
-public sealed record ExistingIssueRef(int Number, string Title, string State);
+public sealed record ExistingIssueRef(int Number, string Title, string State, string? Body = null);
 
 /// <summary>
 /// Injectable seam for the issue-create engine callbacks
@@ -147,7 +148,7 @@ internal sealed class HttpIssueCreateClient : IIssueCreateClient
 
         var payload = await response.Content.ReadFromJsonAsync<ListIssuesPayload>(cancellationToken: ct);
         return (IReadOnlyList<ExistingIssueRef>?)payload?.Issues
-            ?.Select(i => new ExistingIssueRef(i.Number, i.Title ?? "", i.State ?? ""))
+            ?.Select(i => new ExistingIssueRef(i.Number, i.Title ?? "", i.State ?? "", i.Body))
             .ToList() ?? Array.Empty<ExistingIssueRef>();
     }
 
@@ -158,7 +159,7 @@ internal sealed class HttpIssueCreateClient : IIssueCreateClient
     }
 
     private sealed record CreatedIssuePayload(int Number, string? HtmlUrl, string? Title);
-    private sealed record ListedIssuePayload(int Number, string? Title, string? State);
+    private sealed record ListedIssuePayload(int Number, string? Title, string? State, string? Body);
     private sealed record ListIssuesPayload(List<ListedIssuePayload>? Issues, int Total);
 }
 
@@ -219,6 +220,9 @@ public class CreateIssuesActivity : TammaOutcomeActivity
 
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
+
+    [Input(Description = "Tenant id for the engine callback")]
+    public Input<string?> TenantId { get; set; } = new((string?)null);
 
     [Input(Description = "JSON array of issue drafts ({title, body?, labels?, key?, dependsOn?, parentNumber?}); empty/malformed completes with 0 created")]
     public Input<string> IssuesJson { get; set; } = default!;
@@ -281,7 +285,10 @@ public class CreateIssuesActivity : TammaOutcomeActivity
         }
         else if (!string.IsNullOrEmpty(callbackUrl) && httpClientFactory != null)
         {
-            client = new HttpIssueCreateClient(httpClientFactory.CreateClient(), callbackUrl.TrimEnd('/'));
+            var httpClient = httpClientFactory.CreateClient("tamma-engine");
+            if (CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context)) is { } tenant)
+                httpClient.DefaultRequestHeaders.Add("X-Tenant-Id", tenant);
+            client = new HttpIssueCreateClient(httpClient, callbackUrl.TrimEnd('/'));
         }
         else
         {
@@ -448,6 +455,7 @@ public class CreateIssuesActivity : TammaOutcomeActivity
         // Title → existing number, so a resumed split still learns the numbers of the
         // children it created before it crashed (needed for blocked-by links).
         var knownTitles = new Dictionary<string, int>(StringComparer.Ordinal);
+        var knownChildren = new Dictionary<(int Parent, string Title), int>();
         if (items.Count > 0)
         {
             try
@@ -457,8 +465,13 @@ public class CreateIssuesActivity : TammaOutcomeActivity
                 {
                     var existing = await client.ListIssuesAsync(repo, page, DedupePageSize, ct);
                     foreach (var issue in existing)
-                        if (!string.IsNullOrWhiteSpace(issue.Title))
-                            knownTitles.TryAdd(issue.Title.Trim(), issue.Number);
+                    {
+                        if (string.IsNullOrWhiteSpace(issue.Title)) continue;
+                        var title = issue.Title.Trim();
+                        knownTitles.TryAdd(title, issue.Number);
+                        if (TriageLabels.ParentNumber(issue.Body) is int parent)
+                            knownChildren.TryAdd((parent, title), issue.Number);
+                    }
                     if (existing.Count < DedupePageSize)
                         break;
                     if (page == maxDedupePages)
@@ -485,7 +498,20 @@ public class CreateIssuesActivity : TammaOutcomeActivity
         var numberByKey = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var item in items)
         {
-            if (knownTitles.TryGetValue(item.Title, out var existingNumber))
+            var linked = item.ParentNumber is not null || item.DependsOn.Count > 0;
+            var blockedBy = item.DependsOn.Where(numberByKey.ContainsKey).Select(k => numberByKey[k]).ToList();
+            if (blockedBy.Count != item.DependsOn.Count)
+            {
+                failed++;
+                emitItemEvent?.Invoke(IssuesCreateEvents.ItemFailed, "error", "A blocker was not created",
+                    new() { ["repository"] = repo, ["title"] = item.Title });
+                break;
+            }
+
+            var found = item.ParentNumber is int parent
+                ? knownChildren.TryGetValue((parent, item.Title), out var existingNumber)
+                : knownTitles.TryGetValue(item.Title, out existingNumber);
+            if (found)
             {
                 Skip("already exists (exact title match) — not re-created", item.Title);
                 if (existingNumber > 0)
@@ -495,12 +521,6 @@ public class CreateIssuesActivity : TammaOutcomeActivity
                 }
                 continue;
             }
-
-            var linked = item.ParentNumber is not null || item.DependsOn.Count > 0;
-            var blockedBy = item.DependsOn
-                .Select(k => numberByKey.TryGetValue(k, out var n) ? n : 0)
-                .Where(n => n > 0)
-                .ToList();
 
             IssueCreateResult result;
             try
@@ -521,14 +541,17 @@ public class CreateIssuesActivity : TammaOutcomeActivity
                         ["title"] = item.Title,
                         ["exception"] = ex.GetType().Name,
                     });
+                if (linked) break;
                 continue;
             }
 
-            if (result.Success)
+            if (result.Success && (!linked || result.IssueNumber > 0))
             {
                 created++;
                 numbers.Add(result.IssueNumber);
                 knownTitles[item.Title] = result.IssueNumber; // within-run dedupe
+                if (item.ParentNumber is int newParent)
+                    knownChildren[(newParent, item.Title)] = result.IssueNumber;
                 if (item.Key is not null && result.IssueNumber > 0) numberByKey[item.Key] = result.IssueNumber;
                 createdItems.Add(new CreatedIssueItem(item.Key, item.Title, result.IssueNumber, true));
                 emitItemEvent?.Invoke(IssuesCreateEvents.ItemSuccess, "success", null, new()
@@ -548,6 +571,7 @@ public class CreateIssuesActivity : TammaOutcomeActivity
                         ["title"] = item.Title,
                         ["statusCode"] = result.StatusCode,
                     });
+                if (linked) break;
             }
         }
 

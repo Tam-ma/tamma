@@ -77,6 +77,9 @@ public class ApplyTriageResultActivity : TammaOutcomeActivity
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
 
+    [Input(Description = "Tenant id for the engine callback")]
+    public Input<string?> TenantId { get; set; } = new((string?)null);
+
     [Input(Description = "Item JSON")]
     public Input<string> ItemJson { get; set; } = default!;
 
@@ -138,7 +141,10 @@ public class ApplyTriageResultActivity : TammaOutcomeActivity
         }
         else if (!string.IsNullOrEmpty(callbackUrl) && httpClientFactory != null)
         {
-            client = new HttpTriageApplyClient(httpClientFactory.CreateClient(), callbackUrl.TrimEnd('/'));
+            var httpClient = httpClientFactory.CreateClient("tamma-engine");
+            if (CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context)) is { } tenant)
+                httpClient.DefaultRequestHeaders.Add("X-Tenant-Id", tenant);
+            client = new HttpTriageApplyClient(httpClient, callbackUrl.TrimEnd('/'));
         }
         else
         {

@@ -70,6 +70,40 @@ public class BrainCellBridgeExecutionTests
     [TearDown]
     public async Task TearDown() => await _provider.DisposeAsync();
 
+    [Test]
+    public async Task Desktop_triage_redacts_input_and_answers_and_can_finish_a_no_deadline_wait()
+    {
+        var start = await Bridge(b => b.StartAsync(StartRequest(
+            "private-triage-title", summary: "private-triage-description", labels: ["private-triage-label"],
+            workflowId: DesktopTriagePolicy.WorkflowId), default));
+        start.Ok.Should().BeTrue(start.Error);
+        var r = start.Value!;
+        var state = await StoredStateAsync(r.ElsaInstanceId);
+        state.Properties[ElsaBrainCellBridgeService.PropIssueJson].ToString().Should().NotContain("private-triage");
+
+        r = await NextAsync(r, DesktopTriagePolicy.Mark, Receipt(ReceiptStatus.Succeeded, notes: "private-triage-note"));
+        ExpectExecute(r, DesktopTriagePolicy.Context);
+        r = await NextAsync(r, DesktopTriagePolicy.Context, Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, DesktopTriagePolicy.Score, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, Triage = new TriageReceipt { Clarity = "ambiguous" },
+        });
+        r = await NextAsync(r, DesktopTriagePolicy.Ask, Receipt(ReceiptStatus.Succeeded));
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        _clock.Advance(TimeSpan.FromDays(7));
+        r = await RespondAsync(r, wait.WaitId, "answer", answer: "private-triage-answer", answeredBy: AnsweredBy.User);
+        ExpectExecute(r, DesktopTriagePolicy.Fold).Brief.Should().NotContain("private-triage");
+    }
+
+    [Test]
+    public async Task Desktop_triage_start_of_split_child_returns_complete()
+    {
+        var start = await Bridge(b => b.StartAsync(StartRequest(
+            "Split child", labels: ["tamma:feature", "tamma:auto"], workflowId: DesktopTriagePolicy.WorkflowId), default));
+        start.Ok.Should().BeTrue(start.Error);
+        start.Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+    }
+
     // ── v1 backward compatibility ───────────────────────────────────────
 
     [Test]

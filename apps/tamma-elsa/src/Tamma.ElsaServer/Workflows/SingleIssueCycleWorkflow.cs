@@ -19,6 +19,7 @@ using Tamma.Core.Requirements;
 using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
 
+using Tamma.ElsaServer.Workflows.Helpers;
 using static Tamma.ElsaServer.Workflows.ActivityDisplayTextExtensions;
 
 namespace Tamma.ElsaServer.Workflows;
@@ -555,8 +556,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         {
             Id = "ReadTriageFindings",
             Name = "Read Triage Findings",
-            IssueId = new Input<string?>(ctx => $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}"),
-            DocumentTypeKey = new Input<string?>(_ => "findings"),
+            IssueId = new Input<string?>(ctx => CreationBindingHelper.ScopeIssueId(
+                $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}", "triage-context")),
+            DocumentTypeKey = new Input<string?>(_ => TriageBindingHelper.FindingsDocumentType),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Found = new Output<bool>(triageFindingsFound),
             DocumentJson = new Output<string>(triageFindingsJson),
@@ -702,7 +704,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 new FlowSwitchCase("Approved", ctx => reviewDecision.Get(ctx) == "approved"),
                 new FlowSwitchCase("NeedsModification", ctx => reviewDecision.Get(ctx) == "needsModification"),
                 new FlowSwitchCase("Defer", ctx => reviewDecision.Get(ctx) == "defer"),
-                new FlowSwitchCase("Split", ctx => reviewDecision.Get(ctx) == "split"),
+                new FlowSwitchCase("Split", ctx => reviewDecision.Get(ctx) == "split"
+                    && !TriageLabels.IsTriaged(ReadWorkItemLabels(workItemJson.Get(ctx)))),
                 new FlowSwitchCase("NeedsHuman", ctx => true),
             },
         };

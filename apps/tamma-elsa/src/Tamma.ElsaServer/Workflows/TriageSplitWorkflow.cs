@@ -172,6 +172,7 @@ public class TriageSplitWorkflow : WorkflowBase
                 {
                     ["repository"] = repository.Get(ctx) ?? "",
                     ["itemJson"] = currentChild.Get(ctx) ?? "",
+                    ["parentFindings"] = contextJson.Get(ctx) ?? "{}",
                     ["tenantId"] = tenantId.Get(ctx) ?? "",
                     ["issueId"] = TriageItemCycleHelper.DeriveItemKey(repository.Get(ctx), currentChild.Get(ctx)),
                 }),

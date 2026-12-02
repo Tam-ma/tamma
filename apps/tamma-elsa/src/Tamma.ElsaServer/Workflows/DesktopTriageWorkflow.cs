@@ -45,7 +45,6 @@ public class DesktopTriageWorkflow : WorkflowBase
         var waitOptionsVar = builder.WithVariable<string?>("PendingWaitOptionsJson", null).Persisted();
         var waitTimeoutVar = builder.WithVariable<int>("PendingWaitTimeoutSeconds", WaitForHumanResponseActivity.NoTimeout).Persisted();
         var humanChoiceVar = builder.WithVariable<string?>("LastHumanChoice", null).Persisted();
-        var humanAnswerVar = builder.WithVariable<string?>("LastHumanAnswer", null).Persisted();
         var humanTimedOutVar = builder.WithVariable<bool>("LastHumanTimedOut", false).Persisted();
 
         var init = new DesktopTriageInitActivity
@@ -100,7 +99,6 @@ public class DesktopTriageWorkflow : WorkflowBase
             OptionsJson = new Input<string?>(waitOptionsVar),
             TimeoutSeconds = new Input<int>(waitTimeoutVar),
             Choice = new Output<string?>(humanChoiceVar),
-            Answer = new Output<string?>(humanAnswerVar),
             TimedOut = new Output<bool>(humanTimedOutVar),
         };
 
@@ -110,7 +108,6 @@ public class DesktopTriageWorkflow : WorkflowBase
             TriageStateJson = new Input<string>(stateVar),
             TimedOut = new Input<bool>(humanTimedOutVar),
             Choice = new Input<string?>(humanChoiceVar),
-            Answer = new Input<string?>(humanAnswerVar),
             NextTriageStateJson = new Output<string>(stateVar),
         };
 

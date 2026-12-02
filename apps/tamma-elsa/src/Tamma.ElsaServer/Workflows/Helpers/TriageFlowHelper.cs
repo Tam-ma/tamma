@@ -140,6 +140,9 @@ public static class TriageFlowHelper
             .Where(l => !string.Equals(l, TriageLabels.Split, StringComparison.OrdinalIgnoreCase))
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToArray();
+        if (!TriageLabels.IsTriaged(labels) || subtasks.Select(t => t.Title.Trim()).Distinct().Count() != subtasks.Count)
+            return "[]";
+
         var drafts = new JsonArray();
         foreach (var t in OrderByDependencies(subtasks))
         {

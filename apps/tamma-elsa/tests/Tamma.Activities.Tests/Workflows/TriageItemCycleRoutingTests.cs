@@ -64,6 +64,8 @@ public class TriageItemCycleRoutingTests
     [Test]
     public void AlreadyCompleteReEntry_ShortCircuitsToOneIdempotentCompleted_NoReApply()
     {
+        HasEdge("SkipIssue", "True", "OutReentryResult").Should().BeTrue();
+        Reachable("OutReentryResult").Should().NotContain("SplitIssue");
         HasEdge("ReadPositionStage", null, "AlreadyComplete").Should().BeTrue();
         HasEdge("AlreadyComplete", "True", "EmitCycleCompletedReentry").Should().BeTrue();
         HasEdge("EmitCycleCompletedReentry", null, "OutReentryResult").Should().BeTrue();
@@ -87,10 +89,14 @@ public class TriageItemCycleRoutingTests
     {
         HasEdge("EmitCycleStarted", null, "IsIssueAtStart").Should().BeTrue();
         HasEdge("IsIssueAtStart", "True", "MarkTriaging").Should().BeTrue();
-        HasEdge("MarkTriaging", null, "GatherTriageContext").Should().BeTrue();
+        HasEdge("MarkTriaging", null, "MarkerAdded").Should().BeTrue();
+        HasEdge("MarkerAdded", "True", "GatherTriageContext").Should().BeTrue();
+        HasEdge("MarkerAdded", "False", "SetMarkFailedReason").Should().BeTrue();
         HasEdge("IsIssueAtStart", "False", "GatherTriageContext").Should().BeTrue("alerts have no issue to label");
         HasEdge("IsIssueAtEnd", "True", "UnmarkTriaging").Should().BeTrue();
-        HasEdge("UnmarkTriaging", null, "EmitCycleTerminal").Should().BeTrue();
+        HasEdge("UnmarkTriaging", null, "MarkerRemoved").Should().BeTrue();
+        HasEdge("MarkerRemoved", "True", "EmitCycleTerminal").Should().BeTrue();
+        HasEdge("MarkerRemoved", "False", "SetUnmarkFailedReason").Should().BeTrue();
     }
 
     [Test]

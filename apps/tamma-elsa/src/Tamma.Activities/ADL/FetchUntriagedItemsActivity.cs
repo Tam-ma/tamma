@@ -39,6 +39,9 @@ public class FetchUntriagedItemsActivity : TammaAsyncActivity
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
 
+    [Input(Description = "Tenant id for the engine callback")]
+    public Input<string?> TenantId { get; set; } = new((string?)null);
+
     [Output(Description = "Untriaged items as JSON array")]
     public Output<string> ItemsJson { get; set; } = default!;
 
@@ -78,7 +81,9 @@ public class FetchUntriagedItemsActivity : TammaAsyncActivity
         }
         else if (!string.IsNullOrEmpty(callbackUrl) && httpClientFactory != null)
         {
-            var httpClient = httpClientFactory.CreateClient();
+            var httpClient = httpClientFactory.CreateClient("tamma-engine");
+            if (CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context)) is { } tenant)
+                httpClient.DefaultRequestHeaders.Add("X-Tenant-Id", tenant);
 
             // Fetch open issues
             try

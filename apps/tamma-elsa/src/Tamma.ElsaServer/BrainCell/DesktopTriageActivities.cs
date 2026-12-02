@@ -124,7 +124,6 @@ public class DesktopTriageApplyHumanResponseActivity : CodeActivity
     [Input] public Input<string> TriageStateJson { get; set; } = new(string.Empty);
     [Input] public Input<bool> TimedOut { get; set; } = new(false);
     [Input] public Input<string?> Choice { get; set; } = new((string?)null);
-    [Input] public Input<string?> Answer { get; set; } = new((string?)null);
     [Output] public Output<string> NextTriageStateJson { get; set; } = default!;
 
     [JsonConstructor]
@@ -134,7 +133,7 @@ public class DesktopTriageApplyHumanResponseActivity : CodeActivity
     {
         var current = DesktopTriagePolicy.Deserialize(TriageStateJson.Get(context));
         var next = DesktopTriagePolicy.ApplyHumanResponse(
-            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
+            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context));
         NextTriageStateJson.Set(context, DesktopTriagePolicy.Serialize(next));
         DesktopTriageAdvanceActivity.StageChanged(context, current.Stage, next);
     }

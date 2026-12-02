@@ -39,9 +39,9 @@ namespace Tamma.ElsaServer.Workflows;
 /// not accepted writes <c>tamma:needs-human</c>; a failed triage writes <c>tamma:error</c>.
 /// Labels people set are read as hints only.</para>
 ///
-/// <para>Re-entry: <c>[ResumeBehavior(LatestStateReEntry)]</c> with a gate on the item's
-/// accepted triage-decision document — a crash re-entry after the decision was accepted
-/// ends in one idempotent <c>TRIAGE.ISSUE.COMPLETED</c> (no re-apply).</para>
+/// <para>Tracker issues resume through the document bindings and finish applying the
+/// result. A previously accepted alert takes the re-entry shortcut because it has
+/// no issue number to update.</para>
 /// </summary>
 [ResumeBehavior(ResumeMode.LatestStateReEntry)]
 public class TriageItemCycleWorkflow : WorkflowBase
@@ -98,6 +98,7 @@ public class TriageItemCycleWorkflow : WorkflowBase
         var cycleOutcome = builder.WithVariable<string>("CycleOutcome", TriageCycleEvents.OutcomeFailed).Persisted();
         var skipReason = builder.WithVariable<string>("SkipReason", "").Persisted();
         var subResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        var issueUpdateResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
 
         // ================================================================
         // 1. Init + re-entry gate.
@@ -151,9 +152,13 @@ public class TriageItemCycleWorkflow : WorkflowBase
         };
         readPositionStage.SetDisplayText("Read Position Stage");
 
-        var alreadyComplete = new FlowDecision(ctx => positionStage.Get(ctx) == "complete")
+        var alreadyComplete = new FlowDecision(ctx => itemNumber.Get(ctx) <= 0 && positionStage.Get(ctx) == "complete")
         { Id = "AlreadyComplete", Name = "Already Complete?" };
         alreadyComplete.SetDisplayText("Already Complete?");
+
+        var skipIssue = new FlowDecision(ctx => TriageLabels.SkipTriage(SingleIssueCycleWorkflow.ReadWorkItemLabels(itemJson.Get(ctx))))
+        { Id = "SkipIssue", Name = "Skip Already Triaged or Ineligible Issue?" };
+        skipIssue.SetDisplayText("Skip Already Triaged or Ineligible Issue?");
 
         var emitCompletedReentry = CycleEvent(
             "EmitCycleCompletedReentry", "Emit TRIAGE.ISSUE.COMPLETED (re-entry)",
@@ -184,7 +189,11 @@ public class TriageItemCycleWorkflow : WorkflowBase
         isIssueAtStart.SetDisplayText("Is An Issue?");
 
         var markTriaging = IssueLabels("MarkTriaging", "Mark tamma:triaging",
-            repository, itemNumber, tenantId, new[] { TriageLabels.Triaging }, null);
+            repository, itemNumber, tenantId, issueUpdateResult, new[] { TriageLabels.Triaging }, null);
+
+        var markerAdded = new FlowDecision(ctx => SingleIssueCycleWorkflow.IsIssueUpdateConfirmed(issueUpdateResult.Get(ctx)))
+        { Id = "MarkerAdded", Name = "Triage Marker Added?" };
+        markerAdded.SetDisplayText("Triage Marker Added?");
 
         // ================================================================
         // 3. Gather context (Findings binding).
@@ -435,6 +444,9 @@ public class TriageItemCycleWorkflow : WorkflowBase
         };
         buildApplyInputs.SetDisplayText("Build Apply Inputs");
 
+        var markFailed = FailWith("SetMarkFailedReason", "Set Mark-Failed Reason",
+            "mark-failed", TriageLabels.Error, "⚠️ Tamma could not mark this issue for triage.",
+            skipReason, appliedLabels, appliedComment, cycleOutcome);
         var contextFailed = FailWith("SetContextFailedReason", "Set Context-Failed Reason",
             "context-failed", TriageLabels.Error,
             "⚠️ Tamma could not gather context for this issue, so it was not triaged. A person should take a look.",
@@ -466,6 +478,7 @@ public class TriageItemCycleWorkflow : WorkflowBase
         {
             Id = "ApplyLabels", Name = "Apply Labels & Comment",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
             ItemJson = new Input<string>(ctx => itemJson.Get(ctx)),
             DecisionJson = new Input<string>(ctx => string.IsNullOrWhiteSpace(poDecisionJson.Get(ctx))
                 ? TriagePoDecisionHelper.Serialize(TriagePoDecisionHelper.BuildSkippedDecision())
@@ -495,7 +508,13 @@ public class TriageItemCycleWorkflow : WorkflowBase
         isIssueAtEnd.SetDisplayText("Is An Issue? (end)");
 
         var unmarkTriaging = IssueLabels("UnmarkTriaging", "Remove tamma:triaging",
-            repository, itemNumber, tenantId, null, new[] { TriageLabels.Triaging });
+            repository, itemNumber, tenantId, issueUpdateResult, null, new[] { TriageLabels.Triaging });
+
+        var markerRemoved = new FlowDecision(ctx => SingleIssueCycleWorkflow.IsIssueUpdateConfirmed(issueUpdateResult.Get(ctx)))
+        { Id = "MarkerRemoved", Name = "Triage Marker Removed?" };
+        markerRemoved.SetDisplayText("Triage Marker Removed?");
+        var unmarkFailed = FailWith("SetUnmarkFailedReason", "Set Unmark-Failed Reason",
+            "unmark-failed", TriageLabels.Error, "", skipReason, appliedLabels, appliedComment, cycleOutcome);
 
         var emitTerminal = CycleEvent(
             "EmitCycleTerminal", "Emit TRIAGE.ISSUE.COMPLETED / FAILED",
@@ -528,9 +547,9 @@ public class TriageItemCycleWorkflow : WorkflowBase
             Start = init,
             Activities =
             {
-                init, computeReEntry, readPositionStage, alreadyComplete,
+                init, computeReEntry, readPositionStage, alreadyComplete, skipIssue,
                 emitCompletedReentry, outReentryResult,
-                emitStarted, isIssueAtStart, markTriaging,
+                emitStarted, isIssueAtStart, markTriaging, markerAdded, markFailed,
                 gatherContext, extractContext, contextGathered,
                 clarify, extractAmbiguity, ambiguityOk,
                 needsCriteria, writeCriteria, extractCriteria, criteriaOk,
@@ -538,16 +557,18 @@ public class TriageItemCycleWorkflow : WorkflowBase
                 splitWanted, splitIssue, extractSplit,
                 buildApplyInputs, contextFailed, ambiguityFailed, criteriaFailed, decisionFailed,
                 seedFailedResult, applyLabels, setApplyFailedReason,
-                isIssueAtEnd, unmarkTriaging, emitTerminal, outResult,
+                isIssueAtEnd, unmarkTriaging, markerRemoved, unmarkFailed, emitTerminal, outResult,
                 finish,
             },
             Connections =
             {
-                Connect(init, computeReEntry),
+                Connect(init, skipIssue),
+                ConnectOutcome(skipIssue, "True", outReentryResult),
+                ConnectOutcome(skipIssue, "False", computeReEntry),
                 Connect(computeReEntry, readPositionStage),
                 Connect(readPositionStage, alreadyComplete),
 
-                // Re-entry after accept → one idempotent COMPLETED, no re-apply.
+                // Alerts have no issue number to update on re-entry.
                 ConnectOutcome(alreadyComplete, "True", emitCompletedReentry),
                 Connect(emitCompletedReentry, outReentryResult),
                 Connect(outReentryResult, finish),
@@ -556,7 +577,10 @@ public class TriageItemCycleWorkflow : WorkflowBase
                 ConnectOutcome(alreadyComplete, "False", emitStarted),
                 Connect(emitStarted, isIssueAtStart),
                 ConnectOutcome(isIssueAtStart, "True", markTriaging),
-                Connect(markTriaging, gatherContext),
+                Connect(markTriaging, markerAdded),
+                ConnectOutcome(markerAdded, "True", gatherContext),
+                ConnectOutcome(markerAdded, "False", markFailed),
+                Connect(markFailed, seedFailedResult),
                 ConnectOutcome(isIssueAtStart, "False", gatherContext),
 
                 // Context.
@@ -605,13 +629,16 @@ public class TriageItemCycleWorkflow : WorkflowBase
 
                 // Unmark, then the single terminal.
                 ConnectOutcome(isIssueAtEnd, "True", unmarkTriaging),
-                Connect(unmarkTriaging, emitTerminal),
+                Connect(unmarkTriaging, markerRemoved),
+                ConnectOutcome(markerRemoved, "True", emitTerminal),
+                ConnectOutcome(markerRemoved, "False", unmarkFailed),
+                Connect(unmarkFailed, emitTerminal),
                 ConnectOutcome(isIssueAtEnd, "False", emitTerminal),
                 Connect(emitTerminal, outResult),
                 Connect(outResult, finish),
             }
         };
-        FlowJoins.WaitAny(flowchart, gatherContext, poDecision, buildApplyInputs, seedFailedResult, isIssueAtEnd, emitTerminal, finish);
+        FlowJoins.WaitAny(flowchart, outReentryResult, gatherContext, poDecision, buildApplyInputs, seedFailedResult, isIssueAtEnd, emitTerminal, finish);
         builder.Root = flowchart;
     }
 
@@ -640,7 +667,7 @@ public class TriageItemCycleWorkflow : WorkflowBase
     /// <summary>An awaited update-issue-status call that only adds or removes labels.</summary>
     private static DispatchWorkflow IssueLabels(
         string id, string name, Variable<string> repository, Variable<int> itemNumber, Variable<string> tenantId,
-        string[]? add, string[]? remove)
+        Variable<IDictionary<string, object>?> result, string[]? add, string[]? remove)
     {
         var dispatch = new DispatchWorkflow
         {
@@ -660,6 +687,7 @@ public class TriageItemCycleWorkflow : WorkflowBase
                 return input;
             }),
             WaitForCompletion = new(true),
+            Result = new(result),
         };
         dispatch.SetDisplayText(name);
         return dispatch;

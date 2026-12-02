@@ -24,16 +24,27 @@ public class DesktopTriagePolicyTests
         return s;
     }
 
+    private static DesktopTriageState Review(DesktopTriageState s, params bool[] votes)
+    {
+        foreach (var vote in votes)
+            s = P.Advance(s, Ok, vote ? """{"review_approved":true}""" : """{"review_approved":false}""");
+        return s;
+    }
+
     [Test]
     public void Clear_issue_runs_mark_context_score_criteria_draft_review_labels()
     {
         var s = To(Start(),
             (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
-            (Ok, Triage(Draft)), (Ok, """{"review_approved":true}"""));
+            (Ok, Triage(Draft)));
+        s = Review(s, true, true, false, true);
         s.Stage.Should().Be(P.WriteLabels);
         s.Labels.Should().Equal("tamma:backend-bug", "tamma:p1", "tamma:auto");
-        P.StepFor(s).Brief.Should().Contain("tamma:triaging").And.Contain("tamma:auto").And.NotContain("Fix login");
+        P.StepFor(s).Brief.Should().Contain("tamma:auto").And.NotContain("Fix login");
 
+        s = P.Advance(s, Ok, null);
+        s.Stage.Should().Be(P.Unmark);
+        P.StepFor(s).Brief.Should().Contain("tamma:triaging");
         s = P.Advance(s, Ok, null);
         s.Stage.Should().Be(P.Complete);
         P.RunOutcomeOf(s).Should().Be("completed");
@@ -49,11 +60,11 @@ public class DesktopTriagePolicyTests
         s.PendingWait!.TimeoutSeconds.Should().Be(WaitForHumanResponseActivity.NoTimeout);
         P.StepJsonFor(s).Should().BeNull();
 
-        P.ApplyHumanResponse(s, false, "answer", "x").Stage.Should().Be(P.Fold);
-        var skipped = P.ApplyHumanResponse(s, false, "skip", null);
+        P.ApplyHumanResponse(s, false, "answer").Stage.Should().Be(P.Fold);
+        var skipped = P.ApplyHumanResponse(s, false, "skip");
         skipped.Stage.Should().Be(P.Criteria);
         skipped.Assumed.Should().BeTrue();
-        var human = P.ApplyHumanResponse(s, false, "needs-human", null);
+        var human = P.ApplyHumanResponse(s, false, "needs-human");
         human.Stage.Should().Be(P.WriteLabels);
         human.Labels.Should().Equal("tamma:needs-human");
     }
@@ -81,11 +92,11 @@ public class DesktopTriagePolicyTests
         var s = To(Start(), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null), (Ok, Triage(Draft)));
         for (var i = 0; i < P.MaxReviewRounds; i++)
         {
-            s = P.Advance(s, Ok, """{"review_approved":false}""");
+            s = Review(s, true, false, true, false);
             s.Stage.Should().Be(P.Draft);
             s = P.Advance(s, Ok, Triage(Draft));
         }
-        s = P.Advance(s, Ok, """{"review_approved":false}""");
+        s = Review(s, true, false, true, false);
         s.Stage.Should().Be(P.WriteLabels);
         s.Labels.Should().Equal("tamma:needs-human");
     }
@@ -94,7 +105,8 @@ public class DesktopTriagePolicyTests
     public void Split_creates_children_with_parent_labels()
     {
         var s = To(Start(), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
-            (Ok, Triage(Draft.Replace("\"split\":false", "\"split\":true"))), (Ok, """{"review_approved":true}"""));
+            (Ok, Triage(Draft.Replace("\"split\":false", "\"split\":true"))));
+        s = Review(s, true, true, true, false);
         s.Stage.Should().Be(P.Decompose);
         s = P.Advance(s, Ok, Triage("\"child_count\":3"));
         s.Stage.Should().Be(P.CreateChildren);
@@ -108,8 +120,9 @@ public class DesktopTriagePolicyTests
     public void Too_few_pieces_keeps_the_issue_whole()
     {
         var s = To(Start(), (Ok, null), (Ok, null), (Ok, Triage("\"clarity\":\"clear\"")), (Ok, null),
-            (Ok, Triage(Draft.Replace("\"split\":false", "\"split\":true"))), (Ok, """{"review_approved":true}"""),
-            (Ok, Triage("\"child_count\":1")));
+            (Ok, Triage(Draft.Replace("\"split\":false", "\"split\":true"))));
+        s = Review(s, true, true, true, false);
+        s = P.Advance(s, Ok, Triage("\"child_count\":1"));
         s.Stage.Should().Be(P.WriteLabels);
         s.Labels.Should().NotContain("tamma:split");
     }
@@ -122,6 +135,8 @@ public class DesktopTriagePolicyTests
         s.Labels.Should().Equal("tamma:error");
 
         s = To(s, (Fail, null), (Fail, null), (Fail, null));
+        s.Stage.Should().Be(P.Unmark);
+        s = P.Advance(s, Ok, null);
         s.Stage.Should().Be(P.Escalate);
     }
 
@@ -131,6 +146,40 @@ public class DesktopTriagePolicyTests
         var s = Start(labels: """["tamma:feature","tamma:assist"]""");
         s.Stage.Should().Be(P.Complete);
         s.ReasonCode.Should().Be("already_triaged");
+    }
+
+    [Test]
+    public void Expired_or_over_budget_run_still_gets_marker_cleanup()
+    {
+        var s = P.Advance(Start() with { Stage = P.Context }, WaitForDesktopStepActivity.OutcomeExpired, null);
+        s.Stage.Should().Be(P.Unmark);
+        P.Advance(s, Ok, null).Stage.Should().Be(P.Halt);
+
+        s = P.Advance(Start() with { Stage = P.Context, Steps = P.MaxSteps }, Ok, null);
+        s.Stage.Should().Be(P.WriteLabels);
+        P.Advance(s, Ok, null).Stage.Should().Be(P.Unmark);
+    }
+
+    [Test]
+    public void Cell_input_only_contains_closed_triage_fields()
+    {
+        var issue = P.SafeIssueJson(new IssueContext
+        {
+            Title = "private title",
+            Summary = "private summary",
+            Labels = ["private label", "tamma:feature", "tamma:auto"]
+        });
+        issue.Should().NotContain("private");
+        P.Initial(issue).ReasonCode.Should().Be("already_triaged");
+
+        var receipt = P.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Notes = "private notes",
+            ActionKey = "private key",
+            Triage = new TriageReceipt { Kind = "private kind", Priority = "HIGH", Automation = "tamma-auto", Split = true }
+        });
+        receipt.Should().NotContain("private").And.Contain("\"priority\":\"p1\"").And.Contain("\"automation\":\"auto\"");
     }
 
     [Test]

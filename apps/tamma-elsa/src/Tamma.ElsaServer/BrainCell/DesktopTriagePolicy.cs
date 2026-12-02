@@ -14,7 +14,6 @@ namespace Tamma.ElsaServer.BrainCell;
 public sealed record DesktopTriageState
 {
     public required string Stage { get; init; }
-    public required string IssueJson { get; init; }
     public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
 
     public int Steps { get; init; }
@@ -22,6 +21,8 @@ public sealed record DesktopTriageState
 
     /// <summary>Review rounds the decision went through (draft → review → revise).</summary>
     public int ReviewRounds { get; init; }
+    public int ReviewIndex { get; init; }
+    public int ReviewApprovals { get; init; }
     public bool IsRevision { get; init; }
 
     /// <summary>The clarifying questions were not answered; triage carries on as written.</summary>
@@ -83,10 +84,12 @@ public static class DesktopTriagePolicy
     public const string Fold = "ambiguity.fold";
     public const string Criteria = "decision.ac";
     public const string Draft = "decision.draft";
-    public const string Review = "decision.review";
+    private const string ReviewPrefix = "decision.review.";
+    private static readonly string[] s_panelRoles = ["developer", "tester", "security", "devops"];
     public const string Decompose = "split.decompose";
     public const string CreateChildren = "split.create";
     public const string WriteLabels = "labels.write";
+    public const string Unmark = "triage.unmark";
 
     public const string Complete = DesktopCyclePolicy.Complete;
     public const string Escalate = DesktopCyclePolicy.Escalate;
@@ -108,14 +111,43 @@ public static class DesktopTriagePolicy
         var state = new DesktopTriageState
         {
             Stage = Mark,
-            IssueJson = BrainCellWire.Serialize(issue),
             ProtocolVersion = string.Equals(protocolVersion, "v2", StringComparison.OrdinalIgnoreCase) ? "v2" : BrainCellWire.ProtocolVersion,
         };
         // Children (and anything already triaged) are never triaged again.
-        return TriageLabels.IsTriaged(issue.Labels)
-            ? Terminal(state, Complete, "already_triaged", "The issue already has tamma: kind and automation labels.")
+        return TriageLabels.SkipTriage(issue.Labels)
+            ? Terminal(state, Complete, "already_triaged", "The issue is already triaged or ineligible for triage.")
             : state;
     }
+
+    // Forward a fixed eligibility marker in place of the issue fields. The original
+    // issue and human labels are only needed by the local Desktop client.
+    public static string SafeIssueJson(IssueContext issue)
+        => BrainCellWire.Serialize(new IssueContext
+        {
+            Title = "Desktop triage issue",
+            Labels = TriageLabels.SkipTriage(issue.Labels) ? [TriageLabels.NeedsHuman] : [],
+        });
+
+    public static string ReceiptJsonFor(StepReceipt receipt)
+    {
+        var triage = receipt.Triage;
+        return BrainCellWire.Serialize(new StepReceipt
+        {
+            Status = receipt.Status,
+            ReviewApproved = receipt.ReviewApproved,
+            Triage = triage is null ? null : new TriageReceipt
+            {
+                Clarity = triage.Clarity is "clear" or "ambiguous" ? triage.Clarity : null,
+                Kind = TriageVocabulary.TryParseKind(triage.Kind, out var kind) ? kind.ToWire() : null,
+                Priority = TriageVocabulary.TryParsePriority(triage.Priority, out var priority) ? priority.ToLabel() : null,
+                Automation = TriageVocabulary.TryParseAutomation(triage.Automation, out var automation) ? automation.ToLabel() : null,
+                Split = triage.Split,
+                ChildCount = triage.ChildCount,
+            },
+        });
+    }
+
+    private static string ReviewStage(int index) => ReviewPrefix + s_panelRoles[index];
 
     // ── What the current stage hands out ────────────────────────────────
 
@@ -156,8 +188,8 @@ public static class DesktopTriagePolicy
                 + KindList + "), triage.priority (p0..p3), triage.automation (auto | assist | needs-human) and triage.split (true when the work has two or more parts that can be built and reviewed on their own). Labels people set on the issue are hints only.",
                 new List<string> { "triage.kind, triage.priority, triage.automation and triage.split reported" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read, 12) }),
-            Review => (BrainRole.Reviewer, ModelTier.Frontier,
-                "Review the draft triage decision as a panel: developer, tester, security and devops, each from their own angle. Report review_approved = true when a majority approves; otherwise list the concerns in notes.",
+            var stage when stage == ReviewStage(s.ReviewIndex) => (BrainRole.Reviewer, ModelTier.Frontier,
+                $"Review the draft triage decision from the {s_panelRoles[s.ReviewIndex]} perspective. Report your own verdict as review_approved. Keep any concerns on this computer.",
                 new List<string> { "review_approved reported" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 16) }),
             Decompose => (BrainRole.Planner, ModelTier.Frontier,
@@ -171,7 +203,11 @@ public static class DesktopTriagePolicy
                 new List<ExactCall>()),
             WriteLabels => (BrainRole.Orchestrator, ModelTier.Fast,
                 LabelsGoal(s),
-                new List<string> { "labels written", $"`{TriageLabels.Triaging}` removed" },
+                new List<string> { "labels written" },
+                new List<ExactCall>()),
+            Unmark => (BrainRole.Orchestrator, ModelTier.Fast,
+                $"Remove the label `{TriageLabels.Triaging}` from the issue on the project's tracker. Report success if it is already absent.",
+                new List<string> { $"`{TriageLabels.Triaging}` is absent" },
                 new List<ExactCall>()),
             _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
         };
@@ -195,10 +231,16 @@ public static class DesktopTriagePolicy
         if (s.IsTerminal) return s;
         var next = s with { Steps = s.Steps + 1, PendingWait = null };
 
-        if (next.Steps > MaxSteps)
-            return Fail(next, "step_budget_exhausted");
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
-            return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired", "Client suspension window expired before resume.");
+        {
+            var reason = s.IsV2 ? "wait_expired" : "run_expired";
+            return s.Stage == Unmark
+                ? Terminal(next, Escalate, "marker_not_removed", "Triage could not remove the tracker marker.")
+                : Go(next with { ReasonCode = reason }, Unmark);
+        }
+
+        if (next.Steps > MaxSteps && s.Stage is not (WriteLabels or Unmark))
+            return Fail(next, "step_budget_exhausted");
 
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
             return Retry(next, outcome);
@@ -222,20 +264,28 @@ public static class DesktopTriagePolicy
             case Criteria: return Go(next, Draft);
 
             case Draft:
-                if (!TriageVocabulary.TryParseKind(triage.Kind, out _)
-                    || !TriageVocabulary.TryParsePriority(triage.Priority, out _)
-                    || !TriageVocabulary.TryParseAutomation(triage.Automation, out _))
+                if (!TriageVocabulary.TryParseKind(triage.Kind, out var kind)
+                    || !TriageVocabulary.TryParsePriority(triage.Priority, out var priority)
+                    || !TriageVocabulary.TryParseAutomation(triage.Automation, out var automation))
                     return Retry(next, WaitForDesktopStepActivity.OutcomeNeedsRevision);
                 return Go(next with
                 {
-                    Kind = triage.Kind!.Trim().ToLowerInvariant(),
-                    Priority = triage.Priority!.Trim().ToLowerInvariant(),
-                    Automation = triage.Automation!.Trim().ToLowerInvariant(),
+                    Kind = kind.ToWire(),
+                    Priority = priority.ToLabel(),
+                    Automation = automation.ToLabel(),
                     Split = triage.Split == true,
-                }, Review);
+                    ReviewApprovals = 0,
+                    ReviewIndex = 0,
+                }, ReviewStage(0));
 
-            case Review:
-                if (ReviewApproved(receiptJson))
+            case var stage when stage == ReviewStage(s.ReviewIndex):
+                var vote = ReadReviewVote(receiptJson);
+                if (vote is null) return Retry(next, WaitForDesktopStepActivity.OutcomeNeedsRevision);
+                var approvals = next.ReviewApprovals + (vote.Value ? 1 : 0);
+                var index = next.ReviewIndex + 1;
+                if (index < s_panelRoles.Length)
+                    return Go(next with { ReviewApprovals = approvals, ReviewIndex = index }, ReviewStage(index));
+                if (approvals > s_panelRoles.Length / 2)
                 {
                     var approved = next with { IsRevision = false };
                     return approved.Split && !string.Equals(TriageVocabulary.StripTammaPrefix(approved.Automation), "needs-human", StringComparison.Ordinal)
@@ -253,10 +303,20 @@ public static class DesktopTriagePolicy
                     : ToLabels(next with { Split = false }, null);
 
             case CreateChildren:
-                return ToLabels(next with { ChildCount = triage.ChildCount ?? next.ChildCount }, null);
+                return triage.ChildCount == next.ChildCount
+                    ? ToLabels(next, null)
+                    : ToLabels(next, "step_failed");
 
             case WriteLabels:
-                return Terminal(next, Complete, next.FallbackReason ?? "triaged", "Triage finished.");
+                return Go(next, Unmark);
+
+            case Unmark:
+                return s.ReasonCode switch
+                {
+                    "wait_expired" or "run_expired" => Terminal(next, Halt, s.ReasonCode, "Client suspension window expired."),
+                    "labels_not_written" => Terminal(next, Escalate, s.ReasonCode, "Triage could not write its labels."),
+                    _ => Terminal(next, Complete, next.FallbackReason ?? "triaged", "Triage finished."),
+                };
 
             default:
                 return Terminal(next, Escalate, "unknown_stage", $"Unknown triage stage '{s.Stage}'.");
@@ -264,7 +324,7 @@ public static class DesktopTriagePolicy
     }
 
     /// <summary>The user's answer to the clarifying questions (no timeout on Desktop).</summary>
-    public static DesktopTriageState ApplyHumanResponse(DesktopTriageState s, bool timedOut, string? choice, string? answer)
+    public static DesktopTriageState ApplyHumanResponse(DesktopTriageState s, bool timedOut, string? choice)
     {
         if (s.IsTerminal) return s;
         var cleared = s with { PendingWait = null };
@@ -353,15 +413,16 @@ public static class DesktopTriagePolicy
         var attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used };
         var next = s with { Attempts = attempts, IsRevision = true };
         if (used <= MaxRetries) return next;
-        return s.Stage == WriteLabels
-            ? Terminal(next, Escalate, "labels_not_written", "Triage could not write its labels.")
-            : Fail(next, "step_failed");
+        return s.Stage switch
+        {
+            Unmark => Terminal(next, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
+            WriteLabels => Go(next with { ReasonCode = "labels_not_written" }, Unmark),
+            _ => Fail(next, "step_failed"),
+        };
     }
 
     private static DesktopTriageState Fail(DesktopTriageState s, string reason)
-        => s.Stage == WriteLabels
-            ? Terminal(s, Escalate, reason, "Triage could not finish.")
-            : ToLabels(s, reason);
+        => ToLabels(s, reason);
 
     private static DesktopTriageState PauseForAnswers(DesktopTriageState s)
     {
@@ -410,16 +471,17 @@ public static class DesktopTriagePolicy
         catch (JsonException) { return empty; }
     }
 
-    private static bool ReviewApproved(string? receiptJson)
+    private static bool? ReadReviewVote(string? receiptJson)
     {
-        if (string.IsNullOrWhiteSpace(receiptJson)) return false;
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
         try
         {
             using var doc = JsonDocument.Parse(receiptJson);
             return doc.RootElement.ValueKind == JsonValueKind.Object
-                   && doc.RootElement.TryGetProperty("review_approved", out var r) && r.ValueKind == JsonValueKind.True;
+                   && doc.RootElement.TryGetProperty("review_approved", out var r)
+                   && r.ValueKind is JsonValueKind.True or JsonValueKind.False ? r.GetBoolean() : null;
         }
-        catch (JsonException) { return false; }
+        catch (JsonException) { return null; }
     }
 
     private static string LabelsGoal(DesktopTriageState s)
@@ -427,7 +489,7 @@ public static class DesktopTriagePolicy
         var sb = new StringBuilder();
         sb.Append("Write the triage result to the project's tracker. Add exactly these labels: ")
           .Append(string.Join(", ", s.Labels.Select(l => $"`{l}`")))
-          .Append(". Do not add or remove any other label except: remove `").Append(TriageLabels.Triaging).Append("`. ");
+          .Append(". Do not add or remove any other label. ");
         sb.Append("Post one short comment that states the result");
         if (s.Assumed) sb.Append(" and notes that the clarifying questions were not answered, so triage took the issue as written");
         if (s.FallbackReason is not null) sb.Append(" and says a person needs to look at it");
