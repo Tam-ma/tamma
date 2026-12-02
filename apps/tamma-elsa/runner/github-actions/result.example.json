@@ -18,6 +18,7 @@
   "agent_version": "1.0.0",
   "review": null,
   "security_scan": null,
+  "report": null,
   "hygiene": {
     "workflow_id": "git-commit-push",
     "step_id": "hygiene-check",

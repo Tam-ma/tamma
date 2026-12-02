@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.5.0
+# tamma-runner-version: 1.6.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -73,17 +73,17 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.5.0'
+  TAMMA_RUNNER_VERSION: '1.6.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: 'c372f98c639095a2cfa50e65bf7fcbd3b5f02e2d1a3bbe294b8243a1604a70d7'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '2ce2014aa242cfe1b68cd887bec3fad483a81986107e4b1d69c85b303e81d8b9'
-  TAMMA_SHA256_COLLECT_RESULTS: 'ddb52388d7ba124b2f13b1fd106f4fd6e5ac83ad05454cf399e7931ee9a40f2a'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '38d2d8b6fac4385cfab830af783829f9c2d09fd4ae36f9b6d5dfe6db82ebf69a'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: 'd85856f68027ac1ba974bc45b264416482d11ca0017cfa628ce9d8951f5a2973'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '48202c3a438e678172ae65d8979e5917a7d8670e44f0125fa17b7b788153403e'
+  TAMMA_SHA256_COLLECT_RESULTS: '88b0f358597df35aa3f493ec789535a943efe7ffd10ad7ddce6e71bac798e4a0'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '5d23b1b89069c5d902c40ea1da551bde538190b1ad70ce8307f5ba3450ff3754'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
 jobs:
@@ -114,7 +114,7 @@ jobs:
         with:
           ref: ${{ inputs.branch_name }}
           fetch-depth: 0
-          persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' }}
+          persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' && inputs.task != 'deps-scan' }}
 
       # ── 2. Verify and copy the runner files outside the working tree. ──
       # Reviews and scans dispatch on the base branch. Committing runs also use
@@ -195,7 +195,7 @@ jobs:
           set -euo pipefail
           # Git ignores only untracked paths. Refuse to write the prompt and plan
           # over tracked files or links before they can enter a commit.
-          scratch=("$TAMMA_DIR"/{plan.json,agent-config.json,plan-slice.json,role-prompt.md,INSTRUCTIONS.md})
+          scratch=("$TAMMA_DIR"/{plan.json,agent-config.json,plan-slice.json,role-prompt.md,INSTRUCTIONS.md,report.json})
           tracked="$(git ls-files -- "${scratch[@]}")" || exit 1
           if [ -n "$tracked" ] || [ -L "$TAMMA_DIR" ]; then
             echo "::error::The runner's prompt and plan files must be untracked scratch files."
@@ -208,7 +208,7 @@ jobs:
             fi
           done
           mkdir -p "$TAMMA_DIR"
-          rm -f "$TAMMA_DIR/hygiene.json"
+          rm -f "$TAMMA_DIR/hygiene.json" "$TAMMA_DIR/report.json"
 
           # Keep Tamma's scratch files out of the agent's commit. `git add -A`
           # runs later; .git/info/exclude hides these untracked files from it
@@ -515,7 +515,8 @@ jobs:
         id: push
         # A review never commits or pushes (run-claude-code.sh also fails a review
         # run that left the working tree dirty).
-        if: always() && steps.agent.outcome == 'success' && inputs.task != 'review' && inputs.task != 'security-scan'
+        # deps-scan only reads: a lock file an audit rewrote is never pushed.
+        if: always() && steps.agent.outcome == 'success' && inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'deps-scan'
         env:
           BRANCH_NAME: ${{ inputs.branch_name }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
@@ -608,7 +609,7 @@ jobs:
                 tamma_session_id: $session, files_changed: [], pr_number: null, commit_sha: "",
                 error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
                 agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
-                agent_version: null, review: null, security_scan: null, hygiene: null
+                agent_version: null, review: null, security_scan: null, report: null, hygiene: null
               }' > "$TAMMA_DIR/result.json"
             exit 0
           fi

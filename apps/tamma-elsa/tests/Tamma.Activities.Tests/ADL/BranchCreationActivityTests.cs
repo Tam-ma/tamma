@@ -232,6 +232,22 @@ public class BranchCreationActivityTests
     }
 
     [Test]
+    public async Task ExecuteCore_ReuseStrategy_UsesTheExistingBranch_CreatesNothing()
+    {
+        var client = new Mock<IGitPlatformClient>();
+        SetupBranch(client, "tamma/42-dependency-updates", BranchOk("tamma/42-dependency-updates"));
+
+        var outcome = await CreateBranchActivity.ExecuteCoreAsync(
+            client.Object, "o/r", 42, "tamma/42-dependency-updates", "main", "reuse");
+
+        outcome.Outcome.Should().Be("Created");
+        outcome.BranchName.Should().Be("tamma/42-dependency-updates");
+        client.Verify(c => c.CreateBranchAsync(
+            It.IsAny<Tamma.Platforms.Abstractions.Models.CreateBranchRequest>(),
+            It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
     public async Task ExecuteCore_CreateFailure_ReturnsError_NoFalseSuccess()
     {
         var client = NoExistingBranch();

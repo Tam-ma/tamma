@@ -28,7 +28,7 @@ namespace Tamma.Activities.ADL;
     "Fetch issues, Dependabot alerts, CodeQL findings that need triage",
     Kind = ActivityKind.Task
 )]
-public class FetchUntriagedItemsActivity : TammaAsyncActivity
+public partial class FetchUntriagedItemsActivity : TammaAsyncActivity
 {
     public override string? EventType => "TRIAGE.FETCH.ITEMS";
 
@@ -129,9 +129,8 @@ public class FetchUntriagedItemsActivity : TammaAsyncActivity
                 if (response.IsSuccessStatusCode)
                 {
                     var json = await response.Content.ReadAsStringAsync();
-                    var alerts = JsonSerializer.Deserialize<List<SecurityAlert>>(json,
-                        new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
-                    if (alerts != null)
+                    var alerts = ParseDependabotAlerts(json);
+                    if (alerts.Count > 0)
                     {
                         foreach (var alert in alerts)
                         {
@@ -224,6 +223,68 @@ public class FetchUntriagedItemsActivity : TammaAsyncActivity
     {
         ["totalCount"] = this.GetOutput<int>(context, nameof(TotalCount)),
     };
+}
+
+public partial class FetchUntriagedItemsActivity
+{
+    /// <summary>
+    /// Dependabot alerts from the engine route. It answers <c>{dependabot:[...], codeScanning:[...]}</c>
+    /// with each alert as the platform's raw JSON (GitHub: <c>dependency.package.name</c>,
+    /// <c>security_advisory.cve_id/severity/summary</c>,
+    /// <c>security_vulnerability.first_patched_version.identifier</c>). A bare list of flat
+    /// <see cref="SecurityAlert"/> objects is read too. Alerts without a package are dropped.
+    /// </summary>
+    public static List<SecurityAlert> ParseDependabotAlerts(string? json)
+    {
+        var result = new List<SecurityAlert>();
+        if (string.IsNullOrWhiteSpace(json)) return result;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            var list = root.ValueKind == JsonValueKind.Array ? root
+                : root.ValueKind == JsonValueKind.Object && TryGet(root, "dependabot", out var d) && d.ValueKind == JsonValueKind.Array ? d
+                : default;
+            if (list.ValueKind != JsonValueKind.Array) return result;
+            foreach (var a in list.EnumerateArray())
+            {
+                if (a.ValueKind != JsonValueKind.Object) continue;
+                var package = Path(a, "dependency", "package", "name") ?? Path(a, "package");
+                if (string.IsNullOrWhiteSpace(package)) continue;
+                result.Add(new SecurityAlert
+                {
+                    Package = package,
+                    Title = Path(a, "security_advisory", "summary") ?? Path(a, "title") ?? package,
+                    Description = Path(a, "security_advisory", "description") ?? Path(a, "description"),
+                    Severity = Path(a, "security_advisory", "severity") ?? Path(a, "security_vulnerability", "severity") ?? Path(a, "severity") ?? "medium",
+                    CurrentVersion = Path(a, "security_vulnerability", "vulnerable_version_range") ?? Path(a, "currentVersion"),
+                    FixVersion = Path(a, "security_vulnerability", "first_patched_version", "identifier") ?? Path(a, "fixVersion"),
+                    CveId = Path(a, "security_advisory", "cve_id") ?? Path(a, "cveId"),
+                });
+            }
+        }
+        catch (JsonException)
+        {
+        }
+        return result;
+    }
+
+    private static bool TryGet(JsonElement e, string name, out JsonElement value)
+    {
+        foreach (var p in e.EnumerateObject())
+            if (string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)) { value = p.Value; return true; }
+        value = default;
+        return false;
+    }
+
+    private static string? Path(JsonElement e, params string[] keys)
+    {
+        foreach (var k in keys)
+        {
+            if (e.ValueKind != JsonValueKind.Object || !TryGet(e, k, out e)) return null;
+        }
+        return e.ValueKind == JsonValueKind.String ? e.GetString() : null;
+    }
 }
 
 public class TriageItem
