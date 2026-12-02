@@ -99,6 +99,20 @@ public class ReviewGateExecutionTests
         _world.PrComments.Should().ContainSingle().Which.Should().Contain("no usable result").And.Contain("not an approval");
     }
 
+    [Test]
+    public async Task APanelRerunForTheSameIssueAndRoundUsesAFreshRunnerSession()
+    {
+        await using var host = await HostAsync();
+        for (var i = 0; i < 2; i++)
+        {
+            var id = await StartAsync(host, CodeReviewPanelWorkflow.DefinitionId, PanelInput(Rules("security")));
+            await DeliverAsync(host, CodeReviewPanel.SessionId(Issue, "security"));
+            (await OutputAsync(host, id))["decision"].Should().Be("approve");
+        }
+
+        _world.Reviews.Select(r => r.SessionId).Should().HaveCount(2).And.OnlyHaveUniqueItems();
+    }
+
     // ── Fail closed ──────────────────────────────────────────────────────
 
     [Test]
@@ -112,8 +126,8 @@ public class ReviewGateExecutionTests
 
         output["decision"].Should().Be("unreadable");
         output["detail"].ToString().Should().Contain("security").And.Contain("could not be dispatched");
-        _world.Reviews.Select(r => r.SessionId).Should().Equal(
-            new[] { CodeReviewPanel.SessionId(Issue, "senior_developer") },
+        _world.Reviews.Select(r => RoleOf(r.SessionId)).Should().Equal(
+            new[] { "senior_developer" },
             "the next runs would be refused too, so the panel stops");
         _world.EventBodies().Should().Contain(ReviewGateEvents.PanelCompleted).And.Contain(ReviewGateEvents.MemberReviewed);
     }
@@ -370,20 +384,30 @@ public class ReviewGateExecutionTests
         return state.Output;
     }
 
-    private static async Task DeliverAsync(IServiceProvider provider, string session)
+    private async Task DeliverAsync(IServiceProvider provider, string sessionPrefix)
     {
-        // The run is dispatched on the base branch, so the wait is keyed on it.
-        var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, BaseBranch, session);
         var store = provider.GetRequiredService<IBookmarkStore>();
         var until = DateTime.UtcNow.AddSeconds(30);
-        while (!(await store.FindManyAsync(new BookmarkFilter { Name = name }, CancellationToken.None)).Any())
+        string? session = null;
+        string? name = null;
+        while (name is null)
         {
-            if (DateTime.UtcNow > until) Assert.Fail($"the wait for {session} never appeared");
+            foreach (var run in _world.Scans.Concat(_world.Reviews).Reverse())
+            {
+                if (!run.SessionId.StartsWith(sessionPrefix + "-", StringComparison.Ordinal)) continue;
+                var bookmark = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, BaseBranch, run.SessionId);
+                if (!(await store.FindManyAsync(new BookmarkFilter { Name = bookmark }, CancellationToken.None)).Any()) continue;
+                session = run.SessionId;
+                name = bookmark;
+                break;
+            }
+            if (name is not null) break;
+            if (DateTime.UtcNow > until) Assert.Fail($"the wait for {sessionPrefix} never appeared");
             await Task.Delay(50);
         }
 
         var result = await AgentRunResumeEndpoint.Resume(
-            new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, BaseBranch, session, name, null,
+            new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, BaseBranch, session!, name, null,
                 WorkflowRunId: 3000, Status: "completed", Conclusion: "success",
                 WorkflowRunUrl: "u", ArtifactsUrl: "a", DurationSeconds: 60),
             store, provider.GetRequiredService<IWorkflowRuntime>(),
@@ -394,9 +418,9 @@ public class ReviewGateExecutionTests
 
     private static string RoleOf(string sessionId)
     {
-        // adl-{issue}-review-{role}-{round}
+        // adl-{issue}-review-{role}-{round}-{runKey}
         var parts = sessionId.Split('-');
-        return string.Join('-', parts[3..^1]);
+        return string.Join('-', parts[3..^2]);
     }
 
     private sealed class FakeDispatch(World world) : IAgentDispatchService

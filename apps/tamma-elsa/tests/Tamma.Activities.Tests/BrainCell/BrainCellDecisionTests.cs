@@ -215,6 +215,9 @@ public class BrainCellDecisionTests
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
         s.Stage.Should().Be(DesktopCyclePolicy.Review);
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Accept);
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded,
+            "{\"status\":\"succeeded\",\"acceptance\":{\"criteria\":1,\"met\":1,\"unmet\":0,\"untested\":0}}");
         s.Stage.Should().Be(DesktopCyclePolicy.Complete);
 
         // v1 blocked escalates immediately instead of pausing.
@@ -311,7 +314,7 @@ public class BrainCellDecisionTests
     {
         var s = DesktopCyclePolicy.Initial(
             BrainCellWire.Serialize(new IssueContext { Title = new string('t', 256), Summary = new string('s', 4_000) }), isChild: false);
-        foreach (var stage in new[] { "plan", "implement", "verify", "repair", "review", "push", "open_pull_request", "merge" })
+        foreach (var stage in new[] { "plan", "implement", "verify", "repair", "review", "accept", "push", "open_pull_request", "merge" })
         {
             var step = DesktopCyclePolicy.StepFor(s with { Stage = stage, IsRevision = true, LastNotes = new string('n', 2_000) });
             step.Brief.Length.Should().BeLessThanOrEqualTo(32_000);

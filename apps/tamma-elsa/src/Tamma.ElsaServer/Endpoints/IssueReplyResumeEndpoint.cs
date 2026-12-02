@@ -1,3 +1,4 @@
+using Tamma.Core.Acceptance;
 using Elsa.Workflows.Runtime;
 using Elsa.Workflows.Runtime.Filters;
 using Elsa.Workflows.Runtime.Messages;
@@ -31,7 +32,8 @@ public static class IssueReplyResumeEndpoint
         string? Repository,
         int IssueNumber,
         string? Body,
-        string? Author);
+        string? Author,
+        bool AuthoredIssue = false);
 
     /// <summary>The answers text handed to the wait: who replied, then what they wrote.</summary>
     public static string BuildAnswer(string? author, string body)
@@ -55,8 +57,13 @@ public static class IssueReplyResumeEndpoint
         if (string.IsNullOrWhiteSpace(request.Body))
             return Results.BadRequest(new { error = "body is required" });
 
-        var name = WaitForDocumentInputActivity.IssueReplyBookmarkName(
-            request.TenantId, request.Repository, request.IssueNumber);
+        var isAcceptance = FinalAcceptance.IsAuthorAccept(request.Body);
+        if (isAcceptance && (!request.AuthoredIssue || string.IsNullOrWhiteSpace(request.Author)))
+            return Results.StatusCode(StatusCodes.Status403Forbidden);
+
+        var name = isAcceptance
+            ? LifecycleBookmarks.ForIssueAcceptance(request.TenantId, request.Repository, request.IssueNumber)
+            : WaitForDocumentInputActivity.IssueReplyBookmarkName(request.TenantId, request.Repository, request.IssueNumber);
 
         var bookmarks = (await bookmarkStore
             .FindManyAsync(new BookmarkFilter { Name = name }, ct)
@@ -112,7 +119,7 @@ public static class IssueReplyResumeEndpoint
         var input = new Dictionary<string, object>
         {
             ["Received"] = true,
-            ["InputJson"] = BuildAnswer(request.Author, request.Body!),
+            ["InputJson"] = isAcceptance ? request.Body! : BuildAnswer(request.Author, request.Body!),
         };
 
         try
