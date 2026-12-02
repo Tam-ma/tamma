@@ -53,7 +53,6 @@ public static class PlanRouting
 
     public const string ModeCoding = "coding";
     public const string ModeSubWorkflow = "subworkflow";
-    public const string ModeDeferToHuman = "defer-to-human";
     public const string ModeUnknown = "unknown";
 
     /// <summary>
@@ -124,8 +123,7 @@ public static class PlanRouting
     /// <summary>
     /// Map a <see cref="ResolvedTaskKind"/> to its target execution mode and workflow
     /// DefinitionId. <c>infra</c> maps to the coding path (NEVER <c>deployment-pipeline</c>,
-    /// which requires a post-merge <c>MergeSha</c>); unbuilt Epic 41 targets (<c>docs</c>)
-    /// defer to human with an explicit missing-target reason.
+    /// which requires a post-merge <c>MergeSha</c>); <c>docs</c> maps to <c>docs-task</c>.
     /// </summary>
     public static TaskRouteTarget TargetFor(ResolvedTaskKind kind) => kind switch
     {
@@ -135,7 +133,7 @@ public static class PlanRouting
         ResolvedTaskKind.Test => new(ModeSubWorkflow, "test-case-creation", null),
         ResolvedTaskKind.Investigation => new(ModeSubWorkflow, "research", null),
         ResolvedTaskKind.Design => new(ModeSubWorkflow, "design-proposal", null),
-        ResolvedTaskKind.Docs => new(ModeDeferToHuman, null, "epic-41-docs-workflow (41-24/41-25/41-26)"),
+        ResolvedTaskKind.Docs => new(ModeSubWorkflow, "docs-task", null),
         _ => new(ModeUnknown, null, null),
     };
 

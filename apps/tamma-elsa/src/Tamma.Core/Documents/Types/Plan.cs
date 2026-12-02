@@ -58,6 +58,10 @@ public sealed record PlanTask
     [JsonPropertyName("dependsOn")] public IReadOnlyList<string> DependsOn { get; init; } = [];
     [JsonPropertyName("testing")] public string Testing { get; init; } = "";
     [JsonPropertyName("kind")] public string? Kind { get; init; }
+
+    /// <summary>For a <c>docs</c> task: user, api or runbook (absent ⇒ user). Picks the
+    /// tech_writer action that writes it.</summary>
+    [JsonPropertyName("docType")] public string? DocType { get; init; }
 }
 
 /// <summary>

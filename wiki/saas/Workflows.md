@@ -97,6 +97,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 53 | **Branch Cleanup** | `branch-cleanup` | Scheduled, no model calls: deletes Tamma branches (`tamma/`, `adl/`) that are no longer needed | [Details](Workflow-Branch-Cleanup) |
 | 54 | **Branch Sync** | `branch-sync` | Update a Tamma branch from its base, or resolve conflicts and rerun CI | [Details](Workflow-Branch-Sync) |
 | 55 | **CI Health** | `ci-health` | Broken or flaky main: rerun once, record flakes, hold Tamma's merges while main is red, diagnose, then a revert PR, a quarantine PR or a ready issue | [Details](Workflow-CI-Health) |
+| 56 | **Docs Task** | `docs-task` | tech_writer writes and reviews docs for a docs task or a code change; never blocks the merge, undone docs file an issue | [Details](Workflow-Docs-Task) |
 
 ## Who starts what
 

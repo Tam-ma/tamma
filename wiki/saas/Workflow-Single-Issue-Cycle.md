@@ -43,8 +43,9 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
        test                 -> test-case-creation
        investigation        -> research
        design               -> design-proposal
-       docs                 -> left for a person, recorded
+       docs                 -> docs-task (never blocks; undone docs file an issue)
        anything else        -> error
+10z. Docs impact check (docs-task, mode impact) docs needed -> written and reviewed; never blocks
 10a. Branch sync         (branch-sync)           update from base, resolve conflicts; needs human -> needsHuman
 11. CI gate               (ci-with-debug-retry)   fail -> error; platform cannot run CI -> skipped, recorded
 11a. Security scan        (security-scan)         blocked / runner too old -> needsHuman; unavailable -> continue
@@ -55,7 +56,7 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
        merge -> continue | synced (branch changed) -> back to 11a | reject / stale -> needsHuman | escalated -> error
 13. Wait for PR merged                            not confirmed in time -> needsHuman
 14. Deployment            (deployment-pipeline: dev -> staging -> prod)   failed -> error
-15. Close the issue (confirmed), report, finish   -> success, or partial when a task was left for a person
+15. Close the issue (confirmed), report, finish   -> success
 ```
 
 ## Steps
@@ -74,7 +75,8 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 7 | `branch-creation` | Creates a feature branch for the issue |
 | 8 | `pull-request` | Creates a **draft** PR before any code |
 | 9 | `test-case-creation` (sub-workflow, wait) | Produces the test specification from the tasks |
-| 10 | Task loop | Runs the tasks one at a time. A code, infra or chore task is a coding agent run in the repository's own GitHub Actions; the cycle waits for it on a bookmark. The run carries a role and action for the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure`. The API checks the pair against the role/action taxonomy and adds the tenant's prompt for it to the run's plan; runner 1.5.0 or later puts that prompt at the top of the agent's instructions. An older runner requires an upgrade on the work branch before the task can start. A bad pair or a prompt that cannot be resolved fails the dispatch. A failed run goes to `tdd-with-debug-retry`. Test, investigation and design tasks go to their own sub-workflows. A docs task is left for a person and recorded. An unknown task kind fails the cycle |
+| 10 | Task loop | Runs the tasks one at a time. A code, infra or chore task is a coding agent run in the repository's own GitHub Actions; the cycle waits for it on a bookmark. The run carries a role and action for the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure`. The API checks the pair against the role/action taxonomy and adds the tenant's prompt for it to the run's plan; runner 1.5.0 or later puts that prompt at the top of the agent's instructions. An older runner requires an upgrade on the work branch before the task can start. A bad pair or a prompt that cannot be resolved fails the dispatch. A failed run goes to `tdd-with-debug-retry`. Test, investigation and design tasks go to their own sub-workflows. A docs task goes to [Docs Task](Workflow-Docs-Task); whatever it reports, the loop moves on. An unknown task kind fails the cycle |
+| 10z | `docs-task` (sub-workflow, wait, mode `impact`) | Checks whether the change needs docs and writes them if so. Never blocks: undone docs file a `documentation` issue. See [Docs Task](Workflow-Docs-Task) |
 | 10a | `branch-sync` (sub-workflow, wait) | Brings the branch up to date with its base before CI. An agent resolves conflicts; unsure files, migrations and CI config go to a person (`needs-human`). CI runs next anyway. See [Branch Sync](Workflow-Branch-Sync) |
 | 11 | CI gate | `ci-with-debug-retry` runs once the task loop is done. **Only a CI pass proceeds** — a failure fails the cycle loudly and can never reach the merge gate. On a platform that cannot run CI the gate is skipped with an audit event |
 | 11a | `security-scan` (sub-workflow, wait) | The runner's deterministic scan: secrets, vulnerable dependencies, static analysis where available. **Blocked** stops the cycle and hands the issue to a person, with the findings on the pull request. **Unavailable** is recorded as not passed and the cycle continues to the human gate. See [Security Scan](Workflow-Security-Scan) |
@@ -174,7 +176,7 @@ The cycle reports `success` only for work the platform confirmed.
 
 - **A question issue.** The answer is posted and the issue is closed, both awaited and checked, before the cycle reports success. A failed post or close fails the cycle.
 - **A merged change.** The issue is closed only after the deployment succeeded, and the close is confirmed before the "resolved" comment and the `tamma-completed` label are posted. The merge itself does not close the issue. A failed deployment leaves the issue open.
-- **Work left for a person.** A task the cycle hands to a person (for example a docs task) is recorded. A cycle with such a task leaves the issue open, says which task is left, and reports `partial`, not `success`.
+- **Docs.** Docs never hold the merge or the close. Docs that are left undone are filed as a separate `documentation` issue by [Docs Task](Workflow-Docs-Task).
 
 ## How a cycle ends is recorded
 
@@ -183,9 +185,9 @@ Two events describe the end of a cycle attempt. They answer different questions.
 | Event | Written | Says |
 |-------|---------|------|
 | `CYCLE.OUTCOME.RECORDED` | Once for every attempt, however it ended | How the attempt ended: the reported exit reason, or `faulted`, `cancelled`, or `unreported` |
-| `CYCLE.DELIVERY.ACKNOWLEDGED` | Only after the platform confirmed a delivery | What was delivered: `answer` (answer posted and issue closed), `resolved` (merged, deployed and issue closed), or `partial` (partial delivery posted on the issue) |
+| `CYCLE.DELIVERY.ACKNOWLEDGED` | Only after the platform confirmed a delivery | What was delivered: `answer` (answer posted and issue closed), or `resolved` (merged, deployed and issue closed) |
 
-There is exactly one outcome row per attempt, even when two writers try to record it. An attempt that ended in `needsHuman`, `deferred`, `split` or `partial` is recorded as a normal end; `error`, a fault, a cancellation or an end that reported nothing is recorded as a failure. An attempt with an outcome row and no delivery row finished without delivering.
+There is exactly one outcome row per attempt, even when two writers try to record it. An attempt that ended in `needsHuman`, `deferred` or `split` is recorded as a normal end; `error`, a fault, a cancellation or an end that reported nothing is recorded as a failure. An attempt with an outcome row and no delivery row finished without delivering.
 
 ## The draft step: why it exists
 
@@ -228,7 +230,6 @@ All exit paths converge to `ReportCycleResultActivity` which reports back to the
 | Exit Reason | Trigger |
 |-------------|---------|
 | `success` | The change was merged and deployed and the issue was closed; or a question issue was answered and closed |
-| `partial` | The change was merged and deployed, but a task (for example a docs task) was left for a person. The issue stays open |
 | `deferred` | Plan review decided to defer the issue |
 | `split` | Plan review decided to split into sub-issues |
 | `needsHuman` | A person has to take over: the pre-route sent the issue to a person, clarification handed off (no answer, still unclear, or the questions could not be posted), plan or task review said so, the security scan blocked, the review panel requested changes, the Tamma runner is too old for the two gates, the branch moved after it was scanned and reviewed, the merge was rejected, or the merge was not confirmed in time |

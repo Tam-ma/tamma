@@ -171,8 +171,11 @@ public class SingleIssueCycleSafetyTests
         // Unsupported edge takes the DG-7 alternative step (skip-with-audit →
         // the HUMAN merge gate).
         // Branch sync now runs between the TDD loop and the CI check step.
-        HasEdge("HasMoreTasks", "BranchSync", "False").Should().BeTrue(
-            "the TDD loop completion must sync the branch with its base first");
+        // The docs impact check runs first and never blocks.
+        HasEdge("HasMoreTasks", "DocsImpactCheck", "False").Should().BeTrue(
+            "the TDD loop completion checks the docs first");
+        HasEdge("DocsImpactCheck", "BranchSync", null).Should().BeTrue(
+            "then syncs the branch with its base, whatever the docs check reported");
         HasEdge("BranchSyncRoute", "CheckCiSupported", "Synced").Should().BeTrue(
             "a synced branch enters the CI check step");
         HasEdge("CheckCiSupported", "CiGate", "Supported").Should().BeTrue(

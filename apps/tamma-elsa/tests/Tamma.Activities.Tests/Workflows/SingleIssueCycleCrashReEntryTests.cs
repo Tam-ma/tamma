@@ -641,9 +641,11 @@ public class SingleIssueCycleCrashReEntryTests
     }
 
     [Test]
-    public async Task A_deployed_cycle_with_a_deferred_docs_task_leaves_the_issue_open()
+    public async Task A_docs_task_that_leaves_docs_undone_still_closes_the_issue_after_deploy()
     {
+        // Docs never block: the docs-task files its own issue; the cycle delivers.
         MergeApproved();
+        Stubs.DocsStatus = "needs-human";
         Stubs.TasksJson = JsonSerializer.Serialize(StoredTasks.Select(t => (object)new
         {
             id = t.Id, kind = "code", description = $"implement {t.Id}", files = new[] { t.File }, dependsOn = Array.Empty<string>(), testing = "unit",
@@ -657,10 +659,9 @@ public class SingleIssueCycleCrashReEntryTests
         await DeliverReviewAsync(host);
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
 
-        Stubs.Calls.Should().NotContain(c => IsClose(c), "deferred work keeps the issue open — and the notice says so truthfully");
-        _world.CycleResults.Should().Equal(new[] { "partial" });
-        Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
-                             && (m as string ?? "").Contains("T4")).Should().BeTrue("the partial-delivery notice names the deferred task");
+        Stubs.Calls.Count(c => c.Id == "docs-task").Should().Be(2, "the docs task and the impact check");
+        Stubs.Calls.Should().Contain(c => IsClose(c));
+        _world.CycleResults.Should().Equal(new[] { "success" });
     }
 
     [Test]
@@ -910,6 +911,7 @@ public class SingleIssueCycleCrashReEntryTests
             elsa.AddWorkflow<Stubs.TddRetry>();
             elsa.AddWorkflow<Stubs.CiGate>();
             elsa.AddWorkflow<Stubs.BranchSync>();
+            elsa.AddWorkflow<Stubs.DocsTask>();
             elsa.AddWorkflow<Stubs.CodeReview>();
             elsa.AddWorkflow<Stubs.ReviewFix>();
             elsa.AddWorkflow<Stubs.MergeApproval>();
@@ -1154,6 +1156,7 @@ public class SingleIssueCycleCrashReEntryTests
 
         public static string GateOutcome = "reject";
         public static string DeploymentStatus = "success";
+        public static string DocsStatus = "not-needed";
 
         public static void Reset()
         {
@@ -1161,6 +1164,7 @@ public class SingleIssueCycleCrashReEntryTests
             Calls.Clear();
             GateOutcome = "reject";
             DeploymentStatus = "success";
+            DocsStatus = "not-needed";
             TasksJson = SingleIssueCycleCrashReEntryTests.TasksJson(StoredTasks);
         }
 
@@ -1256,6 +1260,11 @@ public class SingleIssueCycleCrashReEntryTests
         {
             protected override string Id => "branch-sync";
             protected override Dictionary<string, Func<object>> Outputs => new() { ["outcome"] = () => "up_to_date", ["changed"] = () => false };
+        }
+        public class DocsTask : Stub
+        {
+            protected override string Id => "docs-task";
+            protected override Dictionary<string, Func<object>> Outputs => new() { ["success"] = () => DocsStatus == "not-needed", ["status"] = () => DocsStatus };
         }
         public class CodeReview : Stub { protected override string Id => "code-review"; }
         public class ReviewFix : Stub { protected override string Id => "review-fix"; }

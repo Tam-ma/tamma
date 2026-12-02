@@ -521,8 +521,12 @@ public class SingleIssueCycleRoutingTests
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "HasMoreTasks" &&
             c.Source.Port == "False" &&
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "DocsImpactCheck")
+            .Should().BeTrue("the docs impact check runs when the TDD loop is done");
+        _flowchart.Connections.Any(c =>
+            c.Source.Activity.Id == "DocsImpactCheck" &&
             WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "BranchSync")
-            .Should().BeTrue("the branch is synced with its base when the TDD loop is done");
+            .Should().BeTrue("the branch is synced with its base after the docs check, whatever it reported");
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "BranchSyncRoute" &&
             c.Source.Port == "Synced" &&

@@ -60,6 +60,7 @@ const saasWorkflowPages = [
   'Hourly-Analytics-Rollup',
   'Branch-Cleanup',
   'CI-Health',
+  'Docs-Task',
 ].map((name) => `saas/Workflow-${name}`);
 
 const desktopWorkflowPages = [

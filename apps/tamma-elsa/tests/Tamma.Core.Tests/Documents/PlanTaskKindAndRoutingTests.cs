@@ -144,7 +144,7 @@ public sealed class PlanTaskKindAndRoutingTests
         PlanRouting.TargetFor(ResolvedTaskKind.Test).TargetWorkflow.Should().Be("test-case-creation");
         PlanRouting.TargetFor(ResolvedTaskKind.Investigation).TargetWorkflow.Should().Be("research");
         PlanRouting.TargetFor(ResolvedTaskKind.Design).TargetWorkflow.Should().Be("design-proposal");
-        PlanRouting.TargetFor(ResolvedTaskKind.Docs).RouteMode.Should().Be(PlanRouting.ModeDeferToHuman);
+        PlanRouting.TargetFor(ResolvedTaskKind.Docs).TargetWorkflow.Should().Be("docs-task");
         PlanRouting.TargetFor(ResolvedTaskKind.Unknown).RouteMode.Should().Be(PlanRouting.ModeUnknown);
     }
 

@@ -2,7 +2,7 @@
 variables: role, workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 2
+version: 3
 ---
 You are a {{role}} planning the system design for the work item below.
 
@@ -52,6 +52,7 @@ Requirements (the downstream validator fails closed if these are not met):
   - `design` — UX flow, UI spec, or architecture design proposal
   - `investigation` — research spike or debugging diagnosis
   - `chore` — mechanical change (dependency bump, rename, config edit)
+- Add a `docs` task when the change alters public API, CLI, configuration or operations behaviour. A `docs` task MAY carry `docType`: `user` (default), `api` or `runbook`. Its `files` are the docs files where this project already keeps docs.
 - Each task's `files` MUST be a non-empty array of plain file-path strings (NOT `{path, action}` objects) naming the files the task touches.
 - Each task MUST state a non-empty `testing` approach.
 - `dependsOn` MAY only reference `id`s of other tasks in this plan — no self-references, no dangling ids, no cycles (the tasks must have a valid execution order).

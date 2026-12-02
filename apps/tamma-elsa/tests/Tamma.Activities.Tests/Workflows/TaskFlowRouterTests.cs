@@ -81,11 +81,11 @@ public sealed class TaskFlowRouterTests
         HasEdge("DesignTaskOk", "True", "IncrementTask").Should().BeTrue();
         ReachableFromPort("DesignTaskOk", "False").Should().Contain("EmitStepFailed");
 
-        // Docs → human-assigned deferral (no non-existent DefinitionId, never TddForTask)
-        HasEdge("FlowSwitchByKind", "Docs", "EmitTaskDeferredDocs").Should().BeTrue();
-        HasEdge("EmitTaskDeferredDocs", null, "NotifyDocsDeferred").Should().BeTrue();
-        HasEdge("EmitTaskDeferredDocs", null, "RecordDeferredDocs").Should().BeTrue();
-        HasEdge("RecordDeferredDocs", null, "IncrementTask").Should().BeTrue();
+        // Docs → docs-task (awaited); its result never blocks the loop
+        HasEdge("FlowSwitchByKind", "Docs", "EmitTaskDispatchedDocs").Should().BeTrue();
+        HasEdge("EmitTaskDispatchedDocs", null, "DispatchDocsTask").Should().BeTrue();
+        ReadDefinitionId("DispatchDocsTask").Should().Be("docs-task");
+        HasEdge("DispatchDocsTask", null, "IncrementTask").Should().BeTrue();
         ReachableWithinLoopFromPort("FlowSwitchByKind", "Docs").Should().NotContain("TddForTask");
 
         // Unknown → loud escalation through shared sink (never TddForTask, never IncrementTask)
@@ -267,7 +267,7 @@ public sealed class TaskFlowRouterTests
     }
 
     [Test]
-    public async Task Runtime_Mixed_kind_plan_routes_test_investigation_design_and_defers_docs_without_TDD()
+    public async Task Runtime_Mixed_kind_plan_routes_test_investigation_design_and_docs_without_TDD()
     {
         RouterStubs.Reset();
         RouterStubs.TasksJson = JsonSerializer.Serialize(new object[]
@@ -290,6 +290,8 @@ public sealed class TaskFlowRouterTests
         RouterStubs.Invoked.Should().Contain("test-case-creation");
         RouterStubs.Invoked.Should().Contain("research");
         RouterStubs.Invoked.Should().Contain("design-proposal");
+        // The docs task and the impact check both ran docs-task; its failure did not block.
+        RouterStubs.Invoked.Count(i => i == "docs-task").Should().Be(2);
         // None of these four tasks should have invoked the coding agent!
         RouterStubs.CodingDispatches.Should().BeEmpty();
     }
@@ -404,6 +406,7 @@ public sealed class TaskFlowRouterTests
             elsa.AddWorkflow<RouterStubs.TddRetry>();
             elsa.AddWorkflow<RouterStubs.CiGate>();
             elsa.AddWorkflow<RouterStubs.BranchSync>();
+            elsa.AddWorkflow<RouterStubs.DocsTask>();
             elsa.AddWorkflow<RouterStubs.CodeReview>();
             elsa.AddWorkflow<RouterStubs.SecurityScan>();
             elsa.AddWorkflow<RouterStubs.CodeReviewPanel>();
@@ -582,6 +585,8 @@ public sealed class TaskFlowRouterTests
         public sealed class DesignProposal : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "design-proposal", () => new() { ["status"] = "accepted", ["approved"] = true }); }
         public sealed class TddRetry : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "tdd-with-debug-retry", () => new() { ["success"] = true }); }
         public sealed class CiGate : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "ci-with-debug-retry", () => new() { ["passed"] = true }); }
+        // Docs never block: a failed docs-task still lets the cycle reach the review gates.
+        public sealed class DocsTask : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "docs-task", () => new() { ["success"] = false, ["status"] = "failed" }); }
         public sealed class BranchSync : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "branch-sync", () => new() { ["outcome"] = "up_to_date", ["changed"] = false }); }
         public sealed class CodeReview : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review", () => new()); }
         public sealed class SecurityScan : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "security-scan", () => new() { ["status"] = "passed", ["reported"] = true }); }
