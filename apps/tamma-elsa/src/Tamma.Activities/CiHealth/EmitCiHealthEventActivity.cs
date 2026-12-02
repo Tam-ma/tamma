@@ -71,7 +71,11 @@ public class EmitCiHealthEventActivity : Activity
         int issueNumber, string? kind, int prNumber, string? detail)
     {
         var tags = new Dictionary<string, object?>();
-        if (!string.IsNullOrWhiteSpace(repository)) tags["repository"] = repository;
+        if (!string.IsNullOrWhiteSpace(repository))
+        {
+            tags["repository"] = repository;
+            tags["correlationId"] = CiHealthEvents.LedgerKey(repository);
+        }
         if (Guid.TryParse(tenantId, out var tid) && tid != Guid.Empty) tags["tenantId"] = tid.ToString("D");
         if (issueNumber > 0)
         {

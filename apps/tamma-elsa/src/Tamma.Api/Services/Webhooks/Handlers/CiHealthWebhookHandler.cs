@@ -85,7 +85,7 @@ public sealed class CiHealthWebhookHandler : IWebhookHandler
         if (!string.Equals(eventName, "push", StringComparison.Ordinal)) return false;
         if (!string.Equals(headBranch, defaultBranch, StringComparison.Ordinal)) return false;
 
-        run = new CiRunCompleted(fullName, runId, attempt, headSha, conclusion, Str(wr, "html_url"));
+        run = new CiRunCompleted(fullName, runId, attempt, headSha, conclusion, Str(wr, "html_url"), Str(wr, "name"));
         return true;
     }
 

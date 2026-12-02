@@ -59,6 +59,7 @@ public sealed class CiHealthWorkflowTests
 
         evt.EventType.Should().Be(CiHealthEvents.IssueFiled);
         evt.Tags!["repository"].Should().Be("o/r");
+        evt.Tags["correlationId"].Should().Be(CiHealthEvents.LedgerKey("O/R"), "the API reads one repo's ledger by this key");
         evt.Data["issueNumber"].Should().Be(42);
         evt.Data["kind"].Should().Be(CiHealthEvents.KindCiBroken);
         evt.Data["runId"].Should().Be("100");

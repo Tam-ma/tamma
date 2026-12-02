@@ -44,6 +44,12 @@ public static class CiHealthEvents
     /// <summary>A ci-health step failed; the detail says which.</summary>
     public const string Failed = "CI.HEALTH.FAILED";
 
+    /// <summary>
+    /// The ledger key of a repository, stamped on every ci-health event as
+    /// <c>Tags.correlationId</c> so one repo's ledger is read by an indexed lookup.
+    /// </summary>
+    public static string LedgerKey(string repository) => "ci-health:" + repository.Trim().ToLowerInvariant();
+
     /// <summary>Issue kinds recorded on <see cref="IssueFiled"/>.</summary>
     public const string KindCiBroken = "ci-broken";
     public const string KindFlaky = "flaky";

@@ -7,7 +7,8 @@ public sealed record CiRunCompleted(
     int Attempt,
     string HeadSha,
     string Conclusion,
-    string? RunUrl);
+    string? RunUrl,
+    string? Workflow = null);
 
 /// <summary>What ci-health does about a failed run.</summary>
 public enum CiFailureAction

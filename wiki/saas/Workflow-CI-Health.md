@@ -70,7 +70,7 @@ open quarantine PR, label tamma:quarantine (a person merges it)
 
 Before a rerun or a diagnosis, ci-health stands down when:
 
-- a newer commit is on the default branch (its own run decides), or
+- a newer commit is on the default branch (before the rerun only; its own run decides), or
 - there is an open `tamma:ci-broken` issue that Tamma did not file, or
 - someone other than Tamma reran the failed run.
 
@@ -87,7 +87,7 @@ Tamma never reopens an issue or pull request a person closed.
 
 ## The merge hold (`main_red`)
 
-While main is red, Tamma's merge step (`PUT /api/v1/git/{owner}/{repo}/pull-requests/{n}/merge`) refuses with `MAIN_RED` for that repository only. People can still merge on the platform. A merge for one of Tamma's own `tamma:ci-broken` issues is the fix, so it is not held. The flag clears on the next passing run on the default branch.
+While main is red, Tamma's merge step (`PUT /api/v1/git/{owner}/{repo}/pull-requests/{n}/merge`) refuses with `MAIN_RED` for that repository only. People can still merge on the platform. A merge for one of Tamma's own `tamma:ci-broken` issues is the fix, so it is not held. The flag clears on the next passing run of the same CI workflow on the default branch.
 
 ## The ledger
 
@@ -129,3 +129,5 @@ Other platforms answer `capability_unsupported` for now, and the webhook starter
 
 - The devops diagnosis is an `llm-call` with the devops role and its own prompt. The `devops/diagnose-incident` prompt in the store is the triage panel's lens, so it is not reused here.
 - A held merge fails the cycle's merge step with `MAIN_RED` rather than waiting.
+- If the ci-health workflow cannot be started, `main_red` stays set and `CI.HEALTH.FAILED` is recorded; a person files the issue.
+- Each repo's ledger is read by `Tags.correlationId = ci-health:<owner/repo>`.

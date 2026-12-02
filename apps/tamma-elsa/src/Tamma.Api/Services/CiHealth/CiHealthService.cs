@@ -90,7 +90,10 @@ public sealed class CiHealthService
                 return;
         }
 
-        var human = await HumanOnItAsync(driver.Client, owner, name, defaultBranch, run.HeadSha, ledger, ct).ConfigureAwait(false);
+        // A newer commit only stops the first rerun (its own run decides). Once Tamma's rerun
+        // failed too, main is broken whatever landed since, so only a person's issue stops it.
+        var human = await HumanOnItAsync(driver.Client, owner, name, defaultBranch, run.HeadSha, ledger,
+            checkNewerCommit: action == CiFailureAction.Rerun, ct).ConfigureAwait(false);
         if (human is not null)
         {
             if (!ledger.HasStoodDown(run.RunId)) await StandDownAsync(tenantId, run, human, ct).ConfigureAwait(false);
@@ -152,7 +155,7 @@ public sealed class CiHealthService
             }
         }
 
-        if (!ledger.IsMainRed) return;
+        if (!ledger.RecoversWith(run.Workflow)) return;
 
         await _store.AppendAsync(tenantId, run.Repository, CiHealthEvents.MainRecovered, new Dictionary<string, object?>
         {
@@ -224,6 +227,7 @@ public sealed class CiHealthService
             ["runId"] = run.RunId,
             ["sha"] = run.HeadSha,
             ["runUrl"] = run.RunUrl,
+            ["workflow"] = run.Workflow,
         }, ct).ConfigureAwait(false);
         _logger.LogWarning("ci-health: main is red on {Repo} at {Sha}; Tamma's merges there are held",
             LogSanitizer.Clean(run.Repository), LogSanitizer.Clean(run.HeadSha));
@@ -284,9 +288,10 @@ public sealed class CiHealthService
     /// </summary>
     internal static async Task<string?> HumanOnItAsync(
         IGitPlatformClient client, string owner, string name, string defaultBranch, string headSha,
-        CiHealthLedger ledger, CancellationToken ct)
+        CiHealthLedger ledger, bool checkNewerCommit, CancellationToken ct)
     {
-        if (await client.GetBranchAsync(owner, name, defaultBranch, ct).ConfigureAwait(false) is PlatformResult<Branch>.Ok branch
+        if (checkNewerCommit
+            && await client.GetBranchAsync(owner, name, defaultBranch, ct).ConfigureAwait(false) is PlatformResult<Branch>.Ok branch
             && !string.IsNullOrEmpty(branch.Value.Sha)
             && !string.Equals(branch.Value.Sha, headSha, StringComparison.OrdinalIgnoreCase))
         {

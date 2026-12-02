@@ -9,6 +9,7 @@ namespace Tamma.Core.CiHealth;
 /// <param name="Jobs">The failed jobs (rerun events).</param>
 /// <param name="IssueNumber">The issue (issue events), else 0.</param>
 /// <param name="Kind">The issue kind (issue events).</param>
+/// <param name="Workflow">The CI workflow name (broken events).</param>
 /// <param name="LogTail">The end of the failed job logs, kept on rerun events for a later quarantine.</param>
 public sealed record CiHealthRecord(
     string Type,
@@ -19,7 +20,8 @@ public sealed record CiHealthRecord(
     IReadOnlyList<string>? Jobs = null,
     int IssueNumber = 0,
     string? Kind = null,
-    string? LogTail = null);
+    string? LogTail = null,
+    string? Workflow = null);
 
 /// <summary>
 /// The ci-health state of one repository, projected from its ci-health events. Holds the
@@ -46,6 +48,18 @@ public sealed class CiHealthLedger
     public bool IsMainRed =>
         _records.LastOrDefault(r => r.Type is CiHealthEvents.MainBroken or CiHealthEvents.MainRecovered)
             ?.Type == CiHealthEvents.MainBroken;
+
+    /// <summary>
+    /// True when this passing run clears <c>main_red</c>: main is red and the run is the
+    /// same CI workflow that broke (another workflow passing does not prove main is green).
+    /// </summary>
+    public bool RecoversWith(string? workflow)
+    {
+        if (!IsMainRed) return false;
+        var broken = _records.Last(r => r.Type == CiHealthEvents.MainBroken).Workflow;
+        return string.IsNullOrEmpty(broken) || string.IsNullOrEmpty(workflow)
+            || string.Equals(broken, workflow, StringComparison.Ordinal);
+    }
 
     /// <summary>True when Tamma already asked for the one rerun of this run.</summary>
     public bool HasRerun(string runId) => Find(CiHealthEvents.RerunRequested, runId) is not null;

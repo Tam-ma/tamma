@@ -30,7 +30,7 @@ public interface ICiMergeHold
 public sealed class CiHealthStore : ICiHealthStore, ICiMergeHold
 {
     /// <summary>Most ci-health events read per load (newest first). Months of history for one tenant.</summary>
-    internal const int MaxEvents = 2000;
+    internal const int MaxEvents = 5000;
     private const int PageSize = 500;
 
     /// <summary>The git mediation event for a merge Tamma made.</summary>
@@ -55,7 +55,7 @@ public sealed class CiHealthStore : ICiHealthStore, ICiMergeHold
             ct.ThrowIfCancellationRequested();
             var (page, _) = await _events.QueryEventsAsync(
                 tenantId, CiHealthEvents.Prefix, typeIsPrefix: true,
-                correlationId: null, actor: null, from: null, to: null,
+                correlationId: CiHealthEvents.LedgerKey(repository), actor: null, from: null, to: null,
                 cursor: cursor, limit: PageSize).ConfigureAwait(false);
             if (page.Count == 0) break;
             read += page.Count;
@@ -76,7 +76,12 @@ public sealed class CiHealthStore : ICiHealthStore, ICiMergeHold
             Id = Guid.NewGuid(),
             Type = type,
             TenantId = tenantId,
-            Tags = JsonSerializer.Serialize(new { tenantId = tenantId.ToString(), repository }),
+            Tags = JsonSerializer.Serialize(new
+            {
+                tenantId = tenantId.ToString(),
+                repository,
+                correlationId = CiHealthEvents.LedgerKey(repository),
+            }),
             Metadata = JsonSerializer.Serialize(new { workflowVersion = "1.0.0", eventSource = "system" }),
             Data = JsonSerializer.Serialize(data),
             CreatedAt = _time.GetUtcNow().UtcDateTime,
@@ -88,11 +93,13 @@ public sealed class CiHealthStore : ICiHealthStore, ICiMergeHold
             tenantId, TammaMergeEventType, typeIsPrefix: false,
             correlationId: null, actor: null,
             from: _time.GetUtcNow().AddDays(-30), to: null,
-            cursor: null, limit: 200).ConfigureAwait(false);
+            cursor: null, limit: 1000).ConfigureAwait(false);
         var merges = new List<TammaMerge>();
         foreach (var e in events)
         {
             if (!RepoMatches(ReadString(e.Tags, "repo") ?? ReadString(e.Tags, "repository"), repository)) continue;
+            // A PR a person had already merged is not a Tamma merge.
+            if (ReadBool(e.Data, "alreadyMerged")) continue;
             var sha = ReadString(e.Data, "mergeSha");
             var pr = ReadInt(e.Data, "prNumber");
             if (!string.IsNullOrEmpty(sha) && pr > 0) merges.Add(new TammaMerge(sha, pr));
@@ -134,7 +141,8 @@ public sealed class CiHealthStore : ICiHealthStore, ICiMergeHold
             Jobs: jobs,
             IssueNumber: Int(data, "issueNumber"),
             Kind: Str(data, "kind"),
-            LogTail: Str(data, "logTail"));
+            LogTail: Str(data, "logTail"),
+            Workflow: Str(data, "workflow"));
     }
 
     private static bool RepoMatches(string? a, string b) =>
@@ -151,6 +159,21 @@ public sealed class CiHealthStore : ICiHealthStore, ICiMergeHold
         catch (JsonException)
         {
             return null;
+        }
+    }
+
+    private static bool ReadBool(string? json, string name)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException)
+        {
+            return false;
         }
     }
 

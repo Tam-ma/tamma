@@ -387,7 +387,8 @@ public sealed class GitHubActionsPlatformClient : IGitPlatformActionsClient
 
         var failed = jobsOk.Value
             .Where(j => string.Equals(j.Conclusion, "failure", StringComparison.OrdinalIgnoreCase)
-                     || string.Equals(j.Conclusion, "timed_out", StringComparison.OrdinalIgnoreCase))
+                     || string.Equals(j.Conclusion, "timed_out", StringComparison.OrdinalIgnoreCase)
+                     || string.Equals(j.Conclusion, "startup_failure", StringComparison.OrdinalIgnoreCase))
             .ToList();
         if (failed.Count == 0) return PlatformResult<string>.FromOk(string.Empty);
 

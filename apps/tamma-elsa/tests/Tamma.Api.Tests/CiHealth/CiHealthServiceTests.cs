@@ -208,6 +208,31 @@ public sealed class CiHealthServiceTests
     }
 
     [Test]
+    public async Task A_newer_commit_during_the_rerun_does_not_stop_the_broken_main_step()
+    {
+        await Handle(1, "failure");
+        _client.Setup(c => c.GetBranchAsync("o", "r", "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<Branch>.FromOk(new Branch("main", "fffffff000", true)));
+
+        await Handle(2, "failure");
+
+        _store.Appended.Select(a => a.Type).Should().Contain(CiHealthEvents.MainBroken).And.NotContain(CiHealthEvents.StoodDown);
+        _starter.Started.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task Another_workflow_passing_does_not_clear_main_red()
+    {
+        _store.Records.Add(new CiHealthRecord(CiHealthEvents.MainBroken, DateTime.UtcNow.AddHours(-1), "99", "old", Workflow: "test"));
+
+        await _service.HandleAsync(Tenant, Run(1, "success") with { Workflow = "lint" }, "main", _driver.Object);
+        _store.Appended.Should().BeEmpty();
+
+        await _service.HandleAsync(Tenant, Run(1, "success") with { Workflow = "test" }, "main", _driver.Object);
+        _store.Appended.Single().Type.Should().Be(CiHealthEvents.MainRecovered);
+    }
+
+    [Test]
     public async Task Cancelled_runs_are_ignored()
     {
         await Handle(1, "cancelled");
