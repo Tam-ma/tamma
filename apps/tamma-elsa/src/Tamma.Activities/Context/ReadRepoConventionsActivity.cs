@@ -37,6 +37,9 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
     [Output(Description = "Coding conventions string for LLM prompt injection")]
     public Output<string> Conventions { get; set; } = default!;
 
+    [Output(Description = "The repo's .tamma/config.json `release` object as JSON (empty when the repo does not use the release flow)")]
+    public Output<string> ReleaseConfigJson { get; set; } = default!;
+
     [JsonConstructor]
     public ReadRepoConventionsActivity() { }
 
@@ -54,6 +57,7 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
     {
         var repo = Repository.Get(context);
         var conventions = "";
+        var releaseConfig = "";
 
         // 2026-08-13 (engine-driven E2E): store-rehydrated activities are built
         // by the [JsonConstructor] with NULL ctor-injected members — resolve
@@ -69,6 +73,7 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
                 "No Engine:CallbackUrl configured — cannot read repo conventions for {Repo}",
                 repo);
             Conventions.Set(context, conventions);
+            ReleaseConfigJson.Set(context, releaseConfig);
             return;
         }
 
@@ -91,6 +96,12 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
                 {
                     conventions = conventionsElement.GetString() ?? "";
                 }
+
+                if (doc.RootElement.TryGetProperty("release", out var releaseElement)
+                    && releaseElement.ValueKind == JsonValueKind.Object)
+                {
+                    releaseConfig = releaseElement.GetRawText();
+                }
             }
             else
             {
@@ -106,6 +117,7 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
         }
 
         Conventions.Set(context, conventions);
+        ReleaseConfigJson.Set(context, releaseConfig);
 
         Logger?.LogInformation(
             "Repo conventions for {Repo}: {Length} chars",

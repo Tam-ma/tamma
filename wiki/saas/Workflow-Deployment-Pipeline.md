@@ -43,6 +43,8 @@ The API accepts `dev`, `staging` and `production` (alias `prod`) for approval. E
 | `branchName` | string | Source branch |
 | `tenantId` | string | Required tenant GUID |
 | `requireProdApproval` | bool | Force a human production approval |
+| `releaseTag` | string | Set by the [Release](Workflow-Release) flow: the release is already cut, so this pipeline cuts none |
+| `skipRelease` | bool | The repo uses the Release flow: deploy without cutting a release |
 
 ## Outputs
 

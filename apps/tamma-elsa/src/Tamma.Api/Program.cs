@@ -3741,6 +3741,11 @@ app.MapGet("/api/v1/git/{owner}/{repo}/file-changes", GitEndpoints.GetFileChange
 app.MapGet("/api/v1/git/{owner}/{repo}/branch-cleanup-scan", GitEndpoints.ScanBranchesForCleanup)
     .RequireAuthorization("EngineServiceOnly")
     .WithName("GitScanBranchesForCleanup");
+// release flow — the starting read (last release, commits since, blockers). A GET read on
+// the same engine-only plane; the release itself goes through the governed POST /releases.
+app.MapGet("/api/v1/git/{owner}/{repo}/release-changes", GitEndpoints.GetReleaseChanges)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitGetReleaseChanges");
 // Epic 31 P2 (plan §4) — the READ-ONLY capability probe consumed by the engine's
 // CheckPlatformCapabilityActivity before each capability-gated action step. A GET
 // (no mutation) on the same engine-only plane as the mediation reads above — it

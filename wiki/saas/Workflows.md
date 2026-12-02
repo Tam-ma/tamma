@@ -97,6 +97,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 53 | **Branch Cleanup** | `branch-cleanup` | Scheduled, no model calls: deletes Tamma branches (`tamma/`, `adl/`) that are no longer needed | [Details](Workflow-Branch-Cleanup) |
 | 54 | **Branch Sync** | `branch-sync` | Update a Tamma branch from its base, or resolve conflicts and rerun CI | [Details](Workflow-Branch-Sync) |
 | 55 | **CI Health** | `ci-health` | Broken or flaky main: rerun once, record flakes, hold Tamma's merges while main is red, diagnose, then a revert PR, a quarantine PR or a ready issue | [Details](Workflow-CI-Health) |
+| 56 | **Release** | `release` | On command or schedule: plan the version, write notes and changelog, open a release PR, then tag, publish and deploy after a person merges it | [Details](Workflow-Release) |
 
 ## Who starts what
 
@@ -132,7 +133,9 @@ Mentorship (no in-repo caller) → Context Gathering, Assessment, Plan Generatio
 
 Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
-Started by a tenant schedule: Branch Cleanup
+Started by a tenant schedule: Branch Cleanup, Release
+Started on command or by a tenant schedule: Release → Merge Approval, CI With Debug Retry,
+  Deployment Pipeline
 Create Tenant has no in-repo starter.
 ```
 

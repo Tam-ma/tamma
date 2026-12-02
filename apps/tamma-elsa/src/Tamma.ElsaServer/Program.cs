@@ -790,6 +790,13 @@ app.MapPost("/elsa/api/adl/review-feedback/start",
     Tamma.ElsaServer.Endpoints.ReviewFeedbackStartEndpoint.Start)
     .RequireAuthorization();
 
+// release start: a person's command (dashboard, CLI, or a service on their behalf) starts one
+// release run per repository here. A tenant schedule starts the same workflow through
+// scheduled_triggers. Same auth model and engine-internal ungoverned-route accounting as above.
+app.MapPost("/elsa/api/adl/release/start",
+    Tamma.ElsaServer.Endpoints.ReleaseStartEndpoint.Start)
+    .RequireAuthorization();
+
 // Epic 31 P3 (DG-5) — the engine-side half of the CI completion poller.
 // Tamma.Api's CiCompletionPollerService enumerates suspended CI-result waits
 // here (the WaitForCIResultsActivity bookmark under the common

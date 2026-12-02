@@ -65,6 +65,13 @@ public interface IGitMediationService
     Task<GitMediationResult> ScanBranchesForCleanupAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct = default);
 
     /// <summary>
+    /// The release flow's starting read: the latest published release, the commits on
+    /// <paramref name="baseBranch"/> since it, and what blocks a release now (open
+    /// <c>tamma:release-blocker</c> issues, a red main). Read op.
+    /// </summary>
+    Task<GitMediationResult> GetReleaseChangesAsync(Guid? tenantId, string repo, string baseBranch, string correlationId, CancellationToken ct = default);
+
+    /// <summary>
     /// Epic 38 follow-up #21 — create a GitHub release/tag for the shipped version
     /// (the deployment-pipeline release step). Write op —
     /// guard→token→platform→one-event.

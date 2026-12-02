@@ -809,6 +809,33 @@ public sealed class GitHubPlatformClientTests
     }
 
     [Test]
+    public async Task GetLatestRelease_maps_tag_and_published_at()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/releases/latest",
+            HttpStatusCode.OK,
+            """{ "id": 9, "tag_name": "v1.2.0", "name": "v1.2.0", "html_url": "u", "draft": false, "prerelease": false, "published_at": "2026-11-20T10:00:00Z" }""");
+
+        var result = await client.GetLatestReleaseAsync("o", "r");
+
+        var release = result.Should().BeOfType<PlatformResult<Release>.Ok>().Subject.Value;
+        release.TagName.Should().Be("v1.2.0");
+        release.PublishedAt.Should().Be(new DateTimeOffset(2026, 11, 20, 10, 0, 0, TimeSpan.Zero));
+    }
+
+    [Test]
+    public async Task GetLatestRelease_none_is_not_found()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/releases/latest", HttpStatusCode.NotFound, """{ "message": "Not Found" }""");
+
+        var result = await client.GetLatestReleaseAsync("o", "r");
+
+        result.Should().BeOfType<PlatformResult<Release>.Failed>()
+            .Which.Error.Should().BeOfType<PlatformError.NotFound>();
+    }
+
+    [Test]
     public async Task CreateRelease_omits_target_commitish_when_unset()
     {
         var (client, handler) = Build();

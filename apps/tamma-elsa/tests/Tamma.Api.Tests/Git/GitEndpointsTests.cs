@@ -346,6 +346,14 @@ public class GitEndpointsTests
             return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done", FileChanges = new List<GitFileChangeDto>() });
         }
 
+        public string? LastBaseBranch { get; private set; }
+
+        public Task<GitMediationResult> GetReleaseChangesAsync(Guid? tenantId, string repo, string baseBranch, string correlationId, CancellationToken ct = default)
+        {
+            LastTenantId = tenantId; LastRepo = repo; LastBaseBranch = baseBranch;
+            return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done", LastReleaseTag = "v1.0.0" });
+        }
+
         public Task<GitMediationResult> ScanBranchesForCleanupAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct = default)
         {
             LastTenantId = tenantId; LastRepo = repo;

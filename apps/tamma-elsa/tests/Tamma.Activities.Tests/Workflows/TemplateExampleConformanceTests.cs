@@ -292,9 +292,6 @@ public class TemplateExampleConformanceTests
             [("project_manager", "report-status")] = "prose",
             // Prompts/scrum_master/write-retro-narrative.md instructs prose (kind retro-narrative) — 41-8 binds it.
             [("scrum_master", "write-retro-narrative")] = "prose",
-            // Prompts/project_manager/coordinate-release.md instructs prose (kind status-update reused —
-            // a conscious vocabulary decision, no dedicated kind; no Epic 41 story binds the cell yet).
-            [("project_manager", "coordinate-release")] = "prose",
 
             // ---- demonstrated intent: the template instructs a discriminating wire --
             // The three scrum_master reporting cells instruct the Findings wire verbatim
@@ -352,6 +349,8 @@ public class TemplateExampleConformanceTests
             [("architect", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
             // ---- branch-sync: the agent edits files on the runner; its report is a runner file ----
             [("developer", "resolve-conflicts")] = "file edits on the runner plus a .tamma/conflicts.json report the runner itself checks; no document type",
+            // ---- release: the plan reply is a small {bump, blockers, summary} object the release flow reads ----
+            [("project_manager", "coordinate-release")] = "release plan {bump, blockers, summary} read by ReleasePlan.ParsePlan; no document type",
             [("developer", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
             [("devops", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",
             [("product_owner", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",

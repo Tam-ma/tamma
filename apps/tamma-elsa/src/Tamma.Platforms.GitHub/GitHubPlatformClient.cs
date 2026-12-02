@@ -783,6 +783,26 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     }
 
     /// <inheritdoc />
+    public async Task<PlatformResult<Release>> GetLatestReleaseAsync(
+        string owner, string repoName, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+
+        // GitHub's "latest" skips drafts and pre-releases; 404 when the repo has none.
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}/releases/latest";
+        var result = await _http.GetJsonAsync<GitHubReleaseDto>(path, ct).ConfigureAwait(false);
+        return result.Map(dto => new Release(
+            Id: dto.Id.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            TagName: dto.TagName ?? string.Empty,
+            Name: dto.Name ?? dto.TagName ?? string.Empty,
+            HtmlUrl: dto.HtmlUrl ?? string.Empty,
+            Draft: dto.Draft,
+            Prerelease: dto.Prerelease,
+            PublishedAt: dto.PublishedAt));
+    }
+
+    /// <inheritdoc />
     public async Task<PlatformResult<IReadOnlyList<PullRequestReviewComment>>> ListPullRequestReviewCommentsAsync(
         string owner, string repoName, string prNumber, CancellationToken ct = default)
     {
