@@ -246,13 +246,24 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.5.0 to enable code review and security scan" with the upgrade
+runner to 1.7.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
 ## Coding roles and actions
 
+Runner 1.7.0 can review the repository's default branch itself (`branch_name` equal to the base branch). There is no diff, so the agent reads the checkout. Final acceptance on a split parent uses this; the API allows it only when the platform confirms the ref is the default branch.
+
 A dispatch that specifies a coding role and action needs runner 1.5.0 or later on the dispatched ref. The API renders the tenant's prompt and sends it inside the existing plan input. Update the runner as a set, then sync existing work branches with their base before retrying. Runs that omit both fields retain their existing version requirements.
+
+## Dependency runs (`task=deps-scan` / `deps-apply`, runner 1.6.0+)
+
+The `dependency-updates` flow asks the agent for a structured report at
+`.tamma/report.json`. `collect-results.sh` passes it back as `report`: only from a
+successful run, only when the file is exactly one JSON object of at most 64 KB
+(compact), and never when it holds a runner secret anywhere (keys included).
+`deps-scan` only reads: its checkout keeps no credentials and nothing it changed
+is committed or pushed. An older runner sends no report, so the flow fails closed.
 
 ## Conflict resolution runs (`task=resolve-conflicts`, runner 1.4.0+)
 

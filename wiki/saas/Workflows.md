@@ -36,6 +36,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 24 | **Security Scan** | `security-scan` | Checks a pull request for leaked credentials and vulnerable dependencies | [Details](Workflow-Security-Scan) |
 | 25 | **Code Review Panel** | `code-review-panel` | Read-only review of a pull request by several roles | [Details](Workflow-Code-Review-Panel) |
 | 26 | **Final Acceptance** | `final-acceptance` | Checks each acceptance criterion against the change; accepts, sends gaps back to implement, or asks a person | [Details](Workflow-Final-Acceptance) |
+| | **Split Parent Acceptance** | `split-parent-acceptance` | When all children of a split issue are closed, runs final acceptance on the parent and closes it or asks a person | [Details](Workflow-Split-Parent-Acceptance) |
 
 ### Triage
 
@@ -98,7 +99,8 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 54 | **Branch Cleanup** | `branch-cleanup` | Scheduled, no model calls: deletes Tamma branches (`tamma/`, `adl/`) that are no longer needed | [Details](Workflow-Branch-Cleanup) |
 | 55 | **Branch Sync** | `branch-sync` | Update a Tamma branch from its base, or resolve conflicts and rerun CI | [Details](Workflow-Branch-Sync) |
 | 56 | **CI Health** | `ci-health` | Broken or flaky main: rerun once, record flakes, hold Tamma's merges while main is red, diagnose, then a revert PR, a quarantine PR or a ready issue | [Details](Workflow-CI-Health) |
-| 57 | **Docs Task** | `docs-task` | tech_writer writes and reviews docs for a docs task or a code change; never blocks the merge, undone docs file an issue | [Details](Workflow-Docs-Task) |
+| 57 | **Dependency Updates** | `dependency-updates` | Scheduled or from Dependabot alerts: scan, security review of majors, grouped and tested updates in one PR (a critical CVE gets its own), human merge gate | [Details](Workflow-Dependency-Updates) |
+| 58 | **Docs Task** | `docs-task` | tech_writer writes and reviews docs for a docs task or a code change; never blocks the merge, undone docs file an issue | [Details](Workflow-Docs-Task) |
 
 ## Who starts what
 
@@ -107,9 +109,12 @@ Only the main chains. Each page lists every caller with line references.
 ```
 ADL Orchestrator (restarts itself)
 ├── Issue Triage (fire and forget)
-│   └── Triage Item Cycle (fire and forget, one per item)
+│   ├── Triage Item Cycle (fire and forget, one per item)
+│   └── Dependency Updates (fire and forget, Dependabot alerts)
 │       ├── Triage Context Gathering → Document Lifecycle
 │       └── Triage PO Decision → Document Lifecycle
+├── Split Parent Acceptance (fire and forget; a split parent whose children are all closed)
+│   └── Final Acceptance; then Update Issue Status (close, or tamma:error)
 └── Single Issue Cycle (fire and forget)
     ├── Ambiguity Scoring → Clarifying Questions (when needed)
     ├── Context Gathering → LLM Call
@@ -135,7 +140,7 @@ Mentorship (no in-repo caller) → Context Gathering, Assessment, Plan Generatio
 
 Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
-Started by a tenant schedule: Branch Cleanup
+Started by a tenant schedule: Branch Cleanup, Dependency Updates
 Create Tenant has no in-repo starter.
 ```
 

@@ -213,7 +213,14 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         // workflow that does the judging. The run is dispatched on another ref (the PR's
         // base branch) and gets the branch only as the `branch_name` input. The runner
         // version below is then read from that trusted ref too. Fail closed otherwise.
+        // One exception: a review of the repository's default branch itself (final acceptance
+        // on a split parent, whose children are already merged). There the judged code IS the
+        // trusted ref. Only allowed when the platform confirms the ref is the default branch.
+        var inspectsDefaultBranch = false;
         if (RequiredRunnerVersion(body.Inputs) is not null && IsDispatchedOnTheBranchItJudges(body))
+            inspectsDefaultBranch = IsReviewTask(body.Inputs)
+                && await IsDefaultBranchAsync(driver.Client, owner, name, body.Ref, ct).ConfigureAwait(false);
+        if (RequiredRunnerVersion(body.Inputs) is not null && IsDispatchedOnTheBranchItJudges(body) && !inspectsDefaultBranch)
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                 AgentDispatchFailureCodes.DispatchRejected,
                 $"A {ReadOnlyTaskName(body.Inputs)} must run the base branch's copy of the Tamma runner, not the copy on " +
@@ -260,8 +267,10 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             // security scan dispatched to it must never run, so an old, unmarked or
             // unreadable runner refuses here (fail closed — an unverifiable runner is not
             // a review runner).
-            if (RequiredRunnerVersion(body.Inputs) is { } required)
+            if (RequiredRunnerVersion(body.Inputs) is { } readOnlyFloor)
             {
+                // Only 1.7.0+ reviews a branch with no diff against its base (default-branch inspection).
+                var required = inspectsDefaultBranch ? DefaultBranchReviewRunnerVersion : readOnlyFloor;
                 var what = ReadOnlyTaskName(body.Inputs);
                 var installed = probe is PlatformResult<byte[]>.Ok read
                     ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
@@ -435,7 +444,10 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
-    internal const string ShippedRunnerVersion = "1.5.0";
+    internal const string ShippedRunnerVersion = "1.7.0";
+
+    /// <summary>The first runner version that reviews the default branch itself (no diff against its base).</summary>
+    internal const string DefaultBranchReviewRunnerVersion = "1.7.0";
     internal const string RolePromptRunnerVersion = "1.5.0";
 
     /// <summary>
@@ -516,6 +528,23 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         IsReviewTask(inputs) ? ReviewRunnerVersion
         : IsSecurityScanTask(inputs) ? SecurityScanRunnerVersion
         : null;
+
+    /// <summary>True only when the platform confirms <paramref name="branch"/> is the repository's default branch.</summary>
+    private static async Task<bool> IsDefaultBranchAsync(
+        IGitPlatformClient client, string owner, string name, string? branch, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(branch)) return false;
+        try
+        {
+            var repo = await client.GetRepoAsync(owner, name, ct).ConfigureAwait(false);
+            return repo is PlatformResult<PModels.Repo>.Ok ok
+                && string.Equals(ok.Value.DefaultBranch, branch.Trim(), StringComparison.Ordinal);
+        }
+        catch (Exception)
+        {
+            return false; // fail closed
+        }
+    }
 
     /// <summary>True when the dispatch ref is the work branch named in the inputs (or there is none to compare).</summary>
     internal static bool IsDispatchedOnTheBranchItJudges(DispatchAgentRunRequest body)

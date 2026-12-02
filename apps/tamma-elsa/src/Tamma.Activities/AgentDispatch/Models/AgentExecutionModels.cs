@@ -93,7 +93,10 @@ public sealed record AgentExecutionResult(
     string? ErrorCode = null,
     // task=security-scan only: the scan report as JSON (SecurityScanReport), null when the
     // run produced none.
-    string? SecurityScanJson = null)
+    string? SecurityScanJson = null,
+    // The structured report the plan asked the agent to write (.tamma/report.json), as
+    // JSON; null when the run produced none.
+    string? ReportJson = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -200,6 +203,8 @@ public sealed record AgentResultArtifact(
     string? AgentVersion,
     ReviewVerdict? Review = null,
     Tamma.Core.Security.SecurityScanReport? SecurityScan = null,
+    // The structured report the plan asked for (.tamma/report.json), as JSON; null when none.
+    string? Report = null,
     AgentHygieneReceipt? Hygiene = null);
 
 /// <summary>

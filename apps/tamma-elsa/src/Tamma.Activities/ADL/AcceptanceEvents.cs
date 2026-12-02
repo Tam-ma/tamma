@@ -23,6 +23,21 @@ public static class AcceptanceEvents
     public const string RecordedSuccess = "ACCEPTANCE.RECORDED.SUCCESS";
     public const string RecordedFailed = "ACCEPTANCE.RECORDED.FAILED";
 
+    /// <summary>A split parent's children are all closed; final acceptance starts on the parent.</summary>
+    public const string SplitParentStarted = "SPLIT_PARENT.ACCEPTANCE.STARTED";
+
+    /// <summary>The split parent passed final acceptance and was closed.</summary>
+    public const string SplitParentClosed = "SPLIT_PARENT.CLOSE.SUCCESS";
+
+    /// <summary>The split parent passed final acceptance but the tracker did not confirm the close.</summary>
+    public const string SplitParentCloseFailed = "SPLIT_PARENT.CLOSE.FAILED";
+
+    /// <summary>Final acceptance on the split parent found gaps or was unsure: a person decides.</summary>
+    public const string SplitParentNeedsHuman = "SPLIT_PARENT.ACCEPTANCE.NEEDS_HUMAN";
+
+    /// <summary>Final acceptance on the split parent gave no recorded result; the parent is marked tamma:error.</summary>
+    public const string SplitParentError = "SPLIT_PARENT.ACCEPTANCE.ERROR";
+
     /// <summary>The decided-event type for a final decision.</summary>
     public static string ForDecision(string decision) => decision switch
     {

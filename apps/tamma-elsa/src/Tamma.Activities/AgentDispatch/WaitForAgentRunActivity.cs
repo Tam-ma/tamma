@@ -211,6 +211,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "task=security-scan only: the scan report as JSON (null = the run produced none)")]
     public Output<string?> SecurityScanJson { get; set; } = default!;
 
+    [Output(Description = "The structured report the plan asked the agent to write (.tamma/report.json), as JSON; null when the run produced none")]
+    public Output<string?> ReportJson { get; set; } = default!;
+
     [Output(Description = "The agent-run bookmark name (LifecycleBookmarks.ForAgentRun)")]
     public Output<string?> BookmarkName { get; set; } = default!;
 
@@ -580,6 +583,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         ReviewSummary.Set(context, r.ReviewSummary);
         ReviewCommentsJson.Set(context, r.ReviewCommentsJson);
         SecurityScanJson.Set(context, r.SecurityScanJson);
+        ReportJson.Set(context, r.ReportJson);
         context.SetVariable("LastAgentExecutionResult", r);
     }
 }

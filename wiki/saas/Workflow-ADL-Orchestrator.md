@@ -16,7 +16,7 @@ The autonomous development loop (ADL). Each run picks one work item, starts a [S
 
 A failing step does not stop the loop: the workflow uses continue-with-incidents (line 51), so the restart at the end is still reached.
 
-Platform intake uses the active tenant for tracker reads. A split child is eligible once the tracker confirms all its blockers are closed. Split parents stay out of work selection.
+Platform intake uses the active tenant for tracker reads. A split child is eligible once the tracker confirms all its blockers are closed. A split parent waits while any child (`Part of #N`) is open. Once none is open, it is selected as a `split-parent` work item and goes to [Split Parent Acceptance](Workflow-Split-Parent-Acceptance) instead of the issue cycle.
 
 ## Steps
 
@@ -27,7 +27,7 @@ Platform intake uses the active tenant for tracker reads. A split child is eligi
    - `Selected` → step 3.
 3. **Check Limits** (line 131). Stops on the operator stop switch, the config's emergency stop, too many active instances, or the spend cap.
    - `Stop` → **Exit (Limits)** (line 201) → cooldown.
-   - `Continue` → **Dispatch Issue Cycle** (line 150) starts [Single Issue Cycle](Workflow-Single-Issue-Cycle) without waiting → cooldown.
+   - `Continue` → **Dispatch Issue Cycle** (line 150) starts [Single Issue Cycle](Workflow-Single-Issue-Cycle) without waiting → cooldown. A `split-parent` work item starts [Split Parent Acceptance](Workflow-Split-Parent-Acceptance) instead. Running instances of both count toward the active-instance limit.
 4. **Cooldown** (line 166) emits the `ADL.COOLDOWN` audit events. **Cooldown Wait** (line 182) is a timer of at least 1 second.
 5. **Dispatch ADL** (line 212) starts the next run with the same config and tenant → finish.
 

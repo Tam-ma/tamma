@@ -108,6 +108,9 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     /// <summary>task=security-scan only: the scan report as JSON (null = the run produced none).</summary>
     public string? SecurityScanJson { get; init; }
 
+    /// <summary>The structured report the plan asked the agent to write, as JSON (null = none).</summary>
+    public string? ReportJson { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }
