@@ -36,6 +36,7 @@ Start (DOCS.TASK.STARTED)
                |-- changes after 2 writes   -> needs-human
                '-- no verdict               -> failed
 needs-human / failed -> file a "documentation" issue (DOCS.ISSUE.FILED / .FAILED)
+                     -> comment on the pull request (names the issue, or says none was filed)
 -> DOCS.TASK.COMPLETED -> outputs
 ```
 
@@ -47,13 +48,15 @@ Bounds: one write and one revision. No loops beyond that.
 |---|---|---|
 | Write | `tech_writer` / `write-user-docs`, `write-api-docs` or `write-runbook` | An agent run in the repository's GitHub Actions (runner task `implement`). The agent puts the docs where the project already keeps them, changes docs files only, runs the project's docs build or link check if it has one, and the runner commits to the branch. A revision gets the reviewer's notes in the task's `reviewNotes`. |
 | Review | `tech_writer` / `review-docs` | A read-only review run (runner task `review`) over the branch diff. It approves when the docs match the change, or the change needs none. It asks for changes when docs are missing, stale or wrong. A run with no usable verdict fails closed. |
-| File issue | — | `create-issues` files one `Docs update needed for #<issue>` issue per work item, with the reason and the reviewer's notes. |
+| File issue | — | `create-issues` files one `Docs update needed for #<issue>` issue per work item, with the reason and the reviewer's notes. A comment on the pull request then names the issue, or says it could not be filed, so the person merging sees it. |
 
 The steps name roles and actions only. The provider is the runner's default.
 
+A planned docs task writes under the cycle's task session (`adl-{issue}-task-{index}`), so a restarted cycle counts its commit as that task's work.
+
 ## Inputs and outputs
 
-**Inputs:** `repository`, `branchName`, `baseBranch`, `issueNumber`, `prNumber`, `prUrl`, `workItemJson`, `conventions`, `tenantId`, `taskJson`, `mode` (`task` or `impact`), optional `docType`.
+**Inputs:** `repository`, `branchName`, `baseBranch`, `issueNumber`, `prNumber`, `prUrl`, `workItemJson`, `conventions`, `tenantId`, `taskJson`, `taskIndex` (task mode), `mode` (`task` or `impact`), optional `docType`.
 
 | Output | Meaning |
 |---|---|

@@ -117,6 +117,12 @@ public class DocsTaskWorkflowTests
         Reachable("DocsNextStep", DocsWork.Step.NotNeeded).Should().NotContain("FileDocsIssue");
         Target("FileDocsIssue", "Success").Should().Be("EmitDocsIssueFiled");
         Target("FileDocsIssue", "Failure").Should().Be("EmitDocsIssueFailed");
+        // Filed or not, undone docs are said on the pull request.
+        Target("EmitDocsIssueFiled").Should().Be("PostDocsUndone");
+        Target("EmitDocsIssueFailed").Should().Be("PostDocsUndone");
+        Target("PostDocsUndone", "Posted").Should().Be("EmitDocsCompleted");
+        Target("PostDocsUndone", "Failed").Should().Be("EmitDocsCompleted");
+        Reachable("DocsNextStep", DocsWork.Step.Approved).Should().NotContain("PostDocsUndone");
     }
 
     [Test]
@@ -133,6 +139,16 @@ public class DocsTaskWorkflowTests
         DocsTaskWorkflow.IsDone(DocsWork.Status.NotNeeded).Should().BeTrue();
         DocsTaskWorkflow.IsDone(DocsWork.Status.NeedsHuman).Should().BeFalse();
         DocsTaskWorkflow.IsDone(DocsWork.Status.Failed).Should().BeFalse();
+    }
+
+    [Test]
+    public void WriteSessionId_UsesTheCycleTaskSession_ForAPlannedDocsTask()
+    {
+        // Re-entry correlates task runs by adl-{issue}-task-{index}: the docs commit counts as that task's work.
+        DocsTaskWorkflow.WriteSessionId("adl-42-docs-abc", 42, 3, 0).Should().Be("adl-42-task-3");
+        DocsTaskWorkflow.WriteSessionId("adl-42-docs-abc", 42, 3, 1).Should().Be("adl-42-task-3");
+        DocsTaskWorkflow.WriteSessionId("adl-42-docs-abc", 42, -1, 0).Should().Be("adl-42-docs-abc-w1");
+        DocsTaskWorkflow.WriteSessionId("adl-42-docs-abc", 42, -1, 1).Should().Be("adl-42-docs-abc-w2");
     }
 
     [Test]

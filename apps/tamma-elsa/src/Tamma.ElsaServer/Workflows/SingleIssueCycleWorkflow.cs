@@ -1223,7 +1223,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         emitTaskDispatchedDocs.SetDisplayText("Emit ROUTE.TASK.DISPATCHED (docs)");
 
         var dispatchDocsTask = DocsTask("DispatchDocsTask", "Dispatch Docs Task (docs-task)", Tamma.Core.Docs.DocsWork.ModeTask,
-            ctx => currentTaskJson.Get(ctx) ?? "", repository, branchName, baseBranch, issueNumber, prNumber, prUrl,
+            ctx => currentTaskJson.Get(ctx) ?? "", ctx => currentTaskIndex.Get(ctx), repository, branchName, baseBranch, issueNumber, prNumber, prUrl,
             workItemJson, conventions, tenantId, subResult);
 
         // Out-of-vocabulary task kind → loud escalation through shared sink (never TDD, never silent skip).
@@ -2088,7 +2088,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // revision). Docs never block the merge: undone docs file an issue inside docs-task.
         // ================================================================
         var docsImpactCheck = DocsTask("DocsImpactCheck", "Docs Impact Check (docs-task)", Tamma.Core.Docs.DocsWork.ModeImpact,
-            _ => "", repository, branchName, baseBranch, issueNumber, prNumber, prUrl,
+            _ => "", _ => -1, repository, branchName, baseBranch, issueNumber, prNumber, prUrl,
             workItemJson, conventions, tenantId, subResult);
 
         // ================================================================
@@ -2978,6 +2978,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
     /// <summary>An awaited docs-task child. Its result never gates the cycle: docs never block a merge.</summary>
     private static DispatchWorkflow DocsTask(
         string id, string name, string mode, Func<Elsa.Expressions.Models.ExpressionExecutionContext, string> taskJson,
+        Func<Elsa.Expressions.Models.ExpressionExecutionContext, int> taskIndex,
         Variable<string> repository, Variable<string> branchName, Variable<string> baseBranch, Variable<int> issueNumber,
         Variable<int> prNumber, Variable<string> prUrl, Variable<string> workItemJson, Variable<string> conventions,
         Variable<string> tenantId, Variable<IDictionary<string, object>?> result)
@@ -2991,6 +2992,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             {
                 ["mode"] = mode,
                 ["taskJson"] = taskJson(ctx),
+                ["taskIndex"] = taskIndex(ctx),
                 ["repository"] = repository.Get(ctx) ?? "",
                 ["branchName"] = branchName.Get(ctx) ?? "",
                 ["baseBranch"] = baseBranch.Get(ctx) ?? "",

@@ -162,7 +162,7 @@ public static class DocsWork
                     foreach (var c in doc.RootElement.EnumerateArray())
                     {
                         var file = Str(c, "path") ?? Str(c, "file");
-                        var body = Str(c, "body") ?? Str(c, "issue");
+                        var body = Str(c, "comment") ?? Str(c, "body") ?? Str(c, "issue");
                         if (string.IsNullOrWhiteSpace(body)) continue;
                         notes.AppendLine(string.IsNullOrWhiteSpace(file) ? $"- {body}" : $"- {file}: {body}");
                     }
@@ -202,10 +202,28 @@ public static class DocsWork
     /// <summary>True for a status that leaves docs undone, so an issue is filed.</summary>
     public static bool NeedsIssue(string? status) => status is Status.NeedsHuman or Status.Failed;
 
+    /// <summary>A string property, matched without regard to case (the run's review comments
+    /// arrive as <c>File</c> / <c>Comment</c>).</summary>
     private static string? Str(JsonElement e, string key)
-        => e.ValueKind == JsonValueKind.Object && e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String
-            ? v.GetString()
-            : null;
+    {
+        if (e.ValueKind != JsonValueKind.Object) return null;
+        foreach (var p in e.EnumerateObject())
+            if (string.Equals(p.Name, key, StringComparison.OrdinalIgnoreCase) && p.Value.ValueKind == JsonValueKind.String)
+                return p.Value.GetString();
+        return null;
+    }
+
+    /// <summary>The pull request comment posted whenever docs are left undone.</summary>
+    public static string UndoneComment(string? status, string? detail, int docsIssue)
+    {
+        var text = new StringBuilder();
+        text.AppendLine($"📝 Tamma did not finish the docs for this change ({status}).");
+        if (!string.IsNullOrWhiteSpace(detail)) text.AppendLine($"\n{detail.Trim()}");
+        text.AppendLine(docsIssue > 0
+            ? $"\nThe docs are tracked in #{docsIssue}. This does not block the merge."
+            : "\nTamma could not file a docs issue. A person needs to update the docs. This does not block the merge.");
+        return text.ToString();
+    }
 
     /// <summary>Reviewer verdicts.</summary>
     public static class Verdict

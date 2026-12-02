@@ -104,6 +104,24 @@ public class DocsWorkTests
     }
 
     [Test]
+    public void ReviewNotes_ReadsTheReviewRunsCommentShape()
+    {
+        // The collector serializes ReviewVerdictComment(File, Line, Comment, Severity).
+        var notes = DocsWork.ReviewNotes("Docs incomplete",
+            """[{"File":"README.md","Line":3,"Comment":"Document --dry-run","Severity":"major"}]""");
+        notes.Should().Contain("- README.md: Document --dry-run");
+    }
+
+    [Test]
+    public void UndoneComment_NamesTheIssue_OrSaysNoneWasFiled()
+    {
+        DocsWork.UndoneComment(DocsWork.Status.NeedsHuman, "still stale", 12)
+            .Should().Contain("#12").And.Contain("still stale").And.Contain("does not block the merge");
+        DocsWork.UndoneComment(DocsWork.Status.Failed, null, 0)
+            .Should().Contain("could not file a docs issue");
+    }
+
+    [Test]
     public void IssueDraftJson_IsOneDocumentationIssuePerWorkItem()
     {
         using var doc = JsonDocument.Parse(DocsWork.IssueDraftJson(42, 7, "https://gh/pr/7", DocsWork.Status.NeedsHuman, "still stale", "fix README"));

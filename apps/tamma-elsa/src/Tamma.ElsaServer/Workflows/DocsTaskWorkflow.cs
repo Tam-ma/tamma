@@ -67,6 +67,7 @@ public class DocsTaskWorkflow : WorkflowBase
         var taskJson = builder.WithVariable<string>("TaskJson", "").Persisted();
         var mode = builder.WithVariable<string>("Mode", DocsWork.ModeTask).Persisted();
         var sessionPrefix = builder.WithVariable<string>("SessionPrefix", "").Persisted();
+        var taskIndex = builder.WithVariable<int>("TaskIndex", -1).Persisted();
 
         var writes = builder.WithVariable<int>("Writes", 0).Persisted();
         var reviews = builder.WithVariable<int>("Reviews", 0).Persisted();
@@ -112,6 +113,7 @@ public class DocsTaskWorkflow : WorkflowBase
                 mode.Set(ctx, m);
                 nextStep.Set(ctx, DocsWork.FirstStep(m));
                 writeAction.Set(ctx, DocsWork.WriteActionFor(ctx.GetInput<string>("docType") ?? DocsWork.ReadDocType(task)));
+                taskIndex.Set(ctx, m == DocsWork.ModeTask ? ctx.GetInput<int?>("taskIndex") ?? -1 : -1);
                 sessionPrefix.Set(ctx, SessionPrefix(ctx.GetInput<int>("issueNumber"), ctx.GetWorkflowExecutionContext().Id));
                 return (object)(ctx.GetInput<string>("repository") ?? "");
             }),
@@ -187,7 +189,11 @@ public class DocsTaskWorkflow : WorkflowBase
             IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx) ?? ""),
             Task = new Input<string>("implement"),
             PlanJson = new Input<string>(ctx => writePlanJson.Get(ctx) ?? "{}"),
-            SessionId = new Input<string>(ctx => $"{sessionPrefix.Get(ctx)}-w{writes.Get(ctx) + 1}"),
+            // A planned docs task runs under the cycle's task session, so a restarted cycle's
+            // re-entry sees its commit as that task's work.
+            SessionId = new Input<string>(ctx => WriteSessionId(sessionPrefix.Get(ctx), issueNumber.Get(ctx), taskIndex.Get(ctx), writes.Get(ctx))),
+            TaskIndex = new Input<int?>(ctx => taskIndex.Get(ctx) >= 0 ? taskIndex.Get(ctx) : null),
+            TaskId = new Input<string?>(ctx => taskIndex.Get(ctx) >= 0 ? DocsWork.ReadTaskId(taskJson.Get(ctx)) : null),
             Role = new Input<string?>(_ => AgentRole.TechWriter.ToWire()),
             Action = new Input<string?>(ctx => writeAction.Get(ctx)),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
@@ -337,6 +343,20 @@ public class DocsTaskWorkflow : WorkflowBase
         var emitIssueFailed = Event("EmitDocsIssueFailed", "Emit DOCS.ISSUE.FAILED", _ => DocsEvents.IssueFailed,
             ctx => new() { ["status"] = status.Get(ctx), ["detail"] = "the docs issue was not filed (a create-issues event has the reason)" });
 
+        // Undone docs are always said on the pull request too, so the person merging sees it
+        // even when the issue could not be filed.
+        var postUndone = new PostPullRequestFindingsActivity
+        {
+            Id = "PostDocsUndone",
+            Name = "Say Docs Are Undone On The PR",
+            Repository = new Input<string>(ctx => repository.Get(ctx)),
+            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
+            Body = new Input<string?>(ctx => DocsWork.UndoneComment(status.Get(ctx), detail.Get(ctx),
+                CiHealthPlan.FirstIssueNumber(issueNumbersJson.Get(ctx)))),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+        };
+        postUndone.SetDisplayText("Say Docs Are Undone On The PR");
+
         var emitCompleted = Event("EmitDocsCompleted", "Emit DOCS.TASK.COMPLETED", _ => DocsEvents.TaskCompleted,
             ctx => new() { ["status"] = status.Get(ctx), ["detail"] = detail.Get(ctx) });
 
@@ -368,7 +388,7 @@ public class DocsTaskWorkflow : WorkflowBase
                 prepareWrite, writeRun, writeOk, countWrite, emitWritten, setWriteFailed, emitWriteFailed,
                 resolvePrompt, reviewRun, readReview, noVerdict, emitReview,
                 setApproved, setNotNeeded, setNeedsHuman, setReviewFailed,
-                fileIssue, emitIssueFiled, emitIssueFailed, emitCompleted, outputs, finish,
+                fileIssue, emitIssueFiled, emitIssueFailed, postUndone, emitCompleted, outputs, finish,
             },
             Connections =
             {
@@ -410,19 +430,26 @@ public class DocsTaskWorkflow : WorkflowBase
 
                 ConnectOutcome(fileIssue, "Success", emitIssueFiled),
                 ConnectOutcome(fileIssue, "Failure", emitIssueFailed),
-                Connect(emitIssueFiled, emitCompleted),
-                Connect(emitIssueFailed, emitCompleted),
+                Connect(emitIssueFiled, postUndone),
+                Connect(emitIssueFailed, postUndone),
+                ConnectOutcome(postUndone, "Posted", emitCompleted),
+                ConnectOutcome(postUndone, "Failed", emitCompleted),
 
                 Connect(emitCompleted, outputs),
                 Connect(outputs, finish),
             },
         };
-        FlowJoins.WaitAny(flowchart, setWriteFailed, noVerdict, emitReview, fileIssue, emitCompleted);
+        FlowJoins.WaitAny(flowchart, setWriteFailed, noVerdict, emitReview, fileIssue, postUndone, emitCompleted);
         builder.Root = flowchart;
     }
 
     /// <summary>True when the docs are done: approved, or the impact check found none needed.</summary>
     public static bool IsDone(string? status) => status is DocsWork.Status.Approved or DocsWork.Status.NotNeeded;
+
+    /// <summary>The write run's session id: the cycle's task session for a planned docs task
+    /// (<c>adl-{issue}-task-{index}</c>), else one unique to this run and write.</summary>
+    public static string WriteSessionId(string prefix, int issueNumber, int taskIndex, int writesDone)
+        => taskIndex >= 0 ? TaskSessionId.For(issueNumber, taskIndex) : $"{prefix}-w{writesDone + 1}";
 
     /// <summary>Agent session id prefix: unique per docs-task run, so a second run never
     /// resumes the first one's wait.</summary>
