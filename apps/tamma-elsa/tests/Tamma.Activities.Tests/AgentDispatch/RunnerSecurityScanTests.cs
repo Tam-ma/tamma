@@ -63,13 +63,13 @@ public class RunnerSecurityScanTests
     }
 
     [Test]
-    public void ReviewAndScan_RunTheDispatchedRefsScripts_NeverTheScriptsOfTheBranchTheyJudge()
+    public void Workflow_RunsTheDispatchedRefsScripts_OutsideTheCheckout()
     {
         var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
 
         // The scripts come out of the dispatched commit, into a directory outside the checkout.
-        yaml.Should().Contain("git show \"${GITHUB_SHA}:${TAMMA_SCRIPTS_DIR}/${script}\" > \"${scripts_dir}/${script}\"");
-        yaml.Should().Contain("scripts_dir=\"${RUNNER_TEMP}/tamma-runner-scripts\"");
+        yaml.Should().Contain("git show \"${GITHUB_SHA}:${TAMMA_SCRIPTS_DIR}/${file}\" > \"$path\"");
+        yaml.Should().Contain("mktemp -d \"${RUNNER_TEMP}/tamma-runner-scripts.XXXXXX\"");
         yaml.Should().Contain("echo \"TAMMA_RUN_SCRIPTS_DIR=${scripts_dir}\" >> \"$GITHUB_ENV\"");
         // A run dispatched on the branch it judges refuses to start.
         yaml.Should().Contain("if [ \"${GITHUB_REF_NAME:-}\" = \"$BRANCH_NAME\" ]; then");
@@ -79,12 +79,11 @@ public class RunnerSecurityScanTests
         steps.Should().NotContain("\"${TAMMA_SCRIPTS_DIR}/run-", "an agent or scan script is never run from the checkout directly");
         steps.Should().Contain("\"${TAMMA_RUN_SCRIPTS_DIR}/run-claude-code.sh\"")
             .And.Contain("\"${TAMMA_RUN_SCRIPTS_DIR}/run-security-scan.sh\"");
-        // Collect falls back to the checkout's script only for a task that is not a review or a scan.
+        // Verification failure emits a fixed result for every task.
         var collect = steps[steps.IndexOf("      - name: Collect results", StringComparison.Ordinal)..];
         collect = collect[..collect.IndexOf("      # ── 8.", StringComparison.Ordinal)];
-        collect.IndexOf("if [ \"$TAMMA_TASK\" = \"review\" ] || [ \"$TAMMA_TASK\" = \"security-scan\" ]; then", StringComparison.Ordinal)
-            .Should().BeGreaterThan(0).And.BeLessThan(collect.IndexOf("scripts_dir=\"$TAMMA_SCRIPTS_DIR\"", StringComparison.Ordinal),
-                "a review or scan whose runner could not be verified reports a fixed failure, not the branch's collector");
+        collect.Should().Contain("The Tamma runner on the dispatched ref could not be verified");
+        collect.Should().NotContain("scripts_dir=\"$TAMMA_SCRIPTS_DIR\"");
 
         // The run title names the session, so Tamma can match runs that share the base branch.
         yaml.Should().Contain("run-name: Tamma agent — issue #${{ inputs.issue_number }} (${{ inputs.task }}) [${{ inputs.tamma_session_id }}]");
