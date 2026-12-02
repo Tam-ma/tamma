@@ -47,6 +47,17 @@ public sealed record DispatchAgentRunRequest
     /// <summary>Story 40-3 — the raw tenant segment the engine folded into
     /// <see cref="BookmarkName"/> (empty ⇒ the <c>none</c> segment).</summary>
     public string? BookmarkTenantId { get; init; }
+
+    /// <summary>The agent role wire (e.g. <c>developer</c>). With <see cref="Action"/> it is
+    /// validated against <c>RolePhaseMap</c>, and the tenant's resolved prompt is added to
+    /// the run's <c>plan_json</c>. Both null ⇒ today's runner instructions.</summary>
+    public string? Role { get; init; }
+
+    /// <summary>The agent action wire (e.g. <c>implement-feature</c>).</summary>
+    public string? Action { get; init; }
+
+    /// <summary>The work item text the role prompt is rendered with.</summary>
+    public string? WorkItemJson { get; init; }
 }
 
 /// <summary>

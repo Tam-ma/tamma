@@ -222,17 +222,17 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void DeployControl_has_the_10_expected_members()
+    public void DeployControl_has_the_9_expected_members()
     {
         // implement-infrastructure is deliberately NOT here (43-3 D5.1).
         // 6 -> 10 (Story 43-12): the coarse effect:deploy.promote-prod is RETIRED and
-        // replaced by the per-target quintet deploy.{dev,qa,uat,staging,prod}
-        // (dev+staging RESERVED — no pipeline stage exists). Net 6 -> 10.
+        // replaced by the per-target keys deploy.{dev,qa,staging,prod}
+        // (qa RESERVED — no pipeline stage exists). Net 6 -> 9 (uat retired: not an environment).
         WiresIn(ActionGroup.DeployControl).Should().BeEquivalentTo(new[]
         {
             "agent-action:plan-deployment", "agent-action:configure-cicd", "agent-action:deploy",
             "agent-action:rollback",
-            "effect:deploy.dev", "effect:deploy.qa", "effect:deploy.uat",
+            "effect:deploy.dev", "effect:deploy.qa",
             "effect:deploy.staging", "effect:deploy.prod",
             "effect:deploy.rollback",
         });
@@ -394,7 +394,7 @@ public class ActionGroupMembershipTests
             [ActionGroup.SourceControlRead] = 2,
             [ActionGroup.SourceControlWrite] = 19,
             [ActionGroup.IssueTracking] = 25,
-            [ActionGroup.DeployControl] = 10,
+            [ActionGroup.DeployControl] = 9,
             [ActionGroup.ExternalComms] = 2,
             [ActionGroup.ModelInvocation] = 8,
             [ActionGroup.Secrets] = 5,
@@ -433,7 +433,8 @@ public class ActionGroupMembershipTests
         // 265 → 266 (Story 34-10): platform-automation 71 → 72 (+effect:pricing.backfill.run).
         // 271 → 272: source-control-write 18 → 19 (+effect:security.scan.override, reserved).
         // 272 → 273 (2026-12-01): + automation:desktop-cell-retention-service.
-        counts.Values.Sum().Should().Be(273);
+        // 273 → 272: deploy-control 10 → 9 (effect:deploy.uat retired — uat is not an environment).
+        counts.Values.Sum().Should().Be(272);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

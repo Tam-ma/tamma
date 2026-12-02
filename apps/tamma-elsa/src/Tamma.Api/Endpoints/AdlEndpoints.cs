@@ -164,7 +164,7 @@ public static class AdlEndpoints
     /// <summary>
     /// Resume request for a stage-scoped deployment-approval gate (Story 43-19).
     /// <c>Stage</c> is optional and defaults to <c>"production"</c> so existing prod
-    /// callers remain unchanged; <c>"qa"</c>, <c>"uat"</c>, and <c>"production"</c>
+    /// callers remain unchanged; <c>"dev"</c>, <c>"staging"</c>, and <c>"production"</c>
     /// (alias <c>"prod"</c>) are accepted. <c>Approver</c> is intentionally absent —
     /// derived from the authenticated caller (I2), never trusted from the client.
     /// </summary>
@@ -177,7 +177,7 @@ public static class AdlEndpoints
         string? Stage = null);
 
     /// <summary>
-    /// Resume a stage-scoped deploy-approval gate (QA, UAT, or Production) for an
+    /// Resume a stage-scoped deploy-approval gate (Dev, Staging, or Production) for an
     /// issue with a human decision (completeness audit P0 item 3 / Story 43-19).
     /// Route: <c>POST /api/adl/deploy-approval/resume</c>.
     /// </summary>
@@ -196,7 +196,7 @@ public static class AdlEndpoints
         if (!AllowedDeployDecisions.Contains(req.Decision.Trim()))
             return Results.BadRequest(new { error = "decision must be one of: approve, reject" });
         if (!Tamma.Activities.ADL.WaitForDeploymentApprovalActivity.TryNormalizeStage(req.Stage, out var stage))
-            return Results.BadRequest(new { error = "stage must be one of: qa, uat, production" });
+            return Results.BadRequest(new { error = $"stage must be one of: {string.Join(", ", Tamma.Activities.ADL.WaitForDeploymentApprovalActivity.SupportedStages)}" });
         if (req.IssueNumber <= 0)
             return Results.BadRequest(new { error = "issueNumber is required (> 0)" });
         if (string.IsNullOrWhiteSpace(req.Repository))
@@ -217,8 +217,8 @@ public static class AdlEndpoints
         {
             // Story 43-14 (D3, AC3) / 43-19 — on a PRODUCTION APPROVE decision ONLY,
             // mint the deploy-tail correlation-standing grants (effect:deploy.prod +
-            // effect:git.release.create) BEFORE resuming. QA/UAT approvals MUST NOT
-            // mint DeployTail — approving QA must never pre-grant production or release.
+            // effect:git.release.create) BEFORE resuming. Dev/Staging approvals MUST NOT
+            // mint DeployTail — approving Dev must never pre-grant production or release.
             if (grantMinter is not null
                 && string.Equals(stage, Tamma.Activities.ADL.WaitForDeploymentApprovalActivity.StageProduction, StringComparison.Ordinal)
                 && string.Equals(req.Decision.Trim(), "approve", StringComparison.OrdinalIgnoreCase))

@@ -596,7 +596,7 @@ public class SingleIssueCycleCrashReEntryTests
     public async Task A_failed_deployment_never_closes_the_issue()
     {
         MergeApproved();
-        Stubs.DeploymentStatus = "failed:qa";
+        Stubs.DeploymentStatus = "failed:dev";
         await using var host = await HostAsync("github_actions");
         await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);

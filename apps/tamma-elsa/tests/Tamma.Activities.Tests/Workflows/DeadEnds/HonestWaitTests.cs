@@ -75,8 +75,8 @@ public class HonestWaitTests
         DeployEvents.IsFailureType(e.EventType).Should().BeFalse("an escalation is not a failure");
     }
 
-    [TestCase("WaitQaApproval")]
-    [TestCase("WaitUatApproval")]
+    [TestCase("WaitDevApproval")]
+    [TestCase("WaitStagingApproval")]
     [TestCase("WaitProdApproval")]
     public void NoStageApproval_HasAnExpiryEdge(string gate)
         => new FlowGraph(new DeploymentPipelineWorkflow()).Ports(gate).Should().NotContain("TimedOut");

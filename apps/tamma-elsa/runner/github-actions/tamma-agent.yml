@@ -281,6 +281,20 @@ jobs:
             exit 0
           fi
 
+          # ── The role and action Tamma chose for this task, and the tenant's
+          # prompt for them, ride in plan.json (tammaRole / tammaAction /
+          # tammaPrompt). Without them the default is developer / implement-feature. ──
+          AGENT_ROLE=developer
+          AGENT_ACTION=implement-feature
+          : > "$TAMMA_DIR/role-prompt.md"
+          cp "$TAMMA_DIR/plan.json" "$TAMMA_DIR/plan-slice.json"
+          if command -v jq >/dev/null 2>&1 && jq -e 'type == "object" and ((.tammaPrompt // "") | length > 0)' "$TAMMA_DIR/plan.json" >/dev/null 2>&1; then
+            AGENT_ROLE="$(jq -r '.tammaRole // "developer"' "$TAMMA_DIR/plan.json")"
+            AGENT_ACTION="$(jq -r '.tammaAction // "implement-feature"' "$TAMMA_DIR/plan.json")"
+            jq -r '.tammaPrompt' "$TAMMA_DIR/plan.json" > "$TAMMA_DIR/role-prompt.md"
+            jq 'del(.tammaRole, .tammaAction, .tammaPrompt)' "$TAMMA_DIR/plan.json" > "$TAMMA_DIR/plan-slice.json"
+          fi
+
           {
             echo "# Tamma task"
             echo
@@ -289,12 +303,21 @@ jobs:
             echo
             echo "- Issue: #${ISSUE_NUMBER}"
             echo "- Task type: ${TASK}"
+            echo "- Role / action: ${AGENT_ROLE} / ${AGENT_ACTION}"
             echo "- Tamma session: ${SESSION_ID}"
             echo
+            if [ -s "$TAMMA_DIR/role-prompt.md" ]; then
+              echo "## Role prompt (${AGENT_ROLE} / ${AGENT_ACTION})"
+              echo
+              cat "$TAMMA_DIR/role-prompt.md"
+              echo
+              echo "You work directly in this checkout: edit the files in place. Where the role prompt asks you to print files or an output format, edit the files instead."
+              echo
+            fi
             echo "## Plan slice"
             echo
             echo '```json'
-            cat "$TAMMA_DIR/plan.json"
+            cat "$TAMMA_DIR/plan-slice.json"
             echo
             echo '```'
             echo

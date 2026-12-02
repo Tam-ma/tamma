@@ -45,7 +45,7 @@ Levels are assigned in **zones** at 5-point steps, so related actions cluster. R
 | 20–30 | Call a model, trigger CI, run a task |
 | 35–40 | Open/close/comment on a PR, update an issue, post a review comment |
 | 50–65 | Bypass required checks; merge to `dev` (55), `qa` (60), `main` (65) |
-| 70–90 | Deploy to environments (dev/qa/uat/staging/prod), read a secret value (90) |
+| 70–90 | Deploy to environments: dev (70), qa (75, reserved: no pipeline stage), staging (85), prod (90); read a secret value (90) |
 
 At the shipped dial of **70**, everything at or below 70 is automated and everything above needs a person. That is why a production deploy (90) stops for approval while opening a PR (35) does not.
 

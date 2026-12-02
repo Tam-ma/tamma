@@ -1055,6 +1055,9 @@ builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IActionsResultAggreg
     Tamma.Api.Services.AgentDispatch.ActionsResultAggregator>();
 builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentDispatchMediationService,
     Tamma.Api.Services.AgentDispatch.AgentDispatchMediationService>();
+// The role + action prompt an agent run carries in its plan (tenant override, then system default).
+builder.Services.AddScoped<Tamma.Api.Services.AgentDispatch.IAgentRunPromptRenderer,
+    Tamma.Api.Services.AgentDispatch.PromptStoreAgentRunPromptRenderer>();
 // Story 40-3 — the durable agent-run signal plane: the recorder writes the
 // agent_run_waits row on a successful suspending dispatch; the resumer (driven by the
 // workflow_run.completed webhook) resumes the engine bookmark from that row on any pod.

@@ -67,15 +67,15 @@ public interface IElsaWorkflowService
     /// Completeness audit P0 item 3 / Story 43-19 — resume the <c>deployment-pipeline</c>
     /// stage-scoped approval human gate suspended on
     /// <c>adl-deploy-{stage}-approval-{tenant}-{repo}-{issue}-{mergeSha}</c>
-    /// (<c>stage</c> ∈ {qa, uat, production}; defaults to <c>production</c>),
+    /// (<c>stage</c> ∈ {dev, staging, production}; defaults to <c>production</c>),
     /// injecting the <c>{decision, feedback, approver}</c> payload as workflow
     /// input. Forwards to the engine's in-process resume endpoint. Returns the
     /// resolved workflow instance id on success.
     ///
     /// <para>Tenant + stage scoping — <paramref name="tenantId"/> /
     /// <paramref name="repository"/> / <paramref name="mergeSha"/> /
-    /// <paramref name="stage"/> scope the bookmark lookup, so a QA approval can never
-    /// resume UAT or production and a cross-tenant attempt resolves no bookmark
+    /// <paramref name="stage"/> scope the bookmark lookup, so a dev approval can never
+    /// resume staging or production and a cross-tenant attempt resolves no bookmark
     /// (GateNotFound).</para>
     /// </summary>
     Task<MergeApprovalResumeResult> ResumeDeploymentApprovalAsync(

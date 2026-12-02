@@ -60,6 +60,11 @@ public sealed class AgentDispatchService : IAgentDispatchService
             BookmarkName = request.BookmarkName,
             WorkflowInstanceId = request.WorkflowInstanceId,
             BookmarkTenantId = request.BookmarkTenantId,
+            Role = string.IsNullOrWhiteSpace(request.Role) ? null : request.Role.Trim(),
+            Action = string.IsNullOrWhiteSpace(request.Action) ? null : request.Action.Trim(),
+            WorkItemJson = string.IsNullOrWhiteSpace(request.Role) && string.IsNullOrWhiteSpace(request.Action)
+                ? null
+                : request.IssueTitle,
         };
 
         var response = await _api.DispatchAgentRunAsync(

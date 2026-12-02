@@ -39,6 +39,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     private readonly IEventRepository _events;
     private readonly ILogger<AgentDispatchMediationService> _logger;
     private readonly IAgentRunWaitRecorder? _waitRecorder;
+    private readonly IAgentRunPromptRenderer? _promptRenderer;
 
     // Retry budget for rate-limited dispatch — aggregate wait ≤ 7s (1s, 2s, 4s),
     // ported verbatim from the former engine-side AgentDispatchService so the
@@ -67,8 +68,11 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         IActionsResultAggregator aggregator,
         IEventRepository events,
         ILogger<AgentDispatchMediationService> logger,
-        IAgentRunWaitRecorder? waitRecorder = null)
+        IAgentRunWaitRecorder? waitRecorder = null,
+        IAgentRunPromptRenderer? promptRenderer = null)
     {
+        // Optional: without it, a dispatch that names a role and action fails closed.
+        _promptRenderer = promptRenderer;
         // Story 40-3 — optional so non-suspending deployments/tests compose unchanged;
         // when present, a successful dispatch writes the durable agent_run_waits row.
         _waitRecorder = waitRecorder;
@@ -169,6 +173,17 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                 AgentDispatchFailureCodes.PlatformError, $"Invalid repository format '{repo}' (expected 'owner/repo')", null, ct)
                 .ConfigureAwait(false);
+
+        // The role and action: validated, then the tenant's prompt goes into plan_json.
+        // Neither set ⇒ today's runner instructions (developer / implement-feature).
+        if (AgentRunRolePrompt.IsRequested(body.Role, body.Action))
+        {
+            var (withPrompt, promptError) = await AddRolePromptAsync(tenantId, body, ct).ConfigureAwait(false);
+            if (withPrompt is null)
+                return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                    AgentDispatchFailureCodes.DispatchRejected, promptError!, null, ct).ConfigureAwait(false);
+            body = withPrompt;
+        }
 
         var driver = await ResolveDriverAsync(tenantId, repo, ct).ConfigureAwait(false);
         if (driver?.Actions is null)
@@ -373,6 +388,47 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
 
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
+
+    /// <summary>
+    /// Validates the request's role and action and returns a copy whose <c>plan_json</c>
+    /// carries them and the tenant's rendered prompt. Fails closed: an invalid pair, no
+    /// tenant, no prompt or an oversized plan returns the reason and nothing is dispatched.
+    /// </summary>
+    private async Task<(DispatchAgentRunRequest? Body, string? Error)> AddRolePromptAsync(
+        Guid? tenantId, DispatchAgentRunRequest body, CancellationToken ct)
+    {
+        if (AgentRunRolePrompt.Validate(body.Role, body.Action) is { } invalid)
+            return (null, invalid);
+        var role = body.Role!.Trim();
+        var action = body.Action!.Trim();
+        if (tenantId is not Guid tid || tid == Guid.Empty)
+            return (null, $"The {role}/{action} prompt needs a tenant; the agent run was not dispatched.");
+        if (_promptRenderer is null)
+            return (null, $"No prompt store is configured, so the {role}/{action} prompt cannot be resolved.");
+
+        string prompt;
+        try
+        {
+            prompt = await _promptRenderer.RenderAsync(
+                tid, role, action, AgentRunRolePrompt.Variables(role, body.WorkItemJson, body.Inputs), ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not resolve the {Role}/{Action} prompt for an agent run", role, action);
+            return (null, $"The {role}/{action} prompt could not be resolved: {ex.Message}");
+        }
+        if (string.IsNullOrWhiteSpace(prompt))
+            return (null, $"The {role}/{action} prompt is empty; the agent run was not dispatched.");
+
+        string? planJson = null;
+        body.Inputs?.TryGetValue("plan_json", out planJson);
+        var (plan, planError) = AgentRunRolePrompt.AddToPlan(planJson, role, action, prompt);
+        if (plan is null) return (null, planError);
+
+        var inputs = new Dictionary<string, string>(body.Inputs ?? new(), StringComparer.Ordinal) { ["plan_json"] = plan };
+        return (body with { Inputs = inputs }, null);
+    }
 
     internal const string ReviewTask = "review";
     internal const string SecurityScanTask = "security-scan";

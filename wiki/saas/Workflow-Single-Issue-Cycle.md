@@ -53,7 +53,7 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 12. Merge approval        (merge-approval, a person decides)
        merge -> continue | reject / stale -> needsHuman | escalated -> error
 13. Wait for PR merged                            not confirmed in time -> needsHuman
-14. Deployment            (deployment-pipeline: QA -> UAT -> Prod)   failed -> error
+14. Deployment            (deployment-pipeline: dev -> staging -> prod)   failed -> error
 15. Close the issue (confirmed), report, finish   -> success, or partial when a task was left for a person
 ```
 
@@ -73,7 +73,7 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 7 | `branch-creation` | Creates a feature branch for the issue |
 | 8 | `pull-request` | Creates a **draft** PR before any code |
 | 9 | `test-case-creation` (sub-workflow, wait) | Produces the test specification from the tasks |
-| 10 | Task loop | Runs the tasks one at a time. A code, infra or chore task is a coding agent run in the repository's own GitHub Actions; the cycle waits for it on a bookmark. A failed run goes to `tdd-with-debug-retry`. Test, investigation and design tasks go to their own sub-workflows. A docs task is left for a person and recorded. An unknown task kind fails the cycle |
+| 10 | Task loop | Runs the tasks one at a time. A code, infra or chore task is a coding agent run in the repository's own GitHub Actions; the cycle waits for it on a bookmark. The run carries a role and action for the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure`. The API checks the pair against the role/action taxonomy and adds the tenant's prompt for it to the run's plan; the runner puts that prompt at the top of the agent's instructions. A bad pair or a prompt that cannot be resolved fails the dispatch. A failed run goes to `tdd-with-debug-retry`. Test, investigation and design tasks go to their own sub-workflows. A docs task is left for a person and recorded. An unknown task kind fails the cycle |
 | 11 | CI gate | `ci-with-debug-retry` runs once the task loop is done. **Only a CI pass proceeds** — a failure fails the cycle loudly and can never reach the merge gate. On a platform that cannot run CI the gate is skipped with an audit event |
 | 11a | `security-scan` (sub-workflow, wait) | The runner's deterministic scan: secrets, vulnerable dependencies, static analysis where available. **Blocked** stops the cycle and hands the issue to a person, with the findings on the pull request. **Unavailable** is recorded as not passed and the cycle continues to the human gate. See [Security Scan](Workflow-Security-Scan) |
 | 11b | `code-review-panel` (sub-workflow, wait) | One read-only review of the diff per role: senior developer, security, tester, architect. Any **request changes** hands the issue to a person, with the findings on the pull request. An unreadable result fails the cycle. Only an all-approve result continues. See [Code Review Panel](Workflow-Code-Review-Panel) |

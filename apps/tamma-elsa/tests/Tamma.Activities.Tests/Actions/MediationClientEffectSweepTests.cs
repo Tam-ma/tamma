@@ -354,25 +354,23 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.ProcessSpawn] = new(SiteKind.InProcess, null,
                 "ShellExecuteTool's ProcessStartInfo, inside the tool loop — invisible to any route sweep"),
             // Story 43-12 — the coarse deploy.promote-prod is retired; the shipped
-            // pipeline is QA -> UAT -> Prod ONLY, so only these three env keys have a
+            // pipeline is dev -> staging -> prod, so only these three env keys have a
             // performing site (the stage transition). Seam E gates deploy.prod.
-            [ExternalEffect.DeployQa] = new(SiteKind.InProcess, null,
-                "DeploymentPipelineWorkflow's QA stage transition; the deploy itself runs inside the LLM tool loop"),
-            [ExternalEffect.DeployUat] = new(SiteKind.InProcess, null,
-                "DeploymentPipelineWorkflow's UAT stage transition; the deploy itself runs inside the LLM tool loop"),
+            [ExternalEffect.DeployDev] = new(SiteKind.InProcess, null,
+                "DeploymentPipelineWorkflow's dev stage transition; the deploy itself runs inside the LLM tool loop"),
+            [ExternalEffect.DeployStaging] = new(SiteKind.InProcess, null,
+                "DeploymentPipelineWorkflow's staging stage transition; the deploy itself runs inside the LLM tool loop"),
             [ExternalEffect.DeployProd] = new(SiteKind.InProcess, null,
                 "DeploymentPipelineWorkflow's production stage transition (Seam E gates it); the deploy "
                 + "itself runs inside the LLM tool loop, so this gates the TRANSITION only"),
             [ExternalEffect.DeployRollback] = new(SiteKind.InProcess, null,
                 "DeploymentPipelineWorkflow's RollbackProduction branch; same tool-loop limitation as promote"),
             // Story 43-12 — RESERVED keys: real catalog rows at their zone levels with
-            // no performer in the tree yet. deploy.dev / deploy.staging have no pipeline
-            // stage (QA -> UAT -> Prod only); git.checks.bypass has nothing that bypasses
+            // no performer in the tree yet. deploy.qa has no pipeline stage
+            // (dev -> staging -> prod); git.checks.bypass has nothing that bypasses
             // checks.
-            [ExternalEffect.DeployDev] = new(SiteKind.Reserved, null,
-                "RESERVED (Story 43-12): no dev stage exists in DeploymentPipelineWorkflow (QA -> UAT -> Prod only)"),
-            [ExternalEffect.DeployStaging] = new(SiteKind.Reserved, null,
-                "RESERVED (Story 43-12): no staging stage exists in DeploymentPipelineWorkflow (QA -> UAT -> Prod only)"),
+            [ExternalEffect.DeployQa] = new(SiteKind.Reserved, null,
+                "RESERVED: no qa stage exists in DeploymentPipelineWorkflow (dev -> staging -> prod)"),
             [ExternalEffect.GitChecksBypass] = new(SiteKind.Reserved, null,
                 "RESERVED (Story 43-12): nothing in the tree bypasses required checks yet"),
             [ExternalEffect.SecurityScanOverride] = new(SiteKind.Reserved, null,

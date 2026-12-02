@@ -1267,6 +1267,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         //   PlanJson      = currentTaskJson (the one-task slice)
         //   SessionId     = deterministic session id for this task
         //   AgentProvider = default "claude-code"
+        //   Role / Action = PlanRouting.CodingAgentFor(task kind)
         //   TimeoutMinutes = 30 (TDD task default)
         //
         // Output: AgentExecutionResult is set on the activity's outputs and
@@ -1287,6 +1288,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             SessionId = new Input<string>(ctx =>
                 TaskSessionId.For(issueNumber.Get(ctx), currentTaskIndex.Get(ctx))),
             AgentProvider = new Input<string>("claude-code"),
+            // The role and action for the task's kind (code/chore → developer/implement-feature,
+            // infra → devops/implement-infrastructure). The API validates the pair and puts
+            // the tenant's resolved prompt in the run's plan.
+            Role = new Input<string?>(ctx => PlanRouting.CodingAgentFor(currentTaskKind.Get(ctx)).Role),
+            Action = new Input<string?>(ctx => PlanRouting.CodingAgentFor(currentTaskKind.Get(ctx)).Action),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
@@ -1798,7 +1804,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                    + DescribeIssueUpdateFailure(subResult.Get(ctx)));
 
         // ================================================================
-        // 15. Deployment Pipeline (sub-workflow — QA → UAT → Prod)
+        // 15. Deployment Pipeline (sub-workflow — dev → staging → production)
         // ================================================================
         var deploymentPipeline = new DispatchWorkflow
         {

@@ -138,30 +138,30 @@ public class DeploymentApprovalResumeEndpointTests
     }
 
     [Test]
-    public async Task Resume_QaStage_OnlyMatchesQaBookmark_NeverResumesUat()
+    public async Task Resume_DevStage_OnlyMatchesDevBookmark_NeverResumesStaging()
     {
         var tenant = Guid.NewGuid().ToString();
-        var qaBookmark = WaitForDeploymentApprovalActivity.BookmarkName(tenant, "octo/repo", 42, "sha1", "qa");
-        var uatBookmark = WaitForDeploymentApprovalActivity.BookmarkName(tenant, "octo/repo", 42, "sha1", "uat");
-        SetupFind(qaBookmark, Bookmark(qaBookmark, "wf-qa"));
-        SetupFind(uatBookmark /* none */);
+        var devBookmark = WaitForDeploymentApprovalActivity.BookmarkName(tenant, "octo/repo", 42, "sha1", "dev");
+        var stagingBookmark = WaitForDeploymentApprovalActivity.BookmarkName(tenant, "octo/repo", 42, "sha1", "staging");
+        SetupFind(devBookmark, Bookmark(devBookmark, "wf-dev"));
+        SetupFind(stagingBookmark /* none */);
 
-        // UAT resume must 404 when only QA is waiting.
-        var uatResult = await DeploymentApprovalResumeEndpoint.Resume(
-            Req(42, "approve", tenant, "octo/repo", "sha1", stage: "uat"),
+        // Staging resume must 404 when only Dev is waiting.
+        var stagingResult = await DeploymentApprovalResumeEndpoint.Resume(
+            Req(42, "approve", tenant, "octo/repo", "sha1", stage: "staging"),
             _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
-        StatusCodeOf(uatResult).Should().Be(StatusCodes.Status404NotFound);
+        StatusCodeOf(stagingResult).Should().Be(StatusCodes.Status404NotFound);
 
-        // QA resume hits the QA bookmark.
-        var qaResult = await DeploymentApprovalResumeEndpoint.Resume(
-            Req(42, "approve", tenant, "octo/repo", "sha1", stage: "qa"),
+        // Dev resume hits the Dev bookmark.
+        var devResult = await DeploymentApprovalResumeEndpoint.Resume(
+            Req(42, "approve", tenant, "octo/repo", "sha1", stage: "dev"),
             _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
-        StatusCodeOf(qaResult).Should().Be(StatusCodes.Status200OK);
+        StatusCodeOf(devResult).Should().Be(StatusCodes.Status200OK);
         _client.Verify(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
-    [TestCase("dev")]
-    [TestCase("staging")]
+    [TestCase("qa")]
+    [TestCase("uat")]
     [TestCase("bogus")]
     public async Task ResumeAndLocate_ReservedOrInvalidStage_Returns400(string badStage)
     {
