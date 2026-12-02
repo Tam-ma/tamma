@@ -817,10 +817,19 @@ function main() {
 
   // Workflows whose class shares another's builder (one file, one abstract
   // Build): copy the parsed graph under the sibling's id.
-  const sharedGraphs = { 'desktop-subtask': 'desktop-issue-cycle' };
-  for (const [id, source] of Object.entries(sharedGraphs)) {
+  const sharedGraphs = {
+    'desktop-subtask': {
+      source: 'desktop-issue-cycle', name: 'Desktop Subtask',
+      description: 'tamma-brain cell sub-workflow: implement, verify and repair one fanned-out part, one client step at a time',
+    },
+    'repo-hygiene': {
+      source: 'git-commit-push', name: 'Repo Hygiene',
+      description: 'Check the repository, propose fixes, and apply them after approval.',
+    },
+  };
+  for (const [id, { source, name, description }] of Object.entries(sharedGraphs)) {
     if (!byId[id] && byId[source]) {
-      byId[id] = { ...byId[source], id, name: 'Desktop Subtask', description: 'tamma-brain cell sub-workflow: implement, verify and repair one fanned-out part, one client step at a time' };
+      byId[id] = { ...byId[source], id, name, description };
     }
   }
 

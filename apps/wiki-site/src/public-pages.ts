@@ -17,6 +17,7 @@ const saasWorkflowPages = [
   'Branch-Creation',
   'Test-Case-Creation',
   'TDD-Cycle',
+  'Git-Commit-Push',
   'TDD-With-Debug-Retry',
   'Testing-Pipeline',
   'CI-With-Debug-Retry',
@@ -59,6 +60,7 @@ const saasWorkflowPages = [
 const desktopWorkflowPages = [
   'Desktop-Issue-Cycle',
   'Desktop-Subtask',
+  'Repo-Hygiene',
 ].map((name) => `desktop/Workflow-${name}`);
 
 export const publicPages = [

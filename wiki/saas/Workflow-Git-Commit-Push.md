@@ -4,7 +4,7 @@ title: "Workflow: Git Commit Push"
 
 **Definition ID:** `git-commit-push`
 **Class:** `GitCommitPushWorkflow`
-**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/RepoGitWorkflows.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
+**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/RepoGitWorkflow.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
 **Contract:** repo hygiene contract version 1 (`docs/spec/REPO-HYGIENE-CONTRACT.md` in Tamma Desktop)
 
 ## Purpose
@@ -81,4 +81,4 @@ The SaaS engine's TDD commit step (`CommitChangesActivity`) runs the same path c
 
 ---
 
-_See also: [Repo Hygiene](/workflows/repo-hygiene) | [Security Scan](/workflows/security-scan) | [Workflows Index](/workflows)_
+_See also: [Repo Hygiene](/desktop/workflows/repo-hygiene) | [Security Scan](/saas/workflows/security-scan) | [Workflows Index](/saas/workflows)_

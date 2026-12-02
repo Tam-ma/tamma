@@ -130,7 +130,12 @@ public static class RepoGitPolicy
         }
         return BrainCellWire.Serialize(new
         {
-            status = outcome == "failed" ? "failed" : "succeeded",
+            status = outcome switch
+            {
+                "failed" => "failed",
+                "secret-staged" or "secret-tracked" or "blocked-secret" => "blocked",
+                _ => "succeeded",
+            },
             outcome,
             counts,
             rules_added = receipt.RulesAdded is >= 0 ? receipt.RulesAdded : null,

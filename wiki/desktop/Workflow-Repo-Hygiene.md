@@ -4,7 +4,7 @@ title: "Workflow: Repo Hygiene"
 
 **Definition ID:** `repo-hygiene`
 **Class:** `RepoHygieneWorkflow`
-**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/RepoGitWorkflows.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
+**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/RepoGitWorkflow.cs` (rules in `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/RepoGitPolicy.cs`)
 **Contract:** repo hygiene contract version 1 (`docs/spec/REPO-HYGIENE-CONTRACT.md` in Tamma Desktop)
 
 ## Purpose
@@ -63,4 +63,4 @@ Recorded once at `report`, with the workflow id, run id, outcome, the step that 
 
 ---
 
-_See also: [Git Commit Push](/workflows/git-commit-push) | [Security Scan](/workflows/security-scan) | [Workflows Index](/workflows)_
+_See also: [Git Commit Push](/saas/workflows/git-commit-push) | [Security Scan](/saas/workflows/security-scan) | [Workflows Index](/desktop/workflows)_

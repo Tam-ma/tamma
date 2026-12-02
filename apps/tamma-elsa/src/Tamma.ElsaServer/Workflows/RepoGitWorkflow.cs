@@ -9,7 +9,7 @@ using Tamma.ElsaServer.BrainCell;
 namespace Tamma.ElsaServer.Workflows;
 
 /// <summary>
-/// <c>git-commit-push</c> (contract v1): <c>stage → hygiene-check → approve → commit → push → report</c>.
+/// <c>DefinitionId = "git-commit-push"</c> (contract v1): <c>stage → hygiene-check → approve → commit → push → report</c>.
 /// A staged secret ends the run as <c>blocked-secret</c> before approval. Every step except
 /// <c>approve</c> runs on the client that holds the checkout; the cell sees step ids,
 /// outcomes and counts only. Started through the brain-cell bridge (protocol v2).
