@@ -1,0 +1,94 @@
+---
+title: "Workflow: Final Acceptance"
+---
+
+**Definition ID:** `final-acceptance`
+**Class:** `FinalAcceptanceWorkflow`
+**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/FinalAcceptanceWorkflow.cs`
+**Rules:** `apps/tamma-elsa/src/Tamma.Core/Acceptance/FinalAcceptance.cs`
+
+## Purpose
+
+Final acceptance checks that the delivered change does what the issue asked, criterion by criterion, before anything is delivered. The [Single Issue Cycle](Workflow-Single-Issue-Cycle) runs it after the [Code Review Panel](Workflow-Code-Review-Panel) approves and before the pull request is marked ready for the merge gate. Tamma Desktop runs the same check as the `accept` stage of the [Desktop Issue Cycle](../desktop/Workflow-Desktop-Issue-Cycle).
+
+It checks only the acceptance criteria written at triage (the accepted `acceptance-criteria` document). It never invents, adds, splits or rewords criteria. An issue with no criteria goes to a person.
+
+## Flow
+
+```
+Read accepted acceptance criteria, triage decision, findings
+  -> Has acceptance criteria?
+       |-- no  -> Emit ACCEPTANCE.CRITERIA.MISSING -> record needs-human ("triage wrote no criteria")
+       '-- yes -> Read-only run supported?
+                    |-- no  -> record needs-human (a person checks the criteria)
+                    '-- yes -> tester / verify-acceptance (read-only review run on the PR branch)
+                                 |-- no usable result -> Emit ACCEPTANCE.VERIFIED.FAILED -> decision = error
+                                 '-- result -> Emit ACCEPTANCE.VERIFIED.SUCCESS (counts)
+                                      -> product_owner / review-acceptance (llm-call): accept | gaps | unsure
+                                      -> guard -> Emit ACCEPTANCE.DECIDED.*
+                                      -> record on the issue (comment + one label)
+                                           |-- write failed -> Emit ACCEPTANCE.RECORDED.FAILED -> decision = error
+                                           '-- written      -> Emit ACCEPTANCE.RECORDED.SUCCESS
+                                                -> unsure? -> wait for a reply on the issue
+                                                     "/tamma accept" -> record accepted -> decision = accept
+                                                     anything else, or no reply in time -> needs_human
+```
+
+## Steps
+
+| Step | Role / action | What it does |
+|------|---------------|--------------|
+| Read inputs | — | Reads the accepted `acceptance-criteria`, `triage-decision` and `findings` documents for the issue |
+| Verify | `tester` / `verify-acceptance` | A read-only review run of the Tamma runner (`task=review`). The runner puts the branch diff in the prompt. For every criterion: `met`, `unmet` or `untested`, with evidence. A criterion the tester did not report counts as `untested`; a result for an id that is not a triage criterion is dropped |
+| Decide | `product_owner` / `review-acceptance` | Gets the request, the triage context, the criteria and the tester's results. Answers `accept`, `gaps` (with what is missing per criterion) or `unsure` |
+| Guard | — | `accept` only when the product owner accepts **and** the tester reported 0 `unmet` and 0 `untested`. Every `unmet` or `untested` criterion is a gap. Gaps with no revision budget left, `unsure`, or an unreadable answer become `needs_human` |
+| Record | — | Comments on the issue with the per-criterion table and the gaps, adds one label and removes the other two |
+| Author reply | — | Only after `unsure`: waits for a reply on the issue (the issue author or someone with write access). `/tamma accept` accepts. The wait ends after `FinalAcceptance:ReplyTimeoutMinutes` (default 3 days) |
+
+## Labels
+
+| Decision | Label |
+|----------|-------|
+| accept | `tamma:accepted` |
+| gaps | `tamma:acceptance-gaps` |
+| needs_human | `tamma:needs-human` |
+
+## Inputs
+
+| Input | Type | Description |
+|-------|------|-------------|
+| `repository` | string | `owner/repo` |
+| `issueNumber` | int | The issue |
+| `branchName`, `baseBranch` | string | The PR branch and the branch it targets |
+| `prNumber`, `prUrl` | int, string | The pull request |
+| `workItemJson` | string | The original request |
+| `conventions` | string | Repository conventions |
+| `tenantId` | string | Owning tenant |
+| `testResults` | string | What CI said (passed, or did not run) |
+| `canRevise` | bool | Whether the cycle's revision budget has a round left |
+| `round` | int | The rework round (gives each verifier run its own session id) |
+
+## Outputs
+
+| Output | Description |
+|--------|-------------|
+| `decision` | `accept`, `gaps`, `needs_human` or `error` |
+| `detail` | Plain-language reason |
+| `gapsJson` | `[{criterionId, missing}]` |
+| `criteria`, `met`, `unmet`, `untested` | Counts |
+| `recorded` | Whether the result is on the issue. The cycle routes only recorded results |
+
+## What the cycle does with it
+
+- **accept** → marks the PR ready → merge gate.
+- **gaps** → one coding run (`task=fix`) with the gap list as its plan, then CI, the security scan, the review panel and final acceptance run again. Gaps spend the cycle's one code revision budget (2 rounds), shared with review rework.
+- **needs_human** → reports `needsHuman`. The comment and label are already on the issue.
+- **error** → the cycle fails loudly. Nothing is delivered.
+
+## Events
+
+`ACCEPTANCE.CRITERIA.MISSING`, `ACCEPTANCE.VERIFIED.SUCCESS` / `ACCEPTANCE.VERIFIED.FAILED` (counts: met, unmet, untested), `ACCEPTANCE.DECIDED.ACCEPTED` / `ACCEPTANCE.DECIDED.GAPS` / `ACCEPTANCE.DECIDED.NEEDS_HUMAN`, `ACCEPTANCE.RECORDED.SUCCESS` / `ACCEPTANCE.RECORDED.FAILED`.
+
+---
+
+_See also: [Single Issue Cycle](Workflow-Single-Issue-Cycle) | [Desktop Issue Cycle](../desktop/Workflow-Desktop-Issue-Cycle) | [Code Review Panel](Workflow-Code-Review-Panel) | [Workflows Index](Workflows)_

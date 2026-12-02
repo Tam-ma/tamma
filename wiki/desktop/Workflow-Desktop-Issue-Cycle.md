@@ -17,9 +17,9 @@ Runs one issue as a series of steps that Tamma Desktop executes on the user's co
 
 ## Stages
 
-`plan → implement → verify ⇄ repair → review → push → open_pull_request → merge → complete`
+`plan → implement → verify ⇄ repair → review → accept → push → open_pull_request → merge → complete`
 
-The push, pull-request and merge stages run with protocol v2. A v1 run completes after review.
+The push, pull-request and merge stages run with protocol v2. A v1 run completes after accept.
 
 | Stage | Role | Model tier | Retries | What the computer is asked to do |
 |-------|------|-----------|---------|------------------|
@@ -28,6 +28,7 @@ The push, pull-request and merge stages run with protocol v2. A v1 run completes
 | `verify` | tester | balanced | 3 | Run build, tests and lint, and report each |
 | `repair` | repairer | balanced | 3 (shared with `verify`) | Fix the reported failures without weakening tests, then commit (up to 40 turns) |
 | `review` | reviewer | frontier | 2 | Review the change against the issue and plan, then approve or list changes |
+| `accept` | tester, then reviewer | frontier | 2 (shared with `review`) | Final acceptance: mark each acceptance criterion met, unmet or untested, then decide. See below |
 | `push`, `open_pull_request`, `merge` | orchestrator | fast | 1 each | Perform the Git action allowed by the client's policy and report the outcome |
 
 The step text, checks and tool lists are in `DesktopCyclePolicy.StepFor` (`DesktopCyclePolicy.cs:255`).
@@ -42,13 +43,27 @@ An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement
 
 | Receipt outcome | Next |
 |-----------------|------|
-| `Succeeded` | `plan → implement`, `implement → verify`, `repair → verify`, `verify → review`, then the delivery stages in v2 or completion in v1 |
+| `Succeeded` | `plan → implement`, `implement → verify`, `repair → verify`, `verify → review`, `review → accept`, then the delivery stages in v2 or completion in v1 |
 | `NeedsRevision` or `Failed` | Retry the stage while its budget lasts (`verify` failure goes to `repair`, `review` revision goes to `implement`). When retries run out, a v2 root can pause for guidance. Otherwise the run escalates. |
 | `Blocked` | A v2 root can pause for guidance, up to two escalations. A child or a v1 root escalates immediately. |
 | Fan-in not all `completed` | Escalate (`child_not_completed`) |
 | More than 40 receipts | Halt (`step_budget_exhausted`) |
 
 A receipt with `status = succeeded` but `tests_passed`, `lint_passed` or `review_approved` set to `false` counts as `NeedsRevision`. An unreadable receipt counts as `Failed` (`apps/tamma-elsa/src/Tamma.Activities/BrainCell/WaitForDesktopStepActivity.cs:188`). On a retry the brief includes the previous receipt's notes.
+
+## The accept stage (final acceptance)
+
+The same check as [Final Acceptance](../saas/Workflow-Final-Acceptance), run on the computer. It reads the issue and its acceptance criteria, `git diff base...HEAD` and the last verify results. The tester marks each criterion met, unmet or untested; the reviewer decides. The computer records the result on the issue's tracker with a comment and one `tamma:` label, and writes the per-criterion results and gap list to the run folder's `acceptance.json`. It never adds, splits or rewords criteria.
+
+The receipt carries only the outcome and counts: `"acceptance": {"criteria", "met", "unmet", "untested"}`. The gap text never reaches the cell.
+
+| Accept receipt | Next |
+|----------------|------|
+| `succeeded`, criteria > 0, all met | Delivery (v2) or completion (v1) |
+| `succeeded` with any unmet or untested | Treated as `NeedsRevision` |
+| `succeeded` with no counts or 0 criteria | Treated as `Blocked`: with no criteria a person decides |
+| `NeedsRevision` (gaps) | Back to `implement`. The brief says to fix the gaps in `acceptance.json`. Spends the `review` budget, shared with review rework |
+| `Blocked` (unsure), or the budget is spent | v2: pauses for the user with **accept / send back / stop**. v1: escalates |
 
 ## Delivery and decisions
 
@@ -79,4 +94,4 @@ Desktop v2 records events including `run.started`, `stage.changed` and `run.fini
 
 ---
 
-_See also: [Desktop Subtask](Workflow-Desktop-Subtask) · [Brain cell model](Brain-Cell-Model) · [Workflows](Workflows)_
+_See also: [Final Acceptance](../saas/Workflow-Final-Acceptance) · [Desktop Subtask](Workflow-Desktop-Subtask) · [Brain cell model](Brain-Cell-Model) · [Workflows](Workflows)_

@@ -71,6 +71,8 @@ public class CodeReviewPanelWorkflow : WorkflowBase
         var conventions = builder.WithVariable<string>("Conventions", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         var rulesJson = builder.WithVariable<string>("PanelRulesJson", "").Persisted();
+        // The rework round (0 first). Each round's review runs get their own session ids.
+        var round = builder.WithVariable<int>("Round", 0).Persisted();
 
         var seatsJson = builder.WithVariable<string>("SeatsJson", "[]").Persisted();
         var seatsError = builder.WithVariable<string>("SeatsError", "").Persisted();
@@ -116,6 +118,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                 conventions.Set(ctx, ctx.GetInput<string>("conventions") ?? "");
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 rulesJson.Set(ctx, ctx.GetInput<string>("panelRulesJson") ?? "");
+                round.Set(ctx, ctx.GetInput<int>("round"));
                 memberIndex.Set(ctx, 0);
                 membersJson.Set(ctx, "[]");
                 return (object)(ctx.GetInput<string>("repository") ?? "");
@@ -227,7 +230,8 @@ public class CodeReviewPanelWorkflow : WorkflowBase
             PlanJson = new Input<string>(ctx => reviewPlanJson.Get(ctx)),
             SessionId = new Input<string>(ctx => CodeReviewPanel.SessionId(
                 issueNumber.Get(ctx),
-                CodeReviewPanelHelper.SeatAt(seatsJson.Get(ctx), memberIndex.Get(ctx))?.Role ?? "unknown")),
+                CodeReviewPanelHelper.SeatAt(seatsJson.Get(ctx), memberIndex.Get(ctx))?.Role ?? "unknown",
+                round.Get(ctx))),
             AgentProvider = new Input<string>("claude-code"),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
             TimeoutMinutes = new Input<int>(30),

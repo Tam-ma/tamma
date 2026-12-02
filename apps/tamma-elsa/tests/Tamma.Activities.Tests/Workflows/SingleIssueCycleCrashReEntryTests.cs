@@ -420,10 +420,11 @@ public class SingleIssueCycleCrashReEntryTests
         var moved = _world.Events(ReviewGateEvents.HeadMoved).Should().ContainSingle().Subject;
         Data(moved).GetProperty("detail").GetString().Should().Contain("merge gate was about to open")
             .And.Contain(JudgedCommit[..12]).And.Contain("111111111111");
-        Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
+        // The hand-over comment is fire and forget: it can land just after the cycle ends.
+        await WaitUntilAsync(() => Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
                              && (m as string ?? "").Contains("changed after the security scan and code review ran")
-                             && (m as string ?? "").Contains("did not merge"))
-            .Should().BeTrue("the issue says plainly why nothing was merged");
+                             && (m as string ?? "").Contains("did not merge")),
+            "the issue says plainly why nothing was merged");
     }
 
     [Test]
@@ -875,6 +876,7 @@ public class SingleIssueCycleCrashReEntryTests
             elsa.AddWorkflow<Stubs.TestCaseCreation>();
             elsa.AddWorkflow<Stubs.TddRetry>();
             elsa.AddWorkflow<Stubs.CiGate>();
+            elsa.AddWorkflow<Stubs.FinalAcceptance>();
             elsa.AddWorkflow<Stubs.CodeReview>();
             elsa.AddWorkflow<Stubs.ReviewFix>();
             elsa.AddWorkflow<Stubs.MergeApproval>();
@@ -1222,6 +1224,13 @@ public class SingleIssueCycleCrashReEntryTests
             protected override Dictionary<string, Func<object>> Outputs => new() { ["deploymentStatus"] = () => DeploymentStatus };
         }
         public class UpdateIssueStatus : Stub { protected override string Id => "update-issue-status"; }
+
+        /// <summary>Every criterion met, recorded on the issue: the cycle goes on to the un-draft.</summary>
+        public class FinalAcceptance : Stub
+        {
+            protected override string Id => "final-acceptance";
+            protected override Dictionary<string, Func<object>> Outputs => new() { ["decision"] = () => "accept", ["recorded"] = () => true };
+        }
 
         public class MergeApproval : Stub
         {

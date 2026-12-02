@@ -1,0 +1,107 @@
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.Activities.BrainCell;
+using Tamma.ElsaServer.BrainCell;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+/// <summary>The Desktop <c>accept</c> stage (final acceptance) in <see cref="DesktopCyclePolicy"/>.</summary>
+[TestFixture]
+public class DesktopAcceptStageTests
+{
+    private const string AllMet = "{\"status\":\"succeeded\",\"acceptance\":{\"criteria\":2,\"met\":2,\"unmet\":0,\"untested\":0}}";
+
+    private static DesktopCycleState At(string stage, string protocol = "v2")
+        => DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: protocol) with { Stage = stage };
+
+    [TestCase("v1", DesktopCyclePolicy.Complete)]
+    [TestCase("v2", DesktopCyclePolicy.Push)]
+    public void Review_GoesToAccept_ThenDelivery(string protocol, string afterAccept)
+    {
+        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Review, protocol), WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Accept);
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, AllMet);
+        s.Stage.Should().Be(afterAccept);
+    }
+
+    [Test]
+    public void Gaps_GoBackToImplement_OnTheReviewBudget_AndTheCellKeepsNoGapText()
+    {
+        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeNeedsRevision,
+            "{\"status\":\"needs_revision\",\"notes\":\"AC-2 secret gap text\"}");
+        s.Stage.Should().Be(DesktopCyclePolicy.Implement);
+        s.IsRevision.Should().BeTrue();
+        s.Attempts.Should().ContainKey(DesktopCyclePolicy.Review).WhoseValue.Should().Be(1);
+        s.LastNotes.Should().Be(DesktopCyclePolicy.AcceptGapNote);
+        DesktopCyclePolicy.StepFor(s).Brief.Should().Contain("acceptance.json").And.NotContain("secret gap text");
+    }
+
+    [Test]
+    public void ReviewAndAcceptRework_ShareOneBudget()
+    {
+        var s = At(DesktopCyclePolicy.Review);
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null); // review rework 1
+        s = s with { Stage = DesktopCyclePolicy.Accept };
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null); // acceptance rework 2
+        s.Stage.Should().Be(DesktopCyclePolicy.Implement);
+        s = s with { Stage = DesktopCyclePolicy.Accept };
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null); // 3 > 2: spent
+        s.PendingWait.Should().NotBeNull("out of budget on v2 asks a person");
+        s.PendingWait!.Options.Select(o => o.Id).Should().Equal("accept", "revise", "abort");
+    }
+
+    [TestCase("{\"status\":\"succeeded\"}")]
+    [TestCase("{\"status\":\"succeeded\",\"acceptance\":{\"criteria\":0,\"met\":0,\"unmet\":0,\"untested\":0}}")]
+    public void Succeeded_WithoutCriteriaOrCounts_IsNotAnAccept(string receipt)
+    {
+        var v1 = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept, "v1"), WaitForDesktopStepActivity.OutcomeSucceeded, receipt);
+        v1.Stage.Should().Be(DesktopCyclePolicy.Escalate);
+        v1.ReasonCode.Should().Be("blocked");
+
+        var v2 = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeSucceeded, receipt);
+        v2.Stage.Should().Be(DesktopCyclePolicy.Accept);
+        v2.PendingWait.Should().NotBeNull();
+    }
+
+    [TestCase(1, 0)]
+    [TestCase(0, 1)]
+    public void Succeeded_WithUnmetOrUntested_IsAGap(int unmet, int untested)
+    {
+        var receipt = $"{{\"status\":\"succeeded\",\"acceptance\":{{\"criteria\":2,\"met\":{2 - unmet - untested},\"unmet\":{unmet},\"untested\":{untested}}}}}";
+        DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeSucceeded, receipt)
+            .Stage.Should().Be(DesktopCyclePolicy.Implement);
+    }
+
+    [Test]
+    public void Unsure_V2_PausesWithAcceptReviseAbort()
+    {
+        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeBlocked, null);
+        s.PendingWait!.Kind.Should().Be("escalation");
+        s.PendingWait.Options.Select(o => o.Id).Should().Equal("accept", "revise", "abort");
+
+        DesktopCyclePolicy.ApplyHumanResponse(s, false, "accept", null).Stage.Should().Be(DesktopCyclePolicy.Push);
+        var revised = DesktopCyclePolicy.ApplyHumanResponse(s, false, "revise", null);
+        revised.Stage.Should().Be(DesktopCyclePolicy.Implement);
+        revised.IsRevision.Should().BeTrue();
+        DesktopCyclePolicy.ApplyHumanResponse(s, false, "abort", null).Stage.Should().Be(DesktopCyclePolicy.Escalate);
+    }
+
+    [Test]
+    public void AcceptStep_UsesTesterThenReviewer_ReadOnly()
+    {
+        var step = DesktopCyclePolicy.StepFor(At(DesktopCyclePolicy.Accept));
+        step.StageId.Should().Be("accept");
+        step.ExactCalls.OfType<ExactCall.ProviderTurn>().Select(c => c.Role)
+            .Should().Equal(BrainRole.Tester, BrainRole.Reviewer);
+        step.Brief.Should().Contain("Never add, split or reword criteria");
+    }
+
+    [Test]
+    public void ReceiptCounts_RoundTripOnTheWire()
+    {
+        var receipt = BrainCellWire.Deserialize<StepReceipt>(AllMet);
+        receipt.Acceptance!.Criteria.Should().Be(2);
+        BrainCellWire.Serialize(receipt).Should().Contain("\"acceptance\":{\"criteria\":2,\"met\":2,\"unmet\":0,\"untested\":0}");
+        DesktopCyclePolicy.AcceptanceCountsOf(AllMet)!.Met.Should().Be(2);
+    }
+}

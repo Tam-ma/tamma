@@ -393,7 +393,7 @@ public class TemplateExampleConformanceTests
             [("devops", "review-operability")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
             [("product_owner", "review-scope")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
             [("tech_writer", "review-docs")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
-            [("product_owner", "review-acceptance")] = "acceptance-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
+            [("product_owner", "review-acceptance")] = "final-acceptance decision {decision, gaps, summary} read leniently by FinalAcceptance.ReadDecision; not a document producer",
             [("architect", "assess-technical-risk")] = "risk-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
 
             // ---- code-review lenses on the legacy code-review wire -------------------

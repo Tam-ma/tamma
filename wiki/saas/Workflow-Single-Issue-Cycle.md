@@ -48,8 +48,10 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 11. CI gate               (ci-with-debug-retry)   fail -> error; platform cannot run CI -> skipped, recorded
 11a. Security scan        (security-scan)         blocked / runner too old -> needsHuman; unavailable -> continue
 11b. Code review panel    (code-review-panel)     request_changes / runner too old -> needsHuman; unreadable -> error
-11c. Mark PR ready for review
-11d. Still the judged commit?                     moved / unreadable -> needsHuman
+11c. Final acceptance     (final-acceptance)      accept -> continue; gaps -> fix run, then back to 11 (shared
+                                                  budget, 2 rounds); needs_human -> needsHuman; error -> error
+11d. Mark PR ready for review
+11e. Still the judged commit?                     moved / unreadable -> needsHuman
 12. Merge approval        (merge-approval, a person decides)
        merge -> continue | reject / stale -> needsHuman | escalated -> error
 13. Wait for PR merged                            not confirmed in time -> needsHuman
@@ -77,8 +79,9 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 11 | CI gate | `ci-with-debug-retry` runs once the task loop is done. **Only a CI pass proceeds** — a failure fails the cycle loudly and can never reach the merge gate. On a platform that cannot run CI the gate is skipped with an audit event |
 | 11a | `security-scan` (sub-workflow, wait) | The runner's deterministic scan: secrets, vulnerable dependencies, static analysis where available. **Blocked** stops the cycle and hands the issue to a person, with the findings on the pull request. **Unavailable** is recorded as not passed and the cycle continues to the human gate. See [Security Scan](Workflow-Security-Scan) |
 | 11b | `code-review-panel` (sub-workflow, wait) | One read-only review of the diff per role: senior developer, security, tester, architect. Any **request changes** hands the issue to a person, with the findings on the pull request. An unreadable result fails the cycle. Only an all-approve result continues. See [Code Review Panel](Workflow-Code-Review-Panel) |
-| 11c | **Mark PR ready for review** | The PR was opened as a **draft** at step 8, and GitHub refuses to merge a draft. This step flips it to ready-for-review before anyone is asked to approve a merge. A failure here fails the cycle and **never** opens the merge gate — see [The draft step](#the-draft-step-why-it-exists) |
-| 11d | **Still the judged commit?** | Compares the head of the PR branch with the commit the scan and the panel judged. If the branch moved, or its head cannot be read, the merge gate does not open and the issue goes to a person — see [Only the judged commit is merged](#only-the-judged-commit-is-merged) |
+| 11c | `final-acceptance` (sub-workflow, wait) | Checks the change against the issue's accepted acceptance criteria, one by one, and records the result on the issue (a comment with the table, and one `tamma:` label). **Accept** goes on. **Gaps** spend one round of the cycle's revision budget (`CodeRevisionCount`, at most 2, shared with review rework): one coding run (`task=fix`) gets the gap list, then CI, the scan, the review panel and acceptance all run again. **Needs human** (no criteria, unsure, or no budget left) reports `needsHuman`; when the product owner was unsure, the issue author can still accept by replying `/tamma accept`. Anything unreadable, or a result that could not be written on the issue, fails the cycle. See [Final Acceptance](Workflow-Final-Acceptance) |
+| 11d | **Mark PR ready for review** | The PR was opened as a **draft** at step 8, and GitHub refuses to merge a draft. This step flips it to ready-for-review before anyone is asked to approve a merge. A failure here fails the cycle and **never** opens the merge gate — see [The draft step](#the-draft-step-why-it-exists) |
+| 11e | **Still the judged commit?** | Compares the head of the PR branch with the commit the scan and the panel judged. If the branch moved, or its head cannot be read, the merge gate does not open and the issue goes to a person — see [Only the judged commit is merged](#only-the-judged-commit-is-merged) |
 | 12 | Merge-approval gate + bookmark | Dispatches `merge-approval` and blocks on the human decision. The gate returns `merge` / `reject` / `stale` / `escalated`; **only `merge`** proceeds to wait for the real merge webhook. The others finish at a hand-over or error terminal — routing them to the merge wait would hang the cycle forever, since no merge webhook would ever fire |
 | 13 | Wait for PR merged | Blocks until the platform confirms the merge. No confirmation within the time limit hands the issue to a person |
 | 14 | `deployment-pipeline` (sub-workflow, wait) | QA -> UAT -> Prod deployment pipeline after merge |
@@ -141,7 +144,7 @@ After CI, two awaited sub-workflows run before a person is asked to approve the 
 
 | Panel result | The cycle |
 |--------------|-----------|
-| `approve` | Goes on to the merge gate |
+| `approve` | Goes on to final acceptance, then the merge gate |
 | `request_changes` | Comments on the issue, adds `needs-human`, reports `needsHuman` and stops. The findings are on the pull request. Tamma does not apply review fixes automatically |
 | `unreadable` | Fails the cycle (`error`). Three approvals and one missing review are not an approval |
 | `skipped` | The platform has no read-only review mode (GitLab). The skip is recorded as `CODE_REVIEW.PANEL.SKIPPED` and the cycle goes on to the human merge gate |
@@ -225,7 +228,7 @@ All exit paths converge to `ReportCycleResultActivity` which reports back to the
 | `partial` | The change was merged and deployed, but a task (for example a docs task) was left for a person. The issue stays open |
 | `deferred` | Plan review decided to defer the issue |
 | `split` | Plan review decided to split into sub-issues |
-| `needsHuman` | A person has to take over: the pre-route sent the issue to a person, clarification handed off (no answer, still unclear, or the questions could not be posted), plan or task review said so, the security scan blocked, the review panel requested changes, the Tamma runner is too old for the two gates, the branch moved after it was scanned and reviewed, the merge was rejected, or the merge was not confirmed in time |
+| `needsHuman` | A person has to take over: the pre-route sent the issue to a person, clarification handed off (no answer, still unclear, or the questions could not be posted), plan or task review said so, the security scan blocked, the review panel requested changes, final acceptance needs a person, the Tamma runner is too old for the two gates, the branch moved after it was scanned and reviewed, the merge was rejected, or the merge was not confirmed in time |
 | `error` | A step failed: for example branch or PR creation, a coding task, CI, an unreadable or unposted scan or review result, an escalated merge gate, or the deployment |
 
 ## What the cycle reports
@@ -243,4 +246,4 @@ Earlier versions of this page had three more sections: "Key Design Changes (from
 
 ---
 
-_See also: [ADL Orchestrator](Workflow-ADL-Orchestrator) | [Security Scan](Workflow-Security-Scan) | [Code Review Panel](Workflow-Code-Review-Panel) | [Merge Approval](Workflow-Merge-Approval) | [Deployment Pipeline](Workflow-Deployment-Pipeline) | [Workflows Index](Workflows)_
+_See also: [ADL Orchestrator](Workflow-ADL-Orchestrator) | [Security Scan](Workflow-Security-Scan) | [Code Review Panel](Workflow-Code-Review-Panel) | [Final Acceptance](Workflow-Final-Acceptance) | [Merge Approval](Workflow-Merge-Approval) | [Deployment Pipeline](Workflow-Deployment-Pipeline) | [Workflows Index](Workflows)_

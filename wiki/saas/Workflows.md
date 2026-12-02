@@ -35,63 +35,64 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 23 | **Create Issues** | `create-issues` | Creates one Git issue per draft | [Details](Workflow-Create-Issues) |
 | 24 | **Security Scan** | `security-scan` | Checks a pull request for leaked credentials and vulnerable dependencies | [Details](Workflow-Security-Scan) |
 | 25 | **Code Review Panel** | `code-review-panel` | Read-only review of a pull request by several roles | [Details](Workflow-Code-Review-Panel) |
+| 26 | **Final Acceptance** | `final-acceptance` | Checks each acceptance criterion against the change; accepts, sends gaps back to implement, or asks a person | [Details](Workflow-Final-Acceptance) |
 
 ### Triage
 
 | # | Workflow | Definition ID | Description | Page |
 |---|----------|---------------|-------------|------|
-| 26 | **Issue Triage** | `issue-triage` | Finds untriaged items and starts one cycle per item | [Details](Workflow-Issue-Triage) |
-| 27 | **Triage Item Cycle** | `triage-item-cycle` | Context, decision and labels for one item | [Details](Workflow-Triage-Item-Cycle) |
-| 28 | **Triage Context Gathering** | `triage-context-gathering` | Produces the triage findings document | [Details](Workflow-Triage-Context-Gathering) |
-| 29 | **Triage PO Decision** | `triage-po-decision` | Produces the product owner's triage decision | [Details](Workflow-Triage-PO-Decision) |
+| 27 | **Issue Triage** | `issue-triage` | Finds untriaged items and starts one cycle per item | [Details](Workflow-Issue-Triage) |
+| 28 | **Triage Item Cycle** | `triage-item-cycle` | Context, decision and labels for one item | [Details](Workflow-Triage-Item-Cycle) |
+| 29 | **Triage Context Gathering** | `triage-context-gathering` | Produces the triage findings document | [Details](Workflow-Triage-Context-Gathering) |
+| 30 | **Triage PO Decision** | `triage-po-decision` | Produces the product owner's triage decision | [Details](Workflow-Triage-PO-Decision) |
 
 ### Documents and review
 
 | # | Workflow | Definition ID | Description | Page |
 |---|----------|---------------|-------------|------|
-| 30 | **Document Lifecycle** | `document-lifecycle` | Produce, validate, review, revise and accept one typed document | [Details](Workflow-Document-Lifecycle) |
-| 31 | **Document Review** | `document-review` | Routes a review to one reviewer or a panel | [Details](Workflow-Document-Review) |
-| 32 | **Review Panel** | `review-panel` | Several reviewers, one aggregate review | [Details](Workflow-Review-Panel) |
-| 33 | **Review Single Reviewer** | `review-single-reviewer` | One reviewer, one valid review or a typed failure | [Details](Workflow-Review-Single-Reviewer) |
-| 34 | **LLM Call** | `llm-call` | One model call for a role and action, through the Tamma API | [Details](Workflow-LLM-Call) |
+| 31 | **Document Lifecycle** | `document-lifecycle` | Produce, validate, review, revise and accept one typed document | [Details](Workflow-Document-Lifecycle) |
+| 32 | **Document Review** | `document-review` | Routes a review to one reviewer or a panel | [Details](Workflow-Document-Review) |
+| 33 | **Review Panel** | `review-panel` | Several reviewers, one aggregate review | [Details](Workflow-Review-Panel) |
+| 34 | **Review Single Reviewer** | `review-single-reviewer` | One reviewer, one valid review or a typed failure | [Details](Workflow-Review-Single-Reviewer) |
+| 35 | **LLM Call** | `llm-call` | One model call for a role and action, through the Tamma API | [Details](Workflow-LLM-Call) |
 
 ### Requirements and design
 
 | # | Workflow | Definition ID | Description | Page |
 |---|----------|---------------|-------------|------|
-| 35 | **Research** | `research` | Produces a research document for an issue | [Details](Workflow-Research) |
-| 36 | **Ambiguity Scoring** | `ambiguity-scoring` | Scores how unclear an issue is | [Details](Workflow-Ambiguity-Scoring) |
-| 37 | **Clarifying Questions** | `clarifying-questions` | Asks questions, waits for answers, folds them in | [Details](Workflow-Clarifying-Questions) |
-| 38 | **Issue Decomposition** | `issue-decomposition` | Splits an issue into smaller issues | [Details](Workflow-Issue-Decomposition) |
-| 39 | **Design Proposal** | `design-proposal` | Produces a design proposal for an issue | [Details](Workflow-Design-Proposal) |
-| 40 | **Design Proposal Delivery** | `design-proposal-delivery` | Posts the proposal to the issue before the accept gate | [Details](Workflow-Design-Proposal-Delivery) |
-| 41 | **ADR Authoring** | `adr-authoring` | Produces an architecture decision record | [Details](Workflow-ADR-Authoring) |
-| 42 | **Acceptance Criteria Authoring** | `acceptance-criteria-authoring` | Produces acceptance criteria for an issue | [Details](Workflow-Acceptance-Criteria-Authoring) |
-| 43 | **Backlog Prioritization** | `backlog-prioritization` | Produces a ranked backlog | [Details](Workflow-Backlog-Prioritization) |
+| 36 | **Research** | `research` | Produces a research document for an issue | [Details](Workflow-Research) |
+| 37 | **Ambiguity Scoring** | `ambiguity-scoring` | Scores how unclear an issue is | [Details](Workflow-Ambiguity-Scoring) |
+| 38 | **Clarifying Questions** | `clarifying-questions` | Asks questions, waits for answers, folds them in | [Details](Workflow-Clarifying-Questions) |
+| 39 | **Issue Decomposition** | `issue-decomposition` | Splits an issue into smaller issues | [Details](Workflow-Issue-Decomposition) |
+| 40 | **Design Proposal** | `design-proposal` | Produces a design proposal for an issue | [Details](Workflow-Design-Proposal) |
+| 41 | **Design Proposal Delivery** | `design-proposal-delivery` | Posts the proposal to the issue before the accept gate | [Details](Workflow-Design-Proposal-Delivery) |
+| 42 | **ADR Authoring** | `adr-authoring` | Produces an architecture decision record | [Details](Workflow-ADR-Authoring) |
+| 43 | **Acceptance Criteria Authoring** | `acceptance-criteria-authoring` | Produces acceptance criteria for an issue | [Details](Workflow-Acceptance-Criteria-Authoring) |
+| 44 | **Backlog Prioritization** | `backlog-prioritization` | Produces a ranked backlog | [Details](Workflow-Backlog-Prioritization) |
 
 ### Mentorship
 
 | # | Workflow | Definition ID | Description | Page |
 |---|----------|---------------|-------------|------|
-| 44 | **Mentorship** | `mentorship` | Mentorship session state machine for one story | [Details](Workflow-Mentorship) |
-| 45 | **Assessment** | `assessment` | Checks a junior developer's understanding | [Details](Workflow-Assessment) |
-| 46 | **Blocker Diagnosis** | `blocker-diagnosis` | Hint, guidance, example, then a senior developer | [Details](Workflow-Blocker-Diagnosis) |
+| 45 | **Mentorship** | `mentorship` | Mentorship session state machine for one story | [Details](Workflow-Mentorship) |
+| 46 | **Assessment** | `assessment` | Checks a junior developer's understanding | [Details](Workflow-Assessment) |
+| 47 | **Blocker Diagnosis** | `blocker-diagnosis` | Hint, guidance, example, then a senior developer | [Details](Workflow-Blocker-Diagnosis) |
 
 ### Platform operations
 
 | # | Workflow | Definition ID | Description | Page |
 |---|----------|---------------|-------------|------|
-| 47 | **Create Tenant** | `create-tenant` | Provisions a tenant schema, role and connection string | [Details](Workflow-Create-Tenant) |
-| 48 | **Delete Tenant** | `delete-tenant` | Tears down one tenant | [Details](Workflow-Delete-Tenant) |
-| 49 | **Clean Up Failed Tenant** | `clean-up-failed-tenant` | Best-effort teardown of a damaged tenant | [Details](Workflow-Clean-Up-Failed-Tenant) |
-| 50 | **Rotate Secret** | `rotate-secret` | Mints, pushes, checks and activates a new secret version | [Details](Workflow-Rotate-Secret) |
-| 51 | **Hourly Analytics Rollup** | `hourly-analytics-rollup` | Rolls last hour's events into analytics tables | [Details](Workflow-Hourly-Analytics-Rollup) |
+| 48 | **Create Tenant** | `create-tenant` | Provisions a tenant schema, role and connection string | [Details](Workflow-Create-Tenant) |
+| 49 | **Delete Tenant** | `delete-tenant` | Tears down one tenant | [Details](Workflow-Delete-Tenant) |
+| 50 | **Clean Up Failed Tenant** | `clean-up-failed-tenant` | Best-effort teardown of a damaged tenant | [Details](Workflow-Clean-Up-Failed-Tenant) |
+| 51 | **Rotate Secret** | `rotate-secret` | Mints, pushes, checks and activates a new secret version | [Details](Workflow-Rotate-Secret) |
+| 52 | **Hourly Analytics Rollup** | `hourly-analytics-rollup` | Rolls last hour's events into analytics tables | [Details](Workflow-Hourly-Analytics-Rollup) |
 
 ### Repository operations
 
 | # | Workflow | Definition ID | Description | Page |
 |---|----------|---------------|-------------|------|
-| 52 | **Git Commit Push** | `git-commit-push` | Coordinates a secret-path check, approval, commit, and optional push | [Details](Workflow-Git-Commit-Push) |
+| 53 | **Git Commit Push** | `git-commit-push` | Coordinates a secret-path check, approval, commit, and optional push | [Details](Workflow-Git-Commit-Push) |
 
 ## Who starts what
 
@@ -115,6 +116,7 @@ ADL Orchestrator (restarts itself)
     │   └── TDD Cycle, Debugging → Debug Diagnosis, Testing Pipeline
     ├── CI With Debug Retry → Testing Pipeline, Debugging
     ├── Security Scan → Code Review Panel
+    ├── Final Acceptance → Update Issue Status; gaps go back to a coding agent run
     ├── Merge Approval → Merge, CI With Debug Retry
     ├── Deployment Pipeline → LLM Call
     └── Update Issue Status (fire and forget, many steps)

@@ -101,8 +101,11 @@ public sealed record DesktopCycleState
 /// Pure — the Elsa workflow is a serializable Flowchart of registered activities around it.
 ///
 /// <code>
-/// root (v1): plan → implement (or fan-out) → verify ⇄ repair → review → complete
-/// root (v2): plan → implement (or fan-out) → verify ⇄ repair → review → push → open_pull_request → merge → complete
+/// root (v1): plan → implement (or fan-out) → verify ⇄ repair → review → accept → complete
+/// root (v2): plan → implement (or fan-out) → verify ⇄ repair → review → accept → push → open_pull_request → merge → complete
+/// accept: final acceptance on the computer. Gaps (needs_revision) → implement, on the review
+///   budget. The gap list stays in the run folder; the cell sees only outcomes and counts.
+///   A succeeded receipt counts only with criteria > 0 and 0 unmet and 0 untested.
 /// child    : implement → verify ⇄ repair → complete
 /// Per-action receipt outcomes (v2):
 ///   Done (Succeeded) → advance to next stage
@@ -123,6 +126,7 @@ public static class DesktopCyclePolicy
     public const string Verify = "verify";
     public const string Repair = "repair";
     public const string Review = "review";
+    public const string Accept = "accept";
     public const string Push = "push";
     public const string OpenPr = "open_pull_request";
     public const string Merge = "merge";
@@ -298,6 +302,20 @@ public static class DesktopCyclePolicy
                 {
                     new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "grep", "glob" }, 24),
                 }),
+            Accept => (BrainRole.Reviewer, ModelTier.Frontier, (byte)2,
+                AcceptGoal,
+                new List<string>
+                {
+                    "only the issue's accepted acceptance criteria are judged; none are added or reworded",
+                    "each criterion is marked met, unmet or untested with evidence",
+                    "the gap list is written to the run folder's acceptance.json, never into the receipt",
+                    "the receipt reports acceptance counts (criteria, met, unmet, untested)",
+                },
+                new List<ExactCall>
+                {
+                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, new[] { "read", "grep", "glob" }, 24),
+                    new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, new[] { "read", "grep", "glob" }, 12),
+                }),
             Push => (BrainRole.Orchestrator, ModelTier.Fast, (byte)1,
                 "Push the branch according to the user's automation level, and report done, needs_approval, or denied.",
                 new List<string> { "action outcome reported (done | needs_approval | denied)" },
@@ -330,7 +348,7 @@ public static class DesktopCyclePolicy
         Plan => 2,
         Implement => 3,
         Verify or Repair => 3,
-        Review => 2,
+        Review or Accept => 2,
         Push or OpenPr or Merge => 1,
         _ => 0,
     };
@@ -345,7 +363,17 @@ public static class DesktopCyclePolicy
     {
         if (s.IsTerminal) return s;
         var wasFanOut = IsFanOutStage(s);
-        var notes = NotesOf(receiptJson);
+        if (s.Stage == Accept && outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
+        {
+            // The guard: accept only with criteria, and 0 unmet and 0 untested.
+            var counts = AcceptanceCountsOf(receiptJson);
+            if (counts is null || counts.Criteria <= 0)
+                return Advance(s, WaitForDesktopStepActivity.OutcomeBlocked, receiptJson);
+            if (counts.Unmet > 0 || counts.Untested > 0 || counts.Met < counts.Criteria)
+                return Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, receiptJson);
+        }
+        // The cell never holds acceptance gap text: the next brief points at the local file.
+        var notes = s.Stage == Accept ? AcceptGapNote : NotesOf(receiptJson);
         var next = s with
         {
             Steps = s.Steps + 1,
@@ -446,12 +474,10 @@ public static class DesktopCyclePolicy
                     kind: "escalation",
                     reasonCode: "blocked",
                     actionKey: ActionKeyForStage(s.Stage),
-                    question: $"Stage '{s.Stage}' reported it is blocked. Retry with guidance or abort?",
-                    options: new[]
-                    {
-                        new DesktopWaitOption("retry", "Retry stage with guidance"),
-                        new DesktopWaitOption("abort", "Abort run"),
-                    },
+                    question: s.Stage == Accept
+                        ? "Final acceptance is unsure whether the change does what the issue asked. Accept it, send it back, or stop?"
+                        : $"Stage '{s.Stage}' reported it is blocked. Retry with guidance or abort?",
+                    options: EscalationOptionsFor(s.Stage),
                     originalReason: "blocked");
             }
 
@@ -476,12 +502,10 @@ public static class DesktopCyclePolicy
                         kind: "escalation",
                         reasonCode: reason,
                         actionKey: ActionKeyForStage(s.Stage),
-                        question: $"Stage '{s.Stage}' did not succeed after {used} attempts. Retry with guidance or abort?",
-                        options: new[]
-                        {
-                            new DesktopWaitOption("retry", "Retry stage with guidance"),
-                            new DesktopWaitOption("abort", "Abort run"),
-                        },
+                        question: s.Stage == Accept
+                            ? $"Final acceptance still found gaps after {used} attempts. Accept it, send it back, or stop?"
+                            : $"Stage '{s.Stage}' did not succeed after {used} attempts. Retry with guidance or abort?",
+                        options: EscalationOptionsFor(s.Stage),
                         originalReason: reason);
                 }
                 return next with
@@ -491,6 +515,8 @@ public static class DesktopCyclePolicy
                     {
                         Verify => Repair,
                         Review => Implement,
+                        // Gaps go back to implement; a failed acceptance step runs again.
+                        Accept when outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision => Implement,
                         _ => s.Stage,
                     },
                 };
@@ -569,6 +595,10 @@ public static class DesktopCyclePolicy
                 };
 
             case "escalation":
+                if (s.Stage == Accept && normalized == "accept")
+                    return cleared with { IsRevision = false, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) };
+                if (s.Stage == Accept && normalized == "revise")
+                    return cleared with { HumanEscalations = s.HumanEscalations + 1, IsRevision = true, Stage = Implement };
                 if (normalized == "retry")
                 {
                     var key = BudgetKey(s.Stage);
@@ -596,7 +626,8 @@ public static class DesktopCyclePolicy
         Implement => Verify,
         Repair => Verify,
         Verify => isChild ? Complete : Review,
-        Review => isV2 ? Push : Complete,
+        Review => Accept,
+        Accept => isV2 ? Push : Complete,
         Push => OpenPr,
         OpenPr => Merge,
         Merge => Complete,
@@ -732,7 +763,61 @@ public static class DesktopCyclePolicy
     // ── Helpers ─────────────────────────────────────────────────────────
 
     /// <summary>Verify and repair share one budget so a verify ⇄ repair loop cannot run forever.</summary>
-    public static string BudgetKey(string stage) => stage == Repair ? Verify : stage;
+    /// <summary>Acceptance gaps spend the review budget (one rework budget for both).</summary>
+    public static string BudgetKey(string stage) => stage switch
+    {
+        Repair => Verify,
+        Accept => Review,
+        _ => stage,
+    };
+
+    private const string AcceptGoal =
+        "Final acceptance. Check the change against the issue's accepted acceptance criteria, one by one. "
+        + "First, as tester, mark each criterion met, unmet or untested, with evidence from the diff (`git diff base...HEAD`) "
+        + "and the last verify results. Then decide: accept only when every criterion is met. Never add, split or reword criteria. "
+        + "Write the per-criterion results and the gap list to the run folder's acceptance.json and record the result on the issue's tracker "
+        + "(a comment and one label: tamma:accepted, tamma:acceptance-gaps or tamma:needs-human). "
+        + "Report succeeded when all are met, needs_revision when there are gaps, and blocked when the issue has no acceptance criteria "
+        + "or you are unsure. Put only the counts in the receipt (acceptance: criteria, met, unmet, untested), never criterion text.";
+
+    /// <summary>The note the cell keeps after an acceptance step: a pointer, never the gaps.</summary>
+    public const string AcceptGapNote =
+        "Final acceptance found gaps. Fix every gap listed in the run folder's acceptance.json, with tests, and change nothing else.";
+
+    private static IReadOnlyList<DesktopWaitOption> EscalationOptionsFor(string stage) => stage == Accept
+        ? new[]
+        {
+            new DesktopWaitOption("accept", "Accept the change"),
+            new DesktopWaitOption("revise", "Send it back to implement"),
+            new DesktopWaitOption("abort", "Stop the run"),
+        }
+        : new[]
+        {
+            new DesktopWaitOption("retry", "Retry stage with guidance"),
+            new DesktopWaitOption("abort", "Abort run"),
+        };
+
+    /// <summary>The <c>acceptance</c> counts of a receipt, or null when absent or unreadable.</summary>
+    public static AcceptanceCounts? AcceptanceCountsOf(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object
+                || !doc.RootElement.TryGetProperty("acceptance", out var a)
+                || a.ValueKind != JsonValueKind.Object)
+                return null;
+            static int N(JsonElement e, string name)
+                => e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var n) ? n : -1;
+            var counts = new AcceptanceCounts
+            {
+                Criteria = N(a, "criteria"), Met = N(a, "met"), Unmet = N(a, "unmet"), Untested = N(a, "untested"),
+            };
+            return counts.Criteria < 0 || counts.Met < 0 || counts.Unmet < 0 || counts.Untested < 0 ? null : counts;
+        }
+        catch (JsonException) { return null; }
+    }
 
     public static string Serialize(DesktopCycleState s) => JsonSerializer.Serialize(s, StateJson);
 

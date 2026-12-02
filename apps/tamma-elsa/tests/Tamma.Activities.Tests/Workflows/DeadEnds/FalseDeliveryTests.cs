@@ -104,11 +104,13 @@ public class FalseDeliveryTests
         // The merge path is reachable only through the panel's result.
         g.HasEdge("CiOk", "CheckUndraftSupported", "True").Should().BeFalse();
         g.HasEdge("MarkCiSkipped", "CheckUndraftSupported").Should().BeFalse();
-        g.Sources("CheckUndraftSupported").Should().Equal("ReviewApproved");
+        // The review approves → final acceptance → only an accept reaches the un-draft.
+        g.Sources("CheckUndraftSupported").Should().Equal("AcceptanceRoute");
+        g.HasEdge("ReviewApproved", "FinalAcceptance", "True").Should().BeTrue();
+        g.HasEdge("AcceptanceRoute", "CheckUndraftSupported", "Accept").Should().BeTrue();
         g.HasEdge("ReviewPanel", "ReviewPanelOk").Should().BeTrue();
         g.HasEdge("ReviewPanelOk", "PanelRunnerOutdated", "True").Should().BeTrue();
         g.HasEdge("PanelRunnerOutdated", "ReviewApproved", "False").Should().BeTrue();
-        g.HasEdge("ReviewApproved", "CheckUndraftSupported", "True").Should().BeTrue();
         g.HasEdge("ReviewPanelOk", "EmitStepFailed", "False").Should().BeTrue("an unreadable or unposted result fails the cycle loud");
         g.Reachable("ReviewPanelOk", "False").Should().NotContain("MergeApprovalGate");
 
