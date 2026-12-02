@@ -5,7 +5,7 @@
 | **Definition ID** | `issue-decomposition` |
 | **Class** | `IssueDecompositionWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/IssueDecompositionWorkflow.cs` |
-| **Started by** | No in-repo caller. Its output is read by [Plan Generation](Workflow-Plan-Generation). |
+| **Started by** | [Triage Split](Workflow-Triage-Split), which passes existing findings and skips context gathering. Its output is also read by [Plan Generation](Workflow-Plan-Generation). |
 | **Waits** | Inside the child [Document Lifecycle](Workflow-Document-Lifecycle) (accept decision) |
 
 Line references without a path point into the source file above.

@@ -17,8 +17,10 @@ namespace Tamma.Activities.ADL;
 /// 3. CodeQL alerts (open)
 /// 4. Security advisories
 ///
-/// An item is "untriaged" if it has none of the triage labels
-/// (bug, feature, chore, priority-*, tamma-auto, etc.)
+/// An issue is "untriaged" unless it has a <c>tamma:</c> kind and a <c>tamma:</c>
+/// automation label, or triage is running on it / handed it to a person / failed on it
+/// (<see cref="Tamma.Core.Documents.Types.TriageLabels.SkipTriage"/>). Labels people set
+/// are hints only and never mark an issue as triaged.
 /// </summary>
 [Activity(
     "Tamma.ADL",
@@ -33,18 +35,12 @@ public class FetchUntriagedItemsActivity : TammaAsyncActivity
     private readonly IHttpClientFactory? _httpClientFactory;
     private readonly IConfiguration? _configuration;
 
-    private static readonly HashSet<string> TriageLabels = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "bug", "feature", "chore", "question", "security", "docs",
-        "priority-critical", "priority-high", "priority-medium", "priority-low",
-        "tamma-auto", "tamma-assist", "needs-human",
-        "complexity-trivial", "complexity-simple", "complexity-medium",
-        "complexity-complex", "complexity-epic",
-        "tamma-processing", "tamma-completed", "tamma-error",
-    };
 
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
+
+    [Input(Description = "Tenant id for the engine callback")]
+    public Input<string?> TenantId { get; set; } = new((string?)null);
 
     [Output(Description = "Untriaged items as JSON array")]
     public Output<string> ItemsJson { get; set; } = default!;
@@ -85,7 +81,9 @@ public class FetchUntriagedItemsActivity : TammaAsyncActivity
         }
         else if (!string.IsNullOrEmpty(callbackUrl) && httpClientFactory != null)
         {
-            var httpClient = httpClientFactory.CreateClient();
+            var httpClient = httpClientFactory.CreateClient("tamma-engine");
+            if (CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context)) is { } tenant)
+                httpClient.DefaultRequestHeaders.Add("X-Tenant-Id", tenant);
 
             // Fetch open issues
             try
@@ -101,7 +99,7 @@ public class FetchUntriagedItemsActivity : TammaAsyncActivity
                     {
                         foreach (var issue in issues)
                         {
-                            if (!issue.Labels.Any(l => TriageLabels.Contains(l)))
+                            if (!Tamma.Core.Documents.Types.TriageLabels.SkipTriage(issue.Labels))
                             {
                                 items.Add(new TriageItem
                                 {

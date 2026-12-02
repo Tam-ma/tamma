@@ -1,4 +1,7 @@
+using System.Net;
+using System.Net.Http.Json;
 using FluentAssertions;
+using Microsoft.Extensions.Configuration;
 using NUnit.Framework;
 using Tamma.Activities.ADL;
 using Tamma.Core;
@@ -56,6 +59,61 @@ public class WorkIntakeSourceRegistryTests
         key.Should().Be(CreationBindingHelper.DeriveIssueId(repo, number));
         key.Should().Be(PlanBindingHelper.DeriveIssueId(repo, number));
         key.Should().Be("Tam-ma/tamma#42");
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public async Task Split_children_wait_for_a_confirmed_closed_blocker(bool blockerClosed)
+    {
+        var tenant = Guid.NewGuid().ToString();
+        using var handler = new IssueListHandler(blockerClosed, tenant);
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
+        {
+            ["Engine:CallbackUrl"] = "http://engine",
+        }).Build();
+        var source = new PlatformIssueIntakeSource(new IssueListClientFactory(handler), config);
+
+        var result = await source.FetchAsync(new WorkIntakeQuery("acme/widgets", ["tamma:auto"], [], "tamma", TenantId: tenant));
+
+        result.Failed.Should().BeFalse();
+        result.Candidates.Select(c => c.Number).Should().Equal(blockerClosed ? new[] { 2, 3 } : new[] { 3 });
+        handler.RequestCount.Should().Be(3);
+    }
+
+    private sealed class IssueListClientFactory(HttpMessageHandler handler) : IHttpClientFactory
+    {
+        public HttpClient CreateClient(string name)
+        {
+            name.Should().Be("tamma-engine");
+            return new HttpClient(handler, disposeHandler: false);
+        }
+    }
+
+    private sealed class IssueListHandler(bool blockerClosed, string tenant) : HttpMessageHandler
+    {
+        public int RequestCount { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestCount++;
+            request.Headers.GetValues("X-Tenant-Id").Should().Equal(tenant);
+            var query = request.RequestUri!.Query;
+            var issues = query.Contains("&labels=", StringComparison.Ordinal)
+                ? new[]
+                {
+                    new { number = 2, body = "Part of #1\nBlocked by #99", labels = new[] { "tamma:auto", "tamma:feature" } },
+                    new { number = 3, body = "No dependencies", labels = new[] { "tamma:auto", "tamma:feature" } },
+                    new { number = 1, body = "Split parent", labels = new[] { "tamma:split", "tamma:auto" } },
+                }
+                : query.Contains("state=closed", StringComparison.Ordinal) && blockerClosed
+                    ? [new { number = 99, body = "Closed blocker", labels = Array.Empty<string>() }]
+                    : [];
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = JsonContent.Create(new { issues, total = issues.Length }),
+            });
+        }
     }
 
     private sealed class StubSource(WorkIntakeSourceKind kind) : IWorkIntakeSource

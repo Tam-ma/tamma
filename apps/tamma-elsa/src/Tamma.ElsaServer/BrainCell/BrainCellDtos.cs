@@ -181,6 +181,11 @@ public sealed class StepReceipt
     [JsonPropertyName("acceptance")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public AcceptanceCounts? Acceptance { get; init; }
+
+    /// <summary>Triage stages only: the fixed label values the step decided (never issue text).</summary>
+    [JsonPropertyName("triage")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TriageReceipt? Triage { get; init; }
 }
 
 /// <summary>Final acceptance counts on an <c>accept</c> receipt.</summary>
@@ -190,6 +195,43 @@ public sealed class AcceptanceCounts
     [JsonPropertyName("met")] public required int Met { get; init; }
     [JsonPropertyName("unmet")] public required int Unmet { get; init; }
     [JsonPropertyName("untested")] public required int Untested { get; init; }
+}
+
+/// <summary>
+/// What a <c>desktop-triage</c> step reports back. Closed values only — the cell sees
+/// labels, never the issue text. Every field is optional; each stage reads the ones it needs.
+/// </summary>
+public sealed class TriageReceipt
+{
+    /// <summary><c>ambiguity.score</c>: <c>clear</c> | <c>ambiguous</c>.</summary>
+    [JsonPropertyName("clarity")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Clarity { get; init; }
+
+    /// <summary><c>decision.draft</c>: a triage kind (<c>ui-bug</c> .. <c>question</c>).</summary>
+    [JsonPropertyName("kind")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Kind { get; init; }
+
+    /// <summary><c>decision.draft</c>: <c>p0</c> .. <c>p3</c>.</summary>
+    [JsonPropertyName("priority")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Priority { get; init; }
+
+    /// <summary><c>decision.draft</c>: <c>auto</c> | <c>assist</c> | <c>needs-human</c>.</summary>
+    [JsonPropertyName("automation")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Automation { get; init; }
+
+    /// <summary><c>decision.draft</c>: split the issue into child issues.</summary>
+    [JsonPropertyName("split")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Split { get; init; }
+
+    /// <summary><c>split.decompose</c> / <c>split.create</c>: how many child issues.</summary>
+    [JsonPropertyName("child_count")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? ChildCount { get; init; }
 }
 
 public sealed class InternalCellStartRequest

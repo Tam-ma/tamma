@@ -7,8 +7,10 @@ const saasWorkflowPages = [
   'Single-Issue-Cycle',
   'Issue-Triage',
   'Triage-Item-Cycle',
+  'Triage-Ambiguity',
   'Triage-Context-Gathering',
   'Triage-PO-Decision',
+  'Triage-Split',
   'Context-Gathering',
   'Plan-Generation',
   'Plan-Review',
@@ -62,6 +64,7 @@ const saasWorkflowPages = [
 const desktopWorkflowPages = [
   'Desktop-Issue-Cycle',
   'Desktop-Subtask',
+  'Desktop-Triage',
   'Repo-Hygiene',
 ].map((name) => `desktop/Workflow-${name}`);
 

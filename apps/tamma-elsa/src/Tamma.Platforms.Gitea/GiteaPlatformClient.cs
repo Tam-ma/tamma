@@ -880,7 +880,7 @@ public sealed class GiteaPlatformClient : IGitPlatformClient
         var body = new
         {
             title = request.Title,
-            body = request.Body,
+            body = Tamma.Platforms.Abstractions.Models.IssueLinks.BodyFor(request),
             labels = labelIds,
             assignees = request.Assignees ?? (IReadOnlyList<string>)Array.Empty<string>(),
         };

@@ -12,7 +12,8 @@ public sealed record WorkIntakeQuery(
     string[] ExcludeLabels,
     string BotAssignee,
     Guid? ProjectId = null,
-    int Limit = 50);
+    int Limit = 50,
+    string? TenantId = null);
 
 /// <summary>
 /// Result of one <see cref="IWorkIntakeSource.FetchAsync"/> call.

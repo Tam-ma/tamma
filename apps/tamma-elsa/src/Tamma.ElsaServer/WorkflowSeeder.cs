@@ -82,6 +82,7 @@ public class WorkflowSeeder : BackgroundService
     {
         new DesktopIssueCycleWorkflow(),
         new DesktopSubtaskWorkflow(),
+        new DesktopTriageWorkflow(),
     };
 
     /// <summary>Workflow types owned by <see cref="WorkflowSeeder"/> (excluded from read-only CLR registration).</summary>
@@ -89,6 +90,7 @@ public class WorkflowSeeder : BackgroundService
     {
         typeof(DesktopIssueCycleWorkflow),
         typeof(DesktopSubtaskWorkflow),
+        typeof(DesktopTriageWorkflow),
     };
 
     protected override Task ExecuteAsync(CancellationToken ct)

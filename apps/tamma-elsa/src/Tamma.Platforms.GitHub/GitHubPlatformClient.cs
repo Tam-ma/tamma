@@ -978,7 +978,7 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         var body = new
         {
             title = request.Title,
-            body = request.Body,
+            body = Tamma.Platforms.Abstractions.Models.IssueLinks.BodyFor(request),
             labels = request.Labels ?? (IReadOnlyList<string>)[],
             assignees = request.Assignees ?? (IReadOnlyList<string>)[],
         };

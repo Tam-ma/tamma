@@ -68,10 +68,13 @@ public class IssueTriageWorkflow : WorkflowBase
             {
                 var repo = ctx.GetInput<string>("repository") ?? "";
                 repository.Set(ctx, repo);
-                // Capture tenantId from this workflow's input so each cycle dispatch can
-                // forward it (tenant-scoped TRIAGE.ISSUE.* events).
-                tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 return repo;
+            }),
+            TenantId = new(ctx =>
+            {
+                var tenant = ctx.GetInput<string>("tenantId") ?? "";
+                tenantId.Set(ctx, tenant);
+                return tenant;
             }),
             ItemsJson = new Output<string>(itemsJson),
             TotalCount = new Output<int>(totalItems),

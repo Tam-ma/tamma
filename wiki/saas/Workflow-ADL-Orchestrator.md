@@ -16,6 +16,8 @@ The autonomous development loop (ADL). Each run picks one work item, starts a [S
 
 A failing step does not stop the loop: the workflow uses continue-with-incidents (line 51), so the restart at the end is still reached.
 
+Platform intake uses the active tenant for tracker reads. A split child is eligible once the tracker confirms all its blockers are closed. Split parents stay out of work selection.
+
 ## Steps
 
 1. **Load Config** (line 79, `InitAdlConfigActivity`). Resolves repository, issue labels, bot assignee, base branch, cooldown, max issues per run, emergency stop, spend cap and tenant from the inputs and `configJson`.

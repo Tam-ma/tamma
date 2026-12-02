@@ -92,6 +92,8 @@ public class IssueDecompositionWorkflow : WorkflowBase
 
         // ── Context (consumes side) ────────────────────────────────────
         var decompositionContext = builder.WithVariable<string>().Persisted();
+        // Triage split: the parent's findings are passed in and the context scan is skipped.
+        var skipContextGathering = builder.WithVariable<bool>("SkipContextGathering", false).Persisted();
         var contextIds      = builder.WithVariable<string>("[]").Persisted();
 
         // ── 39-10 re-entry position (D7) ───────────────────────────────
@@ -137,6 +139,8 @@ public class IssueDecompositionWorkflow : WorkflowBase
                 workItemJson.Set(context, context.GetInput<string>("workItemJson") ?? string.Empty);
                 tenantId.Set(context, context.GetInput<string>("tenantId") ?? string.Empty);
                 acceptanceRulesJson.Set(context, context.GetInput<string>("acceptanceRulesJson") ?? string.Empty);
+                skipContextGathering.Set(context, context.GetInput<bool>("skipContextGathering"));
+                decompositionContext.Set(context, context.GetInput<string>("findings") ?? string.Empty);
                 return sid;
             })
         };
@@ -191,6 +195,10 @@ public class IssueDecompositionWorkflow : WorkflowBase
             Detail = new("Issue decomposition started"),
         };
         emitStarted.SetDisplayText("Emit Decomposition Started");
+
+        var contextGiven = new FlowDecision(ctx => skipContextGathering.Get(ctx))
+        { Id = "ContextGiven", Name = "Context Given?" };
+        contextGiven.SetDisplayText("Context Given?");
 
         var gatherContext = new DispatchWorkflow
         {
@@ -383,6 +391,7 @@ public class IssueDecompositionWorkflow : WorkflowBase
                 readPositionStage,
                 freshRun,
                 emitStarted,
+                contextGiven,
                 gatherContext,
                 storeContextResult,
                 emitContextGathered,
@@ -403,7 +412,10 @@ public class IssueDecompositionWorkflow : WorkflowBase
 
                 // Fresh run → pre-produce region (STARTED + context scan + CONTEXT_GATHERED).
                 new(new FlowEndpoint(freshRun, "True"),  new FlowEndpoint(emitStarted)),
-                new(emitStarted, gatherContext),
+                new(emitStarted, contextGiven),
+                // Triage passes its findings in: no second context scan.
+                new(new FlowEndpoint(contextGiven, "True"), new FlowEndpoint(fetchAmbiguityAssessment)),
+                new(new FlowEndpoint(contextGiven, "False"), new FlowEndpoint(gatherContext)),
                 new(gatherContext, storeContextResult),
                 new(storeContextResult, emitContextGathered),
                 // 39-25 — the ambiguity-assessment fetch is the SINGLE predecessor of the
