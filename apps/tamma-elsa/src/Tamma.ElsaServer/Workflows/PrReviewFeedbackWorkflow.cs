@@ -87,6 +87,7 @@ public class PrReviewFeedbackWorkflow : WorkflowBase
         var commitSha = builder.WithVariable<string>("CommitSha", "").Persisted();
         var subResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var gateDetail = builder.WithVariable<string>("GateDetail", "").Persisted();
+        var replyFailures = builder.WithVariable<int>("ReplyFailures", 0).Persisted();
         var outcome = builder.WithVariable<string>("Outcome", "failed").Persisted();
 
         var defaultOutcome = new SetOutput { Id = "DefaultOutcome", OutputName = new("outcome"), OutputValue = new(_ => (object)"failed") };
@@ -347,6 +348,11 @@ public class PrReviewFeedbackWorkflow : WorkflowBase
             reRequest: ctx => fixOutcome.Get(ctx) == ReviewFeedbackPlan.FixOutcomes.Fixed ? changesRequestedBy.Get(ctx) : null,
             add: ctx => ReviewFeedbackPlan.NeedsPerson(decisionsJson.Get(ctx), fixOutcome.Get(ctx))
                 ? new[] { ReviewFeedbackEvents.NeedsHumanLabel } : null);
+        reply.FailedCount = new Output<int>(replyFailures);
+        var repliesOk = new FlowDecision(ctx => replyFailures.Get(ctx) == 0)
+        { Id = "RepliesOk", Name = "Review Writes Succeeded?" };
+        var emitReplyFailed = Emit("EmitReplyFailed", ReviewFeedbackEvents.RepliedFailed,
+            ctx => new Dictionary<string, object?> { ["failedWrites"] = replyFailures.Get(ctx) });
         var emitReplied = Emit("EmitReplied", ReviewFeedbackEvents.RepliedSuccess,
             ctx => new Dictionary<string, object?> { ["fixOutcome"] = fixOutcome.Get(ctx) });
 
@@ -356,9 +362,9 @@ public class PrReviewFeedbackWorkflow : WorkflowBase
             {
                 ["round"] = round.Get(ctx),
                 ["fixOutcome"] = fixOutcome.Get(ctx),
-                ["needsHuman"] = ReviewFeedbackPlan.NeedsPerson(decisionsJson.Get(ctx), fixOutcome.Get(ctx)),
+                ["needsHuman"] = replyFailures.Get(ctx) > 0 || ReviewFeedbackPlan.NeedsPerson(decisionsJson.Get(ctx), fixOutcome.Get(ctx)),
             });
-        var needsPerson = new FlowDecision(ctx => ReviewFeedbackPlan.NeedsPerson(decisionsJson.Get(ctx), fixOutcome.Get(ctx)))
+        var needsPerson = new FlowDecision(ctx => replyFailures.Get(ctx) > 0 || ReviewFeedbackPlan.NeedsPerson(decisionsJson.Get(ctx), fixOutcome.Get(ctx)))
         { Id = "NeedsPerson", Name = "Person Needed?" };
         needsPerson.SetDisplayText("Person Needed?");
         var setNeedsHuman = Assign(outcome, _ => "needs_human", "SetOutcomeNeedsHuman", "Outcome = needs human");
@@ -392,7 +398,7 @@ public class PrReviewFeedbackWorkflow : WorkflowBase
                 ciGate, ciOk, securityScan, scanOk, reviewPanel, panelOk,
                 setGateFailedCi, setGateFailedScan, setGateFailedPanel, emitGateFailed,
                 setFixed, emitFixed,
-                reply, emitReplied, incrementRound, emitRound, needsPerson, setNeedsHuman,
+                reply, repliesOk, emitReplied, emitReplyFailed, incrementRound, emitRound, needsPerson, setNeedsHuman,
                 unmarkFixing, output, finish,
             },
             Connections =
@@ -446,7 +452,10 @@ public class PrReviewFeedbackWorkflow : WorkflowBase
                 Connect(setFixed, emitFixed),
                 Connect(emitFixed, reply),
 
-                Connect(reply, emitReplied),
+                Connect(reply, repliesOk),
+                ConnectOutcome(repliesOk, "True", emitReplied),
+                ConnectOutcome(repliesOk, "False", emitReplyFailed),
+                Connect(emitReplyFailed, incrementRound),
                 Connect(emitReplied, incrementRound),
                 Connect(incrementRound, emitRound),
                 Connect(emitRound, needsPerson),
@@ -461,7 +470,7 @@ public class PrReviewFeedbackWorkflow : WorkflowBase
             },
         };
 
-        FlowJoins.WaitAny(flowchart, setFixFailed, emitGateFailed, reply, unmarkFixing);
+        FlowJoins.WaitAny(flowchart, setFixFailed, emitGateFailed, reply, incrementRound, unmarkFixing);
         builder.Root = flowchart;
     }
 

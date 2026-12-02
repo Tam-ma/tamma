@@ -38,13 +38,13 @@ public static class ReviewFeedbackPolicy
     public static bool IsOpen(PModels.ReviewThread thread)
         => !thread.IsResolved && !thread.IsOutdated && thread.Comments.Count > 0;
 
-    public static ReviewThreadDto ToDto(PModels.ReviewThread thread) => new()
+    public static ReviewThreadDto ToDto(PModels.ReviewThread thread, IReadOnlyList<PModels.ReviewThreadComment>? eligible = null) => new()
     {
         Id = thread.Id,
         Path = thread.Path,
         Line = thread.Line,
         IsBot = thread.Comments.Count > 0 && IsBotLogin(thread.Comments[0]),
-        Comments = thread.Comments
+        Comments = (eligible ?? thread.Comments)
             .Select(c => new ReviewThreadCommentDto { Author = c.AuthorLogin, IsBot = IsBotLogin(c), Body = c.Body })
             .ToList(),
     };

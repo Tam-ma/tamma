@@ -15,6 +15,7 @@ public static class ReviewFeedbackEvents
     public const string FixedSuccess = "REVIEW_FEEDBACK.FIXED.SUCCESS";
     public const string FixedFailed = "REVIEW_FEEDBACK.FIXED.FAILED";
     public const string RepliedSuccess = "REVIEW_FEEDBACK.REPLIED.SUCCESS";
+    public const string RepliedFailed = "REVIEW_FEEDBACK.REPLIED.FAILED";
     public const string RoundCompleted = "REVIEW_FEEDBACK.ROUND.COMPLETED";
 
     /// <summary>Rounds per PR before a person takes over.</summary>
@@ -31,5 +32,5 @@ public static class ReviewFeedbackEvents
         => $"review-feedback-{(string.IsNullOrWhiteSpace(tenantId) ? "none" : tenantId)}-{repository}-{prNumber}";
 
     public static bool IsFailureEvent(string type)
-        => type is CollectFailed or FixedFailed or RunEscalated;
+        => type is CollectFailed or FixedFailed or RunEscalated or RepliedFailed;
 }

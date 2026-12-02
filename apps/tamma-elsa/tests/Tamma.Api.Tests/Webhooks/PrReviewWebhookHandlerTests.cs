@@ -10,12 +10,12 @@ namespace Tamma.Api.Tests.Webhooks;
 [TestFixture]
 public class PrReviewWebhookHandlerTests
 {
-    private static PlatformWebhookEvent Evt(string action = "submitted", string state = "open", string head = "tamma/42-fix-login", PlatformKind kind = PlatformKind.GitHub)
+    private static PlatformWebhookEvent Evt(string action = "submitted", string state = "open", string head = "tamma/42-fix-login", PlatformKind kind = PlatformKind.GitHub, string headRepo = "acme/w")
     {
         var json = JsonSerializer.Serialize(new
         {
             action,
-            pull_request = new { number = 7, state, html_url = "https://github.com/acme/w/pull/7", head = new { @ref = head }, @base = new { @ref = "main" } },
+            pull_request = new { number = 7, state, html_url = "https://github.com/acme/w/pull/7", head = new { @ref = head, repo = new { full_name = headRepo } }, @base = new { @ref = "main" } },
             review = new { state = "changes_requested" },
         });
         var bytes = Encoding.UTF8.GetBytes(json);
@@ -31,8 +31,8 @@ public class PrReviewWebhookHandlerTests
         pr.HeadBranch.Should().Be("tamma/42-fix-login");
         pr.BaseBranch.Should().Be("main");
         pr.IssueNumber.Should().Be(42);
-        PrReviewWebhookHandler.TryExtract(Evt(head: "adl/9"), out var legacy).Should().BeTrue();
-        legacy.IssueNumber.Should().Be(9);
+        PrReviewWebhookHandler.TryExtract(Evt(head: "adl/9"), out _).Should().BeFalse();
+        PrReviewWebhookHandler.TryExtract(Evt(headRepo: "fork/w"), out _).Should().BeFalse();
     }
 
     [TestCase("edited", "open", "tamma/1")]

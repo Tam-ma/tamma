@@ -15,7 +15,7 @@ It replaces `review-fix`, which nothing started and which changed no files.
 ## When it runs
 
 - **SaaS:** a GitHub `pull_request_review` webhook with action `submitted` starts it. The GitHub App must subscribe to the **Pull request review** event (Tamma adds it when it registers repository webhooks).
-- Only Tamma's own pull requests: the head branch starts with `tamma/` (or the older `adl/`). Pull requests opened by people are not handled yet.
+- Only Tamma's own pull requests: the head branch starts with `tamma/` and belongs to the same repository as the base branch. Pull requests opened by people are not handled yet.
 - Only open pull requests.
 - One run per pull request at a time. A review that arrives while a run is working is picked up by that run: each round ends by collecting the threads again.
 - **Desktop:** not wired yet. The workflow can be started directly at `POST /elsa/api/adl/review-feedback/start`.
@@ -121,7 +121,8 @@ At most 3 rounds per pull request. Rounds are counted from `REVIEW_FEEDBACK.ROUN
 | `REVIEW_FEEDBACK.COLLECT.FAILED` | The review threads could not be read |
 | `REVIEW_FEEDBACK.CLASSIFIED.SUCCESS` | Threads were sorted (counts per decision) |
 | `REVIEW_FEEDBACK.FIXED.SUCCESS` / `.FIXED.FAILED` | The fix landed and passed the gates, or did not |
-| `REVIEW_FEEDBACK.REPLIED.SUCCESS` | Replies were posted (with how many failed) |
+| `REVIEW_FEEDBACK.REPLIED.SUCCESS` | All requested review writes succeeded |
+| `REVIEW_FEEDBACK.REPLIED.FAILED` | At least one review write failed and the round needs human attention |
 | `REVIEW_FEEDBACK.ROUND.COMPLETED` | A round finished |
 
 ## Platform calls

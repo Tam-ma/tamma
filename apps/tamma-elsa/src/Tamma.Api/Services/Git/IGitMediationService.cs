@@ -103,7 +103,7 @@ public interface IGitMediationService
     Task<GitMediationResult> ListReviewThreadsAsync(Guid? tenantId, string repo, int prNumber, string correlationId, CancellationToken ct = default);
 
     /// <summary>Reply inside a review thread and, when asked, resolve it. A resolve the
-    /// platform refuses is reported as <c>ThreadResolved=false</c>, not a failure. Write op.</summary>
+    /// platform refuses is reported as a failure. Write op.</summary>
     Task<GitMediationResult> ReplyToReviewThreadAsync(Guid? tenantId, string repo, int prNumber, ReviewThreadReplyRequest body, CancellationToken ct = default);
 
     /// <summary>Toggle the PR's draft state (GraphQL-backed on GitHub). Write op.</summary>

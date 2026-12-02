@@ -1554,7 +1554,11 @@ public sealed class GitMediationService : IGitMediationService
             if (!ReviewFeedbackPolicy.IsOpen(thread)) continue;
             var latest = thread.Comments[^1];
             if (!await CountsAsync(latest).ConfigureAwait(false)) continue;
-            open.Add(ReviewFeedbackPolicy.ToDto(thread));
+            var eligible = new List<PModels.ReviewThreadComment>();
+            foreach (var comment in thread.Comments)
+                if (await CountsAsync(comment).ConfigureAwait(false))
+                    eligible.Add(comment);
+            open.Add(ReviewFeedbackPolicy.ToDto(thread, eligible));
         }
 
         // Best effort: a failed review read only means no one is re-requested.
@@ -1610,7 +1614,10 @@ public sealed class GitMediationService : IGitMediationService
         if (body.Resolve)
         {
             var resolve = await cred.Client.ResolveReviewThreadAsync(owner, repoName, prText, body.ThreadId, ct).ConfigureAwait(false);
-            resolved = resolve is PlatformResult<bool>.Ok { Value: true };
+            if (resolve is not PlatformResult<bool>.Ok { Value: true })
+                return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId,
+                    cred.Source, new PlatformFailure("The reply was posted but the review thread could not be resolved.", false), new { prNumber }, ct).ConfigureAwait(false);
+            resolved = true;
         }
 
         await EmitAsync(GitEventTypes.PrReviewThreadRepliedSuccess, op, tenantId, repo, body.CorrelationId, cred.Source, null,

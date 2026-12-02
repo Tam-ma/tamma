@@ -15,7 +15,7 @@ namespace Tamma.Api.Services.Webhooks.Handlers;
 /// (GitHub <c>pull_request_review.submitted</c>). Every review comment on GitHub belongs to a
 /// submitted review, so one binding covers reviews, single comments and replies.
 ///
-/// <para>Only Tamma's own open PRs (head branch <c>tamma/…</c> or <c>adl/…</c>). A PR that has
+/// <para>Only Tamma's own open PRs (head branch <c>tamma/…</c>). A PR that has
 /// already had <see cref="ReviewFeedbackEvents.MaxRounds"/> rounds (counted from
 /// <see cref="ReviewFeedbackEvents.RoundCompleted"/> events) is skipped with an event. The
 /// engine keeps one run per PR; a review that arrives during a run is picked up by that run's
@@ -28,7 +28,7 @@ public sealed class PrReviewWebhookHandler : IWebhookHandler
     internal const string ElsaClientName = Ci.CiCompletionPollerService.ElsaClientName;
     internal const string StartPath = "/elsa/api/adl/review-feedback/start";
 
-    private static readonly Regex TammaBranch = new(@"^(?:tamma|adl)/(?<issue>\d+)?", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+    private static readonly Regex TammaBranch = new(@"^tamma/(?<issue>\d+)?", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private readonly IHttpClientFactory _httpClientFactory;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -111,6 +111,9 @@ public sealed class PrReviewWebhookHandler : IWebhookHandler
         var number = p.TryGetProperty("number", out var n) && n.TryGetInt32(out var v) ? v : 0;
         var head = p.TryGetProperty("head", out var h) ? ReadString(h, "ref") : null;
         var baseRef = p.TryGetProperty("base", out var b) ? ReadString(b, "ref") : null;
+        if (string.IsNullOrWhiteSpace(evt.RepoFullName) || h.ValueKind != JsonValueKind.Object || !h.TryGetProperty("repo", out var headRepo)
+            || !string.Equals(ReadString(headRepo, "full_name"), evt.RepoFullName, StringComparison.OrdinalIgnoreCase))
+            return false;
         if (number <= 0 || string.IsNullOrWhiteSpace(head)) return false;
 
         var match = TammaBranch.Match(head);
@@ -125,8 +128,20 @@ public sealed class PrReviewWebhookHandler : IWebhookHandler
     {
         using var scope = _scopeFactory.CreateScope();
         var events = scope.ServiceProvider.GetRequiredService<IEventRepository>();
-        var rows = await events.QueryAsync(tenantId, ReviewFeedbackEvents.RoundCompleted, null, 1000).ConfigureAwait(false);
-        return rows.Count(e => IsFor(e.Tags, repo, prNumber));
+        const int pageSize = 200;
+        var rounds = 0;
+        int total;
+        var offset = 0;
+        do
+        {
+            var page = await events.QueryWithPaginationAsync(
+                tenantId, ReviewFeedbackEvents.RoundCompleted, null, pageSize, offset).ConfigureAwait(false);
+            rounds += page.Events.Count(e => IsFor(e.Tags, repo, prNumber));
+            if (page.Events.Count == 0) break;
+            offset += page.Events.Count;
+            total = page.Total;
+        } while (rounds < ReviewFeedbackEvents.MaxRounds && offset < total);
+        return rounds;
     }
 
     internal static bool IsFor(string? tagsJson, string repo, int prNumber)
