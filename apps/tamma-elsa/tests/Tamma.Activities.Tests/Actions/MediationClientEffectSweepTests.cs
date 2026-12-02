@@ -1023,13 +1023,12 @@ public class MediationClientEffectSweepTests
     public void MediationClientSites_countIsPinned()
     {
         EffectPerformingSites.Values.Count(s => s.Kind == SiteKind.MediationClient)
-            .Should().Be(27,
-                "26 -> 28: branch-sync and pr-review-feedback. "
-                + "17 -> 19 (Story 43-12): the coarse git.pull-request.merge (1 MediationClient entry) is "
+            .Should().Be(28,
+                "17 -> 19 (Story 43-12): the coarse git.pull-request.merge (1 MediationClient entry) is "
                 + "retired and replaced by the per-target trio git.merge.{dev,qa,main} (3 entries, all "
                 + "sharing MergePullRequestAsync). 19 -> 26 (Story 31-13, step 8): the 7 PR-lifecycle "
-                + "verbs flip from RouteOnly to MediationClient as their TammaApiClient methods land. 26 -> 27: "
-                + "git.pull-request.review-reply (pr-review-feedback). A "
+                + "verbs flip from RouteOnly to MediationClient as their TammaApiClient methods land. 26 -> 28: "
+                + "git.pull-request.sync-branch and git.pull-request.review-reply. A "
                 + "change here means a mediation method became (or stopped being) a governed effect — "
                 + "that is a governance decision, not a refactor.");
     }
