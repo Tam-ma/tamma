@@ -1604,6 +1604,19 @@ public sealed class GitMediationService : IGitMediationService
 
         var (owner, repoName) = GitRepoName.Split(repo);
         var prText = prNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        // GitHub's thread mutations take a global node ID. Verify it belongs to the
+        // authorized pull request before passing it to either mutation.
+        var threads = await cred.Client.ListReviewThreadsAsync(owner, repoName, prText, ct).ConfigureAwait(false);
+        if (threads is not PlatformResult<IReadOnlyList<PModels.ReviewThread>>.Ok threadList)
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId,
+                cred.Source, Describe(threads), new { prNumber }, ct).ConfigureAwait(false);
+
+        var thread = threadList.Value.FirstOrDefault(t => t.Id == body.ThreadId);
+        if (thread is null || (body.Resolve && !ReviewFeedbackPolicy.ToDto(thread).IsBot))
+            return await ReadFailAsync(tenantId, repo, op, GitEventTypes.PrReviewThreadRepliedFailed, body.CorrelationId,
+                cred.Source, new PlatformFailure("The thread is outside the pull request or cannot be resolved by automation.", false),
+                new { prNumber }, ct).ConfigureAwait(false);
+
         // Marked so the next read never counts Tamma's own reply as a new comment.
         var reply = await cred.Client.ReplyToReviewThreadAsync(
             owner, repoName, prText, body.ThreadId, TammaCommentMarker.Append(body.Body), ct).ConfigureAwait(false);
