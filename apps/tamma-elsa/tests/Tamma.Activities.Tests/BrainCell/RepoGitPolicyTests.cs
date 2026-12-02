@@ -1,0 +1,198 @@
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.Activities.BrainCell;
+using Tamma.ElsaServer.BrainCell;
+using static Tamma.ElsaServer.BrainCell.RepoGitPolicy;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+/// <summary>Outcome routing of <c>git-commit-push</c> and <c>repo-hygiene</c> (contract v1).</summary>
+[TestFixture]
+public class RepoGitPolicyTests
+{
+    private static RepoGitState Run(string workflowId, params string[] stepOutcomes)
+    {
+        var s = Initial(workflowId);
+        foreach (var o in stepOutcomes)
+            s = Advance(s, new RepoGitReceipt(o));
+        return s;
+    }
+
+    // ── git-commit-push ────────────────────────────────────────────────
+
+    [Test]
+    public void Git_happy_path_walks_every_step_and_ends_pushed()
+    {
+        var s = Initial(GitCommitPushId);
+        var steps = new List<string>();
+        foreach (var o in new[] { "staged", "clean", "approved", "committed", "pushed" })
+        {
+            steps.Add(s.Step);
+            s = Advance(s, new RepoGitReceipt(o));
+        }
+        steps.Should().Equal(Stage, HygieneCheck, Approve, Commit, Push);
+        s.Outcome.Should().Be(GitOutcomes.Pushed);
+    }
+
+    [TestCase(new[] { "staged", "clean", "approved", "committed", "not-requested" }, GitOutcomes.Committed)]
+    [TestCase(new[] { "staged", "gaps-found", "approved", "committed", "pushed" }, GitOutcomes.Pushed)]
+    [TestCase(new[] { "nothing-to-commit" }, GitOutcomes.NothingToCommit)]
+    [TestCase(new[] { "staged", "secret-staged" }, GitOutcomes.BlockedSecret)]
+    [TestCase(new[] { "staged", "secret-tracked" }, GitOutcomes.BlockedSecret)]
+    [TestCase(new[] { "staged", "clean", "declined" }, GitOutcomes.Declined)]
+    [TestCase(new[] { "staged", "clean", "approved", "committed", "blocked-secret" }, GitOutcomes.BlockedSecret)]
+    [TestCase(new[] { "staged", "clean", "approved", "committed", "failed" }, GitOutcomes.Failed)]
+    [TestCase(new[] { "staged", "clean", "approved", "failed" }, GitOutcomes.Failed)]
+    [TestCase(new[] { "failed" }, GitOutcomes.Failed)]
+    [TestCase(new[] { "something-new" }, GitOutcomes.Failed)]
+    [TestCase(new[] { "staged", "failed" }, GitOutcomes.Failed)]
+    public void Git_routes(string[] outcomes, string expected)
+        => Run(GitCommitPushId, outcomes).Outcome.Should().Be(expected);
+
+    [Test]
+    public void Git_secret_count_blocks_even_when_the_check_says_clean()
+    {
+        var s = Advance(Initial(GitCommitPushId), new RepoGitReceipt("staged"));
+        s = Advance(s, new RepoGitReceipt("clean", Secret: 1));
+        s.Outcome.Should().Be(GitOutcomes.BlockedSecret);
+        s.Step.Should().Be(HygieneCheck, "the run never reaches approve, so approval cannot override it");
+    }
+
+    [Test]
+    public void Approval_only_an_explicit_approve_before_expiry_approves()
+    {
+        ApprovalOutcome("approve", timedOut: false).Should().Be("approved");
+        ApprovalOutcome("approve", timedOut: true).Should().Be("declined");
+        ApprovalOutcome("decline", timedOut: false).Should().Be("declined");
+        ApprovalOutcome(null, timedOut: false).Should().Be("declined");
+    }
+
+    [TestCase(GitOutcomes.Pushed, "GIT.PUSH.SUCCESS")]
+    [TestCase(GitOutcomes.Committed, "GIT.COMMIT.SUCCESS")]
+    [TestCase(GitOutcomes.BlockedSecret, "GIT.COMMIT.BLOCKED")]
+    [TestCase(GitOutcomes.Declined, "GIT.COMMIT.DECLINED")]
+    [TestCase(GitOutcomes.NothingToCommit, "GIT.COMMIT.SKIPPED")]
+    public void Git_event_types(string outcome, string type)
+        => EventType(new RepoGitState { WorkflowId = GitCommitPushId, Step = Push, Outcome = outcome }).Should().Be(type);
+
+    [Test]
+    public void Git_failure_event_names_the_failing_step()
+    {
+        EventType(Run(GitCommitPushId, "staged", "clean", "approved", "committed", "failed")).Should().Be("GIT.PUSH.FAILED");
+        EventType(Run(GitCommitPushId, "staged", "clean", "approved", "failed")).Should().Be("GIT.COMMIT.FAILED");
+    }
+
+    // ── repo-hygiene ───────────────────────────────────────────────────
+
+    [TestCase(new[] { "clean" }, HygieneOutcomes.Clean)]
+    [TestCase(new[] { "gaps-found", "proposed", "approved", "applied" }, HygieneOutcomes.Fixed)]
+    [TestCase(new[] { "gaps-found", "nothing-to-propose" }, HygieneOutcomes.NeedsYou)]
+    [TestCase(new[] { "gaps-found", "proposed", "declined" }, HygieneOutcomes.NeedsYou)]
+    [TestCase(new[] { "gaps-found", "proposed", "approved", "skipped" }, HygieneOutcomes.NeedsYou)]
+    [TestCase(new[] { "secret-tracked", "proposed", "approved", "applied" }, HygieneOutcomes.SecretTrackedRotate)]
+    [TestCase(new[] { "secret-tracked", "nothing-to-propose" }, HygieneOutcomes.SecretTrackedRotate)]
+    [TestCase(new[] { "secret-tracked", "proposed", "declined" }, HygieneOutcomes.SecretTrackedRotate)]
+    [TestCase(new[] { "secret-tracked", "proposed", "approved", "skipped" }, HygieneOutcomes.SecretTrackedRotate)]
+    [TestCase(new[] { "secret-staged", "nothing-to-propose" }, HygieneOutcomes.NeedsYou)]
+    [TestCase(new[] { "secret-staged", "proposed", "approved", "applied" }, HygieneOutcomes.Fixed)]
+    [TestCase(new[] { "gaps-found", "proposed", "approved", "failed" }, HygieneOutcomes.Failed)]
+    [TestCase(new[] { "failed" }, HygieneOutcomes.Failed)]
+    [TestCase(new[] { "bogus" }, HygieneOutcomes.Failed)]
+    public void Hygiene_routes(string[] outcomes, string expected)
+        => Run(RepoHygieneId, outcomes).Outcome.Should().Be(expected);
+
+    [TestCase(HygieneOutcomes.Fixed, "REPO.HYGIENE.APPLIED")]
+    [TestCase(HygieneOutcomes.Clean, "REPO.HYGIENE.CLEAN")]
+    [TestCase(HygieneOutcomes.SecretTrackedRotate, "REPO.HYGIENE.SECRET_TRACKED")]
+    public void Hygiene_event_types(string outcome, string type)
+        => EventType(new RepoGitState { WorkflowId = RepoHygieneId, Step = Apply, Outcome = outcome }).Should().Be(type);
+
+    // ── receipts, directives, events ───────────────────────────────────
+
+    [Test]
+    public void ReadReceipt_reads_outcome_and_counts_and_fails_closed()
+    {
+        var r = ReadReceipt("{\"status\":\"blocked\",\"outcome\":\"secret-staged\",\"counts\":{\"secret\":1,\"generated\":0,\"local\":2},\"rules_added\":3,\"files_untracked\":4}");
+        r.Should().Be(new RepoGitReceipt("secret-staged", 1, 0, 2, 3, 4));
+
+        ReadReceipt(null).Outcome.Should().Be("failed");
+        ReadReceipt("not json").Outcome.Should().Be("failed");
+        ReadReceipt("{\"status\":\"succeeded\"}").Outcome.Should().Be("failed");
+        ReadReceipt("{\"status\":\"failed\",\"outcome\":\"staged\"}").Outcome.Should().Be("failed");
+    }
+
+    [TestCase(ReceiptStatus.Blocked)]
+    [TestCase(ReceiptStatus.NeedsRevision)]
+    public void Unsuccessful_hygiene_receipt_cannot_request_approval(ReceiptStatus status)
+    {
+        var check = Advance(Initial(GitCommitPushId), new RepoGitReceipt("staged"));
+        var json = ReceiptJsonFor(HygieneCheck, new StepReceipt { Status = status, Outcome = "clean" });
+
+        Advance(check, ReadReceipt(json)).Outcome.Should().Be(GitOutcomes.Failed);
+    }
+
+    [Test]
+    public void Repo_receipt_forwards_only_step_outcomes_and_allowlisted_counts()
+    {
+        const string path = "workspace/.env";
+        var json = ReceiptJsonFor(HygieneCheck, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Outcome = path,
+            ActionKey = path,
+            Notes = path,
+            Counts = new() { [path] = 1, ["secret"] = 1, ["local"] = -1 },
+            Documents = new() { new() { Kind = default, Summary = path, Sha256 = path, ByteLen = 1 } },
+        });
+
+        json.Should().NotContain(path);
+        ReadReceipt(json).Should().Be(new RepoGitReceipt("failed", Secret: 1));
+    }
+
+    [TestCase(Commit, "failed")]
+    [TestCase(Push, "pushed")]
+    public void Checkout_secret_report_blocks_after_approval(string step, string outcome)
+    {
+        var state = Run(GitCommitPushId, "staged", "clean", "approved");
+        if (step == Push)
+            state = Advance(state, new RepoGitReceipt("committed"));
+
+        var json = ReceiptJsonFor(step, new StepReceipt
+        {
+            Status = step == Commit ? ReceiptStatus.Failed : ReceiptStatus.Succeeded,
+            Outcome = outcome,
+            Counts = new() { ["secret"] = 1 },
+        });
+
+        Advance(state, ReadReceipt(json)).Outcome.Should().Be(GitOutcomes.BlockedSecret);
+    }
+
+    [TestCase(GitOutcomes.Pushed, DesktopDirectiveKinds.Complete)]
+    [TestCase(GitOutcomes.NothingToCommit, DesktopDirectiveKinds.Complete)]
+    [TestCase(GitOutcomes.Declined, DesktopDirectiveKinds.NotDelivered)]
+    [TestCase(GitOutcomes.BlockedSecret, DesktopDirectiveKinds.Escalate)]
+    [TestCase(GitOutcomes.Failed, DesktopDirectiveKinds.Escalate)]
+    [TestCase(HygieneOutcomes.Fixed, DesktopDirectiveKinds.Complete)]
+    [TestCase(HygieneOutcomes.NeedsYou, DesktopDirectiveKinds.NotDelivered)]
+    [TestCase(HygieneOutcomes.SecretTrackedRotate, DesktopDirectiveKinds.Escalate)]
+    public void Terminal_directive_kind(string outcome, string kind)
+        => TerminalDirective(new RepoGitState { WorkflowId = GitCommitPushId, Step = Push, Outcome = outcome })
+            .Kind.Should().Be(kind);
+
+    [Test]
+    public void Steps_are_git_actions_and_approve_is_not_a_client_step()
+    {
+        var s = Initial(GitCommitPushId);
+        StepFor(s).ExactCalls.Should().ContainSingle().Which.Should().Be(new ExactCall.GitAction(Stage));
+        StepJsonFor(s with { Step = Approve }).Should().BeNull();
+    }
+
+    [Test]
+    public void Event_data_holds_ids_outcome_and_counts_only()
+    {
+        var s = Run(GitCommitPushId, "staged") with { Secret = 1, Local = 2 };
+        s = Advance(s, new RepoGitReceipt("secret-staged"));
+        EventData(s, "run-1").Keys.Should().BeEquivalentTo(
+            "workflowId", "runId", "outcome", "stepId", "counts", "rulesAdded", "filesUntracked");
+    }
+}

@@ -120,6 +120,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public static readonly IReadOnlyDictionary<string, string> RootWorkflows = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [DesktopCyclePolicy.RootWorkflowId] = DesktopIssueCycleWorkflow.WorkflowDefinitionId,
+        [RepoGitPolicy.GitCommitPushId] = GitCommitPushWorkflow.WorkflowDefinitionId,
+        [RepoGitPolicy.RepoHygieneId] = RepoHygieneWorkflow.WorkflowDefinitionId,
     };
 
     /// <summary>Brain workflow id → Elsa definition id, for workflows only a fan-out may start.</summary>
@@ -185,6 +187,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 : BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_workflow");
         if (!IsValidIssue(request.Issue))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
+        if (RepoGitPolicy.IsRepoWorkflow(request.WorkflowId)
+            && !string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "protocol_v2_required");
+        if (request.WorkflowId == RepoGitPolicy.GitCommitPushId
+            && request.Trigger is not (null or RepoGitPolicy.AgentCommitTrigger or RepoGitPolicy.AgentPushTrigger))
+            return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_trigger");
 
         // Start is idempotent per (pool, tenant, run_id): a replayed or retried start answers
         // the run's current step instead of creating a second instance.
@@ -206,16 +214,19 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 ? "v2"
                 : BrainCellWire.ProtocolVersion;
             var issueJson = BrainCellWire.Serialize(request.Issue);
+            var input = new Dictionary<string, object>
+            {
+                [DesktopCycleWorkflowBase.InputIssueJson] = issueJson,
+                [DesktopCycleWorkflowBase.InputProtocolVersion] = protocolVersion,
+            };
+            if (request.WorkflowId == RepoGitPolicy.GitCommitPushId)
+                input[RepoGitPolicy.TriggerInput] = request.Trigger ?? RepoGitPolicy.AgentCommitTrigger;
             var client = await _runtime.CreateClientAsync(ct).ConfigureAwait(false);
             await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
             {
                 WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId(definitionId, Elsa.Common.Models.VersionOptions.Published),
                 CorrelationId = request.RunId,
-                Input = new Dictionary<string, object>
-                {
-                    [DesktopCycleWorkflowBase.InputIssueJson] = issueJson,
-                    [DesktopCycleWorkflowBase.InputProtocolVersion] = protocolVersion,
-                },
+                Input = input,
                 Properties = new Dictionary<string, object>
                 {
                     [PropTenant] = request.Caller.TenantId,
@@ -275,7 +286,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             var input = new Dictionary<string, object>
             {
-                [DesktopStepMailbox.InputReceipt] = BrainCellWire.Serialize(request.Receipt),
+                [DesktopStepMailbox.InputReceipt] = RepoGitPolicy.IsRepoWorkflow(PropString(state, PropWorkflowId))
+                    ? RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt)
+                    : BrainCellWire.Serialize(request.Receipt),
             };
 
             switch (directive.Kind)

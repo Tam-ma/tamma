@@ -87,6 +87,12 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 50 | **Rotate Secret** | `rotate-secret` | Mints, pushes, checks and activates a new secret version | [Details](Workflow-Rotate-Secret) |
 | 51 | **Hourly Analytics Rollup** | `hourly-analytics-rollup` | Rolls last hour's events into analytics tables | [Details](Workflow-Hourly-Analytics-Rollup) |
 
+### Repository operations
+
+| # | Workflow | Definition ID | Description | Page |
+|---|----------|---------------|-------------|------|
+| 52 | **Git Commit Push** | `git-commit-push` | Coordinates a secret-path check, approval, commit, and optional push | [Details](Workflow-Git-Commit-Push) |
+
 ## Who starts what
 
 Only the main chains. Each page lists every caller with line references.

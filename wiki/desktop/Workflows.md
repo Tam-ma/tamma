@@ -6,3 +6,6 @@ The brain cell runs these Elsa workflows for Tamma Desktop. See [the brain cell 
 |---|----------|---------------|-------------|------|
 | 1 | **Desktop Issue Cycle** | `desktop-issue-cycle` | One issue, one client step at a time: plan, implement (optional fan-out), verify and repair, review, and v2 delivery | [Details](Workflow-Desktop-Issue-Cycle) |
 | 2 | **Desktop Subtask** | `desktop-subtask` | One fanned-out part of an issue: implement, verify and repair, complete | [Details](Workflow-Desktop-Subtask) |
+| 3 | **Repo Hygiene** | `repo-hygiene` | Checks paths, proposes fixes, and applies them after approval | [Details](Workflow-Repo-Hygiene) |
+
+Desktop can also run [Git Commit Push](/saas/workflows/git-commit-push).
