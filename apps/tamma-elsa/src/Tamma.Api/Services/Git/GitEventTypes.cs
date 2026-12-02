@@ -53,6 +53,9 @@ public static class GitEventTypes
     public const string PrReviewThreadsReadOperation = "pr_review_threads_read";
     public const string PrReviewThreadReplyOperation = "pr_review_thread_reply";
 
+    // branch-sync — bring a PR branch up to date with its base.
+    public const string BranchSyncOperation = "branch_sync";
+
     public const string BranchCreatedSuccess = "GIT.BRANCH_CREATED.SUCCESS";
     public const string BranchCreatedFailed = "GIT.BRANCH_CREATED.FAILED";
 
@@ -110,6 +113,8 @@ public static class GitEventTypes
     public const string PrDraftSetSuccess = "GIT.PR_DRAFT_SET.SUCCESS";
     public const string PrDraftSetFailed = "GIT.PR_DRAFT_SET.FAILED";
 
+    public const string BranchSyncSuccess = "GIT.BRANCH_SYNC.SUCCESS";
+    public const string BranchSyncFailed = "GIT.BRANCH_SYNC.FAILED";
     // pr-review-feedback — review-thread read and in-thread reply (+ optional resolve).
     public const string PrReviewThreadsReadSuccess = "GIT.PR_REVIEW_THREADS_READ.SUCCESS";
     public const string PrReviewThreadsReadFailed = "GIT.PR_REVIEW_THREADS_READ.FAILED";

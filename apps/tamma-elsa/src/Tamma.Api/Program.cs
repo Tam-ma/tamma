@@ -3814,6 +3814,12 @@ app.MapPost("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/rep
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GitPullRequestReviewReply.ToWire()))
     .EnforcesGovernance();
 
+app.MapPost("/api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync", GitEndpoints.SyncPullRequestBranch)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("GitSyncPullRequestBranch")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GitPullRequestSyncBranch.ToWire()))
+    .EnforcesGovernance();
+
 // ── Story 38 (Phase 1) — CI (GitHub Actions) step mediation ──
 // Same engine-only plane + guard→token→platform→one-event mediation as git.
 app.MapPost("/api/v1/ci/{owner}/{repo}/test-runs", CiEndpoints.TriggerTests)

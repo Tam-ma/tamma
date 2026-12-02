@@ -480,6 +480,21 @@ public class ActionPerformerCoverageSweepTests
                 "DocumentLifecycleWorkflow / SingleReviewerWorkflow (DocumentTypeKey.Review)"));
         }
 
+        // 4c-ii. Runner tasks whose prompt is rendered by an activity, then run by an
+        //        agent on the repo's runner (WaitForAgentRunActivity).
+        //        - agent-action:resolve-conflicts -> ResolveConflictsPromptActivity (branch-sync)
+        var resolveConflictsCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.Activities", "ADL", "ResolveConflictsPromptActivity.cs"));
+        if (resolveConflictsCs.Contains("AgentAction.ResolveConflicts.ToWire()", StringComparison.Ordinal))
+        {
+            var wire = AgentAction.ResolveConflicts.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "ResolveConflictsPromptActivity -> runner task resolve-conflicts (branch-sync)"));
+        }
+
         // 4d. In-process non-HTTP effects verified directly against live code.
         //     - effect:process.spawn -> ShellExecuteTool
         var shellToolCs = File.ReadAllText(

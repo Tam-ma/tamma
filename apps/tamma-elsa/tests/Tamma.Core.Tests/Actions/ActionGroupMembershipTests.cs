@@ -44,7 +44,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void Authoring_has_the_23_expected_members()
+    public void Authoring_has_the_24_expected_members()
     {
         // Includes implement-infrastructure (43-3 D5.1 — the assignment most
         // likely to be overruled) and the write-tests family (D5.2).
@@ -59,6 +59,8 @@ public class ActionGroupMembershipTests
             "agent-action:plan-fix", "agent-action:implement-feature", "agent-action:implement-fix",
             "agent-action:write-tests", "agent-action:refactor", "agent-action:debug",
             "agent-action:address-review-comments", "agent-action:write-test-cases",
+            // 23 → 24 (branch-sync): + resolve-conflicts.
+            "agent-action:resolve-conflicts",
             "agent-action:write-regression-test", "agent-action:implement-infrastructure",
             "agent-action:design-system", "agent-action:plan-sprint",
             "agent-action:draft-user-flow", "agent-action:author-ui-spec",
@@ -180,7 +182,9 @@ public class ActionGroupMembershipTests
             "effect:git.pull-request.comment", "effect:git.pull-request.review-comment",
             "effect:git.pull-request.request-reviewers", "effect:git.pull-request.label",
             "effect:git.pull-request.set-draft",
-            // 19 -> 20 (pr-review-feedback): reply in a review thread.
+            // 19 -> 20 (branch-sync): the PR branch update.
+            "effect:git.pull-request.sync-branch",
+            // 20 -> 21 (pr-review-feedback): reply in a review thread.
             "effect:git.pull-request.review-reply",
             // 17 -> 18 (Story 40-1 AC7): the runner scaffold install.
             "effect:git.runner.install",
@@ -355,7 +359,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_274()
+    public void The_per_group_counts_sum_to_276()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -386,7 +390,7 @@ public class ActionGroupMembershipTests
         var counts = new Dictionary<ActionGroup, int>
         {
             [ActionGroup.PlanningAndAnalysis] = 37,
-            [ActionGroup.Authoring] = 23,
+            [ActionGroup.Authoring] = 24,
             [ActionGroup.ReviewAndAcceptance] = 34,
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 10,
@@ -394,8 +398,8 @@ public class ActionGroupMembershipTests
             [ActionGroup.CommandExecution] = 2,
             [ActionGroup.CiAndTest] = 4,
             [ActionGroup.SourceControlRead] = 2,
-            // 19 → 20 (pr-review-feedback): + effect:git.pull-request.review-reply.
-            [ActionGroup.SourceControlWrite] = 20,
+            // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
+            [ActionGroup.SourceControlWrite] = 21,
             [ActionGroup.IssueTracking] = 25,
             [ActionGroup.DeployControl] = 10,
             [ActionGroup.ExternalComms] = 2,
@@ -436,7 +440,9 @@ public class ActionGroupMembershipTests
         // 265 → 266 (Story 34-10): platform-automation 71 → 72 (+effect:pricing.backfill.run).
         // 271 → 272: source-control-write 18 → 19 (+effect:security.scan.override, reserved).
         // 272 → 273 (2026-12-01): + automation:desktop-cell-retention-service.
-        counts.Values.Sum().Should().Be(274);
+        // 273 → 275 (branch-sync): authoring 23 → 24 (+resolve-conflicts), source-control-write 19 → 20 (+git.pull-request.sync-branch).
+        // 275 → 276 (pr-review-feedback): adds a source-control write.
+        counts.Values.Sum().Should().Be(276);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

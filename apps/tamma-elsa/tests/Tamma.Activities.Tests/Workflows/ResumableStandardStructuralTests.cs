@@ -60,6 +60,8 @@ public class ResumableStandardStructuralTests
             // idempotency SUBSTANCE ships regardless (platform-side title dedupe — a crash
             // re-run never double-creates; pinned by CreateIssuesActivityTests).
             ["CreateIssuesWorkflow"] = "issue-create side-effect leaf; idempotent re-run via platform dedupe (40-8 D3); declares LatestStateReEntry the moment 40-4's clause-(c) registry seam lands.",
+            ["TriageAmbiguityWorkflow"] = "thin triage composite over ambiguity-scoring + clarifying-questions; the children own their suspend/re-entry, and triage-item-cycle re-enters from accepted documents (burn-down: with 40-4's registry seam).",
+            ["TriageSplitWorkflow"] = "thin triage composite over issue-decomposition + create-issues; re-run is idempotent via create-issues title dedupe (burn-down: with 40-4's registry seam).",
             ["CreateTenantWorkflow"] = "platform provisioning saga, no document lifecycle (burn-down: n/a — platform).",
             // DebuggingWorkflow burned down in Story 39-15 — it now declares
             // [ResumeBehavior(LatestStateReEntry)] with the ComputeReEntryPositionActivity gate

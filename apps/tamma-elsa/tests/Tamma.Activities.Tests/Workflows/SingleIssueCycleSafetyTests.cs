@@ -170,8 +170,11 @@ public class SingleIssueCycleSafetyTests
         // (CheckCiSupported), whose Supported edge runs the CI gate; the
         // Unsupported edge takes the DG-7 alternative step (skip-with-audit →
         // the HUMAN merge gate).
-        HasEdge("HasMoreTasks", "CheckCiSupported", "False").Should().BeTrue(
-            "the TDD loop completion must enter the CI check step");
+        // Branch sync now runs between the TDD loop and the CI check step.
+        HasEdge("HasMoreTasks", "BranchSync", "False").Should().BeTrue(
+            "the TDD loop completion must sync the branch with its base first");
+        HasEdge("BranchSyncRoute", "CheckCiSupported", "Synced").Should().BeTrue(
+            "a synced branch enters the CI check step");
         HasEdge("CheckCiSupported", "CiGate", "Supported").Should().BeTrue(
             "a supported platform runs the CI gate exactly as before");
         HasEdge("CheckCiSupported", "MarkCiSkipped", "Unsupported").Should().BeTrue(
@@ -306,7 +309,7 @@ public class SingleIssueCycleSafetyTests
         // before the clarity check that precedes GatherContext).
         ReachableFromPort("ValidateWorkItem", "Valid").Should().Contain("EmitCycleStarted");
         HasEdge("IssuePreRoute", "EmitCycleStarted", "Plan").Should().BeTrue();
-        HasEdge("EmitCycleStarted", "ScoreAmbiguity").Should().BeTrue();
+        HasEdge("EmitCycleStarted", "TriagedAlready").Should().BeTrue();
     }
 
     // ── #386 mode/tenant threading into the deployment pipeline preserved ──

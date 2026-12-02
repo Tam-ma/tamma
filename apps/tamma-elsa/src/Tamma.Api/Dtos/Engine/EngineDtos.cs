@@ -50,7 +50,9 @@ public record CreateIssueRequest(
     string Title,
     string? Body,
     string[]? Labels,
-    string[]? Assignees);
+    string[]? Assignees,
+    int? ParentNumber = null,
+    int[]? BlockedBy = null);
 
 /// <summary>
 /// Audit finding 011 — restored TS shape:

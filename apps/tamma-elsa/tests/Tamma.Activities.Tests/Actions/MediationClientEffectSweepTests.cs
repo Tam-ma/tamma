@@ -248,6 +248,8 @@ public class MediationClientEffectSweepTests
                 "engine-mediated git write"),
             [ExternalEffect.GitPullRequestSetDraft] = new(SiteKind.MediationClient, "SetPullRequestDraftAsync",
                 "engine-mediated git write"),
+            [ExternalEffect.GitPullRequestSyncBranch] = new(SiteKind.MediationClient, "SyncPullRequestBranchAsync",
+                "engine-mediated git write (branch-sync)"),
             [ExternalEffect.GitPullRequestReviewReply] = new(SiteKind.MediationClient, "ReplyToReviewThreadAsync",
                 "engine-mediated git write (pr-review-feedback thread reply)"),
 
@@ -922,10 +924,12 @@ public class MediationClientEffectSweepTests
         // re-entry check step's read. Accounted for by a fourth D17 reviewed exception.
         // 47 → 48 (branch-cleanup, 2026-12-02): + ScanBranchesForCleanupAsync, the
         // branch-cleanup check step's read. Accounted for by a fifth D17 reviewed exception.
-        // 48 → 50 (pr-review-feedback, 2026-12-02): + ReplyToReviewThreadAsync (governed effect
+        // 48 → 49 (branch-sync): + SyncPullRequestBranchAsync, a governed effect
+        // (effect:git.pull-request.sync-branch).
+        // 49 → 51 (pr-review-feedback, 2026-12-02): + ReplyToReviewThreadAsync (governed effect
         // git.pull-request.review-reply) and GetReviewThreadsAsync (a sixth D17 reviewed exception).
-        discovered.Should().HaveCount(50,
-            "the mediation surface is pinned exactly: 25 effect-performing + 19 baselined "
+        discovered.Should().HaveCount(51,
+            "the mediation surface is pinned exactly: 26 effect-performing + 19 baselined "
             + "non-effect + 6 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
@@ -981,9 +985,9 @@ public class MediationClientEffectSweepTests
             .Where(m => m.GetCustomAttributes<PerformsEffectAttribute>(inherit: false).Any())
             .ToList();
 
-        attributed.Should().HaveCount(25,
+        attributed.Should().HaveCount(26),
             "all 25 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
-            + "PR-lifecycle verbs + pr-review-feedback's thread reply; the merge method carries three since Story 43-12's per-target "
+            + "PR-lifecycle verbs + branch-sync's sync-branch + pr-review-feedback's thread reply; the merge method carries three since Story 43-12's per-target "
             + "split, but it is still ONE method). If this is 0 the attributes were stripped and the "
             + "agreement check below is vacuous; if it is higher, a method was attributed without a "
             + "corresponding EffectPerformingSites entry — decide which effect it performs, in the "
@@ -1020,7 +1024,8 @@ public class MediationClientEffectSweepTests
     {
         EffectPerformingSites.Values.Count(s => s.Kind == SiteKind.MediationClient)
             .Should().Be(27,
-                "17 -> 19 (Story 43-12): the coarse git.pull-request.merge (1 MediationClient entry) is "
+                "26 -> 28: branch-sync and pr-review-feedback. "
+                + "17 -> 19 (Story 43-12): the coarse git.pull-request.merge (1 MediationClient entry) is "
                 + "retired and replaced by the per-target trio git.merge.{dev,qa,main} (3 entries, all "
                 + "sharing MergePullRequestAsync). 19 -> 26 (Story 31-13, step 8): the 7 PR-lifecycle "
                 + "verbs flip from RouteOnly to MediationClient as their TammaApiClient methods land. 26 -> 27: "

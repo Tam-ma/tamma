@@ -20,7 +20,7 @@ Scans the repository for context about one triage item (issue or pull request) a
 2. **Compute Re-Entry Position** (line 110) and **Read Position Stage** (line 122).
 3. **Fresh Run?** (line 139). A fresh run emits **TRIAGE.CONTEXT.STARTED** first.
 4. **Fetch Accepted Ambiguity Assessment** (line 154).
-5. **Dispatch Document Lifecycle** (line 166) with `documentType = findings`, `producerRole = developer`, `producerAction = triage-context-scan`, producer variables `workItemJson` (the item), `workItemType`, `previousFindings` (`{}`), `repository`. Repair and revise notes go into `previousFindings`.
+5. **Dispatch Document Lifecycle** (line 166) with `documentType = findings`, `producerRole = developer`, `producerAction = triage-context-scan`, producer variables `workItemJson` (the item), `workItemType`, `previousFindings` (parent findings for a split child, otherwise `{}`), `repository`. Repair and revise notes go into `previousFindings`.
 6. **Read Lifecycle Exit** (line 202). Accepted → the findings; else `{}`.
 7. Accepted → **TRIAGE.CONTEXT.COMPLETED**, unless this run only re-entered an accepted document. Not accepted → **TRIAGE.CONTEXT.FAILED**.
 8. **Expose Output** (line 240).

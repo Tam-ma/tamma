@@ -28,6 +28,19 @@ public static class BranchEvents
     public const string CreatedSuccess = "BRANCH.CREATED.SUCCESS";
     public const string CreatedFailed = "BRANCH.CREATED.FAILED";
 
+    // branch-sync (bring a Tamma branch up to date with its base).
+    public const string SyncChecked = "BRANCH.SYNC.CHECKED";
+    public const string SyncUpdatedSuccess = "BRANCH.SYNC.UPDATED.SUCCESS";
+    public const string SyncUpdatedFailed = "BRANCH.SYNC.UPDATED.FAILED";
+    public const string ConflictDetected = "BRANCH.CONFLICT.DETECTED";
+    public const string ConflictResolvedSuccess = "BRANCH.CONFLICT.RESOLVED.SUCCESS";
+    public const string ConflictResolvedFailed = "BRANCH.CONFLICT.RESOLVED.FAILED";
+    public const string SyncEscalated = "BRANCH.SYNC.ESCALATED";
+
+    /// <summary>True for an event that records a failure or a hand-over to a person.</summary>
+    public static bool IsFailure(string? type)
+        => type is not null && (type.EndsWith(".FAILED", StringComparison.Ordinal) || type == SyncEscalated);
+
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow
     /// inputs. Returns <c>null</c> for empty / single-user / unparseable values

@@ -81,6 +81,10 @@ public sealed record GitMediationResult
     /// fixed-order fallback (null when the requested method was used).</summary>
     public string? AppliedMergeStrategy { get; init; }
 
+    // ── branch-sync ──
+    /// <summary>The platform's mergeable state the sync decided on (GitHub clean/behind/dirty/…).</summary>
+    public string? MergeableState { get; init; }
+
     // ── issue ──
     public string? IssueStatus { get; init; }
 

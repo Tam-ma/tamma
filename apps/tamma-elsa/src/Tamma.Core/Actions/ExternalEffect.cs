@@ -137,6 +137,9 @@ public enum ExternalEffect
     /// <summary><c>PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/draft</c> — <c>GitEndpoints.SetPullRequestDraft</c>.</summary>
     [Wire("git.pull-request.set-draft")] GitPullRequestSetDraft,
 
+    /// <summary><c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync</c> — <c>GitEndpoints.SyncPullRequestBranch</c>.
+    /// branch-sync: merge (or rebase) the base branch into a Tamma PR branch on the platform.</summary>
+    [Wire("git.pull-request.sync-branch")] GitPullRequestSyncBranch,
     /// <summary><c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/reply</c> —
     /// <c>GitEndpoints.ReplyToReviewThread</c>. Replies inside a review thread and, when asked,
     /// resolves it (pr-review-feedback).</summary>

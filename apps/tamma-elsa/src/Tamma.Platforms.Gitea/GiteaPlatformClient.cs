@@ -880,7 +880,7 @@ public sealed class GiteaPlatformClient : IGitPlatformClient
         var body = new
         {
             title = request.Title,
-            body = request.Body,
+            body = Tamma.Platforms.Abstractions.Models.IssueLinks.BodyFor(request),
             labels = labelIds,
             assignees = request.Assignees ?? (IReadOnlyList<string>)Array.Empty<string>(),
         };
@@ -900,6 +900,15 @@ public sealed class GiteaPlatformClient : IGitPlatformClient
         Task.FromResult(PlatformResult<FileCommit>.FromError(
             new PlatformError.InvalidRequest("capability_unsupported",
                 "the Gitea driver does not implement the multi-file commit verb yet")));
+
+    /// <inheritdoc />
+    /// <remarks>Not advertised (UpdateBranch): branch-sync on Gitea goes to a person.</remarks>
+    public Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+        string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+        bool rebase = false, CancellationToken ct = default) =>
+        Task.FromResult(PlatformResult<bool>.FromError(
+            new PlatformError.InvalidRequest("capability_unsupported",
+                "the Gitea driver does not implement update-branch")));
 
     /// <inheritdoc />
     public Task<PlatformResult<SecurityAlerts>> ListSecurityAlertsAsync(

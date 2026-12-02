@@ -124,6 +124,12 @@ public static class WebhookServiceCollectionExtensions
         services.AddSingleton<IWebhookHandler>(sp => BuildIssueReplyHandler(
             sp, PlatformKind.GitLab, "note"));
 
+        // (e) branch-sync — a push to a base branch starts branch-sync (conflicts only)
+        //     for each open, non-draft Tamma pull request on it. GitHub only: the one
+        //     platform with the update-branch call.
+        services.AddSingleton<IWebhookHandler>(sp => new BasePushBranchSyncWebhookHandler(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<ILogger<BasePushBranchSyncWebhookHandler>>()));
         // (e) A submitted review on one of Tamma's PRs → pr-review-feedback. GitHub only for
         //     now; every review comment belongs to a submitted review, so this one binding
         //     covers reviews, single comments and thread replies.

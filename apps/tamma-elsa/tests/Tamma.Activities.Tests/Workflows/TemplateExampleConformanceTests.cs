@@ -350,6 +350,8 @@ public class TemplateExampleConformanceTests
             // separate (developer, triage-context-scan) cell minted by 39-15 D5 precisely so a
             // document producer never shares a cell with a free-text scan.
             [("architect", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
+            // ---- branch-sync: the agent edits files on the runner; its report is a runner file ----
+            [("developer", "resolve-conflicts")] = "file edits on the runner plus a .tamma/conflicts.json report the runner itself checks; no document type",
             [("developer", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
             [("devops", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",
             [("product_owner", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",

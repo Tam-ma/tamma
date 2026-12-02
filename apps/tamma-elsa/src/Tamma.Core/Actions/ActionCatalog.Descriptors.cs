@@ -167,6 +167,7 @@ public static partial class ActionCatalog
         Agent(AgentAction.Refactor, ActionGroup.Authoring, ActionRisk.Mutating, "Refactor", "Restructure code without changing behaviour.", min: 25),
         Agent(AgentAction.Debug, ActionGroup.Authoring, ActionRisk.Mutating, "Debug", "Instrument, reproduce and fix through code changes.", min: 30),
         Agent(AgentAction.AddressReviewComments, ActionGroup.Authoring, ActionRisk.Mutating, "Address review comments", "Apply code changes answering review feedback.", min: 25),
+        Agent(AgentAction.ResolveConflicts, ActionGroup.Authoring, ActionRisk.Mutating, "Resolve merge conflicts", "Resolve conflicts after merging the base branch into a Tamma branch.", min: 25),
         Agent(AgentAction.SelfReview, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Self review", "The author's own pre-submission review verdict.", min: 40),
         Agent(AgentAction.ReviewFeasibility, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Feasibility review", "Verdict on whether a plan is feasible as written.", min: 40),
         Agent(AgentAction.TriageContextScan, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Triage context scan", "The Findings-producing triage context scan (document contract; Story 39-15 D5).", min: 5),
@@ -450,6 +451,10 @@ public static partial class ActionCatalog
             "PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/labels — GitEndpoints.SetPullRequestLabels", min: 35),
         Effect(ExternalEffect.GitPullRequestSetDraft, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Set pull request draft state", "Toggle a pull request between draft and ready-for-review.",
             "PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/draft — GitEndpoints.SetPullRequestDraft", min: 35),
+        // branch-sync — writes a merge commit to the PR branch, never to the base. Level 35
+        // (the create branch / PR zone): reversible by reverting the merge commit.
+        Effect(ExternalEffect.GitPullRequestSyncBranch, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Sync pull request branch", "Merge (or rebase) the base branch into a Tamma pull request branch.",
+            "POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync — GitEndpoints.SyncPullRequestBranch", min: 35),
         Effect(ExternalEffect.GitPullRequestReviewReply, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Reply in PR review thread", "Reply inside a pull request review thread, and resolve it when asked.",
             "POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/reply — GitEndpoints.ReplyToReviewThread", min: 35),
         // Story 40-1 AC7 — runner scaffold. Level 35 (create branch / PR zone): the

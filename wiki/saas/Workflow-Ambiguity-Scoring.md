@@ -5,7 +5,7 @@
 | **Definition ID** | `ambiguity-scoring` |
 | **Class** | `AmbiguityScoringWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/AmbiguityScoringWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) before planning, waits for completion (`SingleIssueCycleWorkflow.cs:356`). |
+| **Started by** | [Triage Ambiguity](Workflow-Triage-Ambiguity) and the [Single Issue Cycle](Workflow-Single-Issue-Cycle) fallback, both awaited. |
 | **Waits** | Inside the child [Document Lifecycle](Workflow-Document-Lifecycle) (accept decision) |
 
 Line references without a path point into the source file above.

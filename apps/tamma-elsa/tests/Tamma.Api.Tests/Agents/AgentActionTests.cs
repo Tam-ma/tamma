@@ -39,7 +39,8 @@ public class AgentActionTests
         // Phase B write-retro-narrative lockstep cell + 2 project_manager +
         // 4 ux_designer + triage-tech-debt/design-system (architect) + triage-pr
         // (senior_developer) + manage-regression (tester) + incident-rootcause (devops)).
-        Enum.GetValues<AgentAction>().Length.Should().Be(96);
+        // branch-sync — 96 → 97: developer resolve-conflicts.
+        Enum.GetValues<AgentAction>().Length.Should().Be(97);
     }
 
     [TestCase("context-scan", AgentAction.ContextScan)]
