@@ -82,7 +82,7 @@ env:
   # a file, update its hash here in the same commit.
   TAMMA_SHA256_RUN_CLAUDE_CODE: 'c372f98c639095a2cfa50e65bf7fcbd3b5f02e2d1a3bbe294b8243a1604a70d7'
   TAMMA_SHA256_RUN_SECURITY_SCAN: '2ce2014aa242cfe1b68cd887bec3fad483a81986107e4b1d69c85b303e81d8b9'
-  TAMMA_SHA256_COLLECT_RESULTS: 'ddb52388d7ba124b2f13b1fd106f4fd6e5ac83ad05454cf399e7931ee9a40f2a'
+  TAMMA_SHA256_COLLECT_RESULTS: '415bd1be60542e7a3ff11859850abb35e6bafdb125cbe9389119c97805695099'
   TAMMA_SHA256_CHECK_SECRET_PATHS: '38d2d8b6fac4385cfab830af783829f9c2d09fd4ae36f9b6d5dfe6db82ebf69a'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
@@ -195,7 +195,7 @@ jobs:
           set -euo pipefail
           # Git ignores only untracked paths. Refuse to write the prompt and plan
           # over tracked files or links before they can enter a commit.
-          scratch=("$TAMMA_DIR"/{plan.json,agent-config.json,plan-slice.json,role-prompt.md,INSTRUCTIONS.md})
+          scratch=("$TAMMA_DIR"/{plan.json,agent-config.json,plan-slice.json,role-prompt.md,INSTRUCTIONS.md,report.json})
           tracked="$(git ls-files -- "${scratch[@]}")" || exit 1
           if [ -n "$tracked" ] || [ -L "$TAMMA_DIR" ]; then
             echo "::error::The runner's prompt and plan files must be untracked scratch files."
@@ -208,7 +208,7 @@ jobs:
             fi
           done
           mkdir -p "$TAMMA_DIR"
-          rm -f "$TAMMA_DIR/hygiene.json"
+          rm -f "$TAMMA_DIR/hygiene.json" "$TAMMA_DIR/report.json"
 
           # Keep Tamma's scratch files out of the agent's commit. `git add -A`
           # runs later; .git/info/exclude hides these untracked files from it
@@ -608,7 +608,7 @@ jobs:
                 tamma_session_id: $session, files_changed: [], pr_number: null, commit_sha: "",
                 error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
                 agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
-                agent_version: null, review: null, security_scan: null, hygiene: null
+                agent_version: null, review: null, security_scan: null, report: null, hygiene: null
               }' > "$TAMMA_DIR/result.json"
             exit 0
           fi

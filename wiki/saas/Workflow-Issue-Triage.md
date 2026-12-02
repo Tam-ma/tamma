@@ -8,6 +8,8 @@
 
 The Issue Triage workflow fetches **untriaged items** (GitHub issues, Dependabot alerts, CodeQL alerts) and dispatches a **singleton triage cycle** for each one. The per-item processing (context → ambiguity → decision → split → labels) is handled by the `TriageItemCycleWorkflow` sub-workflow, which runs as a singleton — Elsa queues dispatches so items are triaged sequentially without overloading LLM resources.
 
+**Dependabot alerts are not triaged.** They leave the item list and start [Dependency Updates](Workflow-Dependency-Updates) (mode `security`, fire and forget): one run per critical alert, which gets its own pull request, and one run for all other alerts together, which adds to the open dependency pull request. CodeQL alerts stay in triage.
+
 ## Triggers
 
 - **ADL Orchestrator** -- Dispatched when the orchestrator detects `NeedsTriage` outcome

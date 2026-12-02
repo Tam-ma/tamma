@@ -97,6 +97,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 53 | **Branch Cleanup** | `branch-cleanup` | Scheduled, no model calls: deletes Tamma branches (`tamma/`, `adl/`) that are no longer needed | [Details](Workflow-Branch-Cleanup) |
 | 54 | **Branch Sync** | `branch-sync` | Update a Tamma branch from its base, or resolve conflicts and rerun CI | [Details](Workflow-Branch-Sync) |
 | 55 | **CI Health** | `ci-health` | Broken or flaky main: rerun once, record flakes, hold Tamma's merges while main is red, diagnose, then a revert PR, a quarantine PR or a ready issue | [Details](Workflow-CI-Health) |
+| 56 | **Dependency Updates** | `dependency-updates` | Scheduled or from Dependabot alerts: scan, security review of majors, grouped and tested updates in one PR (a critical CVE gets its own), human merge gate | [Details](Workflow-Dependency-Updates) |
 
 ## Who starts what
 
@@ -105,7 +106,8 @@ Only the main chains. Each page lists every caller with line references.
 ```
 ADL Orchestrator (restarts itself)
 ├── Issue Triage (fire and forget)
-│   └── Triage Item Cycle (fire and forget, one per item)
+│   ├── Triage Item Cycle (fire and forget, one per item)
+│   └── Dependency Updates (fire and forget, Dependabot alerts)
 │       ├── Triage Context Gathering → Document Lifecycle
 │       └── Triage PO Decision → Document Lifecycle
 └── Single Issue Cycle (fire and forget)
@@ -132,7 +134,7 @@ Mentorship (no in-repo caller) → Context Gathering, Assessment, Plan Generatio
 
 Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
-Started by a tenant schedule: Branch Cleanup
+Started by a tenant schedule: Branch Cleanup, Dependency Updates
 Create Tenant has no in-repo starter.
 ```
 

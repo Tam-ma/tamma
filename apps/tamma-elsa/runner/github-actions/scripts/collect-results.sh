@@ -26,7 +26,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan hygiene"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -210,6 +210,21 @@ if [ "$TASK" = "security-scan" ]; then
   [ "$SUCCESS" = true ] || SECURITY_SCAN_JSON="null"
 fi
 
+# ── Task report (any task) ─────────────────────────────────────────────────
+# A plan can ask the agent for a structured report at .tamma/report.json (the
+# dependency-updates flow does). It is passed back only from a successful run,
+# and only when it is one JSON object of at most 64 KB. Anything else is null,
+# and the flow that asked for it treats a missing report as a failed run.
+REPORT_JSON="null"
+REPORT_FILE="${TAMMA_DIR}/report.json"
+if [ "$SUCCESS" = true ] && [ -f "$REPORT_FILE" ] && [ ! -L "$REPORT_FILE" ] && command -v jq >/dev/null 2>&1; then
+  REPORT_BYTES="$(wc -c < "$REPORT_FILE" | tr -dc '0-9')"
+  if [ "${REPORT_BYTES:-0}" -gt 0 ] && [ "${REPORT_BYTES:-0}" -le 65536 ] \
+      && jq -e 'type == "object"' "$REPORT_FILE" >/dev/null 2>&1; then
+    REPORT_JSON="$(jq -c . "$REPORT_FILE")"
+  fi
+fi
+
 # ── Log summary ────────────────────────────────────────────────────────────
 LOG_SUMMARY=""
 if [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -f "${TAMMA_DIR}/agent.log" ]; then
@@ -237,6 +252,7 @@ if command -v jq >/dev/null 2>&1; then
     --arg agent_version "$AGENT_VERSION" \
     --argjson review "$REVIEW_JSON" \
     --argjson security_scan "$SECURITY_SCAN_JSON" \
+    --argjson report "$REPORT_JSON" \
     --arg hygiene_outcome "$HYGIENE_OUTCOME" \
     --argjson hygiene_secrets "$HYGIENE_SECRETS" \
     --arg push_outcome "$PUSH_OUTCOME" \
@@ -257,6 +273,7 @@ if command -v jq >/dev/null 2>&1; then
       agent_version: (if $agent_version == "" then null else $agent_version end),
       review: $review,
       security_scan: $security_scan,
+      report: $report,
       hygiene: (if $hygiene_outcome == "" then null else {
         workflow_id: "git-commit-push",
         step_id: "hygiene-check",
@@ -295,7 +312,7 @@ if command -v jq >/dev/null 2>&1; then
         else . end
     ' "${RESULT_PATH}.raw" > "$RESULT_PATH" 2>/dev/null || [ ! -s "$RESULT_PATH" ]; then
     # Redaction could not run, so the free text is not sent at all.
-    jq '.success = false | .review = null | .security_scan = null | .agent_log_summary = null
+    jq '.success = false | .review = null | .security_scan = null | .report = null | .agent_log_summary = null
         | .error_message = "The result could not be checked for secrets, so its verdict, report and log are not sent."' \
       "${RESULT_PATH}.raw" > "$RESULT_PATH"
   fi
@@ -337,6 +354,7 @@ else
   "agent_version": null,
   "review": null,
   "security_scan": null,
+  "report": null,
   "hygiene": null
 }
 EOF

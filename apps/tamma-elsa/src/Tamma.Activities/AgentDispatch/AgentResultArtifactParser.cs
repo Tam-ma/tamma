@@ -83,6 +83,7 @@ public static class AgentResultArtifactParser
                 AgentVersion: Clamp(ReadString(root, "agent_version"), MaxShortStringChars),
                 Review: ReadReview(root),
                 SecurityScan: ReadSecurityScan(root),
+                Report: ReadReport(root),
                 Hygiene: ReadHygiene(root));
         }
         catch (JsonException)
@@ -99,6 +100,21 @@ public static class AgentResultArtifactParser
         => root.TryGetProperty("security_scan", out var s)
             ? Tamma.Core.Security.SecurityScanReport.Read(s)
             : null;
+
+    /// <summary>The runner passes a report of at most 64 KB; anything larger is dropped here too.</summary>
+    public const int MaxReportChars = 64 * 1024;
+
+    /// <summary>
+    /// The <c>report</c> object (the structured report a plan asked the agent to write at
+    /// <c>.tamma/report.json</c>) as compact JSON, or null when absent, not an object, or too
+    /// large. The flow that asked for it reads and checks the contents.
+    /// </summary>
+    internal static string? ReadReport(JsonElement root)
+    {
+        if (!root.TryGetProperty("report", out var r) || r.ValueKind != JsonValueKind.Object) return null;
+        var json = r.GetRawText();
+        return json.Length > MaxReportChars ? null : json;
+    }
 
     public const int MaxReviewComments = 200;
     public const int MaxReviewTextChars = 4 * 1024;
