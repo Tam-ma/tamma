@@ -120,6 +120,7 @@ internal sealed class GitHubPrFileDto
 internal sealed class GitHubCompareDto
 {
     [JsonPropertyName("files")] public List<GitHubPrFileDto>? Files { get; set; }
+    [JsonPropertyName("commits")] public List<GitHubCommitDto>? Commits { get; set; }
 }
 
 internal sealed class GitHubCommentDto

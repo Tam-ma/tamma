@@ -477,6 +477,18 @@ public class TammaApiClient
         return GetAsync<GitCallResponse>(url, tenantId, ct);
     }
 
+    /// <summary>branch-cleanup — read every Tamma branch's facts via
+    /// <c>GET /api/v1/git/{owner}/{repo}/branch-cleanup-scan</c>. Null on any non-2xx /
+    /// transport failure (the caller then deletes nothing).</summary>
+    public virtual Task<GitCallResponse?> ScanBranchesForCleanupAsync(
+        string repo, string? correlationId = null, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/branch-cleanup-scan";
+        if (!string.IsNullOrWhiteSpace(correlationId))
+            url += $"?correlationId={Uri.EscapeDataString(correlationId)}";
+        return GetAsync<GitCallResponse>(url, tenantId, ct);
+    }
+
     /// <summary>Story 38 (Phase 1) — delete a branch via
     /// <c>DELETE /api/v1/git/{owner}/{repo}/branches?branch=&amp;correlationId=</c>. The
     /// branch name (may carry a slash) travels as a query param. Write op — fail-closed

@@ -871,6 +871,53 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         });
     }
 
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<PullRequest>>> ListPullRequestsForBranchAsync(
+        string owner, string repoName, string sourceBranch, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceBranch);
+
+        // One page is enough: a Tamma branch carries one PR, rarely a few.
+        var headFilter = $"{owner}:{sourceBranch}";
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}/pulls" +
+                   $"?state=all&head={Encode(headFilter)}&sort=updated&direction=desc&per_page=100";
+        var result = await _http
+            .GetJsonAsync<List<GitHubPullRequestDto>>(path, ct)
+            .ConfigureAwait(false);
+        return result.Map(list =>
+        {
+            IReadOnlyList<PullRequest> prs = list.Select(MapPullRequest).ToList();
+            return prs;
+        });
+    }
+
+    /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<Commit>>> ListBranchOnlyCommitsAsync(
+        string owner, string repoName, string branch, string baseRef, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+        ArgumentException.ThrowIfNullOrWhiteSpace(baseRef);
+
+        var path = $"/repos/{Encode(owner)}/{Encode(repoName)}" +
+                   $"/compare/{Encode(baseRef)}...{Encode(branch)}";
+        var result = await _http.GetJsonAsync<GitHubCompareDto>(path, ct).ConfigureAwait(false);
+        return result.Map(dto =>
+        {
+            IReadOnlyList<Commit> commits = (dto.Commits ?? [])
+                .Select(c => new Commit(
+                    Sha: c.Sha ?? string.Empty,
+                    Message: c.Commit?.Message ?? string.Empty,
+                    AuthorName: c.Commit?.Author?.Name ?? string.Empty,
+                    Timestamp: c.Commit?.Author?.Date ?? default))
+                .ToList();
+            return commits;
+        });
+    }
+
     // ================================================================
     // Epic 31 P3 (seam 5) — the engine-callback verbs: issue listing,
     // issue creation, security-alert reads. Absorbed from

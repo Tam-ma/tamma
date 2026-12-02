@@ -323,6 +323,22 @@ public interface IGitPlatformClient
         string owner, string repoName, string userLogin, CancellationToken ct = default)
         => Task.FromResult(PlatformResult<RepoPermission>.FromError(Unsupported("repo permission lookup")));
 
+    /// <summary>List every pull request (open, closed or merged) whose source branch is
+    /// <paramref name="sourceBranch"/>, newest first. Used by branch-cleanup to decide whether a
+    /// Tamma branch is still needed. Drivers without it answer <c>capability_unsupported</c>;
+    /// the caller then keeps the branch.</summary>
+    Task<PlatformResult<IReadOnlyList<PullRequest>>> ListPullRequestsForBranchAsync(
+        string owner, string repoName, string sourceBranch, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<PullRequest>>.FromError(Unsupported("pull request listing by branch")));
+
+    /// <summary>List the commits on <paramref name="branch"/> that are not on
+    /// <paramref name="baseRef"/> (the branch's own work). Used by branch-cleanup to spot a
+    /// human's commit. Drivers without it answer <c>capability_unsupported</c>; the caller then
+    /// keeps the branch.</summary>
+    Task<PlatformResult<IReadOnlyList<Commit>>> ListBranchOnlyCommitsAsync(
+        string owner, string repoName, string branch, string baseRef, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<Commit>>.FromError(Unsupported("branch-only commit listing")));
+
     /// <summary>The login of the account the driver's credential acts as (Tamma's own
     /// identity on this platform). Used to ignore Tamma's own comments when the platform does
     /// not flag them as a bot. Drivers without it answer <c>capability_unsupported</c>.</summary>

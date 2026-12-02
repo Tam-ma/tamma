@@ -14,6 +14,8 @@ Line references without a path point into the source file above.
 
 Creates the feature branch for one issue on the Git platform. The base branch and the conflict strategy can be set by the caller. A failure takes its own path, so a caller never gets a branch name when no branch was made.
 
+Branch names are `tamma/{issueNumber}-{title-slug}` (for example `tamma/42-add-oauth-login`). Branches made before this used `adl/`; Tamma still recognises those. [Branch Cleanup](Workflow-Branch-Cleanup) deletes Tamma branches that are no longer needed.
+
 ## Steps
 
 1. **Read Inputs** (line 71). Reads the inputs. When `issueTitle` is empty, it takes the title from `workItemJson` (`title`, `Title`, `name` or `Name`). Defaults: `baseBranch` = `main`, `conflictStrategy` = `suffix`.
@@ -63,4 +65,4 @@ None.
 
 ---
 
-_See also: [Single Issue Cycle](Workflow-Single-Issue-Cycle) · [Pull Request](Workflow-Pull-Request) · [Workflows](Workflows)_
+_See also: [Single Issue Cycle](Workflow-Single-Issue-Cycle) · [Pull Request](Workflow-Pull-Request) · [Branch Cleanup](Workflow-Branch-Cleanup) · [Workflows](Workflows)_
