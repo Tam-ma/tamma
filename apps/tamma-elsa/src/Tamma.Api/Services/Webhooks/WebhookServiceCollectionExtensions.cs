@@ -124,6 +124,13 @@ public static class WebhookServiceCollectionExtensions
         services.AddSingleton<IWebhookHandler>(sp => BuildIssueReplyHandler(
             sp, PlatformKind.GitLab, "note"));
 
+        // (e) branch-sync — a push to a base branch starts branch-sync (conflicts only)
+        //     for each open, non-draft Tamma pull request on it. GitHub only: the one
+        //     platform with the update-branch call.
+        services.AddSingleton<IWebhookHandler>(sp => new BasePushBranchSyncWebhookHandler(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<ILogger<BasePushBranchSyncWebhookHandler>>()));
+
         // ── Dispatcher + handler registry ──
         // Built as a factory so every registered IWebhookHandler lands in the
         // dispatcher's registry at first resolve — no hosted service needed

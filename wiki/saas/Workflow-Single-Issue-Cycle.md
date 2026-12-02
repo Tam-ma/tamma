@@ -45,13 +45,14 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
        design               -> design-proposal
        docs                 -> left for a person, recorded
        anything else        -> error
+10a. Branch sync         (branch-sync)           update from base, resolve conflicts; needs human -> needsHuman
 11. CI gate               (ci-with-debug-retry)   fail -> error; platform cannot run CI -> skipped, recorded
 11a. Security scan        (security-scan)         blocked / runner too old -> needsHuman; unavailable -> continue
 11b. Code review panel    (code-review-panel)     request_changes / runner too old -> needsHuman; unreadable -> error
 11c. Mark PR ready for review
 11d. Still the judged commit?                     moved / unreadable -> needsHuman
 12. Merge approval        (merge-approval, a person decides)
-       merge -> continue | reject / stale -> needsHuman | escalated -> error
+       merge -> continue | synced (branch changed) -> back to 11a | reject / stale -> needsHuman | escalated -> error
 13. Wait for PR merged                            not confirmed in time -> needsHuman
 14. Deployment            (deployment-pipeline: dev -> staging -> prod)   failed -> error
 15. Close the issue (confirmed), report, finish   -> success, or partial when a task was left for a person
@@ -73,7 +74,8 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 7 | `branch-creation` | Creates a feature branch for the issue |
 | 8 | `pull-request` | Creates a **draft** PR before any code |
 | 9 | `test-case-creation` (sub-workflow, wait) | Produces the test specification from the tasks |
-| 10 | Task loop | Runs the tasks one at a time. A code, infra or chore task is a coding agent run in the repository's own GitHub Actions; the cycle waits for it on a bookmark. The run carries a role and action for the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure`. The API checks the pair against the role/action taxonomy and adds the tenant's prompt for it to the run's plan; runner 1.3.1 or later puts that prompt at the top of the agent's instructions. An older runner requires an upgrade on the work branch before the task can start. A bad pair or a prompt that cannot be resolved fails the dispatch. A failed run goes to `tdd-with-debug-retry`. Test, investigation and design tasks go to their own sub-workflows. A docs task is left for a person and recorded. An unknown task kind fails the cycle |
+| 10 | Task loop | Runs the tasks one at a time. A code, infra or chore task is a coding agent run in the repository's own GitHub Actions; the cycle waits for it on a bookmark. The run carries a role and action for the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure`. The API checks the pair against the role/action taxonomy and adds the tenant's prompt for it to the run's plan; runner 1.5.0 or later puts that prompt at the top of the agent's instructions. An older runner requires an upgrade on the work branch before the task can start. A bad pair or a prompt that cannot be resolved fails the dispatch. A failed run goes to `tdd-with-debug-retry`. Test, investigation and design tasks go to their own sub-workflows. A docs task is left for a person and recorded. An unknown task kind fails the cycle |
+| 10a | `branch-sync` (sub-workflow, wait) | Brings the branch up to date with its base before CI. An agent resolves conflicts; unsure files, migrations and CI config go to a person (`needs-human`). CI runs next anyway. See [Branch Sync](Workflow-Branch-Sync) |
 | 11 | CI gate | `ci-with-debug-retry` runs once the task loop is done. **Only a CI pass proceeds** — a failure fails the cycle loudly and can never reach the merge gate. On a platform that cannot run CI the gate is skipped with an audit event |
 | 11a | `security-scan` (sub-workflow, wait) | The runner's deterministic scan: secrets, vulnerable dependencies, static analysis where available. **Blocked** stops the cycle and hands the issue to a person, with the findings on the pull request. **Unavailable** is recorded as not passed and the cycle continues to the human gate. See [Security Scan](Workflow-Security-Scan) |
 | 11b | `code-review-panel` (sub-workflow, wait) | One read-only review of the diff per role: senior developer, security, tester, architect. Any **request changes** hands the issue to a person, with the findings on the pull request. An unreadable result fails the cycle. Only an all-approve result continues. See [Code Review Panel](Workflow-Code-Review-Panel) |
@@ -153,7 +155,7 @@ After CI, two awaited sub-workflows run before a person is asked to approve the 
 
 ### When the Tamma runner is too old
 
-Both gates need runner 1.2.0 on the pull request's base branch. If the runner there is older, the cycle does not end in an error. It comments on the issue and the pull request — "Upgrade the Tamma runner to 1.3.1 to enable code review and security scan", with the upgrade command — adds `needs-human`, records `REVIEW_GATES.RUNNER.OUTDATED`, reports `needsHuman` and stops. See [GitHub Integration](GitHub-Integration) for the upgrade steps.
+Both gates need runner 1.2.0 on the pull request's base branch. If the runner there is older, the cycle does not end in an error. It comments on the issue and the pull request — "Upgrade the Tamma runner to 1.5.0 to enable code review and security scan", with the upgrade command — adds `needs-human`, records `REVIEW_GATES.RUNNER.OUTDATED`, reports `needsHuman` and stops. See [GitHub Integration](GitHub-Integration) for the upgrade steps.
 
 ## Only the judged commit is merged
 
@@ -162,7 +164,7 @@ The scan report and every review name the commit they ran on. Tamma checks that 
 1. **When the merge gate is about to open.** The cycle reads the head of the PR branch. If it is not the judged commit, if it cannot be read, or if the scan and the reviews judged different commits, the gate does not open. The cycle comments on the issue, adds `needs-human`, records `REVIEW_GATES.HEAD.MOVED`, reports `needsHuman` and stops.
 2. **Right before the merge.** The merge gate passes the judged commit along, and the Tamma API reads the head again just before it merges. If the branch moved, nothing is merged; the gate returns `stale` and the cycle hands the issue to a person the same way. On GitHub the merge request itself also names the judged commit, so GitHub refuses the merge if the branch moved in between. On the other platforms only Tamma's read just before the merge guards it. See [Merge Approval](Workflow-Merge-Approval).
 
-Tamma does not re-run the scan and the review by itself when the branch moves. A person reviews the new commits or re-runs the cycle.
+When the person picks **Merge**, the merge gate first runs [Branch Sync](Workflow-Branch-Sync). If that changed the branch (or the branch moved since it was judged), nothing is merged: the gate reports `synced`, and the cycle runs CI, the security scan and the review panel on the new commit, then asks for merge approval again. A second head change at the merge gate goes to a person.
 
 If neither gate produced a result for a commit (the scan was unavailable and the platform has no review mode), there is nothing to compare, and the person at the merge gate is the only judge. The cycle records this as `REVIEW_GATES.HEAD.UNPINNED` when the gate opens: the merge is not tied to a judged commit.
 
@@ -247,4 +249,4 @@ Earlier versions of this page had three more sections: "Key Design Changes (from
 
 ---
 
-_See also: [ADL Orchestrator](Workflow-ADL-Orchestrator) | [Security Scan](Workflow-Security-Scan) | [Code Review Panel](Workflow-Code-Review-Panel) | [Merge Approval](Workflow-Merge-Approval) | [Deployment Pipeline](Workflow-Deployment-Pipeline) | [Workflows Index](Workflows)_
+_See also: [ADL Orchestrator](Workflow-ADL-Orchestrator) | [Security Scan](Workflow-Security-Scan) | [Code Review Panel](Workflow-Code-Review-Panel) | [Merge Approval](Workflow-Merge-Approval) | [Branch Sync](Workflow-Branch-Sync) | [Deployment Pipeline](Workflow-Deployment-Pipeline) | [Workflows Index](Workflows)_

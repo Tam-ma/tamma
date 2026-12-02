@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.3.1
+# tamma-runner-version: 1.5.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #

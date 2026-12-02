@@ -479,6 +479,17 @@ public sealed record GitPrDraftRequest
     [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
 }
 
+/// <summary>Mirrors <c>Tamma.Api.Services.Git.SyncBranchRequest</c>
+/// (<c>POST .../pull-requests/{n}/sync</c>).</summary>
+public sealed record GitSyncBranchRequest
+{
+    [JsonPropertyName("baseBranch")] public string? BaseBranch { get; init; }
+    [JsonPropertyName("branchName")] public string? BranchName { get; init; }
+
+    [JsonPropertyName("conflictsOnly")] public bool ConflictsOnly { get; init; }
+    [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
+}
+
 /// <summary>
 /// Engine→API wire response for the git-mediation endpoints. Mirrors
 /// <c>Tamma.Api.Services.Git.GitMediationResult</c>. KEY-FREE: only the
@@ -515,6 +526,9 @@ public sealed record GitCallResponse
     [JsonPropertyName("reviewersSkipped")] public bool? ReviewersSkipped { get; init; }
     [JsonPropertyName("reviewCommentDowngraded")] public bool? ReviewCommentDowngraded { get; init; }
     [JsonPropertyName("appliedMergeStrategy")] public string? AppliedMergeStrategy { get; init; }
+
+    // branch-sync — the platform mergeable state the sync decided on.
+    [JsonPropertyName("mergeableState")] public string? MergeableState { get; init; }
 
     [JsonPropertyName("issueStatus")] public string? IssueStatus { get; init; }
 

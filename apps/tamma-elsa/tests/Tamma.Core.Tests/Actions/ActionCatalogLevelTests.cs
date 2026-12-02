@@ -133,6 +133,7 @@ public class ActionCatalogLevelTests
         ["effect:tracker.iteration.apply-plan"] = 20,
         // ── Level 25 — write code on a branch (24) ──
         ["agent-action:address-review-comments"] = 25,
+        ["agent-action:resolve-conflicts"] = 25,
         ["agent-action:author-ui-spec"] = 25,
         ["agent-action:design-api-contract"] = 25,
         ["agent-action:design-data-model"] = 25,
@@ -176,6 +177,7 @@ public class ActionCatalogLevelTests
         ["effect:git.pull-request.request-reviewers"] = 35,
         ["effect:git.pull-request.label"] = 35,
         ["effect:git.pull-request.set-draft"] = 35,
+        ["effect:git.pull-request.sync-branch"] = 35,
         ["effect:git.issue.create"] = 35,
         ["effect:git.issue.comment"] = 35,
         ["effect:git.issue.labels.set"] = 35,
@@ -312,7 +314,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(195, "195 = 196 − effect:deploy.uat (retired); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(197, "197 = 196 − effect:deploy.uat + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]

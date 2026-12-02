@@ -17,6 +17,7 @@ const saasWorkflowPages = [
   'Task-Creation',
   'Task-Review',
   'Branch-Creation',
+  'Branch-Sync',
   'Test-Case-Creation',
   'TDD-Cycle',
   'Git-Commit-Push',

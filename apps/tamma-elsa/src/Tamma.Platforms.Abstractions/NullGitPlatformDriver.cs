@@ -180,6 +180,11 @@ public sealed class NullGitPlatformDriver : IGitPlatformDriver
             CommitFilesRequest request, CancellationToken ct = default) =>
             CapabilityUnsupported<FileCommit>();
 
+        public Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+            string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+            bool rebase = false, CancellationToken ct = default) =>
+            CapabilityUnsupported<bool>();
+
         public Task<PlatformResult<SecurityAlerts>> ListSecurityAlertsAsync(
             string owner, string repoName, string alertType, CancellationToken ct = default) =>
             CapabilityUnsupported<SecurityAlerts>();

@@ -175,10 +175,10 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 .ConfigureAwait(false);
 
         var hasRole = AgentRunRolePrompt.IsRequested(body.Role, body.Action);
-        if (hasRole && RequiredRunnerVersion(body.Inputs) is not null)
+        if (hasRole && (RequiredRunnerVersion(body.Inputs) is not null || IsResolveConflictsTask(body.Inputs)))
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                 AgentDispatchFailureCodes.DispatchRejected,
-                "Review and security scan runs use their own runner instructions.", null, ct).ConfigureAwait(false);
+                "Review, security scan and conflict resolution runs use their own runner instructions.", null, ct).ConfigureAwait(false);
 
         if (body.Inputs?.TryGetValue("plan_json", out var suppliedPlan) == true
             && AgentRunRolePrompt.HasRoleMetadata(suppliedPlan))
@@ -220,6 +220,12 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 $"'{body.Ref}', the branch it judges. It was not dispatched.",
                 null, ct).ConfigureAwait(false);
 
+        if (IsResolveConflictsTask(body.Inputs) && (driver.Kind != PlatformKind.GitHub || IsDispatchedOnTheBranchItJudges(body)))
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                "Conflict resolution requires the GitHub runner on the pull request's base branch.",
+                null, ct).ConfigureAwait(false);
+
         // AC-8 — workflow-file pre-check, expressed through the abstraction:
         // for platforms that dispatch BY FILE (everything but GitLab's
         // pipeline-per-ref model) probe the file on the dispatched ref. Only a
@@ -246,7 +252,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                     AgentDispatchFailureCodes.RunnerOutdated,
                     $"The dispatch ref '{body.Ref}' needs Tamma runner {RolePromptRunnerVersion} or later to use a role prompt. " +
-                    $"Upgrade it: POST /api/v1/repos/{owner}/{name}/runner/install, or install-runner.sh --upgrade.",
+                    $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
                     null, ct).ConfigureAwait(false);
 
             // A runner older than the version that added a read-only task treats that task
@@ -266,9 +272,26 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         probe is PlatformResult<byte[]>.Ok
                             ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a {what} needs " +
                               $"{required} or later. Older runners implement instead, so the {what} was not dispatched. " +
-                              $"Upgrade it: POST /api/v1/repos/{owner}/{name}/runner/install, or install-runner.sh --upgrade."
+                              $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade."
                             : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports a {what} " +
                               $"({required} or later), so the {what} was not dispatched.",
+                        null, ct)
+                        .ConfigureAwait(false);
+            }
+
+            // branch-sync: a runner older than 1.4.0 does not start the merge or check the
+            // agent's unsure files, so it would push a half-done resolution. Fail closed.
+            if (IsResolveConflictsTask(body.Inputs))
+            {
+                var installed = probe is PlatformResult<byte[]>.Ok read
+                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
+                    : null;
+                if (!RunnerSupports(installed, ResolveConflictsRunnerVersion))
+                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                        AgentDispatchFailureCodes.RunnerOutdated,
+                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
+                        $"resolving conflicts needs {ResolveConflictsRunnerVersion} or later, so it was not dispatched. " +
+                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
                         null, ct)
                         .ConfigureAwait(false);
             }
@@ -412,7 +435,8 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
-    internal const string RolePromptRunnerVersion = "1.3.1";
+    internal const string ShippedRunnerVersion = "1.5.0";
+    internal const string RolePromptRunnerVersion = "1.5.0";
 
     /// <summary>
     /// Validates the request's role and action and returns a copy whose <c>plan_json</c>
@@ -466,6 +490,14 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
             return (null, $"The serialized dispatch inputs are {length} bytes. The limit is {AgentRunRolePrompt.MaxInputsPayloadLength}.");
         return (body with { Inputs = inputs }, null);
     }
+
+    /// <summary>The first runner version with task=resolve-conflicts (branch-sync).</summary>
+    internal const string ResolveConflictsRunnerVersion = "1.4.0";
+
+    internal const string ResolveConflictsTask = "resolve-conflicts";
+
+    internal static bool IsResolveConflictsTask(IReadOnlyDictionary<string, string>? inputs) =>
+        string.Equals(TaskOf(inputs), ResolveConflictsTask, StringComparison.OrdinalIgnoreCase);
 
     internal const string ReviewTask = "review";
     internal const string SecurityScanTask = "security-scan";
