@@ -104,22 +104,21 @@ public class FalseDeliveryTests
         // The merge path is reachable only through the panel's result.
         g.HasEdge("CiOk", "CheckUndraftSupported", "True").Should().BeFalse();
         g.HasEdge("MarkCiSkipped", "CheckUndraftSupported").Should().BeFalse();
-        g.Sources("CheckUndraftSupported").Should().Equal("ReviewApproved");
+        // The review approves → final acceptance → only an accept reaches the un-draft.
+        g.Sources("CheckUndraftSupported").Should().Equal("AcceptanceRoute");
+        g.HasEdge("ReviewApproved", "FinalAcceptance", "True").Should().BeTrue();
+        g.HasEdge("AcceptanceRoute", "CheckUndraftSupported", "Accept").Should().BeTrue();
         g.HasEdge("ReviewPanel", "ReviewPanelOk").Should().BeTrue();
         g.HasEdge("ReviewPanelOk", "PanelRunnerOutdated", "True").Should().BeTrue();
         g.HasEdge("PanelRunnerOutdated", "ReviewApproved", "False").Should().BeTrue();
-        g.HasEdge("ReviewApproved", "CheckUndraftSupported", "True").Should().BeTrue();
         g.HasEdge("ReviewPanelOk", "EmitStepFailed", "False").Should().BeTrue("an unreadable or unposted result fails the cycle loud");
         g.Reachable("ReviewPanelOk", "False").Should().NotContain("MergeApprovalGate");
 
-        // request_changes → a person, never a fix round that changes nothing (review-fix
-        // does not commit yet) and never the merge gate.
-        g.HasEdge("ReviewApproved", "ReportReviewChangesRequested", "False").Should().BeTrue();
-        g.HasEdge("ReviewApproved", "NotifyReviewChangesRequested", "False").Should().BeTrue();
-        g.Reachable("ReviewApproved", "False").Should().NotContain("MergeApprovalGate")
-            .And.NotContain("ReviewPanel", "there is no re-review of an unchanged branch");
-        g.Flowchart.Activities.Select(a => a.Id).Should().NotContain("DispatchReviewFix",
-            "a fix round that cannot change the branch must not report success");
+        g.HasEdge("ReviewApproved", "ReviewCanRevise", "False").Should().BeTrue();
+        g.HasEdge("ReviewCanRevise", "IncrCodeRevision", "True").Should().BeTrue();
+        g.HasEdge("ReviewCanRevise", "ReportReviewChangesRequested", "False").Should().BeTrue();
+        g.HasEdge("ReviewCanRevise", "NotifyReviewChangesRequested", "False").Should().BeTrue();
+        g.Reachable("ReviewCanRevise", "False").Should().NotContain("MergeApprovalGate");
     }
 
     private static Dictionary<string, object> PanelResult(string decision, bool posted = true)

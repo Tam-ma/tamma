@@ -407,6 +407,7 @@ public sealed class TaskFlowRouterTests
             elsa.AddWorkflow<RouterStubs.CodeReview>();
             elsa.AddWorkflow<RouterStubs.SecurityScan>();
             elsa.AddWorkflow<RouterStubs.CodeReviewPanel>();
+            elsa.AddWorkflow<RouterStubs.FinalAcceptance>();
             elsa.AddWorkflow<RouterStubs.MergeApproval>();
             elsa.AddWorkflow<RouterStubs.CreateIssues>();
             elsa.AddWorkflow<RouterStubs.Deployment>();
@@ -585,6 +586,7 @@ public sealed class TaskFlowRouterTests
         public sealed class BranchSync : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "branch-sync", () => new() { ["outcome"] = "up_to_date", ["changed"] = false }); }
         public sealed class CodeReview : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review", () => new()); }
         public sealed class SecurityScan : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "security-scan", () => new() { ["status"] = "passed", ["reported"] = true }); }
+        public sealed class FinalAcceptance : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "final-acceptance", () => new() { ["decision"] = "accept", ["recorded"] = true }); }
         public sealed class CodeReviewPanel : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review-panel", () => new() { ["decision"] = "approve", ["findingsPosted"] = true }); }
         public sealed class MergeApproval : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "merge-approval", () => new() { ["outcome"] = "reject" }); }
         public sealed class CreateIssues : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "create-issues", () => new()); }

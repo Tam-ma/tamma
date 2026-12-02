@@ -396,6 +396,10 @@ public class ContractBindingTests
             [("senior_developer", "code-review")] =
                 "CodeReviewWorkflow.StoreAnalysis keeps the raw response text (analysisText) and feeds it " +
                 "into the mentor-feedback call — no structured slice",
+            [("product_owner", "review-acceptance")] =
+                "lenient-degrade: FinalAcceptanceWorkflow reads the last JSON object with " +
+                "FinalAcceptance.ReadDecision (decision / gaps / summary); anything unreadable becomes " +
+                "needs_human, and the tester's per-criterion results gate acceptance on their own",
             [("tech_writer", "summarize-changes")] =
                 "PR description prose: PullRequestWorkflow.CaptureDescription takes the raw text and the " +
                 "create-PR activity falls back deterministically when it is empty",

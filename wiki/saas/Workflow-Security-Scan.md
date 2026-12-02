@@ -94,6 +94,7 @@ The scan needs runner 1.2.0 on the base branch. If the runner is older, the scan
 | `issueNumber` | int | Issue number |
 | `prNumber` | int | Pull request number |
 | `tenantId` | string | Owning tenant |
+| `round` | int | Optional rework round (default 0). Each round's scan run gets its own session id, so a re-scan after a gap fix never reuses the first run |
 
 ## Outputs
 

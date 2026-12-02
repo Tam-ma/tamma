@@ -94,6 +94,7 @@ GitLab's runner has no read-only review mode. There the panel is skipped: the wo
 | `conventions` | string | Repository conventions, for the review prompt |
 | `tenantId` | string | Owning tenant |
 | `panelRulesJson` | string | Optional panel rules. Default: the four-role panel above |
+| `round` | int | Optional rework round (default 0). Each round's review runs get their own session ids, so a re-review after a gap fix never reuses the first run |
 
 ## Outputs
 

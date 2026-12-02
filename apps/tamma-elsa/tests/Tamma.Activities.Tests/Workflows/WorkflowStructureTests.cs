@@ -478,8 +478,10 @@ public class WorkflowStructureTests
         // 175 → 200: the requirements stage (ambiguity scoring, clarifying questions, the
         // hand-off and the automation verdict, #591) and the two pull-request gates with
         // the judged-commit check (#592) landed together, taking it to 179.
-        flowchart.Activities.Count.Should().BeLessThan(200,
-            "SingleIssueCycleWorkflow should not exceed 200 activities");
+        // 200 → 210: final acceptance (#607) and the merge-time branch sync recheck (#610)
+        // landed together, taking it to 203.
+        flowchart.Activities.Count.Should().BeLessThan(210,
+            "SingleIssueCycleWorkflow should not exceed 210 activities");
     }
 
     [Test]

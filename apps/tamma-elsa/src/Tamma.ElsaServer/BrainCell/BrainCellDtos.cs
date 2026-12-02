@@ -182,10 +182,24 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public int? FilesUntracked { get; init; }
 
+    /// <summary>The <c>accept</c> stage's counts. Never criterion text.</summary>
+    [JsonPropertyName("acceptance")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public AcceptanceCounts? Acceptance { get; init; }
+
     /// <summary>Triage stages only: the fixed label values the step decided (never issue text).</summary>
     [JsonPropertyName("triage")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TriageReceipt? Triage { get; init; }
+}
+
+/// <summary>Final acceptance counts on an <c>accept</c> receipt.</summary>
+public sealed class AcceptanceCounts
+{
+    [JsonPropertyName("criteria")] public required int Criteria { get; init; }
+    [JsonPropertyName("met")] public required int Met { get; init; }
+    [JsonPropertyName("unmet")] public required int Unmet { get; init; }
+    [JsonPropertyName("untested")] public required int Untested { get; init; }
 }
 
 /// <summary>

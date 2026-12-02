@@ -121,6 +121,8 @@ public class BrainCellBridgeExecutionTests
         r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
         ExpectExecute(r, "review");
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        ExpectExecute(r, "accept");
+        r = await NextAsync(r, "accept", Accepted());
         r.Decision.Should().BeOfType<InternalCellDecision.Complete>();
 
         // Blocked on v1 escalates directly, never awaits human.
@@ -172,6 +174,9 @@ public class BrainCellBridgeExecutionTests
         ExpectExecute(r, "review").Role.Should().Be(BrainRole.Reviewer);
 
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded, reviewApproved: true));
+        ExpectExecute(r, "accept").ExactCalls.OfType<ExactCall.ProviderTurn>().Select(c => c.Role)
+            .Should().Equal(BrainRole.Tester, BrainRole.Reviewer);
+        r = await NextAsync(r, "accept", Accepted());
         ExpectExecute(r, "push").ExactCalls.Should().ContainSingle().Which.Should().Be(new ExactCall.GitAction("push"));
 
         r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded, actionOutcome: ActionOutcome.Done, actionKey: "push"));
@@ -701,6 +706,7 @@ public class BrainCellBridgeExecutionTests
         r = await NextAsync(r, "verify", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "sync", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "review", Receipt(ReceiptStatus.Succeeded));
+        r = await NextAsync(r, "accept", Accepted());
         r = await NextAsync(r, "push", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "open_pull_request", Receipt(ReceiptStatus.Succeeded));
         r = await NextAsync(r, "merge", Receipt(ReceiptStatus.Succeeded));
@@ -1051,10 +1057,10 @@ public class BrainCellBridgeExecutionTests
     private async Task<InternalCellDirectiveResponse> DriveToAsync(string title, string stage, List<string>? labels = null)
     {
         var r = await StartAsync(title, labels);
-        foreach (var s in new[] { "plan", "implement", "verify", "sync", "review", "push", "open_pull_request", "merge" })
+        foreach (var s in new[] { "plan", "implement", "verify", "sync", "review", "accept", "push", "open_pull_request", "merge" })
         {
             if (s == stage) return r;
-            r = await NextAsync(r, s, Receipt(ReceiptStatus.Succeeded));
+            r = await NextAsync(r, s, s == "accept" ? Accepted() : Receipt(ReceiptStatus.Succeeded));
         }
         return r;
     }
@@ -1128,7 +1134,7 @@ public class BrainCellBridgeExecutionTests
 
     private static StepReceipt Receipt(
         ReceiptStatus status, bool? testsPassed = null, bool? reviewApproved = null, string? notes = null,
-        ActionOutcome? actionOutcome = null, string? actionKey = null, bool? changed = null) => new()
+        ActionOutcome? actionOutcome = null, string? actionKey = null, AcceptanceCounts? acceptance = null, bool? changed = null) => new()
     {
         Status = status,
         Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('a', 64), ByteLen = 10, Summary = "s" } },
@@ -1137,8 +1143,13 @@ public class BrainCellBridgeExecutionTests
         Notes = notes,
         ActionOutcome = actionOutcome,
         ActionKey = actionKey,
+        Acceptance = acceptance,
         Changed = changed,
     };
+
+    /// <summary>An accept-stage receipt with every criterion met.</summary>
+    private static StepReceipt Accepted()
+        => Receipt(ReceiptStatus.Succeeded, acceptance: new AcceptanceCounts { Criteria = 2, Met = 2, Unmet = 0, Untested = 0 });
 
     private static ProviderOffer Offer(string provider, ModelTier tier)
         => new() { Provider = provider, Models = new() { new ModelOffer { ModelId = provider + "-" + tier, Tier = tier } } };
