@@ -1,3 +1,4 @@
+using Tamma.Core.Acceptance;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
@@ -85,6 +86,8 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
         if (string.IsNullOrWhiteSpace(evt.RepoFullName)) return;
         if (!TryExtractReply(evt, out var reply)) return;
 
+        if (FinalAcceptance.IsAuthorAccept(reply.Body) && !reply.AuthoredIssue) return;
+
         // Who may answer: the issue author, or write access and up — never Tamma itself.
         AnswererCheck check;
         using (var scope = _scopeFactory.CreateScope())
@@ -121,6 +124,7 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
                 issueNumber = reply.IssueNumber,
                 body = reply.Body,
                 author = reply.Author,
+                authoredIssue = reply.AuthoredIssue,
             },
             Json, ct).ConfigureAwait(false);
 
@@ -205,7 +209,7 @@ public sealed class IssueReplyWebhookHandler : IWebhookHandler
 
         if (issueNumber <= 0 || string.IsNullOrWhiteSpace(body) || string.IsNullOrWhiteSpace(author)) return false;
         if (TammaCommentMarker.IsMarked(body)) return false;
-        if (!IssueReplyPolicy.IsSubstantive(body)) return false;
+        if (!FinalAcceptance.IsAuthorAccept(body) && !IssueReplyPolicy.IsSubstantive(body)) return false;
 
         reply = new IssueReply(issueNumber, body!, author, association, authoredIssue);
         return true;

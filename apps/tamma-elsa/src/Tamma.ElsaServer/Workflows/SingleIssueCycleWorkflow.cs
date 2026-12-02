@@ -115,6 +115,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // Review / revision tracking (must be declared before activities that reference them)
         var reviewNotes = builder.WithVariable<string>("ReviewNotes", "").Persisted();
         var planRevisionCount = builder.WithVariable<int>("PlanRevisionCount", 0).Persisted();
+        // One code revision budget after the PR exists, shared by review and acceptance.
+        var codeRevisionCount = builder.WithVariable<int>("CodeRevisionCount", 0).Persisted();
 
         // Sub-workflow results
         var subResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
@@ -1327,8 +1329,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         //     all-approve result reaches the merge gate. A platform with no read-only
         //     review mode skips the panel with an audit event and goes to the merge gate.
         //
-        // There is no automatic fix round: review-fix does not commit or push, so a
-        // "fixed" re-review would review the same branch again.
+        // Requested changes with actionable findings use the same fix run and budget
+        // as final acceptance. The runner's fix task commits and pushes the changes.
         // ================================================================
         var recheckedAfterSync = builder.WithVariable<bool>("RecheckedAfterSync", false).Persisted();
         var scanStatus = builder.WithVariable<string>("SecurityScanStatus", "").Persisted();
@@ -1337,6 +1339,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // opens, and by the API right before the merge.
         var scannedSha = builder.WithVariable<string>("ScannedSha", "").Persisted();
         var reviewedSha = builder.WithVariable<string>("ReviewedSha", "").Persisted();
+        var acceptedSha = builder.WithVariable<string>("AcceptedSha", "").Persisted();
+        var reviewMembersJson = builder.WithVariable<string>("ReviewMembersJson", "[]").Persisted();
         var judgedSha = builder.WithVariable<string>("JudgedSha", "").Persisted();
         var judgedHeadDetail = builder.WithVariable<string>("JudgedHeadDetail", "").Persisted();
         var scanRunnerOutdated = builder.WithVariable<bool>("ScanRunnerOutdated", false).Persisted();
@@ -1386,6 +1390,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             BranchName = new Input<string>(ctx => branchName.Get(ctx)),
             ScannedSha = new Input<string?>(ctx => scannedSha.Get(ctx)),
             ReviewedSha = new Input<string?>(ctx => reviewedSha.Get(ctx)),
+            AcceptedSha = new Input<string?>(ctx => acceptedSha.Get(ctx)),
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
@@ -1427,9 +1432,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["branchName"] = branchName.Get(ctx),
                 ["baseBranch"] = baseBranch.Get(ctx) ?? "",
                 ["issueNumber"] = issueNumber.Get(ctx),
-                ["round"] = recheckedAfterSync.Get(ctx) ? 1 : 0,
                 ["prNumber"] = prNumber.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                // Rework rounds, plus one after a merge-time branch sync.
+                ["round"] = codeRevisionCount.Get(ctx) + (recheckedAfterSync.Get(ctx) ? 1 : 0),
             }),
             WaitForCompletion = new(true),
             Result = new(subResult),
@@ -1496,12 +1502,13 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["branchName"] = branchName.Get(ctx),
                 ["baseBranch"] = baseBranch.Get(ctx) ?? "",
                 ["issueNumber"] = issueNumber.Get(ctx),
-                ["round"] = recheckedAfterSync.Get(ctx) ? 1 : 0,
                 ["prNumber"] = prNumber.Get(ctx),
                 ["prUrl"] = prUrl.Get(ctx) ?? "",
                 ["workItemJson"] = workItemJson.Get(ctx) ?? "",
                 ["conventions"] = conventions.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                // Rework rounds, plus one after a merge-time branch sync.
+                ["round"] = codeRevisionCount.Get(ctx) + (recheckedAfterSync.Get(ctx) ? 1 : 0),
             }),
             WaitForCompletion = new(true),
             Result = new(subResult),
@@ -1514,6 +1521,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 var result = subResult.Get(ctx);
                 prReviewDecision.Set(ctx, ReadString(result, "decision"));
                 reviewedSha.Set(ctx, ReadString(result, "headSha"));
+                reviewMembersJson.Set(ctx, ReadString(result, "membersJson"));
                 return IsReviewPanelResult(result);
             },
             failedStepId, failedDetail, "code-review",
@@ -1525,8 +1533,14 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         { Id = "ReviewApproved", Name = "Review Approved?" };
         reviewApproved.SetDisplayText("Review Approved?");
 
+        var reviewCanRevise = new FlowDecision(ctx =>
+            codeRevisionCount.Get(ctx) < Tamma.Core.Acceptance.FinalAcceptance.MaxRevisions
+            && ReviewReworkFindings(reviewMembersJson.Get(ctx)).Count > 0)
+        { Id = "ReviewCanRevise", Name = "Can Fix Review Findings?" };
+        reviewCanRevise.SetDisplayText("Can Fix Review Findings?");
+
         var reviewChangesStillRequested = NotifyIssue("NotifyReviewChangesRequested", repository, issueNumber,
-            "🔍 The code review panel requested changes. The findings are posted on the pull request. Tamma does not apply review fixes automatically yet, so a person needs to address them.",
+            "🔍 The code review panel requested changes. The findings are posted on the pull request. Tamma needs a person to address them.",
             new[] { "needs-human" });
 
         var reportReviewChangesRequested = new ReportCycleResultActivity
@@ -1535,6 +1549,126 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Reason = new("needsHuman"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
         };
         reportReviewChangesRequested.SetDisplayText("Report Review Changes Requested");
+
+        // ================================================================
+        // 11c. Final acceptance (final-acceptance, awaited): does the change do what the
+        //      issue asked, criterion by criterion? Runs after the review approves and
+        //      before the PR is un-drafted.
+        //      accept      → un-draft → merge gate.
+        //      gaps        → one coding run with the gap list ("fix"), then CI, scan,
+        //                    review and acceptance again. Spends the cycle's one revision
+        //                    budget (FinalAcceptance.MaxRevisions), shared with review rework.
+        //      needs_human → the child already wrote the comment and label: hand over.
+        //      error / unreadable → the loud sink (nothing is delivered).
+        // ================================================================
+        var acceptanceDecision = builder.WithVariable<string>("AcceptanceDecision", "").Persisted();
+        var acceptanceGapsJson = builder.WithVariable<string>("AcceptanceGapsJson", "[]").Persisted();
+        var reworkSessionKey = builder.WithVariable<string>("ReworkSessionKey", "").Persisted();
+        var acceptanceReworkSuccess = builder.WithVariable<bool>("AcceptanceReworkSuccess", false).Persisted();
+        var acceptanceReworkError = builder.WithVariable<string>("AcceptanceReworkError", "").Persisted();
+        // What the verifier is told about the tests. Set when CI passes.
+        const string noCiSummary = "CI did not run for this revision. Judge from the diff and the tests in it.";
+        var ciSummary = builder.WithVariable<string>("CiSummary", noCiSummary).Persisted();
+
+        var finalAcceptance = new DispatchWorkflow
+        {
+            Id = "FinalAcceptance",
+            Name = "Final Acceptance",
+            WorkflowDefinitionId = new(FinalAcceptanceWorkflow.DefinitionId),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["repository"] = repository.Get(ctx),
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["branchName"] = branchName.Get(ctx),
+                ["baseBranch"] = baseBranch.Get(ctx) ?? "",
+                ["prNumber"] = prNumber.Get(ctx),
+                ["prUrl"] = prUrl.Get(ctx) ?? "",
+                ["workItemJson"] = workItemJson.Get(ctx) ?? "",
+                ["conventions"] = conventions.Get(ctx) ?? "",
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+                ["testResults"] = ciSummary.Get(ctx) ?? "",
+                ["reviewedSha"] = reviewedSha.Get(ctx) ?? "",
+                ["canRevise"] = codeRevisionCount.Get(ctx) < Tamma.Core.Acceptance.FinalAcceptance.MaxRevisions,
+                ["round"] = codeRevisionCount.Get(ctx),
+            }),
+            WaitForCompletion = new(true),
+            Result = new(subResult),
+        };
+        finalAcceptance.SetDisplayText("Final Acceptance");
+
+        var acceptanceOk = StepGate("AcceptanceOk", "Acceptance Gave A Result?",
+            ctx =>
+            {
+                var result = subResult.Get(ctx);
+                acceptanceDecision.Set(ctx, ReadString(result, "decision"));
+                var gaps = ReadString(result, "gapsJson");
+                acceptanceGapsJson.Set(ctx, string.IsNullOrWhiteSpace(gaps) ? "[]" : gaps);
+                acceptedSha.Set(ctx, ReadString(result, "headSha"));
+                return IsAcceptanceResult(result)
+                    && (acceptanceDecision.Get(ctx) != Tamma.Core.Acceptance.FinalAcceptance.Gaps
+                        || codeRevisionCount.Get(ctx) < Tamma.Core.Acceptance.FinalAcceptance.MaxRevisions);
+            },
+            failedStepId, failedDetail, FinalAcceptanceWorkflow.DefinitionId,
+            ctx => DescribeAcceptanceFailure(subResult.Get(ctx)));
+
+        var acceptanceRoute = new FlowSwitch
+        {
+            Id = "AcceptanceRoute",
+            Name = "Acceptance Result",
+            Cases =
+            {
+                new FlowSwitchCase("Accept", ctx => acceptanceDecision.Get(ctx) == Tamma.Core.Acceptance.FinalAcceptance.Accept),
+                new FlowSwitchCase("Gaps", ctx => acceptanceDecision.Get(ctx) == Tamma.Core.Acceptance.FinalAcceptance.Gaps),
+                // needs_human (the gate above lets nothing else through)
+                new FlowSwitchCase("NeedsHuman", ctx => true),
+            },
+        };
+        acceptanceRoute.SetDisplayText("Acceptance Result");
+
+        var reportAcceptanceNeedsHuman = NeedsHumanReport("ReportAcceptanceNeedsHuman", "Report Acceptance Needs Human", issueNumber);
+
+        var incrementCodeRevision = Assign(codeRevisionCount, ctx =>
+        {
+            ciSummary.Set(ctx, noCiSummary);
+            reworkSessionKey.Set(ctx, Guid.NewGuid().ToString("N"));
+            acceptedSha.Set(ctx, "");
+            return (object)(codeRevisionCount.Get(ctx) + 1);
+        },
+            "IncrCodeRevision", "Increment Code Revision");
+
+        var notifyAcceptanceRework = NotifyIssue("NotifyAcceptanceRework", repository, issueNumber,
+            "🔁 Sending the change back to implement the findings. CI, the scan, the review and final acceptance will run again.");
+
+        // The gap fix: one coding run on the PR branch with the gap list as its plan slice.
+        var acceptanceRework = new WaitForAgentRunActivity
+        {
+            Id = "AcceptanceRework",
+            Name = "Fix Review Or Acceptance Findings",
+            Repository = new Input<string>(ctx => repository.Get(ctx)),
+            BranchName = new Input<string>(ctx => branchName.Get(ctx)),
+            IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
+            IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx)),
+            Task = new Input<string>("fix"),
+            PlanJson = new Input<string>(ctx => prReviewDecision.Get(ctx) == Tamma.Core.CodeReview.CodeReviewPanel.RequestChanges
+                ? ReviewReworkPlanJson(reviewMembersJson.Get(ctx), codeRevisionCount.Get(ctx))
+                : AcceptanceReworkPlanJson(acceptanceGapsJson.Get(ctx), codeRevisionCount.Get(ctx))),
+            SessionId = new Input<string>(ctx => string.Create(System.Globalization.CultureInfo.InvariantCulture,
+                $"adl-{issueNumber.Get(ctx)}-acceptance-fix-{codeRevisionCount.Get(ctx)}-{reworkSessionKey.Get(ctx)}")),
+            AgentProvider = new Input<string>("claude-code"),
+            AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
+            TimeoutMinutes = new Input<int>(30),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Success = new Output<bool>(acceptanceReworkSuccess),
+            ErrorMessage = new Output<string?>(acceptanceReworkError),
+        };
+        acceptanceRework.SetDisplayText("Fix Review Or Acceptance Findings");
+
+        var acceptanceReworkOk = StepGate("AcceptanceReworkOk", "Gap Fix Succeeded?",
+            ctx => acceptanceReworkSuccess.Get(ctx),
+            failedStepId, failedDetail, "acceptance-rework",
+            ctx => string.IsNullOrWhiteSpace(acceptanceReworkError.Get(ctx))
+                ? "the run that fixes the acceptance gaps failed, timed out or could not be dispatched"
+                : $"the run that fixes the acceptance gaps failed: {acceptanceReworkError.Get(ctx)}");
 
         // ================================================================
         // 11b-12. Merge-Approval Gate (sub-workflow — the human APPROVAL_GATE)
@@ -2224,8 +2358,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             ctx =>
             {
                 var result = subResult.Get(ctx);
-                return result != null && result.TryGetValue("passed", out var p)
+                var passed = result != null && result.TryGetValue("passed", out var p)
                     && (p is true || string.Equals(p?.ToString(), "True", StringComparison.OrdinalIgnoreCase));
+                if (passed) ciSummary.Set(ctx, "CI passed on the pull request branch (build and tests).");
+                return passed;
             },
             failedStepId, failedDetail, "ci-with-debug-retry",
             ctx => subResult.Get(ctx)?.GetValueOrDefault("errorMessage")?.ToString()
@@ -2287,7 +2423,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 notifyJudgedHeadStaleAtMerge, emitJudgedHeadStaleAtMerge, reportJudgedHeadStaleAtMerge,
                 notifySecurityUnavailable, codeReviewPanel, reviewPanelOk,
                 reviewApproved,
-                reviewChangesStillRequested, reportReviewChangesRequested, checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
+                reviewCanRevise, reviewChangesStillRequested, reportReviewChangesRequested,
+                finalAcceptance, acceptanceOk, acceptanceRoute, reportAcceptanceNeedsHuman,
+                incrementCodeRevision, notifyAcceptanceRework, acceptanceRework, acceptanceReworkOk,
+                checkUndraftSupported, markPrReady, markDraftSkipped, mergeApprovalGate,
                 canRecheckAfterSync, markRecheckedAfterSync, notifyBranchSyncedAtGate,
                 extractGateOutcome, gateOutcomeSwitch,
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
@@ -2621,11 +2760,28 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(notifyRunnerOutdatedAtReview, reportRunnerOutdatedAtReview),
                 Connect(reportRunnerOutdatedAtReview, finish),
                 ConnectOutcome(panelRunnerOutdatedCheck, "False", reviewApproved),
-                ConnectOutcome(reviewApproved, "True", checkUndraftSupported),
-                // request_changes → a person (needsHuman). No automatic fix round: review-fix
-                // does not commit yet, so a re-review would review the same branch.
-                ConnectOutcome(reviewApproved, "False", reviewChangesStillRequested),
-                ConnectOutcome(reviewApproved, "False", reportReviewChangesRequested),
+                // The review approved → final acceptance → un-draft (accept), back to
+                // implement with the gap list (gaps, while the budget lasts), or a person.
+                ConnectOutcome(reviewApproved, "True", finalAcceptance),
+                Connect(finalAcceptance, acceptanceOk),
+                ConnectOutcome(acceptanceOk, "False", emitStepFailed),
+                ConnectOutcome(acceptanceOk, "True", acceptanceRoute),
+                ConnectOutcome(acceptanceRoute, "Accept", checkUndraftSupported),
+                ConnectOutcome(acceptanceRoute, "NeedsHuman", reportAcceptanceNeedsHuman),
+                Connect(reportAcceptanceNeedsHuman, finish),
+                ConnectOutcome(acceptanceRoute, "Gaps", incrementCodeRevision),
+                Connect(incrementCodeRevision, notifyAcceptanceRework),
+                Connect(incrementCodeRevision, acceptanceRework),
+                ConnectOutcome(acceptanceRework, WaitForAgentRunActivity.OutcomeReceived, acceptanceReworkOk),
+                ConnectOutcome(acceptanceRework, WaitForAgentRunActivity.OutcomeTimeout, acceptanceReworkOk),
+                ConnectOutcome(acceptanceRework, WaitForAgentRunActivity.OutcomeFailed, acceptanceReworkOk),
+                ConnectOutcome(acceptanceReworkOk, "False", emitStepFailed),
+                // Fixed → CI, the scan, the review and acceptance all run again on the new commits.
+                ConnectOutcome(acceptanceReworkOk, "True", checkCiSupported),
+                ConnectOutcome(reviewApproved, "False", reviewCanRevise),
+                ConnectOutcome(reviewCanRevise, "True", incrementCodeRevision),
+                ConnectOutcome(reviewCanRevise, "False", reviewChangesStillRequested),
+                ConnectOutcome(reviewCanRevise, "False", reportReviewChangesRequested),
                 Connect(reportReviewChangesRequested, finish),
                 // CI passed → §4 CHECK STEP → mark the PR ready (it was opened as a
                 // draft, and GitHub cannot merge a draft) and only THEN open the
@@ -2906,6 +3062,54 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                or Tamma.Core.CodeReview.CodeReviewPanel.Skipped
                or Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated)
            && ReadFlag(result, "findingsPosted");
+
+    /// <summary>A final-acceptance child result the cycle can route on: accept, gaps or needs_human.</summary>
+    internal static bool IsAcceptanceResult(IDictionary<string, object>? result)
+        => ReadString(result, "decision") is Tamma.Core.Acceptance.FinalAcceptance.Accept
+               or Tamma.Core.Acceptance.FinalAcceptance.Gaps
+               or Tamma.Core.Acceptance.FinalAcceptance.NeedsHuman
+           && ReadFlag(result, "recorded");
+
+    internal static string DescribeAcceptanceFailure(IDictionary<string, object>? result)
+    {
+        if (result == null || result.Count == 0) return "final acceptance gave no result";
+        var detail = ReadString(result, "detail");
+        return string.IsNullOrWhiteSpace(detail)
+            ? $"final acceptance returned '{ReadString(result, "decision")}' and did not record it on the issue"
+            : $"final acceptance did not finish: {detail}";
+    }
+
+    private static IReadOnlyList<Tamma.Core.CodeReview.PanelFinding> ReviewReworkFindings(string? membersJson)
+        => Tamma.Core.CodeReview.CodeReviewPanel.Findings(
+            Tamma.Core.CodeReview.CodeReviewPanel.ParseMembers(membersJson)
+                .Where(member => member.Decision == Tamma.Core.CodeReview.CodeReviewPanel.RequestChanges).ToList());
+
+    internal static string ReviewReworkPlanJson(string? membersJson, int round)
+        => JsonSerializer.Serialize(new
+        {
+            id = $"review-findings-{round}",
+            kind = "code",
+            title = "Address the code review findings",
+            description = "Fix the findings from reviewers who requested changes. Add or update tests where needed.",
+            reviewFindings = ReviewReworkFindings(membersJson),
+        });
+
+    /// <summary>The plan slice of the gap-fix run: the gap list, nothing else. Pure.</summary>
+    internal static string AcceptanceReworkPlanJson(string? gapsJson, int round)
+    {
+        System.Text.Json.Nodes.JsonNode? gaps;
+        try { gaps = System.Text.Json.Nodes.JsonNode.Parse(string.IsNullOrWhiteSpace(gapsJson) ? "[]" : gapsJson); }
+        catch (JsonException) { gaps = new System.Text.Json.Nodes.JsonArray(); }
+        return new System.Text.Json.Nodes.JsonObject
+        {
+            ["id"] = $"acceptance-gaps-{round}",
+            ["kind"] = "code",
+            ["title"] = "Close the acceptance gaps",
+            ["description"] = "Final acceptance found acceptance criteria that are not done. Fix each gap below "
+                + "and add or update the tests that prove it. Change nothing else.",
+            ["acceptanceGaps"] = gaps,
+        }.ToJsonString();
+    }
 
     /// <summary>Only an all-approve panel, or a panel the platform cannot run, goes to the merge gate.</summary>
     internal static bool ReviewPanelAllowsMergeGate(string? decision)

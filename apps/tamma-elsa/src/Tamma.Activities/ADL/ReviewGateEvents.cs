@@ -53,6 +53,7 @@ public static class ReviewGateEvents
     public static string StatusFor(string type, string? outcome) => type switch
     {
         ScanBlocked or ScanUnavailable or RunnerOutdated or HeadMoved => "error",
+        AcceptanceEvents.CriteriaMissing or AcceptanceEvents.VerifiedFailed or AcceptanceEvents.RecordedFailed => "error",
         PanelCompleted or MemberReviewed when outcome is not ("approve" or "request_changes") => "error",
         _ => "success",
     };

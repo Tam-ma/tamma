@@ -56,6 +56,9 @@ public class ResolveReviewPromptActivity : Activity
     [Input(Description = "Review action wire (default code-review)")]
     public Input<string?> Action { get; set; } = new((string?)null);
 
+    [Input(Description = "Extra prompt variables as a JSON object of strings (optional; they win over the defaults)")]
+    public Input<string?> ExtraVariablesJson { get; set; } = new((string?)null);
+
     [Output(Description = "Plan JSON for the review agent run: {reviewPrompt, baseBranch, prNumber, prUrl}")]
     public Output<string?> ReviewPlanJson { get; set; } = default!;
 
@@ -86,6 +89,8 @@ public class ResolveReviewPromptActivity : Activity
             ["diff"] = "The runner appends the branch diff below this prompt.",
             ["conventions"] = Cap(Conventions.GetOrDefault(context), MaxWorkItemChars),
         };
+        foreach (var (key, value) in ReadExtraVariables(ExtraVariablesJson.GetOrDefault(context)))
+            variables[key] = Cap(value, MaxExtraVariableChars);
 
         try
         {
@@ -112,6 +117,29 @@ public class ResolveReviewPromptActivity : Activity
     /// <summary>GitHub caps one workflow_dispatch input at 65,535 characters. The work item
     /// in the prompt is capped so a long issue cannot push the review plan past that.</summary>
     internal const int MaxWorkItemChars = 16_000;
+
+    /// <summary>Each extra variable is capped lower, so several of them still fit the dispatch input.</summary>
+    internal const int MaxExtraVariableChars = 8_000;
+
+    /// <summary>The extra variables: string values of a JSON object. Anything else is ignored. Pure.</summary>
+    public static IReadOnlyList<(string Key, string Value)> ReadExtraVariables(string? json)
+    {
+        var list = new List<(string, string)>();
+        if (string.IsNullOrWhiteSpace(json)) return list;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return list;
+            foreach (var p in doc.RootElement.EnumerateObject())
+                if (p.Value.ValueKind == JsonValueKind.String)
+                    list.Add((p.Name, p.Value.GetString() ?? ""));
+        }
+        catch (JsonException)
+        {
+            list.Clear();
+        }
+        return list;
+    }
 
     private static string Cap(string? text, int max)
         => string.IsNullOrEmpty(text) || text.Length <= max ? text ?? "" : text[..max] + "\n[work item truncated]";

@@ -169,7 +169,8 @@ public class ActionPerformerCoverageSweepTests
             // (Re-derived from the live tree: agent-action:refactor is performed
             // by ApplyRefactoringActivity.cs:95; review-feasibility and
             // review-testability are performed by TaskReviewWorkflow.DevReview
-            // and TaskReviewWorkflow.TesterReview — leaving 19 unowned rows.)
+            // and TaskReviewWorkflow.TesterReview; review-acceptance by
+            // FinalAcceptanceWorkflow.ReviewAcceptance — leaving 18 unowned rows.)
             ["agent-action:configure-cicd"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-api-contract"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-data-model"] = new("No dispatcher and no owning story.", "none"),
@@ -181,7 +182,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:plan-implementation"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-review-security"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-scope"] = new("No dispatcher and no owning story.", "none"),
-            ["agent-action:review-acceptance"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:review-compliance"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:review-scope"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:self-review"] = new("No dispatcher and no owning story.", "none"),
@@ -800,7 +800,8 @@ public class ActionPerformerCoverageSweepTests
         }
 
         // Exact pin of the unowned list so product-owner retirement or assignment is
-        // always a visible, reviewed diff (19 rows — refactor graduated via
+        // always a visible, reviewed diff (18 rows — review-acceptance graduated via
+        // FinalAcceptanceWorkflow.ReviewAcceptance; refactor graduated via
         // ApplyRefactoringActivity.cs:95; review-feasibility and review-testability
         // graduated via TaskReviewWorkflow.DevReview / TesterReview).
         unowned.Should().Equal(
@@ -815,7 +816,6 @@ public class ActionPerformerCoverageSweepTests
             "agent-action:plan-implementation",
             "agent-action:plan-review-security",
             "agent-action:plan-scope",
-            "agent-action:review-acceptance",
             "agent-action:review-compliance",
             "agent-action:review-scope",
             "agent-action:self-review",
