@@ -1,7 +1,7 @@
 import { useEffect, useState, useMemo } from 'react';
 import { useLocation, Link } from 'react-router';
 import Markdown from 'react-markdown';
-import { headingId as generateId } from '../public-pages';
+import { headingId as generateId, wikiOf, wikiTitles } from '../public-pages';
 import remarkGfm from 'remark-gfm';
 import rehypeRaw from 'rehype-raw';
 
@@ -14,6 +14,7 @@ interface ManifestEntry {
   path: string;
   title: string;
   section: string;
+  wiki: string | null;
 }
 
 interface TocHeading {
@@ -42,14 +43,17 @@ function buildBreadcrumbs(
   currentTitle: string
 ): Array<{ label: string; to: string }> {
   const crumbs: Array<{ label: string; to: string }> = [{ label: 'Home', to: '/' }];
+  const wiki = wikiOf(pathname);
+  if (wiki && pathname !== `/${wiki}`) crumbs.push({ label: wikiTitles[wiki], to: `/${wiki}` });
+  const inWiki = wiki ? pathname.slice(wiki.length + 1) : pathname;
 
-  if (pathname.startsWith('/epics/')) {
-    crumbs.push({ label: 'Epics', to: '/epics' });
+  if (wiki && inWiki.startsWith('/epics/')) {
+    crumbs.push({ label: 'Epics', to: `/${wiki}/epics` });
     if (currentTitle) {
       crumbs.push({ label: currentTitle, to: pathname });
     }
-  } else if (pathname.startsWith('/workflows/')) {
-    crumbs.push({ label: 'Workflows', to: '/workflows' });
+  } else if (wiki && inWiki.startsWith('/workflows/')) {
+    crumbs.push({ label: 'Workflows', to: `/${wiki}/workflows` });
     if (currentTitle) {
       crumbs.push({
         label: currentTitle.replace(/^Workflow:\s*/, ''),
@@ -72,7 +76,7 @@ function findSiblings(
   if (!current) return { prev: null, next: null };
 
   // Get siblings in the same section
-  const siblings = manifest.filter((e) => e.section === current.section);
+  const siblings = manifest.filter((e) => e.section === current.section && e.wiki === current.wiki);
   const idx = siblings.findIndex((e) => e.path === pathname);
 
   return {

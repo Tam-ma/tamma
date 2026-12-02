@@ -13,7 +13,7 @@ dotnet build
 dotnet test
 ```
 
-Backend tests use NUnit. Some integration tests start a PostgreSQL container and require Docker. See [Testing](Testing) to run a single project or test class.
+Backend tests use NUnit. Some integration tests start a PostgreSQL container and require Docker. See [Testing](saas/Testing) to run a single project or test class.
 
 ## Work on the wiki
 

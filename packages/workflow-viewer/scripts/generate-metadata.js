@@ -18,8 +18,8 @@
  *     1. Reflects every `*Activity.cs` -> activity metadata registry
  *        (kind, description, inputs, outputs, outcomes, interactions, api info).
  *     2. Parses each `*Workflow.cs` builder -> nodes + edges + sub-workflow links.
- *     3. Cross-references `wiki/Workflows.md` for canonical name/desc/wikiPage and
- *        to scope output to the documented 30-workflow inventory.
+ *     3. Cross-references `wiki/saas/Workflows.md` and `wiki/desktop/Workflows.md`
+ *        for canonical name/desc/wikiPage (prefixed with the wiki folder).
  *     4. Emits a `workflows.json` matching the `WorkflowDataset` TS contract.
  *
  * Output path:
@@ -336,23 +336,28 @@ function buildActivityRegistry() {
 }
 
 // ---------------------------------------------------------------------------
-// Phase 2: Canonical inventory from wiki/Workflows.md
+// Phase 2: Canonical inventory from each wiki's Workflows.md
 // ---------------------------------------------------------------------------
 
+/** The site holds one wiki per product; each lists its workflows in `<wiki>/Workflows.md`. */
+const WIKIS = ['saas', 'desktop'];
+
 function parseInventory() {
-  const md = readFileSync(join(WIKI_DIR, 'Workflows.md'), 'utf8');
   /** @type {Record<string,{name:string,description:string,wikiPage:string,order:number}>} */
   const inv = {};
   const rowRe = /^\|\s*(\d+)\s*\|\s*\*\*(.+?)\*\*\s*\|\s*`([^`]+)`\s*\|\s*(.+?)\s*\|\s*\[Details\]\(([^)]+)\)\s*\|/gm;
-  let m;
-  while ((m = rowRe.exec(md)) !== null) {
-    inv[m[3]] = {
-      name: m[2].trim(),
-      description: m[4].trim(),
-      wikiPage: m[5].split('#')[0].trim(),
-      order: parseInt(m[1], 10),
-    };
-  }
+  WIKIS.forEach((wiki, wikiIndex) => {
+    const md = readFileSync(join(WIKI_DIR, wiki, 'Workflows.md'), 'utf8');
+    let m;
+    while ((m = rowRe.exec(md)) !== null) {
+      inv[m[3]] = {
+        name: m[2].trim(),
+        description: m[4].trim(),
+        wikiPage: `${wiki}/${m[5].split('#')[0].trim()}`,
+        order: wikiIndex * 500 + parseInt(m[1], 10),
+      };
+    }
+  });
   return inv;
 }
 
@@ -365,10 +370,36 @@ function parseInventory() {
  *  - varToNode: variable name -> { id, name, className, dispatchTarget? }
  *  - nodes, edges
  */
+/** `const string Name = "value"` constants of one C# source. */
+function localConsts(src) {
+  /** @type {Record<string,string>} */
+  const out = {};
+  for (const m of src.matchAll(/const\s+string\s+(\w+)\s*=\s*"([^"]+)"/g)) out[m[1]] = m[2];
+  return out;
+}
+
+/**
+ * `Class.Const` -> value for every workflow source (file name == class name),
+ * so `WorkflowDefinitionId = new(OtherWorkflow.SomeDefinitionId)` resolves.
+ * @type {Record<string,string>}
+ */
+const QUALIFIED_CONSTS = {};
+
+/** Resolve a definition-id expression: a string literal, a local const, or `Class.Const`. */
+function resolveIdExpr(expr, consts) {
+  const literal = /^"([^"]+)"$/.exec(expr);
+  if (literal) return literal[1];
+  return consts[expr] ?? QUALIFIED_CONSTS[expr];
+}
+
+const DISPATCH_TARGET_RE = /WorkflowDefinitionId\s*=\s*new\(\s*("[^"]+"|[\w.]+)\s*\)/;
+
 function parseWorkflow(src, registry) {
-  const defId = (src.match(/builder\.DefinitionId\s*=\s*"([^"]+)"/) ||
-    src.match(/builder\.DefinitionId\s*=\s*DefinitionId/) && src.match(/DefinitionId\s*=\s*"([^"]+)"/)) || [];
-  const definitionId = defId[1];
+  const consts = localConsts(src);
+  const builderId = src.match(/builder\.DefinitionId\s*=\s*("[^"]+"|\w+)\s*;/);
+  const definitionId = (builderId && resolveIdExpr(builderId[1], consts)) ??
+    // Ids set through an abstract property are read from the class doc comment.
+    src.match(/DefinitionId\s*=\s*"([^"]+)"/)?.[1];
   const nameMatch = src.match(/builder\.Name\s*=\s*"((?:[^"\\]|\\.)*)"/);
   const descMatch = src.match(/builder\.Description\s*=\s*"((?:[^"\\]|\\.)*)"/);
 
@@ -407,7 +438,8 @@ function parseWorkflow(src, registry) {
     declStartRe.lastIndex = end + 1;
     const idM = body.match(/\bId\s*=\s*"([^"]+)"/);
     const nameM = body.match(/\bName\s*=\s*(?:\$?)"((?:[^"\\]|\\.)*)"/);
-    const wfM = body.match(/WorkflowDefinitionId\s*=\s*new\(\s*"([^"]+)"\s*\)/);
+    const wfExpr = body.match(DISPATCH_TARGET_RE);
+    const wfM = wfExpr && [wfExpr[0], resolveIdExpr(wfExpr[1], consts)];
     if (!idM) {
       // Some inline control-flow nodes (FlowDecision/FlowSwitch) put Id inside body too — handled above.
       // If still no Id, skip (it's a non-node object literal).
@@ -483,7 +515,8 @@ function parseWorkflow(src, registry) {
     const defIdx = src.search(new RegExp(`private\\s+static\\s+[\\w<>]+\\s+${helper}\\s*\\(`));
     if (defIdx >= 0) {
       const slice = src.slice(defIdx, defIdx + 1200);
-      const wfM = slice.match(/WorkflowDefinitionId\s*=\s*new\(\s*"([^"]+)"\s*\)/) ||
+      const wfExpr = slice.match(DISPATCH_TARGET_RE);
+      const wfM = (wfExpr && [wfExpr[0], resolveIdExpr(wfExpr[1], consts)]) ||
         slice.match(/DispatchWorkflowDefinitionRequest\(\s*"([^"]+)"/);
       if (wfM) target = wfM[1];
     }
@@ -752,6 +785,12 @@ function main() {
   const inventory = parseInventory();
 
   const wfFiles = collectCs(WORKFLOWS_DIR).filter((f) => /Workflow\.cs$/.test(basename(f)));
+  for (const file of wfFiles) {
+    const owner = basename(file, '.cs');
+    for (const [name, value] of Object.entries(localConsts(readFileSync(file, 'utf8')))) {
+      QUALIFIED_CONSTS[`${owner}.${name}`] = value;
+    }
+  }
   /** @type {Record<string, any>} */
   const byId = {};
   const parsedExtra = [];
@@ -765,6 +804,15 @@ function main() {
       byId[wf.id] = wf;
     } catch (e) {
       console.error(`! Failed to parse ${basename(file)}: ${e.message}`);
+    }
+  }
+
+  // Workflows whose class shares another's builder (one file, one abstract
+  // Build): copy the parsed graph under the sibling's id.
+  const sharedGraphs = { 'desktop-subtask': 'desktop-issue-cycle' };
+  for (const [id, source] of Object.entries(sharedGraphs)) {
+    if (!byId[id] && byId[source]) {
+      byId[id] = { ...byId[source], id, name: 'Desktop Subtask', description: 'tamma-brain cell sub-workflow: implement, verify and repair one fanned-out part, one client step at a time' };
     }
   }
 

@@ -1,6 +1,4 @@
-import { pageRoute, publicPages } from './public-pages';
-
-const routes = new Set(['/workflows', ...publicPages.map(pageRoute)]);
+import { legacyRedirect, siteRoutes } from './public-pages';
 
 export default {
   async fetch(request: Request, env: { ASSETS: { fetch: typeof fetch } }): Promise<Response> {
@@ -9,9 +7,12 @@ export default {
 
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/$/, '') || '/';
-    if (routes.has(path) || /^\/workflows\/[\w-]+\/map$/.test(path)) {
+    if (siteRoutes.has(path) || /^\/(?:saas|desktop)\/workflows\/[\w-]+\/map$/.test(path)) {
       return env.ASSETS.fetch(new Request(new URL('/', url.origin), request));
     }
+    // Pages that lived at the site root before the SaaS/Desktop split.
+    const moved = legacyRedirect(path);
+    if (moved) return Response.redirect(new URL(moved + url.search + url.hash, url.origin).toString(), 301);
     return asset;
   },
 };

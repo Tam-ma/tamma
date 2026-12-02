@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router';
 import { WorkflowViewer, type WorkflowDataset, type WorkflowMetadata } from '@tamma/workflow-viewer';
+import { pageRoute } from '../public-pages';
 
 /**
  * Wiki adapter around the reusable @tamma/workflow-viewer package.
@@ -25,10 +26,9 @@ function loadDataset(): Promise<WorkflowDataset> {
   return datasetCache;
 }
 
-/** Map a dataset workflow back to its wiki page slug (for cross-navigation). */
-function wikiSlugFor(w: WorkflowMetadata): string {
-  if (w.wikiPage) return w.wikiPage.replace(/^Workflow-/, '').toLowerCase();
-  return w.inventoryId ?? w.id;
+/** The wiki route of a dataset workflow (every published workflow has its own page). */
+export function workflowRoute(w: WorkflowMetadata): string | null {
+  return w.wikiPage ? pageRoute(w.wikiPage) : null;
 }
 
 /** Resolve a wiki URL slug to a workflow in the dataset. */
@@ -40,7 +40,7 @@ function resolveWorkflow(
   return (
     wfs.find((w) => w.id === slug) ??
     wfs.find((w) => w.inventoryId === slug) ??
-    wfs.find((w) => w.wikiPage && w.wikiPage.replace(/^Workflow-/, '').toLowerCase() === slug)
+    wfs.find((w) => w.wikiPage && w.wikiPage.replace(/^.*Workflow-/, '').toLowerCase() === slug)
   );
 }
 
@@ -95,10 +95,10 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
       const target = dataset.workflows.find(
         (w) => w.id === targetWorkflowId || w.inventoryId === targetWorkflowId,
       );
-      if (!target) return;
-      const targetSlug = wikiSlugFor(target);
+      const route = target && workflowRoute(target);
+      if (!route) return;
       const search = targetStep ? `?step=${encodeURIComponent(targetStep)}` : '';
-      navigate(`/workflows/${targetSlug}${search}`);
+      navigate(route + search);
     },
     [dataset, navigate],
   );
@@ -119,7 +119,7 @@ export default function WorkflowDiagram({ slug, height = 600 }: Props) {
 
   return (
     <section aria-label="Interactive workflow diagram">
-      <Link to={`/workflows/${slug}/map`}>Open the workflow map</Link>
+      <Link to={`${workflowRoute(workflow)}/map`}>Open the workflow map</Link>
       <div className="my-6" style={{ height }}>
         <WorkflowViewer
           metadata={dataset}
