@@ -48,7 +48,7 @@ public static class BranchSyncDecision
     public static bool IsTammaAuthor(string? name)
     {
         var n = name?.Trim() ?? "";
-        return n.ToLowerInvariant() is "tamma[bot]" or "tamma-app[bot]" or "tamma-agent[bot]";
+        return n.ToLowerInvariant() is "tamma[bot]" or "tamma-dev[bot]" or "tamma-app[bot]" or "tamma-agent[bot]";
     }
 
     /// <summary>

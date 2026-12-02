@@ -184,8 +184,8 @@ public class GitMediationServiceTests
     {
         Allow();
         ResolveDriver(GitCredentialSources.Byok);
-        var first = Pr("15", source: "tamma/15-a") with { AuthorLogin = "tamma-app[bot]", SourceRepository = Repo };
-        var second = Pr("16", source: "adl/16-b") with { AuthorLogin = "tamma-app[bot]", SourceRepository = Repo };
+        var first = Pr("15", source: "tamma/15-a") with { AuthorLogin = "tamma-dev[bot]", SourceRepository = Repo };
+        var second = Pr("16", source: "adl/16-b") with { AuthorLogin = "tamma-dev[bot]", SourceRepository = Repo };
         var human = Pr("17", source: "tamma/17-c") with { AuthorLogin = "alice", SourceRepository = Repo };
         _client.Setup(c => c.ListOpenPullRequestsAsync("acme", "widgets", "main", It.IsAny<CancellationToken>()))
             .ReturnsAsync(Ok<IReadOnlyList<PullRequest>>(new[] { first, second, human }));
