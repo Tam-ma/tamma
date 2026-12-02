@@ -205,6 +205,8 @@ public class DependencyUpdatesWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["issueTitle"] = issueTitle.Get(ctx),
                 ["baseBranch"] = baseBranch.Get(ctx),
+                // Reuse the issue's branch: the open dependency pull request lives on it.
+                ["conflictStrategy"] = "reuse",
                 ["tenantId"] = tenantId.Get(ctx),
             }),
             WaitForCompletion = new(true),
@@ -311,6 +313,8 @@ public class DependencyUpdatesWorkflow : WorkflowBase
             Result = new(issuesResult),
         };
         fileIssues.SetDisplayText("File Issues (create-issues)");
+        var issuesOk = new FlowDecision(ctx => ReadFlag(issuesResult.Get(ctx), "success")) { Id = "DepsIssuesOk", Name = "Issues Filed?" };
+        issuesOk.SetDisplayText("Issues Filed?");
         var emitIssueFiled = Event("EmitDepsIssueFiled", "Emit DEPS.ISSUE.FILED", DependencyUpdateEvents.IssueFiled, ctx => new
         {
             majorsNeedingWork = Plan(ctx).MajorsNeedingWork.Count,
@@ -394,7 +398,8 @@ public class DependencyUpdatesWorkflow : WorkflowBase
         };
         ci.SetDisplayText("CI (ci-with-debug-retry, no retries)");
 
-        var ciOk = new FlowDecision(ctx => BranchSyncWorkflow.IsCiAcceptable(ciResult.Get(ctx))) { Id = "DepsCiOk", Name = "CI Passed?" };
+        // Only a real pass: a platform that cannot run CI goes to a person too.
+        var ciOk = new FlowDecision(ctx => ReadFlag(ciResult.Get(ctx), "passed")) { Id = "DepsCiOk", Name = "CI Passed?" };
         ciOk.SetDisplayText("CI Passed?");
 
         var postCiFailed = PrComment("DepsPostCiFailed", "Tell A Person On The PR",
@@ -461,6 +466,8 @@ public class DependencyUpdatesWorkflow : WorkflowBase
 
         var setMerged = Outcome("SetDepsMerged", "Merged", DependencyUpdateOutcome.Merged, _ => "a person approved and the pull request merged");
         var setRejected = Outcome("SetDepsRejected", "Rejected", DependencyUpdateOutcome.Rejected, _ => "a person rejected the pull request; it was closed");
+        var setCloseFailed = Outcome("SetDepsCloseFailed", "Rejected, Close Failed", DependencyUpdateOutcome.NeedsHuman,
+            _ => "a person rejected the pull request but it could not be closed; close it by hand");
         var setGateOther = Outcome("SetDepsGateOther", "Gate Needs A Person", DependencyUpdateOutcome.NeedsHuman,
             ctx => $"the merge gate ended with '{ReadString(gateResult.Get(ctx), "outcome")}'");
         var emitCompleted = Event("EmitDepsCompleted", "Emit DEPS.UPDATE.COMPLETED", DependencyUpdateEvents.Completed,
@@ -477,6 +484,8 @@ public class DependencyUpdatesWorkflow : WorkflowBase
             ctx => DescribeRunFailure("scan", agentError.Get(ctx)));
         var setApplyFailed = Outcome("SetDepsApplyFailed", "Apply Failed", DependencyUpdateOutcome.Failed,
             ctx => DescribeRunFailure("apply", agentError.Get(ctx)));
+        var setIssuesFailed = Outcome("SetDepsIssuesFailed", "Issues Not Filed", DependencyUpdateOutcome.Failed,
+            ctx => $"the follow-up issues could not be filed ({ReadInt(issuesResult.Get(ctx), "failedCount")} failed)");
         var setPrFailed = Outcome("SetDepsPrFailed", "Pull Request Failed", DependencyUpdateOutcome.Failed,
             ctx => $"the pull request could not be opened: {ReadString(prResult.Get(ctx), "errorCode")}");
         var emitFailed = Event("EmitDepsFailed", "Emit DEPS.UPDATE.FAILED", DependencyUpdateEvents.Failed,
@@ -508,6 +517,7 @@ public class DependencyUpdatesWorkflow : WorkflowBase
                 init, emitStarted, readConfig, trackingIssue, readIssue, issueOk, createBranch, branchOk,
                 scan, scanValid, emitReviewed, nothingToDo, emitNothing, hasUpdates, apply, applyValid,
                 anyFailed, emitGroupFailed, hasDrafts, fileIssues, emitIssueFiled, anyApplied,
+                issuesOk, setIssuesFailed, setCloseFailed,
                 openPr, prOk, emitPrOpened, postSummary, ci, ciOk, postCiFailed, setCiFailed, emitEscalated,
                 gate, gateMerged, gateRejected, closePr, setMerged, setRejected, setGateOther, emitCompleted,
                 setNothing, setIssuesOnly, setIssueFailed, setBranchFailed, setScanFailed, setApplyFailed, setPrFailed,
@@ -549,7 +559,9 @@ public class DependencyUpdatesWorkflow : WorkflowBase
                 ConnectOutcome(anyFailed, "False", hasDrafts),
 
                 ConnectOutcome(hasDrafts, "True", fileIssues),
-                Connect(fileIssues, emitIssueFiled),
+                Connect(fileIssues, issuesOk),
+                ConnectOutcome(issuesOk, "True", emitIssueFiled),
+                ConnectOutcome(issuesOk, "False", setIssuesFailed),
                 Connect(emitIssueFiled, anyApplied),
                 ConnectOutcome(hasDrafts, "False", anyApplied),
                 ConnectOutcome(anyApplied, "False", setIssuesOnly),
@@ -575,7 +587,8 @@ public class DependencyUpdatesWorkflow : WorkflowBase
                 ConnectOutcome(gateMerged, "False", gateRejected),
                 ConnectOutcome(gateRejected, "True", closePr),
                 ConnectOutcome(closePr, "Closed", setRejected),
-                ConnectOutcome(closePr, "Error", setRejected),
+                ConnectOutcome(closePr, "Error", setCloseFailed),
+                Connect(setCloseFailed, emitCompleted),
                 ConnectOutcome(gateRejected, "False", setGateOther),
                 Connect(setMerged, emitCompleted),
                 Connect(setRejected, emitCompleted),
@@ -587,13 +600,14 @@ public class DependencyUpdatesWorkflow : WorkflowBase
                 Connect(setScanFailed, emitFailed),
                 Connect(setApplyFailed, emitFailed),
                 Connect(setPrFailed, emitFailed),
+                Connect(setIssuesFailed, emitFailed),
                 Connect(emitFailed, outputs),
 
                 Connect(outputs, finish),
             },
         };
         FlowJoins.WaitAny(flowchart, setScanFailed, setApplyFailed, hasDrafts, anyApplied, ci, emitEscalated,
-            setRejected, emitCompleted, emitFailed, outputs);
+            emitCompleted, emitFailed, outputs);
         builder.Root = flowchart;
     }
 

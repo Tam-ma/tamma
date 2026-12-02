@@ -435,7 +435,7 @@ public class RunnerContractTests
         review.Should().Contain("steps: *tamma-steps", "the review job runs the same steps, not a drifting copy");
         yaml.Should().Contain("if: inputs.task != 'review' && inputs.task != 'security-scan'",
             "the write job never runs a review or a scan");
-        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' }}",
+        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' && inputs.task != 'deps-scan' }}",
             "a review or scan checkout keeps no git token");
     }
 

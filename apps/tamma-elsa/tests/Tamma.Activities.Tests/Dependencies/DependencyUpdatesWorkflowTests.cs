@@ -105,6 +105,74 @@ public class DependencyUpdatesWorkflowTests
     }
 
     [Test]
+    public void ReviewFixes_FailClosedEdges()
+    {
+        // Unsupported CI is not a pass: the decision reads only `passed`.
+        Target("DepsCiOk", "False").Should().Be("SetDepsCiFailed");
+        // A failed create-issues run fails the flow instead of reporting issues filed.
+        _flowchart.Connections.Where(c => c.Source.Activity.Id == "DepsFileIssues")
+            .Select(c => WorkflowTestHelper.ResolvedTargetId(_flowchart, c)).Should().Equal("DepsIssuesOk");
+        Target("DepsIssuesOk", "True").Should().Be("EmitDepsIssueFiled");
+        Target("DepsIssuesOk", "False").Should().Be("SetDepsIssuesFailed");
+        // A rejected PR that could not be closed goes to a person.
+        Target("DepsClosePr", "Closed").Should().Be("SetDepsRejected");
+        Target("DepsClosePr", "Error").Should().Be("SetDepsCloseFailed");
+    }
+
+    [Test]
+    public void Branch_IsReused_SoThereIsOneOpenDependencyPr()
+    {
+        var branch = _flowchart.Activities.OfType<DispatchWorkflow>().Single(d => d.Id == "DepsBranch");
+        var source = File.ReadAllText(Path.Combine(TestContext.CurrentContext.TestDirectory,
+            "..", "..", "..", "..", "..", "src", "Tamma.ElsaServer", "Workflows", "DependencyUpdatesWorkflow.cs"));
+        branch.Should().NotBeNull();
+        source.Should().Contain("[\"conflictStrategy\"] = \"reuse\"");
+    }
+
+    [Test]
+    public void FetchUntriaged_ReadsTheEngineRouteShape_AndRawGitHubAlerts()
+    {
+        var alerts = Tamma.Activities.ADL.FetchUntriagedItemsActivity.ParseDependabotAlerts("""
+            {"dependabot":[{"number":1,"dependency":{"package":{"ecosystem":"npm","name":"lodash"}},
+              "security_advisory":{"cve_id":"CVE-2021-23337","severity":"critical","summary":"Command injection"},
+              "security_vulnerability":{"vulnerable_version_range":"< 4.17.21","first_patched_version":{"identifier":"4.17.21"}}},
+              {"number":2}],
+             "codeScanning":[]}
+            """);
+
+        alerts.Should().ContainSingle();
+        alerts[0].Package.Should().Be("lodash");
+        alerts[0].CveId.Should().Be("CVE-2021-23337");
+        alerts[0].Severity.Should().Be("critical");
+        alerts[0].FixVersion.Should().Be("4.17.21");
+        Tamma.Activities.ADL.FetchUntriagedItemsActivity.ParseDependabotAlerts("""[{"package":"a","severity":"low"}]""")
+            .Should().ContainSingle(a => a.Package == "a");
+        Tamma.Activities.ADL.FetchUntriagedItemsActivity.ParseDependabotAlerts("nope").Should().BeEmpty();
+    }
+
+    [Test]
+    public void SplitTriageItems_ReadsSerializedTriageItems()
+    {
+        var item = new Tamma.Activities.ADL.TriageItem
+        {
+            Type = "dependabot-alert", Severity = "critical",
+            Metadata = new() { ["package"] = "lodash", ["cveId"] = "CVE-1" },
+        };
+        var json = System.Text.Json.JsonSerializer.Serialize(new[] { item });
+
+        var (_, count, runs) = DependencyAlerts.SplitTriageItems(json);
+
+        count.Should().Be(0);
+        runs.Should().ContainSingle();
+        DependencyAlerts.Parse(runs[0]).Single().IsCritical.Should().BeTrue();
+    }
+
+    [Test]
+    public void ResultParser_CompactsAPrettyPrintedReport()
+        => AgentResultArtifactParser.ParseResultJson("{\n  \"success\": true,\n  \"report\": {\n    \"a\": 1\n  }\n}")!
+            .Report.Should().Be("{\"a\":1}");
+
+    [Test]
     public void FirstIssueNumber_ReadsCreatedOrFoundIssue()
     {
         DependencyUpdatesWorkflow.FirstIssueNumber(new Dictionary<string, object>

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.5.0
+# tamma-runner-version: 1.6.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -218,10 +218,10 @@ fi
 REPORT_JSON="null"
 REPORT_FILE="${TAMMA_DIR}/report.json"
 if [ "$SUCCESS" = true ] && [ -f "$REPORT_FILE" ] && [ ! -L "$REPORT_FILE" ] && command -v jq >/dev/null 2>&1; then
-  REPORT_BYTES="$(wc -c < "$REPORT_FILE" | tr -dc '0-9')"
-  if [ "${REPORT_BYTES:-0}" -gt 0 ] && [ "${REPORT_BYTES:-0}" -le 65536 ] \
-      && jq -e 'type == "object"' "$REPORT_FILE" >/dev/null 2>&1; then
-    REPORT_JSON="$(jq -c . "$REPORT_FILE")"
+  # One pass: exactly one JSON object, compacted; the 64 KB cap applies to the compact form.
+  REPORT_COMPACT="$(jq -c -s 'if length == 1 and (.[0] | type) == "object" then .[0] else empty end' "$REPORT_FILE" 2>/dev/null || true)"
+  if [ -n "$REPORT_COMPACT" ] && [ "${#REPORT_COMPACT}" -le 65536 ]; then
+    REPORT_JSON="$REPORT_COMPACT"
   fi
 fi
 
@@ -304,7 +304,10 @@ if command -v jq >/dev/null 2>&1; then
         | select(length >= 8)
         | ., @base64] | unique | sort_by(-length)) as $secrets
       | def redact: reduce $secrets[] as $s (.; split($s) | join("[redacted]"));
-      . as $raw
+      # A report that holds a secret anywhere, keys included, is dropped whole.
+      (if .report != null and ((.report | tojson) as $r | any($secrets[]; . as $s | $r | contains($s)))
+         then .report = null else . end)
+      | . as $raw
       | walk(if type == "string" then redact else . end)
       | if .review != $raw.review and (.review | type) == "object" then
           .review.decision = "request_changes"

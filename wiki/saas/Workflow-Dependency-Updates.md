@@ -44,7 +44,7 @@ Read repo config (.tamma/config.json)
   -> tracking issue (create-issues; found again by its title)
        scheduled / non-critical: "Dependency updates"
        critical: "Security update: <package> (<CVE>)"
-  -> branch (branch-creation): tamma/<issue>-<title>, reused while it exists
+  -> branch (branch-creation, conflictStrategy reuse): tamma/<issue>-<title>, reused while it exists
   -> SCAN: agent run, security / audit-dependencies, task deps-scan
        reads only; writes .tamma/report.json (candidates + a verdict per major)
        no readable report -> failed
@@ -59,13 +59,15 @@ Read repo config (.tamma/config.json)
        writes .tamma/report.json (applied true/false per group)
        no readable report -> failed
   -> file issues: majors that need work; one issue when every group failed
+       create-issues fails -> failed
   -> every group failed -> done (issues-filed)
   -> pull request (pull-request), label tamma:deps; Tamma posts what went in
   -> CI (ci-with-debug-retry, no debug retries)
-       fail -> comment on the PR, DEPS.UPDATE.ESCALATED, a person takes over
+       not passed (failed, or the platform cannot run CI) -> comment on the PR,
+         DEPS.UPDATE.ESCALATED, a person takes over
   -> HUMAN GATE (merge-approval)
        merge -> merged; the platform closes the alerts
-       reject -> the PR is closed
+       reject -> the PR is closed (if closing fails: needs-human)
 ```
 
 **One open dependency pull request per repo.** Scheduled and non-critical runs share the "Dependency updates" issue, so they share its branch and pull request. A new run adds to the open pull request. The tracking issue stays open between runs. A critical run's issue closes when its pull request merges.
@@ -88,6 +90,8 @@ Apply report:
 ```
 
 A planned group that the apply report does not mark `applied: true` counts as failed.
+
+Runner 1.6.0 or later is needed. The `deps-scan` run only reads: its checkout keeps no credentials and nothing it changes is pushed. A report that contains a runner secret anywhere is dropped.
 
 ## Roles and actions
 

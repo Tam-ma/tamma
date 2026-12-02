@@ -112,7 +112,8 @@ public static class AgentResultArtifactParser
     internal static string? ReadReport(JsonElement root)
     {
         if (!root.TryGetProperty("report", out var r) || r.ValueKind != JsonValueKind.Object) return null;
-        var json = r.GetRawText();
+        // Compact: result.json may be pretty-printed, which must not count against the cap.
+        var json = JsonSerializer.Serialize(r);
         return json.Length > MaxReportChars ? null : json;
     }
 

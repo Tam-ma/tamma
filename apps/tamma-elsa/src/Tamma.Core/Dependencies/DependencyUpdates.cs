@@ -169,8 +169,15 @@ public static class DependencyAlerts
         return (kept.ToJsonString(), kept.Count, runs);
     }
 
+    /// <summary>A property by name, ignoring case (triage items arrive PascalCase).</summary>
     internal static JsonNode? Get(JsonObject? o, string key)
-        => o is not null && o.TryGetPropertyValue(key, out var v) ? v : null;
+    {
+        if (o is null) return null;
+        if (o.TryGetPropertyValue(key, out var v)) return v;
+        foreach (var p in o)
+            if (string.Equals(p.Key, key, StringComparison.OrdinalIgnoreCase)) return p.Value;
+        return null;
+    }
 
     internal static string? Str(JsonObject? o, string key)
     {
