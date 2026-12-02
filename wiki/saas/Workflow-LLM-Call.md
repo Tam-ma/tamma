@@ -1,0 +1,77 @@
+# Workflow: LLM Call
+
+| | |
+|---|---|
+| **Definition ID** | `llm-call` |
+| **Class** | `LlmCallWorkflow` |
+| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/LlmCallWorkflow.cs` |
+| **Started by** | Almost every AI step, waiting for completion: [Document Lifecycle](Workflow-Document-Lifecycle), [Review Single Reviewer](Workflow-Review-Single-Reviewer), [Context Gathering](Workflow-Context-Gathering), [Task Review](Workflow-Task-Review), [Testing Pipeline](Workflow-Testing-Pipeline), [Debugging](Workflow-Debugging), [Pull Request](Workflow-Pull-Request), [Code Review](Workflow-Code-Review), [Review Fix](Workflow-Review-Fix), [Deployment Pipeline](Workflow-Deployment-Pipeline), [Mentorship](Workflow-Mentorship), [Assessment](Workflow-Assessment), [Blocker Diagnosis](Workflow-Blocker-Diagnosis) |
+| **Waits** | Only in the concurrency wait loop |
+
+Line references without a path point into the source file above.
+
+## Purpose
+
+One model call for a role and action. It renders the prompt from the registry, picks providers, and retries transient errors. The engine never talks to a model provider itself: each attempt goes to the Tamma API at `POST /api/v1/llm/call`, which holds the credentials, runs any tool loop, and meters the cost (`apps/tamma-elsa/src/Tamma.Activities/LlmCall/CallLlmInlineActivity.cs:15`).
+
+## Steps
+
+1. **Initialize Inputs** (line 123). Accepts three input shapes: typed (`agentRole` + `action` + `variables`), a legacy `InputJson`, or a legacy `role` + `content`. Without a role the default is `developer`.
+2. **Resolve Conventions** (line 212) and **Merge Conventions Into Variables** (line 242). Sets the `conventions` variable for the role and action. Unparseable variables throw `LLM.CONVENTIONS.MERGE.MALFORMED_VARIABLES_JSON`.
+3. **Resolve Prompt** (line 279). Renders the `(role, action)` template with the variables, using the tenant's override when there is one. Also returns the system prompt, whether tools are on, and max tokens.
+4. **Setup Budget** (line 309). Reads a spend cap from `InputJson`.
+5. **Resolve Agent Config** (line 323). Reads the agent's settings and provider chain from the agents store.
+6. **Resolve Provider Chain** (line 342). Order: input chain, then the stored chain, then `Llm:DefaultProviderChain`. Providers outside the allowlist are removed. If the list ends up empty, it uses `anthropic`, `openai`, `openrouter` (line 393).
+7. **Check LLM Concurrency** (line 368). At the limit (`Tamma:MaxConcurrentLlmCalls`) → **Concurrency Wait** (line 376) → check again.
+8. **For Each Provider** (line 384), until one succeeds:
+   - skip when this run already marked the provider's circuit open, or the budget is spent;
+   - **Retry Loop** (line 807): **Call LLM** → **Record Diagnostics** → on success, build the output; on HTTP 429, 502, 503, 504 or a network error, try again, up to 3 attempts (line 93); any other error moves to the next provider.
+9. **Call Succeeded?** (line 584). No → **Build Failure Output** (line 592, "All providers in the chain failed" with the per-attempt diagnostics).
+10. **Set Outputs** (line 612).
+
+## Inputs
+
+| Input | Type | Description |
+|-------|------|-------------|
+| `agentRole` (or `role`) | string | Role |
+| `action` | string | Action; selects the prompt template |
+| `variables` | dictionary | Template variables |
+| `enableTools` | bool | Tool loop on (run by the API) |
+| `toolLoopConfig` | string | Optional tool loop settings |
+| `taskPrompt` (or `prompt`), `context` | string | Fallback prompt when no template applies |
+| `systemPromptOverride` | string | Optional |
+| `sessionId` | string | Correlation |
+| `tenantId` | string | Sent as `X-Tenant-Id` |
+| `documentType`, `issueId` | string | Passed to the API for metering and audit |
+| `conventions` | string | Legacy conventions |
+| `InputJson` | string | Legacy shape; also carries provider chain, tool names and budget cap |
+
+## Outputs
+
+| Output | Description |
+|--------|-------------|
+| `success` | `true` when a provider answered |
+| `workflowOutput` | Full result with diagnostics |
+| `llmResponse` | The normalized reply |
+| `providerUsed` | Provider that answered |
+| `costUsd`, `tokensUsed` | Usage |
+| `toolLoopTokens`, `toolLoopTurns`, `toolLoopExhausted` | Tool loop usage |
+| `contentValidation` | Content check result |
+
+## Dispatches
+
+None. Each attempt is an HTTP call to the Tamma API.
+
+## Events
+
+None of its own. The API records the call.
+
+## Known gaps
+
+- Retries happen at once, with no backoff delay (the retry loop has no delay step).
+- Circuit breaker state lives in this run's variables (line 84). It is not shared between runs, so it only helps within one call.
+- The spend cap is read only from `InputJson`. Typed callers cannot set one here.
+
+---
+
+_See also: [Document Lifecycle](Workflow-Document-Lifecycle) · [Workflows](Workflows)_
