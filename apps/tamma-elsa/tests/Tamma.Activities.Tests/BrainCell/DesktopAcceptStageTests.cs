@@ -47,7 +47,7 @@ public class DesktopAcceptStageTests
         s = s with { Stage = DesktopCyclePolicy.Accept };
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null); // 3 > 2: spent
         s.PendingWait.Should().NotBeNull("out of budget on v2 asks a person");
-        s.PendingWait!.Options.Select(o => o.Id).Should().Equal("accept", "revise", "abort");
+        s.PendingWait!.Options.Select(o => o.Id).Should().Equal("revise", "abort");
     }
 
     [TestCase("{\"status\":\"succeeded\"}")]
@@ -61,6 +61,7 @@ public class DesktopAcceptStageTests
         var v2 = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeSucceeded, receipt);
         v2.Stage.Should().Be(DesktopCyclePolicy.Accept);
         v2.PendingWait.Should().NotBeNull();
+        DesktopCyclePolicy.ApplyHumanResponse(v2, false, "accept", null).Stage.Should().Be(DesktopCyclePolicy.Escalate);
     }
 
     [TestCase(1, 0)]
@@ -75,7 +76,7 @@ public class DesktopAcceptStageTests
     [Test]
     public void Unsure_V2_PausesWithAcceptReviseAbort()
     {
-        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeBlocked, null);
+        var s = DesktopCyclePolicy.Advance(At(DesktopCyclePolicy.Accept), WaitForDesktopStepActivity.OutcomeBlocked, AllMet);
         s.PendingWait!.Kind.Should().Be("escalation");
         s.PendingWait.Options.Select(o => o.Id).Should().Equal("accept", "revise", "abort");
 
@@ -86,6 +87,43 @@ public class DesktopAcceptStageTests
         DesktopCyclePolicy.ApplyHumanResponse(s, false, "abort", null).Stage.Should().Be(DesktopCyclePolicy.Escalate);
     }
 
+    [TestCase(2, 0, 0)]
+    [TestCase(0, 1, 0)]
+    [TestCase(0, 0, 1)]
+    public void InvalidOrIncompleteCounts_CannotBeApproved(int met, int unmet, int untested)
+    {
+        var receipt = BrainCellWire.Serialize(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Acceptance = new AcceptanceCounts { Criteria = 1, Met = met, Unmet = unmet, Untested = untested },
+        });
+        var state = At(DesktopCyclePolicy.Accept) with
+        {
+            Attempts = new Dictionary<string, int> { [DesktopCyclePolicy.Review] = 2 },
+        };
+        state = DesktopCyclePolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded, receipt);
+
+        state.PendingWait!.Options.Select(o => o.Id).Should().Equal("revise", "abort");
+        DesktopCyclePolicy.ApplyHumanResponse(state, false, "accept", null).Stage.Should().Be(DesktopCyclePolicy.Escalate);
+    }
+
+    [Test]
+    public void AcceptanceReceiptProjection_AllowsOnlyStatusAndCounts()
+    {
+        var receipt = new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Acceptance = new AcceptanceCounts { Criteria = 2, Met = 2, Unmet = 0, Untested = 0 },
+            Notes = "private criterion",
+            Outcome = "private evidence",
+            ActionKey = "private action",
+            ActionOutcome = ActionOutcome.Denied,
+            TestsPassed = false,
+            Counts = new() { ["private count key"] = 1 },
+        };
+        DesktopCyclePolicy.AcceptanceReceiptJson(receipt).Should().Be(AllMet);
+    }
+
     [Test]
     public void AcceptStep_UsesTesterThenReviewer_ReadOnly()
     {
@@ -94,6 +132,14 @@ public class DesktopAcceptStageTests
         step.ExactCalls.OfType<ExactCall.ProviderTurn>().Select(c => c.Role)
             .Should().Equal(BrainRole.Tester, BrainRole.Reviewer);
         step.Brief.Should().Contain("Never add, split or reword criteria");
+    }
+
+    [Test]
+    public void ReceiptCounts_RequireExplicitUnmetAndUntestedCounts()
+    {
+        var parse = () => BrainCellWire.Deserialize<StepReceipt>(
+            """{"status":"succeeded","acceptance":{"criteria":2,"met":2}}""");
+        parse.Should().Throw<System.Text.Json.JsonException>();
     }
 
     [Test]

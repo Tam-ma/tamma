@@ -367,8 +367,8 @@ public static class DesktopCyclePolicy
         {
             // The guard: accept only with criteria, and 0 unmet and 0 untested.
             var counts = AcceptanceCountsOf(receiptJson);
-            if (counts is null || counts.Criteria <= 0)
-                return Advance(s, WaitForDesktopStepActivity.OutcomeBlocked, receiptJson);
+            if (counts is null || counts.Criteria <= 0 || (long)counts.Met + counts.Unmet + counts.Untested != counts.Criteria)
+                return Advance(s, WaitForDesktopStepActivity.OutcomeBlocked, null);
             if (counts.Unmet > 0 || counts.Untested > 0 || counts.Met < counts.Criteria)
                 return Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, receiptJson);
         }
@@ -475,9 +475,10 @@ public static class DesktopCyclePolicy
                     reasonCode: "blocked",
                     actionKey: ActionKeyForStage(s.Stage),
                     question: s.Stage == Accept
-                        ? "Final acceptance is unsure whether the change does what the issue asked. Accept it, send it back, or stop?"
+                        ? "Final acceptance needs a decision on how to proceed."
                         : $"Stage '{s.Stage}' reported it is blocked. Retry with guidance or abort?",
-                    options: EscalationOptionsFor(s.Stage),
+                    options: EscalationOptionsFor(s.Stage, AcceptanceCountsOf(receiptJson) is
+                        { Criteria: > 0, Met: var met, Unmet: 0, Untested: 0 } counts && met == counts.Criteria),
                     originalReason: "blocked");
             }
 
@@ -503,7 +504,7 @@ public static class DesktopCyclePolicy
                         reasonCode: reason,
                         actionKey: ActionKeyForStage(s.Stage),
                         question: s.Stage == Accept
-                            ? $"Final acceptance still found gaps after {used} attempts. Accept it, send it back, or stop?"
+                            ? $"Final acceptance did not pass after {used} attempts. Send it back or stop?"
                             : $"Stage '{s.Stage}' did not succeed after {used} attempts. Retry with guidance or abort?",
                         options: EscalationOptionsFor(s.Stage),
                         originalReason: reason);
@@ -542,7 +543,7 @@ public static class DesktopCyclePolicy
         var cleared = s with
         {
             PendingWait = null,
-            LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer, 4_000),
+            LastNotes = s.Stage == Accept || string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer, 4_000),
         };
 
         if (timedOut || wait is null)
@@ -595,7 +596,7 @@ public static class DesktopCyclePolicy
                 };
 
             case "escalation":
-                if (s.Stage == Accept && normalized == "accept")
+                if (s.Stage == Accept && normalized == "accept" && wait.Options.Any(o => o.Id == normalized))
                     return cleared with { IsRevision = false, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) };
                 if (s.Stage == Accept && normalized == "revise")
                     return cleared with { HumanEscalations = s.HumanEscalations + 1, IsRevision = true, Stage = Implement };
@@ -784,18 +785,24 @@ public static class DesktopCyclePolicy
     public const string AcceptGapNote =
         "Final acceptance found gaps. Fix every gap listed in the run folder's acceptance.json, with tests, and change nothing else.";
 
-    private static IReadOnlyList<DesktopWaitOption> EscalationOptionsFor(string stage) => stage == Accept
-        ? new[]
-        {
-            new DesktopWaitOption("accept", "Accept the change"),
-            new DesktopWaitOption("revise", "Send it back to implement"),
-            new DesktopWaitOption("abort", "Stop the run"),
-        }
-        : new[]
-        {
-            new DesktopWaitOption("retry", "Retry stage with guidance"),
-            new DesktopWaitOption("abort", "Abort run"),
-        };
+    private static IReadOnlyList<DesktopWaitOption> EscalationOptionsFor(string stage, bool canAccept = false)
+    {
+        if (stage != Accept)
+            return new[]
+            {
+                new DesktopWaitOption("retry", "Retry stage with guidance"),
+                new DesktopWaitOption("abort", "Abort run"),
+            };
+
+        var options = new List<DesktopWaitOption>();
+        if (canAccept) options.Add(new DesktopWaitOption("accept", "Accept the change"));
+        options.Add(new DesktopWaitOption("revise", "Send it back to implement"));
+        options.Add(new DesktopWaitOption("abort", "Stop the run"));
+        return options;
+    }
+
+    internal static string AcceptanceReceiptJson(StepReceipt receipt)
+        => BrainCellWire.Serialize(new { status = receipt.Status, acceptance = receipt.Acceptance });
 
     /// <summary>The <c>acceptance</c> counts of a receipt, or null when absent or unreadable.</summary>
     public static AcceptanceCounts? AcceptanceCountsOf(string? receiptJson)

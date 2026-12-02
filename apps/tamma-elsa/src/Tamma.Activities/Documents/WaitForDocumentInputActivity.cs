@@ -48,7 +48,7 @@ public class WaitForDocumentInputActivity : Activity
     private readonly IConfiguration? _configuration;
 
     [Input(Description = "Decision/input session id (bookmark scoping)")]
-    public Input<Guid> SessionId { get; set; } = default!;
+    public Input<Guid> SessionId { get; set; } = new(Guid.Empty);
 
     /// <summary>Tenant id (GUID string or empty for single-user). Folded into the
     /// bookmark name so a cross-tenant resume can never resolve this gate.</summary>
@@ -75,6 +75,9 @@ public class WaitForDocumentInputActivity : Activity
     /// <summary>Issue number for the issue-reply resume path; ≤ 0 → no issue path.</summary>
     [Input(Description = "Issue number whose replies may answer this wait (<= 0 = no issue path)")]
     public Input<int> ReplyIssueNumber { get; set; } = new(0);
+
+    [Input(Description = "Wait for an issue author acceptance command through the tracker only")]
+    public Input<bool> RequireAuthorAcceptance { get; set; } = new(false);
 
     /// <summary>The injected domain input text (set on bookmark resume).</summary>
     [Output(Description = "Injected domain input text")]
@@ -117,22 +120,21 @@ public class WaitForDocumentInputActivity : Activity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var sessionId = SessionId.Get(context);
+        var sessionId = SessionId.GetOrDefault(context);
         var tenantId = TenantId.GetOrDefault(context);
-        var bookmarkName = InputBookmarkName(tenantId, sessionId);
-
-        _logger?.LogInformation(
-            "Waiting for document input: bookmark={BookmarkName} for session {SessionId}",
-            bookmarkName, sessionId);
-
-        // 1) Input bookmark — resumed via the secure resume endpoint.
-        context.CreateBookmark(new CreateBookmarkArgs
+        var requireAuthorAcceptance = RequireAuthorAcceptance.GetOrDefault(context);
+        if (!requireAuthorAcceptance)
         {
-            BookmarkName = bookmarkName,
-            Callback = OnInputReceivedAsync,
-            AutoBurn = true,
-            IncludeActivityInstanceId = false,
-        });
+            var bookmarkName = InputBookmarkName(tenantId, sessionId);
+            _logger?.LogInformation("Waiting for document input: bookmark={BookmarkName}", bookmarkName);
+            context.CreateBookmark(new CreateBookmarkArgs
+            {
+                BookmarkName = bookmarkName,
+                Callback = OnInputReceivedAsync,
+                AutoBurn = true,
+                IncludeActivityInstanceId = false,
+            });
+        }
 
         // 1b) Issue-reply bookmark — when the questions were posted on an issue, a person's reply
         //     there (forwarded by the issue-comment webhook) resumes the same Received edge.
@@ -142,7 +144,9 @@ public class WaitForDocumentInputActivity : Activity
         var replyIssue = ReplyIssueNumber.GetOrDefault(context);
         if (!string.IsNullOrWhiteSpace(replyRepo) && replyIssue > 0)
         {
-            var replyName = IssueReplyBookmarkName(tenantId, replyRepo, replyIssue);
+            var replyName = requireAuthorAcceptance
+                ? LifecycleBookmarks.ForIssueAcceptance(tenantId, replyRepo, replyIssue)
+                : IssueReplyBookmarkName(tenantId, replyRepo, replyIssue);
             context.CreateBookmark(new CreateBookmarkArgs
             {
                 BookmarkName = replyName,
@@ -191,7 +195,7 @@ public class WaitForDocumentInputActivity : Activity
 
     private async ValueTask OnTimeoutAsync(ActivityExecutionContext context)
     {
-        var sessionId = SessionId.Get(context);
+        var sessionId = SessionId.GetOrDefault(context);
         _logger?.LogWarning(
             "Document-input SLA expired (durable timeout) for session {SessionId} — taking the Timeout terminal",
             sessionId);

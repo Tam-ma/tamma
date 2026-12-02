@@ -56,8 +56,9 @@ public class FinalAcceptanceWorkflowTests
     public void Unsure_WaitsForAReplyOnTheIssue_AndOnlyTheAcceptCommandAccepts()
     {
         var f = Build(new FinalAcceptanceWorkflow());
-        f.Activities.OfType<WaitForDocumentInputActivity>().Should().ContainSingle(a => a.Id == "WaitForAuthorReply");
-        Leads(f, "IsUnsure", "True", "NewReplySession").Should().BeTrue();
+        var wait = f.Activities.OfType<WaitForDocumentInputActivity>().Single(a => a.Id == "WaitForAuthorReply");
+        wait.RequireAuthorAcceptance.Expression!.Value.Should().Be(true);
+        Leads(f, "IsUnsure", "True", "WaitForAuthorReply").Should().BeTrue();
         Leads(f, "WaitForAuthorReply", "Received", "ReplyAccepts").Should().BeTrue();
         Leads(f, "ReplyAccepts", "True", "SetAuthorAccepted").Should().BeTrue();
         Leads(f, "ReplyAccepts", "False", "FinalAcceptanceOutputs").Should().BeTrue();
@@ -102,6 +103,23 @@ public class FinalAcceptanceWorkflowTests
             .And.Contain("acceptance-gaps-1");
         SingleIssueCycleWorkflow.AcceptanceReworkPlanJson("not json", 1).Should().Contain("\"acceptanceGaps\":[]");
     }
+
+    [Test]
+    public void ChangesRequestedAndAcceptanceGapsUseTheSameReworkEdge()
+    {
+        var f = Build(new SingleIssueCycleWorkflow());
+        Leads(f, "ReviewApproved", "False", "ReviewCanRevise").Should().BeTrue();
+        Leads(f, "ReviewCanRevise", "True", "IncrCodeRevision").Should().BeTrue();
+        Leads(f, "AcceptanceRoute", "Gaps", "IncrCodeRevision").Should().BeTrue();
+        Leads(f, "ReviewCanRevise", "False", "ReportReviewChangesRequested").Should().BeTrue();
+    }
+
+    [TestCase("a", "a", true)]
+    [TestCase("a", "b", false)]
+    [TestCase("", "a", false)]
+    [TestCase("a", "", true)]
+    public void VerifierMustUseTheReviewedCommit(string verified, string reviewed, bool expected)
+        => FinalAcceptanceWorkflow.VerifiesReviewedHead(verified, reviewed).Should().Be(expected);
 
     [Test]
     public void ReadLlmResponse_NeedsSuccess()

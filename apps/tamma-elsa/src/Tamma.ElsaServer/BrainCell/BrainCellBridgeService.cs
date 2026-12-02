@@ -286,9 +286,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             var input = new Dictionary<string, object>
             {
-                [DesktopStepMailbox.InputReceipt] = RepoGitPolicy.IsRepoWorkflow(PropString(state, PropWorkflowId))
-                    ? RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt)
-                    : BrainCellWire.Serialize(request.Receipt),
+                [DesktopStepMailbox.InputReceipt] = directive.StageId == DesktopCyclePolicy.Accept
+                    ? DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt)
+                    : RepoGitPolicy.IsRepoWorkflow(PropString(state, PropWorkflowId))
+                        ? RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt)
+                        : BrainCellWire.Serialize(request.Receipt),
             };
 
             switch (directive.Kind)
@@ -420,13 +422,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 && !directive.Options.Any(o => string.Equals(o.Id, choice, StringComparison.OrdinalIgnoreCase)))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_choice");
 
+            if (directive.StageId == DesktopCyclePolicy.Accept && choice == "accept" && request.AnsweredBy != AnsweredBy.User)
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "accept_requires_user");
+
             var input = new Dictionary<string, object>
             {
                 [DesktopStepMailbox.InputHumanWaitId] = request.WaitId!,
                 [DesktopStepMailbox.InputHumanChoice] = choice,
                 [DesktopStepMailbox.InputHumanAnsweredBy] = request.AnsweredBy == AnsweredBy.Auto ? "auto" : "user",
             };
-            if (request.Answer is not null)
+            if (directive.StageId != DesktopCyclePolicy.Accept && request.Answer is not null)
                 input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
 
             var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);

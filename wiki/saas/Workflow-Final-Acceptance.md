@@ -29,9 +29,9 @@ Read accepted acceptance criteria, triage decision, findings
                                       -> record on the issue (comment + one label)
                                            |-- write failed -> Emit ACCEPTANCE.RECORDED.FAILED -> decision = error
                                            '-- written      -> Emit ACCEPTANCE.RECORDED.SUCCESS
-                                                -> unsure? -> wait for a reply on the issue
+                                                -> unsure and every criterion met? -> wait for the issue author
                                                      "/tamma accept" -> record accepted -> decision = accept
-                                                     anything else, or no reply in time -> needs_human
+                                                     no matching author command in time -> needs_human
 ```
 
 ## Steps
@@ -43,7 +43,7 @@ Read accepted acceptance criteria, triage decision, findings
 | Decide | `product_owner` / `review-acceptance` | Gets the request, the triage context, the criteria and the tester's results. Answers `accept`, `gaps` (with what is missing per criterion) or `unsure` |
 | Guard | — | `accept` only when the product owner accepts **and** the tester reported 0 `unmet` and 0 `untested`. Every `unmet` or `untested` criterion is a gap. Gaps with no revision budget left, `unsure`, or an unreadable answer become `needs_human` |
 | Record | — | Comments on the issue with the per-criterion table and the gaps, adds one label and removes the other two |
-| Author reply | — | Only after `unsure`: waits for a reply on the issue (the issue author or someone with write access). `/tamma accept` accepts. The wait ends after `FinalAcceptance:ReplyTimeoutMinutes` (default 3 days) |
+| Author reply | — | When the product owner is unsure and the verifier found every criterion met, waits for the issue author to reply with `/tamma accept` as a standalone command. The wait ends after `FinalAcceptance:ReplyTimeoutMinutes` (default 3 days) |
 
 ## Labels
 
@@ -66,7 +66,8 @@ Read accepted acceptance criteria, triage decision, findings
 | `tenantId` | string | Owning tenant |
 | `testResults` | string | What CI said (passed, or did not run) |
 | `canRevise` | bool | Whether the cycle's revision budget has a round left |
-| `round` | int | The rework round (gives each verifier run its own session id) |
+| `reviewedSha` | string | Commit named by the code review panel, when available |
+| `round` | int | The rework round. Each workflow run starts a fresh verifier session |
 
 ## Outputs
 
@@ -76,6 +77,7 @@ Read accepted acceptance criteria, triage decision, findings
 | `detail` | Plain-language reason |
 | `gapsJson` | `[{criterionId, missing}]` |
 | `criteria`, `met`, `unmet`, `untested` | Counts |
+| `headSha` | The commit the verifier checked |
 | `recorded` | Whether the result is on the issue. The cycle routes only recorded results |
 
 ## What the cycle does with it

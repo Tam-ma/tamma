@@ -30,7 +30,7 @@ namespace Tamma.ElsaServer.Workflows;
 ///   → product_owner/review-acceptance (llm-call: accept | gaps | unsure)
 ///   → guard (FinalAcceptance.Decide): accept only with 0 unmet and 0 untested
 ///   → record on the issue: comment + one tamma: label
-///   → unsure → wait for the issue author's "/tamma accept" reply
+///   → unsure with all criteria met → wait for the issue author's "/tamma accept" reply
 /// </code>
 ///
 /// <para>Inputs: <c>repository</c>, <c>issueNumber</c>, <c>branchName</c>, <c>baseBranch</c>,
@@ -66,7 +66,9 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         var testResults = builder.WithVariable<string>("TestResults", "").Persisted();
         var canRevise = builder.WithVariable<bool>("CanRevise", false).Persisted();
+        var reviewedSha = builder.WithVariable<string>("ReviewedSha", "").Persisted();
         var round = builder.WithVariable<int>("Round", 0).Persisted();
+        var runKey = builder.WithVariable<string>("RunKey", "").Persisted();
 
         var criteriaFound = builder.WithVariable<bool>("CriteriaFound", false).Persisted();
         var criteriaDocJson = builder.WithVariable<string>("CriteriaDocJson", "{}").Persisted();
@@ -80,6 +82,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var promptError = builder.WithVariable<string>("PromptError", "").Persisted();
         var runSuccess = builder.WithVariable<bool>("RunSuccess", false).Persisted();
         var runError = builder.WithVariable<string>("RunError", "").Persisted();
+        var verifiedSha = builder.WithVariable<string>("VerifiedSha", "").Persisted();
         var runDecision = builder.WithVariable<string>("RunDecision", "").Persisted();
         var runCommentsJson = builder.WithVariable<string>("RunCommentsJson", "").Persisted();
         var resultsJson = builder.WithVariable<string>("ResultsJson", "[]").Persisted();
@@ -96,7 +99,6 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var countUntested = builder.WithVariable<int>("CountUntested", 0).Persisted();
         var recordResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var recorded = builder.WithVariable<bool>("Recorded", false).Persisted();
-        var replySessionId = builder.WithVariable<Guid>("ReplySessionId", Guid.Empty).Persisted();
         var reply = builder.WithVariable<string>("Reply", "").Persisted();
         var replyReceived = builder.WithVariable<bool>("ReplyReceived", false).Persisted();
         var replyTimedOut = builder.WithVariable<bool>("ReplyTimedOut", false).Persisted();
@@ -122,7 +124,9 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 testResults.Set(ctx, ctx.GetInput<string>("testResults") ?? "");
                 canRevise.Set(ctx, ReadBool(ctx.GetInput<object>("canRevise")));
+                reviewedSha.Set(ctx, ctx.GetInput<string>("reviewedSha") ?? "");
                 round.Set(ctx, ctx.GetInput<int>("round"));
+                runKey.Set(ctx, Guid.NewGuid().ToString("N"));
                 return (object)(ctx.GetInput<string>("repository") ?? "");
             }),
         };
@@ -247,19 +251,24 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx) ?? ""),
             Task = new Input<string>("review"),
             PlanJson = new Input<string>(ctx => verifyPlanJson.Get(ctx) ?? "{}"),
-            SessionId = new Input<string>(ctx => SessionIdFor(issueNumber.Get(ctx), round.Get(ctx))),
+            SessionId = new Input<string>(ctx => SessionIdFor(issueNumber.Get(ctx), round.Get(ctx)) + "-" + runKey.Get(ctx)),
             AgentProvider = new Input<string>("claude-code"),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(runSuccess),
             ErrorMessage = new Output<string?>(runError),
+            CommitSha = new Output<string>(verifiedSha),
             ReviewDecision = new Output<string?>(runDecision),
             ReviewCommentsJson = new Output<string?>(runCommentsJson),
         };
         verifyRun.SetDisplayText("Verify Acceptance (read-only run)");
 
-        var verifyReadable = new FlowDecision(ctx => runSuccess.Get(ctx) && !string.IsNullOrWhiteSpace(runDecision.Get(ctx)))
+        var verifyReadable = new FlowDecision(ctx => runSuccess.Get(ctx)
+            && (runDecision.Get(ctx) is "approve" or "request_changes")
+            && (runDecision.Get(ctx) == "approve" || !FinalAcceptance.AllMet(FinalAcceptance.ReadVerification(
+                FinalAcceptance.ReadCriteria(criteriaDocJson.Get(ctx)), runCommentsJson.Get(ctx))))
+            && VerifiesReviewedHead(verifiedSha.Get(ctx), reviewedSha.Get(ctx)))
         { Id = "VerifyReadable", Name = "Verifier Gave A Result?" };
         verifyReadable.SetDisplayText("Verifier Gave A Result?");
 
@@ -272,7 +281,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             {
                 var why = !string.IsNullOrWhiteSpace(promptError.Get(ctx)) ? promptError.Get(ctx)
                     : !string.IsNullOrWhiteSpace(runError.Get(ctx)) ? runError.Get(ctx)
-                    : "the run timed out, could not be dispatched or gave no verdict";
+                    : "the run did not verify the reviewed commit, timed out, could not be dispatched or gave no verdict";
                 detail.Set(ctx, $"The acceptance verifier gave no usable result: {why}");
                 return (object)Error;
             }),
@@ -341,7 +350,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 var results = FinalAcceptance.ReadVerification(criteria, runCommentsJson.Get(ctx));
                 var po = FinalAcceptance.ReadDecision(ReadLlmResponse(llmResult.Get(ctx)));
                 var outcome = FinalAcceptance.Decide(results, po, canRevise.Get(ctx));
-                var isUnsure = outcome.Decision == FinalAcceptance.NeedsHuman && (po is null || po.Decision == FinalAcceptance.Unsure);
+                var isUnsure = po?.Decision == FinalAcceptance.Unsure && FinalAcceptance.AllMet(results);
                 unsure.Set(ctx, isUnsure);
                 detail.Set(ctx, outcome.Detail);
                 gapsJson.Set(ctx, FinalAcceptance.SerializeGaps(outcome.Gaps));
@@ -423,21 +432,11 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         { Id = "IsUnsure", Name = "Unsure?" };
         isUnsure.SetDisplayText("Unsure?");
 
-        var newReplySession = new SetVariable
-        {
-            Id = "NewReplySession",
-            Name = "New Reply Session",
-            Variable = replySessionId,
-            Value = new Input<object?>(_ => (object)Guid.NewGuid()),
-        };
-        newReplySession.SetDisplayText("New Reply Session");
-
-        // The issue author (or anyone with write access) may accept an unsure result by replying.
         var waitReply = new WaitForDocumentInputActivity
         {
             Id = "WaitForAuthorReply",
             Name = "Wait For The Issue Author's Reply",
-            SessionId = new(ctx => replySessionId.Get(ctx)),
+            RequireAuthorAcceptance = new(true),
             TenantId = new(ctx => tenantId.Get(ctx)),
             TimeoutConfigKey = new("FinalAcceptance:ReplyTimeoutMinutes"),
             ReplyRepository = new(ctx => repository.Get(ctx)),
@@ -448,7 +447,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         };
         waitReply.SetDisplayText("Wait For The Issue Author's Reply");
 
-        var replyAccepts = new FlowDecision(ctx => FinalAcceptance.IsAuthorAccept(reply.Get(ctx)))
+        var replyAccepts = new FlowDecision(ctx => replyReceived.Get(ctx) && FinalAcceptance.IsAuthorAccept(reply.Get(ctx)))
         { Id = "ReplyAccepts", Name = "Reply Accepts?" };
         replyAccepts.SetDisplayText("Reply Accepts?");
 
@@ -459,7 +458,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             Variable = decision,
             Value = new Input<object?>(ctx =>
             {
-                detail.Set(ctx, "Accepted on the issue by a person after the product owner was unsure.");
+                detail.Set(ctx, "Accepted on the issue by its author after the product owner was unsure.");
                 commentBody.Set(ctx, "## Tamma final acceptance: accepted\n\nAccepted by reply on this issue. Tamma takes the change on to delivery.\n");
                 unsure.Set(ctx, false);
                 return (object)FinalAcceptance.Accept;
@@ -487,6 +486,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = id + "Met", OutputName = new("met"), OutputValue = new(ctx => (object)countMet.Get(ctx)) }, "Set Met"),
                 WithLabel(new SetOutput { Id = id + "Unmet", OutputName = new("unmet"), OutputValue = new(ctx => (object)countUnmet.Get(ctx)) }, "Set Unmet"),
                 WithLabel(new SetOutput { Id = id + "Untested", OutputName = new("untested"), OutputValue = new(ctx => (object)countUntested.Get(ctx)) }, "Set Untested"),
+                WithLabel(new SetOutput { Id = id + "HeadSha", OutputName = new("headSha"), OutputValue = new(ctx => (object)(verifiedSha.Get(ctx) ?? "")) }, "Set Verified Commit"),
                 WithLabel(new SetOutput { Id = id + "Recorded", OutputName = new("recorded"), OutputValue = new(ctx => (object)recorded.Get(ctx)) }, "Set Recorded"),
             },
         };
@@ -506,7 +506,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 resolveVerifyPrompt, verifyRun, verifyReadable, setVerifyFailed, emitVerifyFailed,
                 readVerification, emitVerified, poDecide, decide, emitDecided,
                 record, recordedOk, emitRecorded, setRecordFailed, emitRecordFailed,
-                isUnsure, newReplySession, waitReply, replyAccepts, setAuthorAccepted, emitAuthorAccepted,
+                isUnsure, waitReply, replyAccepts, setAuthorAccepted, emitAuthorAccepted,
                 recordAuthor, recordedAuthorOk, outputs, finish,
             },
             Connections =
@@ -551,8 +551,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 ConnectOutcome(isUnsure, "False", outputs),
 
                 // Unsure: the issue author may accept by replying on the issue.
-                ConnectOutcome(isUnsure, "True", newReplySession),
-                Connect(newReplySession, waitReply),
+                ConnectOutcome(isUnsure, "True", waitReply),
                 ConnectOutcome(waitReply, "Timeout", outputs),
                 ConnectOutcome(waitReply, "Received", replyAccepts),
                 ConnectOutcome(replyAccepts, "False", outputs),
@@ -572,6 +571,10 @@ public class FinalAcceptanceWorkflow : WorkflowBase
     }
 
     /// <summary>The verifier run's session id: one per issue and acceptance round.</summary>
+    internal static bool VerifiesReviewedHead(string? verified, string? reviewed)
+        => !string.IsNullOrWhiteSpace(verified)
+           && (string.IsNullOrWhiteSpace(reviewed) || Tamma.Core.CodeReview.JudgedHead.Same(verified, reviewed));
+
     public static string SessionIdFor(int issueNumber, int round)
         => string.Create(System.Globalization.CultureInfo.InvariantCulture, $"adl-{issueNumber}-acceptance-{round}");
 

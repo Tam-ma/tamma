@@ -55,7 +55,7 @@ A receipt with `status = succeeded` but `tests_passed`, `lint_passed` or `review
 
 The same check as [Final Acceptance](../saas/Workflow-Final-Acceptance), run on the computer. It reads the issue and its acceptance criteria, `git diff base...HEAD` and the last verify results. The tester marks each criterion met, unmet or untested; the reviewer decides. The computer records the result on the issue's tracker with a comment and one `tamma:` label, and writes the per-criterion results and gap list to the run folder's `acceptance.json`. It never adds, splits or rewords criteria.
 
-The receipt carries only the outcome and counts: `"acceptance": {"criteria", "met", "unmet", "untested"}`. The gap text never reaches the cell.
+Desktop sends the status and the four `acceptance` counts (`criteria`, `met`, `unmet`, `untested`). The Elsa cell keeps only those fields for the acceptance receipt. Desktop and the Brain gateway need to support the acceptance receipt for this stage.
 
 | Accept receipt | Next |
 |----------------|------|
@@ -63,7 +63,7 @@ The receipt carries only the outcome and counts: `"acceptance": {"criteria", "me
 | `succeeded` with any unmet or untested | Treated as `NeedsRevision` |
 | `succeeded` with no counts or 0 criteria | Treated as `Blocked`: with no criteria a person decides |
 | `NeedsRevision` (gaps) | Back to `implement`. The brief says to fix the gaps in `acceptance.json`. Spends the `review` budget, shared with review rework |
-| `Blocked` (unsure), or the budget is spent | v2: pauses for the user with **accept / send back / stop**. v1: escalates |
+| `Blocked` or budget spent | v2: pauses with **send back / stop**. When the reviewer is unsure and the counts show every criterion met, the user can also choose **accept**. v1: escalates |
 
 ## Delivery and decisions
 

@@ -47,7 +47,7 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
        anything else        -> error
 11. CI gate               (ci-with-debug-retry)   fail -> error; platform cannot run CI -> skipped, recorded
 11a. Security scan        (security-scan)         blocked / runner too old -> needsHuman; unavailable -> continue
-11b. Code review panel    (code-review-panel)     request_changes / runner too old -> needsHuman; unreadable -> error
+11b. Code review panel    (code-review-panel)     request_changes -> fix (shared budget) or needsHuman; runner too old -> needsHuman; unreadable -> error
 11c. Final acceptance     (final-acceptance)      accept -> continue; gaps -> fix run, then back to 11 (shared
                                                   budget, 2 rounds); needs_human -> needsHuman; error -> error
 11d. Mark PR ready for review
@@ -79,7 +79,7 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 11 | CI gate | `ci-with-debug-retry` runs once the task loop is done. **Only a CI pass proceeds** — a failure fails the cycle loudly and can never reach the merge gate. On a platform that cannot run CI the gate is skipped with an audit event |
 | 11a | `security-scan` (sub-workflow, wait) | The runner's deterministic scan: secrets, vulnerable dependencies, static analysis where available. **Blocked** stops the cycle and hands the issue to a person, with the findings on the pull request. **Unavailable** is recorded as not passed and the cycle continues to the human gate. See [Security Scan](Workflow-Security-Scan) |
 | 11b | `code-review-panel` (sub-workflow, wait) | One read-only review of the diff per role: senior developer, security, tester, architect. Any **request changes** hands the issue to a person, with the findings on the pull request. An unreadable result fails the cycle. Only an all-approve result continues. See [Code Review Panel](Workflow-Code-Review-Panel) |
-| 11c | `final-acceptance` (sub-workflow, wait) | Checks the change against the issue's accepted acceptance criteria, one by one, and records the result on the issue (a comment with the table, and one `tamma:` label). **Accept** goes on. **Gaps** spend one round of the cycle's revision budget (`CodeRevisionCount`, at most 2, shared with review rework): one coding run (`task=fix`) gets the gap list, then CI, the scan, the review panel and acceptance all run again. **Needs human** (no criteria, unsure, or no budget left) reports `needsHuman`; when the product owner was unsure, the issue author can still accept by replying `/tamma accept`. Anything unreadable, or a result that could not be written on the issue, fails the cycle. See [Final Acceptance](Workflow-Final-Acceptance) |
+| 11c | `final-acceptance` (sub-workflow, wait) | Checks the change against the issue's accepted acceptance criteria, one by one, and records the result on the issue (a comment with the table, and one `tamma:` label). **Accept** goes on. **Gaps** spend one round of the cycle's revision budget (`CodeRevisionCount`, at most 2, shared with review rework): one coding run (`task=fix`) gets the gap list, then CI, the scan, the review panel and acceptance all run again. **Needs human** (no criteria, unsure, or no budget left) reports `needsHuman`; when the product owner is unsure and all criteria are met, the issue author can accept by replying `/tamma accept`. Anything unreadable, or a result that could not be written on the issue, fails the cycle. See [Final Acceptance](Workflow-Final-Acceptance) |
 | 11d | **Mark PR ready for review** | The PR was opened as a **draft** at step 8, and GitHub refuses to merge a draft. This step flips it to ready-for-review before anyone is asked to approve a merge. A failure here fails the cycle and **never** opens the merge gate — see [The draft step](#the-draft-step-why-it-exists) |
 | 11e | **Still the judged commit?** | Compares the head of the PR branch with the commit the scan and the panel judged. If the branch moved, or its head cannot be read, the merge gate does not open and the issue goes to a person — see [Only the judged commit is merged](#only-the-judged-commit-is-merged) |
 | 12 | Merge-approval gate + bookmark | Dispatches `merge-approval` and blocks on the human decision. The gate returns `merge` / `reject` / `stale` / `escalated`; **only `merge`** proceeds to wait for the real merge webhook. The others finish at a hand-over or error terminal — routing them to the merge wait would hang the cycle forever, since no merge webhook would ever fire |
@@ -145,9 +145,9 @@ After CI, two awaited sub-workflows run before a person is asked to approve the 
 | Panel result | The cycle |
 |--------------|-----------|
 | `approve` | Goes on to final acceptance, then the merge gate |
-| `request_changes` | Comments on the issue, adds `needs-human`, reports `needsHuman` and stops. The findings are on the pull request. Tamma does not apply review fixes automatically |
+| `request_changes` | Runs one fix for actionable findings while the shared two-round budget lasts, then reruns CI, scan and review. When the budget runs out or there are no actionable findings, comments on the issue, adds `needs-human` and reports `needsHuman` |
 | `unreadable` | Fails the cycle (`error`). Three approvals and one missing review are not an approval |
-| `skipped` | The platform has no read-only review mode (GitLab). The skip is recorded as `CODE_REVIEW.PANEL.SKIPPED` and the cycle goes on to the human merge gate |
+| `skipped` | The platform has no read-only review mode (GitLab). The skip is recorded as `CODE_REVIEW.PANEL.SKIPPED` and the cycle goes on to final acceptance, which hands the issue to a person if verification is unavailable |
 | Result could not be posted on the pull request | Fails the cycle (`error`) |
 
 ### When the Tamma runner is too old
@@ -156,14 +156,14 @@ Both gates need runner 1.2.0 on the pull request's base branch. If the runner th
 
 ## Only the judged commit is merged
 
-The scan report and every review name the commit they ran on. Tamma checks that commit twice:
+The scan, code review and acceptance verifier name the commit they checked. Tamma checks that commit twice:
 
-1. **When the merge gate is about to open.** The cycle reads the head of the PR branch. If it is not the judged commit, if it cannot be read, or if the scan and the reviews judged different commits, the gate does not open. The cycle comments on the issue, adds `needs-human`, records `REVIEW_GATES.HEAD.MOVED`, reports `needsHuman` and stops.
+1. **When the merge gate is about to open.** The cycle reads the head of the PR branch. If it is not the judged commit, if it cannot be read, or if the gates judged different commits, the gate does not open. The cycle comments on the issue, adds `needs-human`, records `REVIEW_GATES.HEAD.MOVED`, reports `needsHuman` and stops.
 2. **Right before the merge.** The merge gate passes the judged commit along, and the Tamma API reads the head again just before it merges. If the branch moved, nothing is merged; the gate returns `stale` and the cycle hands the issue to a person the same way. On GitHub the merge request itself also names the judged commit, so GitHub refuses the merge if the branch moved in between. On the other platforms only Tamma's read just before the merge guards it. See [Merge Approval](Workflow-Merge-Approval).
 
 Tamma does not re-run the scan and the review by itself when the branch moves. A person reviews the new commits or re-runs the cycle.
 
-If neither gate produced a result for a commit (the scan was unavailable and the platform has no review mode), there is nothing to compare, and the person at the merge gate is the only judge. The cycle records this as `REVIEW_GATES.HEAD.UNPINNED` when the gate opens: the merge is not tied to a judged commit.
+Final acceptance hands the issue to a person when the platform has no read-only verifier.
 
 ## Success means delivered
 

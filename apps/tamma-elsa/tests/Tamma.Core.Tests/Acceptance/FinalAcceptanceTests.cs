@@ -42,9 +42,8 @@ public class FinalAcceptanceTests
     public void ReadVerification_EveryCriterionGetsOneResult_MissingIsUntested_ExtraIsDropped()
     {
         const string comments = """
-            [{"file":"ac-1","line":null,"comment":"covered by ExportTests","severity":"met"},
-             {"file":"AC-9","comment":"invented","severity":"unmet"},
-             {"file":"AC-1","comment":"duplicate","severity":"unmet"}]
+            [{"File":"AC-1","Line":null,"Comment":"covered by ExportTests","Severity":"met"},
+             {"file":"AC-9","comment":"invented","severity":"unmet"}]
             """;
         var results = FinalAcceptance.ReadVerification(Criteria, comments);
 
@@ -53,6 +52,24 @@ public class FinalAcceptanceTests
         results[0].Evidence.Should().Be("covered by ExportTests");
         results[1].Status.Should().Be(FinalAcceptance.Untested, "the verifier said nothing about AC-2");
     }
+
+    [TestCase("""[{"file":"AC-1","severity":"met","comment":"passes"},{"file":"AC-1","severity":"unmet","comment":"fails"}]""")]
+    [TestCase("""[{"file":"AC-1","severity":"met"}]""")]
+    [TestCase("""[{"file":"ac-1","severity":"met","comment":"passes"}]""")]
+    public void ReadVerification_RequiresOneResultWithTheExactIdAndEvidence(string comments)
+        => FinalAcceptance.ReadVerification(Criteria, comments)[0].Status.Should().Be(FinalAcceptance.Untested);
+
+    [Test]
+    public void ReadVerification_CaseDistinctCriteriaRequireSeparateResults()
+    {
+        var criteria = new[] { ("AC-1", "Export"), ("ac-1", "Import") };
+        var results = FinalAcceptance.ReadVerification(criteria, """[{"File":"AC-1","Severity":"met","Comment":"Covered"}]""");
+        results.Select(r => r.Status).Should().Equal(FinalAcceptance.Met, FinalAcceptance.Untested);
+    }
+
+    [Test]
+    public void ReadCriteria_RejectsAPartialDocument()
+        => FinalAcceptance.ReadCriteria("""{"criteria":[{"id":"AC-1","statement":"a"},{"id":"AC-2"}]}""").Should().BeEmpty();
 
     [Test]
     public void ReadVerification_UnknownStatus_IsUntested()
@@ -75,6 +92,7 @@ public class FinalAcceptanceTests
     [TestCase(null)]
     [TestCase("no json here")]
     [TestCase("{\"decision\":\"maybe\"}")]
+    [TestCase("""{"decision":"maybe","example":{"decision":"accept"}}""")]
     public void ReadDecision_Unreadable_IsNull(string? text)
         => FinalAcceptance.ReadDecision(text).Should().BeNull();
 
@@ -117,7 +135,7 @@ public class FinalAcceptanceTests
     [Test]
     public void Decide_PoGapOnAMetCriterion_IsAGap()
     {
-        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, new[] { new AcceptanceGap("ac-1", "wrong label") }, "");
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, new[] { new AcceptanceGap("AC-1", "wrong label") }, "");
         var outcome = FinalAcceptance.Decide(Results("met", "met"), po, canRevise: true);
         outcome.Decision.Should().Be(FinalAcceptance.Gaps);
         outcome.Gaps.Should().ContainSingle().Which.CriterionId.Should().Be("AC-1");
@@ -132,7 +150,9 @@ public class FinalAcceptanceTests
     }
 
     [TestCase("/tamma accept", true)]
-    [TestCase("Answer posted on the issue by @me:\n\nLooks right. /Tamma Accept", true)]
+    [TestCase("  /Tamma Accept\r\n", true)]
+    [TestCase("Please do not use /tamma accept", false)]
+    [TestCase("> /tamma accept", false)]
     [TestCase("accept", false)]
     [TestCase("please don't /tamma acept", false)]
     [TestCase(null, false)]

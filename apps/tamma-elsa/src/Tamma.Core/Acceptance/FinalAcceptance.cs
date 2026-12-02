@@ -79,14 +79,21 @@ public static class FinalAcceptance
                 return list;
             foreach (var c in criteria.EnumerateArray())
             {
-                if (c.ValueKind != JsonValueKind.Object) continue;
-                var id = Text(c, "id");
-                if (string.IsNullOrWhiteSpace(id)) continue;
+                if (c.ValueKind != JsonValueKind.Object) return [];
+                var id = Text(c, "id")?.Trim();
+                if (string.IsNullOrWhiteSpace(id) || list.Any(item => item.Item1 == id)) return [];
                 var statement = Text(c, "statement");
-                var text = !string.IsNullOrWhiteSpace(statement)
-                    ? statement!
-                    : $"Given {Text(c, "given")}, when {Text(c, "when")}, then {Text(c, "then")}";
-                list.Add((id.Trim(), text.Trim()));
+                if (Text(c, "form") == "given-when-then")
+                {
+                    var given = Text(c, "given");
+                    var when = Text(c, "when");
+                    var then = Text(c, "then");
+                    if (string.IsNullOrWhiteSpace(given) || string.IsNullOrWhiteSpace(when) || string.IsNullOrWhiteSpace(then))
+                        return [];
+                    statement = $"Given {given}, when {when}, then {then}";
+                }
+                if (string.IsNullOrWhiteSpace(statement)) return [];
+                list.Add((id, statement.Trim()));
             }
         }
         catch (JsonException)
@@ -110,7 +117,7 @@ public static class FinalAcceptance
     public static IReadOnlyList<CriterionResult> ReadVerification(
         IReadOnlyList<(string Id, string Text)> criteria, string? commentsJson)
     {
-        var reported = new Dictionary<string, CriterionResult>(StringComparer.OrdinalIgnoreCase);
+        var reported = new Dictionary<string, CriterionResult>(StringComparer.Ordinal);
         if (!string.IsNullOrWhiteSpace(commentsJson))
         {
             try
@@ -121,11 +128,14 @@ public static class FinalAcceptance
                     foreach (var c in doc.RootElement.EnumerateArray())
                     {
                         if (c.ValueKind != JsonValueKind.Object) continue;
-                        var id = Text(c, "file")?.Trim();
-                        if (string.IsNullOrWhiteSpace(id) || reported.ContainsKey(id)) continue;
-                        var status = (Text(c, "severity") ?? "").Trim().ToLowerInvariant();
+                        var id = (Text(c, "File") ?? Text(c, "file"))?.Trim();
+                        if (string.IsNullOrWhiteSpace(id)) continue;
+                        var status = (Text(c, "Severity") ?? Text(c, "severity") ?? "").Trim().ToLowerInvariant();
                         if (status is not (Met or Unmet or Untested)) status = Untested;
-                        reported[id] = new CriterionResult(id, status, (Text(c, "comment") ?? "").Trim());
+                        var evidence = (Text(c, "Comment") ?? Text(c, "comment") ?? "").Trim();
+                        if (status == Met && evidence.Length == 0) status = Untested;
+                        if (!reported.TryAdd(id, new CriterionResult(id, status, evidence)))
+                            reported[id] = new CriterionResult(id, Untested, "The verifier reported this criterion more than once.");
                     }
                 }
             }
@@ -152,48 +162,44 @@ public static class FinalAcceptance
     public static ProductOwnerDecision? ReadDecision(string? llmResponse)
     {
         if (string.IsNullOrWhiteSpace(llmResponse)) return null;
-        // The answer ends with the JSON object; only the tail is searched.
-        var text = llmResponse.Length <= 20_000 ? llmResponse : llmResponse[^20_000..];
-        for (var start = text.LastIndexOf('{'); start >= 0; start = start == 0 ? -1 : text.LastIndexOf('{', start - 1))
+        if (llmResponse.Length > 20_000) return null;
+        var text = llmResponse.TrimEnd();
+        if (text.EndsWith("```", StringComparison.Ordinal)) text = text[..^3].TrimEnd();
+        if (!text.EndsWith('}')) return null;
+
+        for (var start = text.IndexOf('{'); start >= 0; start = text.IndexOf('{', start + 1))
         {
-            var end = text.LastIndexOf('}');
-            while (end > start)
+            try
             {
-                var parsed = TryParseDecision(text[start..(end + 1)]);
-                if (parsed is not null) return parsed;
-                end = text.LastIndexOf('}', end - 1);
+                using var doc = JsonDocument.Parse(text[start..]);
+                return ParseDecision(doc.RootElement);
+            }
+            catch (JsonException)
+            {
+                // A brace in leading prose is not the start of the final object.
             }
         }
         return null;
     }
 
-    private static ProductOwnerDecision? TryParseDecision(string json)
+    private static ProductOwnerDecision? ParseDecision(JsonElement root)
     {
-        try
+        if (root.ValueKind != JsonValueKind.Object) return null;
+        var decision = (Text(root, "decision") ?? "").Trim().ToLowerInvariant();
+        if (decision is not (Accept or Gaps or Unsure)) return null;
+        var gaps = new List<AcceptanceGap>();
+        if (root.TryGetProperty("gaps", out var g) && g.ValueKind == JsonValueKind.Array)
         {
-            using var doc = JsonDocument.Parse(json);
-            var root = doc.RootElement;
-            if (root.ValueKind != JsonValueKind.Object) return null;
-            var decision = (Text(root, "decision") ?? "").Trim().ToLowerInvariant();
-            if (decision is not (Accept or Gaps or Unsure)) return null;
-            var gaps = new List<AcceptanceGap>();
-            if (root.TryGetProperty("gaps", out var g) && g.ValueKind == JsonValueKind.Array)
+            foreach (var gap in g.EnumerateArray())
             {
-                foreach (var gap in g.EnumerateArray())
-                {
-                    if (gap.ValueKind != JsonValueKind.Object) continue;
-                    var id = Text(gap, "criterionId")?.Trim();
-                    var missing = Text(gap, "missing")?.Trim();
-                    if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(missing))
-                        gaps.Add(new AcceptanceGap(id, missing));
-                }
+                if (gap.ValueKind != JsonValueKind.Object) continue;
+                var id = Text(gap, "criterionId")?.Trim();
+                var missing = Text(gap, "missing")?.Trim();
+                if (!string.IsNullOrWhiteSpace(id) && !string.IsNullOrWhiteSpace(missing))
+                    gaps.Add(new AcceptanceGap(id, missing));
             }
-            return new ProductOwnerDecision(decision, gaps, (Text(root, "summary") ?? "").Trim());
         }
-        catch (JsonException)
-        {
-            return null;
-        }
+        return new ProductOwnerDecision(decision, gaps, (Text(root, "summary") ?? "").Trim());
     }
 
     /// <summary>
@@ -211,22 +217,22 @@ public static class FinalAcceptance
             return new AcceptanceOutcome(NeedsHuman, Array.Empty<AcceptanceGap>(),
                 Prefix("The product owner is unsure.", po.Summary));
 
-        var ids = new HashSet<string>(results.Select(r => r.Id), StringComparer.OrdinalIgnoreCase);
+        var ids = new HashSet<string>(results.Select(r => r.Id), StringComparer.Ordinal);
         var gaps = new List<AcceptanceGap>();
         foreach (var r in results.Where(r => r.Status != Met))
         {
-            var said = po.Gaps.FirstOrDefault(g => string.Equals(g.CriterionId, r.Id, StringComparison.OrdinalIgnoreCase));
+            var said = po.Gaps.FirstOrDefault(g => string.Equals(g.CriterionId, r.Id, StringComparison.Ordinal));
             gaps.Add(new AcceptanceGap(r.Id, said?.Missing
                 ?? (r.Status == Unmet ? $"Not met. {r.Evidence}".Trim() : $"No test or evidence shows this works. {r.Evidence}".Trim())));
         }
         foreach (var g in po.Gaps)
         {
             if (!ids.Contains(g.CriterionId)) continue; // never a criterion triage did not write
-            if (gaps.Any(x => string.Equals(x.CriterionId, g.CriterionId, StringComparison.OrdinalIgnoreCase))) continue;
-            gaps.Add(g with { CriterionId = results.First(r => string.Equals(r.Id, g.CriterionId, StringComparison.OrdinalIgnoreCase)).Id });
+            if (gaps.Any(x => string.Equals(x.CriterionId, g.CriterionId, StringComparison.Ordinal))) continue;
+            gaps.Add(g with { CriterionId = results.First(r => string.Equals(r.Id, g.CriterionId, StringComparison.Ordinal)).Id });
         }
 
-        if (po.Decision == Accept && gaps.Count == 0)
+        if (po.Decision == Accept && gaps.Count == 0 && AllMet(results))
             return new AcceptanceOutcome(Accept, gaps, Prefix("Every acceptance criterion is met.", po.Summary));
 
         if (gaps.Count == 0)
@@ -239,10 +245,12 @@ public static class FinalAcceptance
             : new AcceptanceOutcome(NeedsHuman, gaps, $"{gaps.Count} acceptance criteria are not done and the revision budget is spent.");
     }
 
-    /// <summary>Whether an issue reply accepts an unsure result (contains <see cref="AuthorAcceptCommand"/>).</summary>
+    public static bool AllMet(IReadOnlyList<CriterionResult> results)
+        => results.Count > 0 && results.All(r => r.Status == Met);
+
+    /// <summary>Whether the full issue reply is the acceptance command.</summary>
     public static bool IsAuthorAccept(string? reply)
-        => !string.IsNullOrWhiteSpace(reply)
-           && reply.Contains(AuthorAcceptCommand, StringComparison.OrdinalIgnoreCase);
+        => string.Equals(reply?.Trim(), AuthorAcceptCommand, StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The tracker comment: the decision, then one row per criterion.</summary>
     public static string BuildComment(

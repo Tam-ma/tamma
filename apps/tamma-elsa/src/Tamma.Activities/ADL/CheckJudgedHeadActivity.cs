@@ -42,6 +42,9 @@ public class CheckJudgedHeadActivity : Activity
     [Input(Description = "The commit the review panel reviewed (empty when it did not run; 'mixed' when its members differ)")]
     public Input<string?> ReviewedSha { get; set; } = new((string?)null);
 
+    [Input(Description = "Commit judged by final acceptance, if that gate ran")]
+    public Input<string?> AcceptedSha { get; set; } = new((string?)null);
+
     [Input(Description = "Issue number, for the audit event")]
     public Input<int> IssueNumber { get; set; } = new(0);
 
@@ -73,7 +76,7 @@ public class CheckJudgedHeadActivity : Activity
         var logger = context.GetService<ILogger<CheckJudgedHeadActivity>>();
         var repository = Repository.GetOrDefault(context) ?? "";
         var branch = BranchName.GetOrDefault(context) ?? "";
-        var judged = new[] { ScannedSha.GetOrDefault(context), ReviewedSha.GetOrDefault(context) };
+        var judged = new[] { ScannedSha.GetOrDefault(context), ReviewedSha.GetOrDefault(context), AcceptedSha.GetOrDefault(context) };
 
         // Nothing judged: no platform read is needed to know there is nothing to go stale.
         var result = JudgedHead.Compare(judged, "unread");

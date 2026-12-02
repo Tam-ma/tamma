@@ -61,6 +61,7 @@ public class SecurityScanWorkflow : WorkflowBase
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         // The rework round (0 first). Each round's scan run gets its own session id.
         var round = builder.WithVariable<int>("Round", 0).Persisted();
+        var runKey = builder.WithVariable<string>("RunKey", "").Persisted();
 
         var scanSuccess = builder.WithVariable<bool>("ScanSuccess", false).Persisted();
         var scanError = builder.WithVariable<string>("ScanError", "").Persisted();
@@ -87,6 +88,7 @@ public class SecurityScanWorkflow : WorkflowBase
                 issueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 prNumber.Set(ctx, ctx.GetInput<int>("prNumber"));
                 round.Set(ctx, ctx.GetInput<int>("round"));
+                runKey.Set(ctx, Guid.NewGuid().ToString("N"));
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 return (object)(ctx.GetInput<string>("repository") ?? "");
             }),
@@ -105,7 +107,7 @@ public class SecurityScanWorkflow : WorkflowBase
             IssueTitle = new Input<string>(_ => ""),
             Task = new Input<string>(ScanTask),
             PlanJson = new Input<string>(ctx => BuildScanPlanJson(baseBranch.Get(ctx), prNumber.Get(ctx))),
-            SessionId = new Input<string>(ctx => SecurityScanGate.SessionId(issueNumber.Get(ctx), round.Get(ctx))),
+            SessionId = new Input<string>(ctx => SecurityScanGate.SessionId(issueNumber.Get(ctx), round.Get(ctx)) + "-" + runKey.Get(ctx)),
             AgentProvider = new Input<string>(ScanProvider),
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),

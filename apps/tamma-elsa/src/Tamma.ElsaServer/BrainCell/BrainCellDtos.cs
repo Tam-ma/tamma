@@ -186,10 +186,10 @@ public sealed class StepReceipt
 /// <summary>Final acceptance counts on an <c>accept</c> receipt.</summary>
 public sealed class AcceptanceCounts
 {
-    [JsonPropertyName("criteria")] public int Criteria { get; init; }
-    [JsonPropertyName("met")] public int Met { get; init; }
-    [JsonPropertyName("unmet")] public int Unmet { get; init; }
-    [JsonPropertyName("untested")] public int Untested { get; init; }
+    [JsonPropertyName("criteria")] public required int Criteria { get; init; }
+    [JsonPropertyName("met")] public required int Met { get; init; }
+    [JsonPropertyName("unmet")] public required int Unmet { get; init; }
+    [JsonPropertyName("untested")] public required int Untested { get; init; }
 }
 
 public sealed class InternalCellStartRequest
