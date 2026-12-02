@@ -33,31 +33,39 @@ public class BranchCleanupWorkflow : WorkflowBase
         var deleted = builder.WithVariable<int>("Deleted", 0).Persisted();
         var kept = builder.WithVariable<int>("Kept", 0).Persisted();
 
+        var readRepository = new SetVariable
+        {
+            Id = "ReadRepository",
+            Name = "Read Repository",
+            Variable = repository,
+            Value = new Input<object?>(ctx => ReadString(ctx.GetInput<object?>("repository"))),
+        };
+
+        var readTenant = new SetVariable
+        {
+            Id = "ReadTenant",
+            Name = "Read Tenant",
+            Variable = tenantId,
+            Value = new Input<object?>(ctx => ReadString(ctx.GetInput<object?>("tenantId"))),
+        };
+
+        var cleanUp = new BranchCleanupActivity
+        {
+            Id = "CleanUpBranches",
+            Name = "Clean Up Branches",
+            Repository = new Input<string>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            Deleted = new Output<int>(deleted),
+            Kept = new Output<int>(kept),
+        };
+
         builder.Root = new Sequence
         {
             Activities =
             {
-                new SetVariable
-                {
-                    Id = "ReadRepository",
-                    Variable = repository,
-                    Value = new Input<object?>(ctx => ReadString(ctx.GetInput<object?>("repository"))),
-                },
-                new SetVariable
-                {
-                    Id = "ReadTenant",
-                    Variable = tenantId,
-                    Value = new Input<object?>(ctx => ReadString(ctx.GetInput<object?>("tenantId"))),
-                },
-                new BranchCleanupActivity
-                {
-                    Id = "CleanUpBranches",
-                    Name = "Clean Up Branches",
-                    Repository = new Input<string>(ctx => repository.Get(ctx)),
-                    TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
-                    Deleted = new Output<int>(deleted),
-                    Kept = new Output<int>(kept),
-                },
+                readRepository,
+                readTenant,
+                cleanUp,
             },
         };
     }
