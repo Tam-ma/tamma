@@ -76,18 +76,18 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
     public const string DecisionApprove = "approve";
     public const string DecisionReject = "reject";
 
-    /// <summary>Canonical stage names supported by <c>DeploymentPipelineWorkflow</c> (QA → UAT → Production).</summary>
-    public const string StageQa = "qa";
-    public const string StageUat = "uat";
+    /// <summary>Canonical stage names supported by <c>DeploymentPipelineWorkflow</c> (Dev → Staging → Production).</summary>
+    public const string StageDev = "dev";
+    public const string StageStaging = "staging";
     public const string StageProduction = "production";
 
-    /// <summary>The live pipeline stages. <c>dev</c> and <c>staging</c> stay reserved (Story 43-19 AC3).</summary>
+    /// <summary>The live pipeline stages: dev, staging, production. <c>qa</c> is not a pipeline stage.</summary>
     public static readonly IReadOnlyList<string> SupportedStages =
-        new[] { StageQa, StageUat, StageProduction };
+        new[] { StageDev, StageStaging, StageProduction };
 
     /// <summary>
     /// Production gates keep emitting <c>DEPLOY.PRODUCTION.APPROVAL_REQUESTED</c> (AC4);
-    /// QA and UAT gates emit <c>DEPLOY.STAGE.APPROVAL_REQUESTED</c> with their <c>stage</c>
+    /// Dev and Staging gates emit <c>DEPLOY.STAGE.APPROVAL_REQUESTED</c> with their <c>stage</c>
     /// recorded in <see cref="BuildStartData"/>.
     /// </summary>
     public override string? EventType
@@ -107,12 +107,12 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
     public Input<int> IssueNumber { get; set; } = default!;
 
     /// <summary>
-    /// Story 43-19 — deploy stage this gate protects (<c>qa</c> | <c>uat</c> |
-    /// <c>production</c>). Folded into the bookmark name so a QA approval can never
-    /// resume UAT or production. Defaults to <c>production</c> so existing prod callers
+    /// Story 43-19 — deploy stage this gate protects (<c>dev</c> | <c>staging</c> |
+    /// <c>production</c>). Folded into the bookmark name so a Dev approval can never
+    /// resume Staging or production. Defaults to <c>production</c> so existing prod callers
     /// and tests stay unchanged.
     /// </summary>
-    [Input(Description = "Deploy stage (qa | uat | production; defaults to production)")]
+    [Input(Description = "Deploy stage (dev | staging | production; defaults to production)")]
     public Input<string?> Stage { get; set; } = new(StageProduction);
 
     /// <summary>
@@ -160,7 +160,7 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
     /// Validate and canonicalise a deploy stage token. Null / whitespace defaults to
     /// <see cref="StageProduction"/> so pre-43-19 callers that omit <c>stage</c> keep
     /// targeting the production gate (AC4). <c>"prod"</c> is accepted as an alias for
-    /// <c>"production"</c>. Reserved stages (<c>dev</c>, <c>staging</c>) and unknown
+    /// <c>"production"</c>. Any other token (for example <c>qa</c> or <c>uat</c>)
     /// tokens return <c>false</c>.
     /// </summary>
     public static bool TryNormalizeStage(string? stage, out string canonical)
@@ -173,11 +173,11 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
 
         switch (stage.Trim().ToLowerInvariant())
         {
-            case StageQa:
-                canonical = StageQa;
+            case StageDev:
+                canonical = StageDev;
                 return true;
-            case StageUat:
-                canonical = StageUat;
+            case StageStaging:
+                canonical = StageStaging;
                 return true;
             case StageProduction:
             case "prod":
@@ -190,7 +190,7 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
     }
 
     /// <summary>
-    /// Stage segment embedded in the bookmark name: <c>qa</c>, <c>uat</c>, or
+    /// Stage segment embedded in the bookmark name: <c>dev</c>, <c>staging</c>, or
     /// <c>prod</c> (preserving the pre-43-19 <c>adl-deploy-prod-approval-…</c>
     /// bookmark key verbatim for production).
     /// </summary>
@@ -214,7 +214,7 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
     /// Canonical, globally-unique, stage-scoped bookmark name for a deployment-pipeline
     /// approval gate (Story 43-19). Includes <paramref name="stage"/> +
     /// <paramref name="tenantId"/> + <paramref name="repository"/> +
-    /// <paramref name="mergeSha"/> (in addition to issue) so QA, UAT, and production
+    /// <paramref name="mergeSha"/> (in addition to issue) so Dev, Staging, and production
     /// gates in the same pipeline run — as well as different tenants, repos, or commits —
     /// get DISTINCT bookmarks and can never resume each other's wait. Both the activity
     /// (suspend side) and the engine endpoint (resume side) MUST call this single method

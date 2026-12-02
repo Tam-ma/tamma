@@ -29,7 +29,7 @@ namespace Tamma.Activities.Tests.Workflows;
 /// the replacement, so mode no longer forces the wait and the unreadable arm
 /// fails CLOSED. What survives from 43-9 unchanged: the gate is <b>on the
 /// EFFECT, not the agent-action</b> — <c>StageDeployDispatch</c> is shared
-/// across qa / uat / production, so only <c>effect:deploy.prod</c> at the
+/// across dev / staging / production, so only <c>effect:deploy.prod</c> at the
 /// prod-approval decision can tell a production deploy apart.</para>
 ///
 /// <para><b>2026-08-01 review finding F1 — these behaviour tests now drive the
@@ -91,27 +91,27 @@ public class DeploymentPipelineGateTests
     [Test]
     public void TheGateNode_existsOncePerStage_andRunsBeforeEachApprovalDecision()
     {
-        // Story 43-19: one stage-entry gate per live pipeline stage (QA, UAT, Prod).
+        // Story 43-19: one stage-entry gate per live pipeline stage (Dev, Staging, Prod).
         var gates = _flowchart.Activities.OfType<CheckActionGateActivity>().ToList();
         gates.Select(g => g.Id).Should().BeEquivalentTo(
-            new[] { "CheckQaDeployGate", "CheckUatDeployGate", "CheckProdDeployGate" },
-            "one gate check per live deploy stage (QA, UAT, Prod) — no more, no less");
+            new[] { "CheckDevDeployGate", "CheckStagingDeployGate", "CheckProdDeployGate" },
+            "one gate check per live deploy stage (Dev, Staging, Prod) — no more, no less");
 
-        // QA gate sits between Init and QaApprovalNeeded.
-        HasEdge("Init", null, "CheckQaDeployGate").Should().BeTrue();
-        HasEdge("CheckQaDeployGate", "Automated", "QaApprovalNeeded").Should().BeTrue();
-        HasEdge("CheckQaDeployGate", "RequiresHuman", "QaApprovalNeeded").Should().BeTrue();
-        HasEdge("CheckQaDeployGate", "Denied", "QaApprovalNeeded").Should().BeFalse();
+        // Dev gate sits between Init and DevApprovalNeeded.
+        HasEdge("Init", null, "CheckDevDeployGate").Should().BeTrue();
+        HasEdge("CheckDevDeployGate", "Automated", "DevApprovalNeeded").Should().BeTrue();
+        HasEdge("CheckDevDeployGate", "RequiresHuman", "DevApprovalNeeded").Should().BeTrue();
+        HasEdge("CheckDevDeployGate", "Denied", "DevApprovalNeeded").Should().BeFalse();
 
-        // UAT gate sits between EmitQaSuccess and UatApprovalNeeded.
-        HasEdge("EmitQaSuccess", null, "CheckUatDeployGate").Should().BeTrue();
-        HasEdge("CheckUatDeployGate", "Automated", "UatApprovalNeeded").Should().BeTrue();
-        HasEdge("CheckUatDeployGate", "RequiresHuman", "UatApprovalNeeded").Should().BeTrue();
-        HasEdge("CheckUatDeployGate", "Denied", "UatApprovalNeeded").Should().BeFalse();
+        // Staging gate sits between EmitDevSuccess and StagingApprovalNeeded.
+        HasEdge("EmitDevSuccess", null, "CheckStagingDeployGate").Should().BeTrue();
+        HasEdge("CheckStagingDeployGate", "Automated", "StagingApprovalNeeded").Should().BeTrue();
+        HasEdge("CheckStagingDeployGate", "RequiresHuman", "StagingApprovalNeeded").Should().BeTrue();
+        HasEdge("CheckStagingDeployGate", "Denied", "StagingApprovalNeeded").Should().BeFalse();
 
-        // Prod gate sits between UAT success and ProdApprovalNeeded (AC4 regression pin).
-        HasEdge("EmitUatSuccess", null, "CheckProdDeployGate").Should().BeTrue(
-            "the gate check sits between UAT success and the prod-approval decision, so the "
+        // Prod gate sits between Staging success and ProdApprovalNeeded (AC4 regression pin).
+        HasEdge("EmitStagingSuccess", null, "CheckProdDeployGate").Should().BeTrue(
+            "the gate check sits between Staging success and the prod-approval decision, so the "
             + "decision reads a variable that has already been written");
 
         // Automated and RequiresHuman converge on the SAME next node. For those two
@@ -153,11 +153,11 @@ public class DeploymentPipelineGateTests
     [Test]
     public void Gate_is_on_the_effect_not_the_shared_dispatch()
     {
-        Gate("CheckQaDeployGate").ActionKey.Expression?.Value.Should().Be("effect:deploy.qa");
-        Gate("CheckUatDeployGate").ActionKey.Expression?.Value.Should().Be("effect:deploy.uat");
+        Gate("CheckDevDeployGate").ActionKey.Expression?.Value.Should().Be("effect:deploy.dev");
+        Gate("CheckStagingDeployGate").ActionKey.Expression?.Value.Should().Be("effect:deploy.staging");
         Gate("CheckProdDeployGate").ActionKey.Expression?.Value.Should().Be("effect:deploy.prod",
             "gating agent-action:deploy would gate the SHARED StageDeployDispatch, which cannot "
-            + "distinguish qa / uat / production — the same member would gate a staging deploy as "
+            + "distinguish dev / staging / production — the same member would gate a staging deploy as "
             + "though it were a production promotion");
 
         // The shared dispatch itself is NOT individually gated: no gate node is
@@ -179,30 +179,31 @@ public class DeploymentPipelineGateTests
     }
 
     [Test]
-    public void DevAndStagingDeployKeys_RemainReserved_NeverReferencedByPipeline()
+    public void EveryGateKeyThePipelineUses_IsInTheActionCatalog()
     {
-        // Story 43-19 AC3 — deploy.dev (70) and deploy.staging (85) stay reserved;
-        // DeploymentPipelineWorkflow ships QA -> UAT -> Prod only.
+        // The stages are dev -> staging -> prod. A gate key missing from the catalog
+        // would match no governance row, so the stage would never be gated as intended.
         var actionKeys = _flowchart.Activities.OfType<CheckActionGateActivity>()
             .Select(g => g.ActionKey.Expression?.Value?.ToString())
             .ToList();
 
-        actionKeys.Should().NotContain("effect:deploy.dev",
-            "deploy.dev stays reserved — no dev stage exists in DeploymentPipelineWorkflow");
-        actionKeys.Should().NotContain("effect:deploy.staging",
-            "deploy.staging stays reserved — no staging stage exists in DeploymentPipelineWorkflow");
+        actionKeys.Should().BeEquivalentTo(new[] { "effect:deploy.dev", "effect:deploy.staging", "effect:deploy.prod" });
+        foreach (var wire in actionKeys)
+        {
+            Tamma.Core.Actions.ActionKey.TryParse(wire, out var key).Should().BeTrue($"{wire} must parse as an action key");
+            Tamma.Core.Actions.ActionCatalog.TryGet(key, out _).Should().BeTrue($"{wire} must be in ActionCatalog");
+        }
 
         var waitStages = _flowchart.Activities.OfType<WaitForDeploymentApprovalActivity>()
             .Select(w => w.Stage.Expression?.Value?.ToString())
             .ToList();
-        waitStages.Should().BeEquivalentTo(new[] { "qa", "uat", "production" });
-        waitStages.Should().NotContain("dev").And.NotContain("staging");
+        waitStages.Should().BeEquivalentTo(new[] { "dev", "staging", "production" });
     }
 
     [Test]
     public void Structural_EveryDeployStage_HasALiveGateBeforeItsStageEntry()
     {
-        // Story 43-19 AC5 — every forward deploy stage (QADeploy, UATDeploy, ProdDeploy)
+        // Story 43-19 AC5 — every forward deploy stage (DevDeploy, StagingDeploy, ProdDeploy)
         // must be preceded by its own CheckActionGateActivity + ApprovalNeeded +
         // WaitForDeploymentApprovalActivity. If someone adds a 4th deploy stage without
         // wiring a gate before it, this test fails loudly.
@@ -211,14 +212,14 @@ public class DeploymentPipelineGateTests
             .ToList();
 
         deployDispatches.Select(d => d.Id).Should().BeEquivalentTo(
-            new[] { "QADeploy", "UATDeploy", "ProdDeploy" });
+            new[] { "DevDeploy", "StagingDeploy", "ProdDeploy" });
 
         // For each deploy dispatch, verify NO path from Init reaches it without passing
         // through a CheckActionGateActivity dedicated to that stage.
         var stageGateByDeploy = new Dictionary<string, string>(StringComparer.Ordinal)
         {
-            ["QADeploy"] = "CheckQaDeployGate",
-            ["UATDeploy"] = "CheckUatDeployGate",
+            ["DevDeploy"] = "CheckDevDeployGate",
+            ["StagingDeploy"] = "CheckStagingDeployGate",
             ["ProdDeploy"] = "CheckProdDeployGate",
         };
 
@@ -605,37 +606,37 @@ public class DeploymentPipelineGateTests
     public void TheGate_routesIntoTheExistingHumanWait_andMintsNoNewSuspendActivity()
     {
         // D11 / Story 43-19: reuse WaitForDeploymentApprovalActivity across all three
-        // stages (QA, UAT, Production), each carrying its own Stage input so bookmarks
+        // stages (Dev, Staging, Production), each carrying its own Stage input so bookmarks
         // never collide, without minting any new suspend activity type.
         var waits = _flowchart.Activities.OfType<WaitForDeploymentApprovalActivity>().ToList();
         waits.Select(w => (w.Id, Stage: w.Stage.Expression?.Value?.ToString())).Should().BeEquivalentTo(
             new[]
             {
-                ("WaitQaApproval", "qa"),
-                ("WaitUatApproval", "uat"),
+                ("WaitDevApproval", "dev"),
+                ("WaitStagingApproval", "staging"),
                 ("WaitProdApproval", "production"),
             });
 
-        HasEdge("QaApprovalNeeded", "True", "WaitQaApproval").Should().BeTrue();
-        HasEdge("QaApprovalNeeded", "False", "EmitQaStarted").Should().BeTrue();
-        HasEdge("UatApprovalNeeded", "True", "WaitUatApproval").Should().BeTrue();
-        HasEdge("UatApprovalNeeded", "False", "EmitUatStarted").Should().BeTrue();
+        HasEdge("DevApprovalNeeded", "True", "WaitDevApproval").Should().BeTrue();
+        HasEdge("DevApprovalNeeded", "False", "EmitDevStarted").Should().BeTrue();
+        HasEdge("StagingApprovalNeeded", "True", "WaitStagingApproval").Should().BeTrue();
+        HasEdge("StagingApprovalNeeded", "False", "EmitStagingStarted").Should().BeTrue();
         HasEdge("ProdApprovalNeeded", "True", "WaitProdApproval").Should().BeTrue();
         HasEdge("ProdApprovalNeeded", "False", "EmitProdStarted").Should().BeTrue();
 
         _flowchart.Activities.OfType<CheckActionGateActivity>()
             .Select(a => a.Id)
             .Should().BeEquivalentTo(
-                new[] { "CheckQaDeployGate", "CheckUatDeployGate", "CheckProdDeployGate" },
+                new[] { "CheckDevDeployGate", "CheckStagingDeployGate", "CheckProdDeployGate" },
                 "the gate checks are not suspend activities and only the three live stages are gated");
     }
 
-    [TestCase("QaApprovalNeeded", "QaGateOutcome", "QaGateEnforced")]
-    [TestCase("UatApprovalNeeded", "UatGateOutcome", "UatGateEnforced")]
+    [TestCase("DevApprovalNeeded", "DevGateOutcome", "DevGateEnforced")]
+    [TestCase("StagingApprovalNeeded", "StagingGateOutcome", "StagingGateEnforced")]
     public void StageApprovalDecisions_FollowTheSameAutonomyRuleAsProd(
         string decisionId, string outcomeVarName, string enforcedVarName)
     {
-        // Story 43-19 AC1: QA and UAT FlowDecision delegates route on the gate answer
+        // Story 43-19 AC1: Dev and Staging FlowDecision delegates route on the gate answer
         // with the exact same fail-closed / observe-only / monotone semantics as Prod.
         bool Eval(string outcome, bool enforced = true)
         {
@@ -668,8 +669,8 @@ public class DeploymentPipelineGateTests
         Eval("").Should().BeTrue("unwritten outcome fails closed");
     }
 
-    [TestCase("CheckQaDeployGate", "SetQaGateDenied", "EmitQaRejected", "WaitQaApproval", "QADeploy", "SetQAFailed")]
-    [TestCase("CheckUatDeployGate", "SetUatGateDenied", "EmitUatRejected", "WaitUatApproval", "UATDeploy", "SetUATFailed")]
+    [TestCase("CheckDevDeployGate", "SetDevGateDenied", "EmitDevRejected", "WaitDevApproval", "DevDeploy", "SetDevFailed")]
+    [TestCase("CheckStagingDeployGate", "SetStagingGateDenied", "EmitStagingRejected", "WaitStagingApproval", "StagingDeploy", "SetStagingFailed")]
     public void StageDeniedOutcome_IsAHardStop_NotAnEscalation(
         string gateId, string deniedSetId, string rejectedEmitId, string waitId, string deployId, string failId)
     {

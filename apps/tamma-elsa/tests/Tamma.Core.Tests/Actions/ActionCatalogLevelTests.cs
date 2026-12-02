@@ -235,21 +235,19 @@ public class ActionCatalogLevelTests
         ["effect:git.merge.qa"] = 60,
         // ── Level 65 — merge to main (1) — 43-12 (was the coarse git.pull-request.merge) ──
         ["effect:git.merge.main"] = 65,
-        // ── Level 70 — deploy dev (1) — 43-12; RESERVED (no dev pipeline stage) ──
+        // ── Level 70 — deploy dev (1) — 43-12; the dev pipeline stage ──
         ["effect:deploy.dev"] = 70,
-        // ── Level 75 — external messages (3) + deploy qa (1, 43-12) ──
+        // ── Level 75 — external messages (3) + deploy qa (1, 43-12; RESERVED: no qa pipeline stage) ──
         ["effect:engine.channel-outbox.enqueue"] = 75,
         ["effect:notify.email.send"] = 75,
         ["effect:notify.slack.queue"] = 75,
         ["effect:deploy.qa"] = 75,
-        // ── Level 80 — unbounded execution (4) + deploy uat (1, 43-12) ──
+        // ── Level 80 — unbounded execution (4) ──
         ["effect:agent-dispatch.run"] = 80,
         ["effect:mcp.tool.invoke"] = 80,
         ["effect:process.spawn"] = 80,
         ["tool:shell_execute"] = 80,
-        ["effect:deploy.uat"] = 80,
-        // ── Level 85 — deploy staging (1, 43-12) — RESERVED / create-infrastructure
-        //    zone (no pipeline stage exists). git.webhook.register (85) LEFT this
+        // ── Level 85 — deploy staging (1, 43-12) — the staging pipeline stage. git.webhook.register (85) LEFT this
         //    table on 2026-08-08 (Epic 31 P4 M3): it went live as provisioning
         //    MACHINERY (its first caller is the server-initiated
         //    WebhookRegistrationService, per the row's own 43-12 note), and
@@ -318,7 +316,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(199, "199 = 198 + effect:git.pull-request.review-reply; 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(198, "198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]
@@ -416,11 +414,10 @@ public class ActionCatalogLevelTests
             ["agent-action:deploy"] = (MoveDecision.Accept, "production/tenant, irreversibly — 90"),
             ["effect:security.scan.override"] = (MoveDecision.Accept, "reserved, top of the dial — the issue cycle never performs it; a blocked security scan always goes to a person — 100"),
             // 43-12 — the coarse deploy.promote-prod split into per-env keys. Only the
-            // envs ABOVE the default dial (70) carry a decision here: qa 75, uat 80,
+            // envs ABOVE the default dial (70) carry a decision here: qa 75,
             // staging 85, prod 90 (dev 70 sits AT the default, not above it).
-            ["effect:deploy.qa"] = (MoveDecision.Accept, "qa stage transition — 75; a working autonomous run raises its dial"),
-            ["effect:deploy.uat"] = (MoveDecision.Accept, "uat stage transition — 80"),
-            ["effect:deploy.staging"] = (MoveDecision.Accept, "staging deploy — 85 (RESERVED: no staging pipeline stage exists yet)"),
+            ["effect:deploy.qa"] = (MoveDecision.Accept, "qa deploy — 75 (RESERVED: no qa pipeline stage exists yet)"),
+            ["effect:deploy.staging"] = (MoveDecision.Accept, "staging stage transition — 85"),
             ["effect:deploy.prod"] = (MoveDecision.Accept, "production promotion — 90; the business-mode gate is untouched and joins by OR"),
             // effect:git.webhook.register LEFT this table 2026-08-08 (Epic 31 P4
             // M3): live as provisioning MACHINERY (off the dial), so it no longer

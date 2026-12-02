@@ -12,16 +12,16 @@ Line references without a path point into the source file above.
 
 ## Purpose
 
-Promotes a merged change through QA, UAT and production, then cuts a release. Each stage has an autonomy gate, a deploy step and up to 3 retries (line 111). A failed production deploy is rolled back. `deploymentStatus` starts as `failed` and changes only on full success.
+Promotes a merged change through dev, staging and production, then cuts a release. Each stage has an autonomy gate, a deploy step and up to 3 retries (line 111). A failed production deploy is rolled back. `deploymentStatus` starts as `failed` and changes only on full success.
 
 ## Steps
 
 1. **Initialize** (line 172). The run needs a valid `tenantId` GUID; without one it faults (`apps/tamma-elsa/src/Tamma.Activities/Core/TenantRunScope.cs:5`).
-2. **QA stage.**
-   - **Check QA Deploy Gate** (line 198, `effect:deploy.qa`). `Denied` → fail. Not automated → **Wait QA Approval** (line 229); `Reject` or `Invalid` → fail.
-   - `DEPLOY.STAGE.STARTED` → **QA Deploy** (line 255) → read the result (line 258). Only an explicit `status: "success"` counts.
+2. **Dev stage.**
+   - **Check Dev Deploy Gate** (line 198, `effect:deploy.dev`). `Denied` → fail. Not automated → **Wait Dev Approval** (line 229); `Reject` or `Invalid` → fail.
+   - `DEPLOY.STAGE.STARTED` → **Dev Deploy** (line 255) → read the result (line 258). Only an explicit `status: "success"` counts.
    - Success → `DEPLOY.STAGE.SUCCESS`. Failure → retry while under 3, then `DEPLOY.STAGE.FAILED` → fail.
-3. **UAT stage** (lines 284-357). Same shape, with `effect:deploy.uat`.
+3. **Staging stage** (lines 284-357). Same shape, with `effect:deploy.staging`.
 4. **Production.**
    - **Check Prod Deploy Gate** (line 434, `effect:deploy.prod`). `Denied` → `DEPLOY.PRODUCTION.REJECTED` → fail.
    - Approval needed when `requireProdApproval` is set or the gate does not automate (line 463). Then `DEPLOY.PRODUCTION.APPROVAL_REQUESTED` → **Wait Prod Approval** (line 485) → `APPROVED` or `REJECTED`.
@@ -30,6 +30,8 @@ Promotes a merged change through QA, UAT and production, then cuts a release. Ea
 6. **Success** (line 644): `deploymentStatus = success` → `DEPLOY.PIPELINE.SUCCESS`. Failure paths end with `DEPLOY.PIPELINE.FAILED`.
 
 Every deploy and rollback step is an [LLM Call](Workflow-LLM-Call) as `devops` / `deploy` (or `rollback`) with tools on (line 883). There is no dedicated deploy activity.
+
+The API accepts `dev`, `staging` and `production` (alias `prod`) for approval. Each stage has its own bookmark. The QA environment has a reserved catalog key and no pipeline stage.
 
 ## Inputs
 
@@ -46,7 +48,7 @@ Every deploy and rollback step is an [LLM Call](Workflow-LLM-Call) as `devops` /
 
 | Output | Description |
 |--------|-------------|
-| `deploymentStatus` | `success` or `failed` |
+| `deploymentStatus` | `success` or `failed:<stage>` (for example, `failed:dev`) |
 | `completedStages` | JSON list of stages that succeeded |
 | `releaseTag`, `releaseStatus`, `releaseUrl` | Release result |
 | `rollbackStatus` | Set when a rollback ran |

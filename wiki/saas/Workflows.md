@@ -30,7 +30,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 18 | **PR Review Feedback** | `pr-review-feedback` | Handles review threads on Tamma pull requests | [Details](Workflow-PR-Review-Feedback) |
 | 19 | **Merge Approval** | `merge-approval` | Human gate: merge, test again or reject | [Details](Workflow-Merge-Approval) |
 | 20 | **Merge** | `merge` | Merges the PR, deletes the branch and optionally closes the issue | [Details](Workflow-Merge) |
-| 21 | **Deployment Pipeline** | `deployment-pipeline` | QA, UAT and production with gates, retries and rollback | [Details](Workflow-Deployment-Pipeline) |
+| 21 | **Deployment Pipeline** | `deployment-pipeline` | dev, staging and production with gates, retries and rollback | [Details](Workflow-Deployment-Pipeline) |
 | 22 | **Update Issue Status** | `update-issue-status` | Posts a status comment and labels, or moves a tracker item | [Details](Workflow-Update-Issue-Status) |
 | 23 | **Create Issues** | `create-issues` | Creates one Git issue per draft | [Details](Workflow-Create-Issues) |
 | 24 | **Security Scan** | `security-scan` | Checks a pull request for leaked credentials and vulnerable dependencies | [Details](Workflow-Security-Scan) |

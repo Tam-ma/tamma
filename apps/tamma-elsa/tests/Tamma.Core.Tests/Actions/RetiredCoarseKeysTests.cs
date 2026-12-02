@@ -43,7 +43,7 @@ public class RetiredCoarseKeysTests
         string[] minted =
         [
             "git.merge.dev", "git.merge.qa", "git.merge.main",
-            "deploy.dev", "deploy.qa", "deploy.uat", "deploy.staging", "deploy.prod",
+            "deploy.dev", "deploy.qa", "deploy.staging", "deploy.prod",
             "git.checks.bypass", "git.webhook.register",
         ];
         foreach (var wire in minted)

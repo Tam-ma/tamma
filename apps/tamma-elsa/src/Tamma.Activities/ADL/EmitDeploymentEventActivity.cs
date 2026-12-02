@@ -52,7 +52,7 @@ public class EmitDeploymentEventActivity : Activity
     [Input(Description = "Merged commit SHA being deployed")]
     public Input<string?> MergeSha { get; set; } = new((string?)null);
 
-    [Input(Description = "Deploy stage — qa | uat | production (empty for pipeline-level events)")]
+    [Input(Description = "Deploy stage — dev | staging | production (empty for pipeline-level events)")]
     public Input<string?> Stage { get; set; } = new((string?)null);
 
     [Input(Description = "Verified tenant id")]

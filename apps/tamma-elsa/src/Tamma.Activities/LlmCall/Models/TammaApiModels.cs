@@ -685,6 +685,17 @@ public sealed record AgentDispatchRunApiRequest
     /// <summary>Story 40-3 — the raw tenant segment the engine folded into
     /// <see cref="BookmarkName"/> (empty ⇒ the <c>none</c> segment).</summary>
     [JsonPropertyName("bookmarkTenantId")] public string? BookmarkTenantId { get; init; }
+
+    /// <summary>The agent role wire (e.g. <c>developer</c>). With <see cref="Action"/> the API
+    /// validates the pair and puts the tenant's resolved prompt in the run's plan. Both null ⇒
+    /// today's runner instructions (developer / implement-feature).</summary>
+    [JsonPropertyName("role")] public string? Role { get; init; }
+
+    /// <summary>The agent action wire (e.g. <c>implement-feature</c>).</summary>
+    [JsonPropertyName("action")] public string? Action { get; init; }
+
+    /// <summary>The work item text the role prompt is rendered with (only read when a role is set).</summary>
+    [JsonPropertyName("workItemJson")] public string? WorkItemJson { get; init; }
 }
 
 /// <summary>Engine-side collect parameters for <c>GET .../runs/{id}/results</c>

@@ -56,7 +56,7 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 12. Merge approval        (merge-approval, a person decides)
        merge -> continue | synced (branch changed) -> back to 11a | reject / stale -> needsHuman | escalated -> error
 13. Wait for PR merged                            not confirmed in time -> needsHuman
-14. Deployment            (deployment-pipeline: QA -> UAT -> Prod)   failed -> error
+14. Deployment            (deployment-pipeline: dev -> staging -> prod)   failed -> error
 15. Close the issue (confirmed), report, finish   -> success, or partial when a task was left for a person
 ```
 
@@ -76,7 +76,7 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 7 | `branch-creation` | Creates a feature branch for the issue |
 | 8 | `pull-request` | Creates a **draft** PR before any code |
 | 9 | `test-case-creation` (sub-workflow, wait) | Produces the test specification from the tasks |
-| 10 | Task loop | Runs the tasks one at a time. A code, infra or chore task is a coding agent run in the repository's own GitHub Actions; the cycle waits for it on a bookmark. A failed run goes to `tdd-with-debug-retry`. Test, investigation and design tasks go to their own sub-workflows. A docs task is left for a person and recorded. An unknown task kind fails the cycle |
+| 10 | Task loop | Runs the tasks one at a time. A code, infra or chore task is a coding agent run in the repository's own GitHub Actions; the cycle waits for it on a bookmark. The run carries a role and action for the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure`. The API checks the pair against the role/action taxonomy and adds the tenant's prompt for it to the run's plan; runner 1.5.0 or later puts that prompt at the top of the agent's instructions. An older runner requires an upgrade on the work branch before the task can start. A bad pair or a prompt that cannot be resolved fails the dispatch. A failed run goes to `tdd-with-debug-retry`. Test, investigation and design tasks go to their own sub-workflows. A docs task is left for a person and recorded. An unknown task kind fails the cycle |
 | 10a | `branch-sync` (sub-workflow, wait) | Brings the branch up to date with its base before CI. An agent resolves conflicts; unsure files, migrations and CI config go to a person (`needs-human`). CI runs next anyway. See [Branch Sync](Workflow-Branch-Sync) |
 | 11 | CI gate | `ci-with-debug-retry` runs once the task loop is done. **Only a CI pass proceeds** — a failure fails the cycle loudly and can never reach the merge gate. On a platform that cannot run CI the gate is skipped with an audit event |
 | 11a | `security-scan` (sub-workflow, wait) | The runner's deterministic scan: secrets, vulnerable dependencies, static analysis where available. **Blocked** stops the cycle and hands the issue to a person, with the findings on the pull request. **Unavailable** is recorded as not passed and the cycle continues to the human gate. See [Security Scan](Workflow-Security-Scan) |
@@ -86,7 +86,7 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 11e | **Still the judged commit?** | Compares the head of the PR branch with the commit the scan and the panel judged. If the branch moved, or its head cannot be read, the merge gate does not open and the issue goes to a person — see [Only the judged commit is merged](#only-the-judged-commit-is-merged) |
 | 12 | Merge-approval gate + bookmark | Dispatches `merge-approval` and blocks on the human decision. The gate returns `merge` / `reject` / `stale` / `escalated`; **only `merge`** proceeds to wait for the real merge webhook. The others finish at a hand-over or error terminal — routing them to the merge wait would hang the cycle forever, since no merge webhook would ever fire |
 | 13 | Wait for PR merged | Blocks until the platform confirms the merge. No confirmation within the time limit hands the issue to a person |
-| 14 | `deployment-pipeline` (sub-workflow, wait) | QA -> UAT -> Prod deployment pipeline after merge |
+| 14 | `deployment-pipeline` (sub-workflow, wait) | Dev → staging → production after merge |
 | 15 | Close issue, then `ReportCycleResultActivity` | After a successful deployment the issue is closed and the close is confirmed. Then the result is reported to the orchestrator and the cycle finishes |
 
 ## Reusing the triage result
@@ -127,7 +127,7 @@ Only replies from the issue author, or from someone with write access to the rep
 The cycle records an advisory verdict as the `CYCLE.AUTOMATION_VERDICT.RECORDED` event, twice: at intake (right after scoring) and again after clarification. The orchestrator reads it from the event stream.
 
 - **Clarity:** `clear`, `clarified`, or `unclear`.
-- **Actions:** for each action the cycle will request (issue comments, branch, agent run, pull request create and undraft, merge to main, deploy to QA, UAT and production), the cycle asks the governance gate how it would answer. These are previews: they carry no correlation id, so they open no approval and spend no grant.
+- **Actions:** for each action the cycle will request (issue comments, branch, agent run, pull request create and undraft, merge to main, deploy to dev, staging and production), the cycle asks the governance gate how it would answer. These are previews: they carry no correlation id, so they open no approval and spend no grant.
 - **Fixed human gates:** the merge approval always waits for a person in this cycle, and the production deploy approval does too when it is forced. So the best verdict today is `automatic-with-checkpoints`.
 - **Verdict:** `fully-automatic`, `automatic-with-checkpoints` (with the list of checkpoints), or `needs-you-first` (unclear request, or an action the gate denies). If the gate can't be reached for an action, that action counts as a checkpoint.
 
@@ -158,7 +158,7 @@ After CI, two awaited sub-workflows run before a person is asked to approve the 
 
 ### When the Tamma runner is too old
 
-Both gates need runner 1.2.0 on the pull request's base branch. If the runner there is older, the cycle does not end in an error. It comments on the issue and the pull request — "Upgrade the Tamma runner to 1.4.0 to enable code review and security scan", with the upgrade command — adds `needs-human`, records `REVIEW_GATES.RUNNER.OUTDATED`, reports `needsHuman` and stops. See [GitHub Integration](GitHub-Integration) for the upgrade steps.
+Both gates need runner 1.2.0 on the pull request's base branch. If the runner there is older, the cycle does not end in an error. It comments on the issue and the pull request — "Upgrade the Tamma runner to 1.5.0 to enable code review and security scan", with the upgrade command — adds `needs-human`, and records `REVIEW_GATES.RUNNER.OUTDATED`. The cycle waits for the issue update before reporting `needsHuman` and stopping. See [GitHub Integration](GitHub-Integration) for the upgrade steps.
 
 ## Only the judged commit is merged
 

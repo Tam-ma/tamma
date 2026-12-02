@@ -228,17 +228,17 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void DeployControl_has_the_10_expected_members()
+    public void DeployControl_has_the_9_expected_members()
     {
         // implement-infrastructure is deliberately NOT here (43-3 D5.1).
         // 6 -> 10 (Story 43-12): the coarse effect:deploy.promote-prod is RETIRED and
-        // replaced by the per-target quintet deploy.{dev,qa,uat,staging,prod}
-        // (dev+staging RESERVED — no pipeline stage exists). Net 6 -> 10.
+        // replaced by the per-target keys deploy.{dev,qa,staging,prod}
+        // (qa RESERVED — no pipeline stage exists). Net 6 -> 9 (uat retired: not an environment).
         WiresIn(ActionGroup.DeployControl).Should().BeEquivalentTo(new[]
         {
             "agent-action:plan-deployment", "agent-action:configure-cicd", "agent-action:deploy",
             "agent-action:rollback",
-            "effect:deploy.dev", "effect:deploy.qa", "effect:deploy.uat",
+            "effect:deploy.dev", "effect:deploy.qa",
             "effect:deploy.staging", "effect:deploy.prod",
             "effect:deploy.rollback",
         });
@@ -401,7 +401,7 @@ public class ActionGroupMembershipTests
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
             [ActionGroup.SourceControlWrite] = 21,
             [ActionGroup.IssueTracking] = 25,
-            [ActionGroup.DeployControl] = 10,
+            [ActionGroup.DeployControl] = 9,
             [ActionGroup.ExternalComms] = 2,
             [ActionGroup.ModelInvocation] = 8,
             [ActionGroup.Secrets] = 5,
@@ -442,7 +442,8 @@ public class ActionGroupMembershipTests
         // 272 → 273 (2026-12-01): + automation:desktop-cell-retention-service.
         // 273 → 275 (branch-sync): authoring 23 → 24 (+resolve-conflicts), source-control-write 19 → 20 (+git.pull-request.sync-branch).
         // 275 → 276 (pr-review-feedback): adds a source-control write.
-        counts.Values.Sum().Should().Be(276);
+        // 276 → 275: deploy-control 10 → 9 (effect:deploy.uat retired).
+        counts.Values.Sum().Should().Be(275);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

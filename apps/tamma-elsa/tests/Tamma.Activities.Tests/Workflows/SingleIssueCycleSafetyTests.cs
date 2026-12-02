@@ -229,8 +229,8 @@ public class SingleIssueCycleSafetyTests
     }
 
     [TestCase("failed")]
-    [TestCase("failed:qa")]
-    [TestCase("failed:uat")]
+    [TestCase("failed:dev")]
+    [TestCase("failed:staging")]
     [TestCase("failed:production")]
     public void DeployOk_FailsClosed_ForEveryFailureStatus(string status)
     {

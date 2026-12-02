@@ -85,7 +85,7 @@ public static class DeploymentApprovalResumeEndpoint
             return Results.BadRequest(new
             {
                 error = "invalid_stage",
-                detail = "stage must be one of: qa, uat, production",
+                detail = $"stage must be one of: {string.Join(", ", WaitForDeploymentApprovalActivity.SupportedStages)}",
             });
         }
 
@@ -136,7 +136,7 @@ public static class DeploymentApprovalResumeEndpoint
             return Results.BadRequest(new
             {
                 error = "invalid_stage",
-                detail = "stage must be one of: qa, uat, production",
+                detail = $"stage must be one of: {string.Join(", ", WaitForDeploymentApprovalActivity.SupportedStages)}",
             });
         }
 

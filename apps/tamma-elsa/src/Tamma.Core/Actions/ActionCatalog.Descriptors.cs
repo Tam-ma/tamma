@@ -212,7 +212,7 @@ public static partial class ActionCatalog
         // RolePhaseMap prompt-taxonomy cells, not effect seams; retiring them would
         // break the role/action taxonomy for no governance gain). Pinned at 90 / 95
         // (= the worst per-env targets). Enforcement keys on the per-environment
-        // effect:deploy.* keys (dev 70 / qa 75 / uat 80 / staging 85 / prod 90) and
+        // effect:deploy.* keys (dev 70 / qa 75 / staging 85 / prod 90) and
         // effect:deploy.rollback — not on these agent-action cells.
         Agent(AgentAction.Deploy, ActionGroup.DeployControl, ActionRisk.Destructive, "Deploy", "Deploy to an environment (the work phase; enforcement is on the per-environment effect:deploy.* keys — prod is effect:deploy.prod).", reversible: false, min: 90),
         Agent(AgentAction.Rollback, ActionGroup.DeployControl, ActionRisk.Destructive, "Rollback", "Roll an environment back (the work phase; the prod branch is effect:deploy.rollback).", reversible: false, min: 95),
@@ -558,28 +558,23 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.ProcessSpawn, ActionGroup.CommandExecution, ActionRisk.Command, "Spawn process", "Spawn an OS process inside the tool loop.",
             "Tamma.Activities.LlmCall.Tools.ShellExecuteTool → ProcessStartInfo", reversible: false, min: shellShippedLevel),
         // Story 43-12 — the coarse effect:deploy.promote-prod is RETIRED; deploy
-        // splits by target environment into the zone-ladder quintet
-        // (dev 70 / qa 75 / uat 80 / staging 85 / prod 90). CORRECTION to Amendment
-        // 3: the shipped pipeline is QA -> UAT -> Prod ONLY
-        // (DeploymentPipelineWorkflow.cs:113) — no dev or staging stage exists — so
-        // effect:deploy.dev and effect:deploy.staging are RESERVED rows (real
-        // catalog rows at their zone levels, no performer) until a pipeline stage
-        // exists. deploy.prod is gated at the prod-approval decision, where —
-        // since the 2026-08-18 owner directive — the autonomy gate's answer for
-        // this key DECIDES the routing (automated → orchestrator deploys; below
-        // the dial → human wait; denied → refusal; 43-9's original additive-OR
-        // wiring, with mode as the backstop, is superseded). Grading:
-        // deploy.prod → Destructive/irreversible (promote-prod's grading, carried);
-        // the non-prod environments → Command/reversible:true (a non-prod
+        // splits by target environment (dev 70 / qa 75 / staging 85 / prod 90; the
+        // environments are local / dev / qa / staging / prod and local never
+        // deploys). The shipped pipeline is dev -> staging -> prod, so
+        // effect:deploy.qa is a RESERVED row (real catalog row at its zone level,
+        // no performer) until a project adds a qa stage. deploy.prod is gated at the
+        // prod-approval decision, where — since the 2026-08-18 owner directive — the
+        // autonomy gate's answer for this key DECIDES the routing (automated →
+        // orchestrator deploys; below the dial → human wait; denied → refusal).
+        // Grading: deploy.prod → Destructive/irreversible (promote-prod's grading,
+        // carried); the non-prod environments → Command/reversible:true (a non-prod
         // environment is redeployable — a judgement call).
-        Effect(ExternalEffect.DeployDev, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to dev", "Deploy to the dev environment. RESERVED (Story 43-12): zone level 70, no dev stage exists in DeploymentPipelineWorkflow (QA->UAT->Prod only) — nothing performs it.",
-            "RESERVED (Story 43-12) — no performer in the tree: the dev stage does not exist in DeploymentPipelineWorkflow", min: 70),
-        Effect(ExternalEffect.DeployQa, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to qa", "QA stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description). A non-prod environment is redeployable, so reversible.",
-            "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — QA stage transition", min: 75),
-        Effect(ExternalEffect.DeployUat, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to uat", "UAT stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description). A non-prod environment is redeployable, so reversible.",
-            "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — UAT stage transition", min: 80),
-        Effect(ExternalEffect.DeployStaging, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to staging", "Deploy to the staging environment. RESERVED (Story 43-12): zone level 85, no staging stage exists in DeploymentPipelineWorkflow (QA->UAT->Prod only) — nothing performs it.",
-            "RESERVED (Story 43-12) — no performer in the tree: the staging stage does not exist in DeploymentPipelineWorkflow", min: 85),
+        Effect(ExternalEffect.DeployDev, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to dev", "Dev stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description). A non-prod environment is redeployable, so reversible.",
+            "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — dev stage transition", min: 70),
+        Effect(ExternalEffect.DeployQa, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to qa", "Deploy to the qa environment. RESERVED: zone level 75, no qa stage exists in DeploymentPipelineWorkflow (dev -> staging -> prod) — nothing performs it.",
+            "RESERVED — no performer in the tree: the qa stage does not exist in DeploymentPipelineWorkflow", min: 75),
+        Effect(ExternalEffect.DeployStaging, ActionGroup.DeployControl, ActionRisk.Command, "Deploy to staging", "Staging stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description). A non-prod environment is redeployable, so reversible.",
+            "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — staging stage transition", min: 85),
         // deploy.prod carries promote-prod's grading verbatim. Its level IS the
         // production gate since 2026-08-18: dial >= 90 deploys under the
         // orchestrator, below waits for a human (mode no longer forces the wait).

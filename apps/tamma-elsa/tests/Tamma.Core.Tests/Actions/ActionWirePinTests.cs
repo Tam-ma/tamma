@@ -74,9 +74,9 @@ public class ActionWirePinTests
             // this list is enum-order-sensitive, so it sits between reveal and spawn.
             "mcp.tool.invoke", "secret.reveal", "secret.read", "process.spawn",
             // 43-12 — the coarse deploy.promote-prod is RETIRED; deploy splits by
-            // target env (dev 70 / qa 75 / uat 80 / staging 85 / prod 90). dev+staging
-            // are RESERVED (no pipeline stage exists — QA->UAT->Prod only).
-            "deploy.dev", "deploy.qa", "deploy.uat", "deploy.staging", "deploy.prod",
+            // target env (dev 70 / qa 75 / staging 85 / prod 90). qa is RESERVED
+            // (no pipeline stage exists — dev->staging->prod only).
+            "deploy.dev", "deploy.qa", "deploy.staging", "deploy.prod",
             "deploy.rollback",
             // 41-30 — the scheduled-trigger admin surface (tree-truth reconcile).
             "schedule.create", "schedule.update", "schedule.delete",
