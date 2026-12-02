@@ -50,7 +50,30 @@ public class TriageDecisionTypeTests
         p1.Should().Be(TriagePriority.Urgent);
         TriageVocabulary.TryParsePriority("medium", out var p2).Should().BeTrue();
         p2.Should().Be(TriagePriority.Normal);
-        TriageVocabulary.TryParsePriority("P0", out _).Should().BeFalse();
+        TriageVocabulary.TryParsePriority("P0", out var p0).Should().BeTrue();
+        p0.Should().Be(TriagePriority.Urgent);
+        TriageVocabulary.TryParsePriority("tamma:p3", out var p3).Should().BeTrue();
+        p3.Should().Be(TriagePriority.Low);
+        TriageVocabulary.TryParsePriority("P9", out _).Should().BeFalse();
+    }
+
+    [Test]
+    public void Kind_and_label_vocabulary_round_trip()
+    {
+        Enum.GetValues<TriageKind>().Should().HaveCount(10);
+        foreach (var k in Enum.GetValues<TriageKind>())
+        {
+            TriageVocabulary.TryParseKind(TriageVocabulary.ToWire(k), out var back).Should().BeTrue();
+            back.Should().Be(k);
+            TriageVocabulary.TryParseKind("tamma:" + TriageVocabulary.ToWire(k), out _).Should().BeTrue();
+        }
+        TriageVocabulary.TryParseKind("enhancement", out _).Should().BeFalse();
+        TriageVocabulary.TryParseAutomation("auto", out var a).Should().BeTrue();
+        a.Should().Be(TriageAutomation.TammaAuto);
+        TriageVocabulary.TryParseAutomation("tamma:assist", out var b).Should().BeTrue();
+        b.Should().Be(TriageAutomation.TammaAssist);
+        TriageVocabulary.TypeForKind(TriageKind.SecurityBug).Should().Be(TriageIssueType.Security);
+        TriageVocabulary.TypeForKind(TriageKind.UiBug).Should().Be(TriageIssueType.Bug);
     }
 
     // ── validation ─────────────────────────────────────────────────────────────
@@ -59,7 +82,7 @@ public class TriageDecisionTypeTests
     public void Valid_decision_passes()
     {
         var r = Validate(
-            """{ "priority": "high", "type": "bug", "complexity": "simple", "automation": "tamma-auto", "reasoning": "clear repro" }""");
+            """{ "kind": "backend-bug", "priority": "p1", "complexity": "simple", "automation": "auto", "split": false, "reasoning": "clear repro" }""");
         r.IsValid.Should().BeTrue(string.Join(", ", Codes(r)));
     }
 
@@ -67,18 +90,19 @@ public class TriageDecisionTypeTests
     public void Alias_valued_fields_are_valid()
     {
         var r = Validate(
-            """{ "priority": "critical", "type": "feature", "complexity": "medium", "automation": "needs-human", "reasoning": "r" }""");
+            """{ "kind": "feature", "priority": "critical", "type": "feature", "complexity": "medium", "automation": "needs-human", "reasoning": "r" }""");
         r.IsValid.Should().BeTrue(string.Join(", ", Codes(r)));
     }
 
-    [TestCase("priority", "P0")]
-    [TestCase("automation", "auto")]
+    [TestCase("priority", "P9")]
+    [TestCase("automation", "maybe")]
+    [TestCase("kind", "enhancement")]
     [TestCase("type", "enhancement")]
     [TestCase("complexity", "huge")]
     public void Out_of_vocab_value_is_a_violation_never_a_clamp(string field, string value)
     {
         var json = $$"""
-        { "priority": "high", "type": "bug", "complexity": "simple", "automation": "tamma-auto", "reasoning": "r", "{{field}}": "{{value}}" }
+        { "kind": "backend-bug", "priority": "high", "type": "bug", "complexity": "simple", "automation": "tamma-auto", "reasoning": "r", "{{field}}": "{{value}}" }
         """;
         var r = Validate(json);
         r.Violations.Should().Contain(v => v.Code == TriageDecisionDocumentType.OutOfVocabulary && v.Message.Contains(value));
@@ -88,8 +112,16 @@ public class TriageDecisionTypeTests
     public void Empty_reasoning_is_reported()
     {
         var r = Validate(
-            """{ "priority": "high", "type": "bug", "complexity": "simple", "automation": "tamma-auto", "reasoning": "" }""");
+            """{ "kind": "backend-bug", "priority": "high", "complexity": "simple", "automation": "tamma-auto", "reasoning": "" }""");
         Codes(r).Should().Contain(TriageDecisionDocumentType.ReasoningRequired);
+    }
+
+    [Test]
+    public void Split_without_reason_is_reported()
+    {
+        var r = Validate(
+            """{ "kind": "feature", "priority": "p2", "complexity": "complex", "automation": "assist", "split": true, "reasoning": "r" }""");
+        Codes(r).Should().Contain(TriageDecisionDocumentType.SplitReasonRequired);
     }
 
     [Test]

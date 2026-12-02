@@ -175,3 +175,21 @@ public sealed record PrDraftRequest
     public bool Draft { get; init; }
     public string CorrelationId { get; init; } = string.Empty;
 }
+
+/// <summary>
+/// branch-sync — <c>POST .../pull-requests/{n}/sync</c>: bring the PR branch up to date
+/// with its base when the platform says it must be (GitHub <c>behind</c>), or report a
+/// conflict (<c>dirty</c>). <see cref="Rebase"/> asks for a rebase; it is used only when
+/// every branch commit since the PR opened is Tamma's, otherwise the base is merged in.
+/// </summary>
+public sealed record SyncBranchRequest
+{
+    public string? BaseBranch { get; init; }
+    public string? BranchName { get; init; }
+
+
+    /// <summary>Only act on a conflict: a branch that is merely behind is left alone
+    /// (the base-push path; behind branches are updated at merge time).</summary>
+    public bool ConflictsOnly { get; init; }
+    public string CorrelationId { get; init; } = string.Empty;
+}

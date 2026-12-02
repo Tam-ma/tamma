@@ -150,5 +150,7 @@ public class MergeTargetKeyResolutionTests
         public Task<GitMediationResult> RequestPullRequestReviewersAsync(Guid? tenantId, string repo, int prNumber, PrReviewersRequest body, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> UpdatePullRequestLabelsAsync(Guid? tenantId, string repo, int prNumber, PrLabelsRequest body, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> SetPullRequestDraftAsync(Guid? tenantId, string repo, int prNumber, PrDraftRequest body, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<GitMediationResult> SyncPullRequestBranchAsync(Guid? tenantId, string repo, int prNumber, SyncBranchRequest body, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?> ListConflictingTammaPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default) => throw new NotImplementedException();
     }
 }

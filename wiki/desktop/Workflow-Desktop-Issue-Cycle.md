@@ -17,7 +17,7 @@ Runs one issue as a series of steps that Tamma Desktop executes on the user's co
 
 ## Stages
 
-`plan → implement → verify ⇄ repair → review → push → open_pull_request → merge → complete`
+`plan → implement → verify ⇄ repair → sync → review → push → open_pull_request → merge → complete`
 
 The push, pull-request and merge stages run with protocol v2. A v1 run completes after review.
 
@@ -27,6 +27,7 @@ The push, pull-request and merge stages run with protocol v2. A v1 run completes
 | `implement` | implementer | balanced | 3 | Implement the plan with tests, then commit (up to 60 turns) |
 | `verify` | tester | balanced | 3 | Run build, tests and lint, and report each |
 | `repair` | repairer | balanced | 3 (shared with `verify`) | Fix the reported failures without weakening tests, then commit (up to 40 turns) |
+| `sync` | implementer | balanced | 3 (shared with `verify`) | Merge the base into the branch. Escalate conflicts in migrations or CI configuration. |
 | `review` | reviewer | frontier | 2 | Review the change against the issue and plan, then approve or list changes |
 | `push`, `open_pull_request`, `merge` | orchestrator | fast | 1 each | Perform the Git action allowed by the client's policy and report the outcome |
 
@@ -42,7 +43,7 @@ An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement
 
 | Receipt outcome | Next |
 |-----------------|------|
-| `Succeeded` | `plan → implement`, `implement → verify`, `repair → verify`, `verify → review`, then the delivery stages in v2 or completion in v1 |
+| `Succeeded` | `plan → implement`, `implement → verify`, `repair → verify`, `verify → sync`, `sync → verify` if the branch changed and `sync → review` otherwise, then the delivery stages in v2 or completion in v1 |
 | `NeedsRevision` or `Failed` | Retry the stage while its budget lasts (`verify` failure goes to `repair`, `review` revision goes to `implement`). When retries run out, a v2 root can pause for guidance. Otherwise the run escalates. |
 | `Blocked` | A v2 root can pause for guidance, up to two escalations. A child or a v1 root escalates immediately. |
 | Fan-in not all `completed` | Escalate (`child_not_completed`) |

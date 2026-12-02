@@ -108,6 +108,7 @@ public class AdlOrchestratorWorkflow : WorkflowBase
             Name = "Select Work Item",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
             AutoLabels = new Input<string[]>(ctx => issueLabels.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
             BotAssignee = new Input<string>(ctx => botAssignee.Get(ctx)),
             WorkItemJson = new Output<string?>(selectedItemJson),
             IssueNumber = new Output<int>(selectedIssueNumber),

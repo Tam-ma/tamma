@@ -1,67 +1,83 @@
 # Workflow: Triage Item Cycle
 
-| | |
-|---|---|
-| **Definition ID** | `triage-item-cycle` |
-| **Class** | `TriageItemCycleWorkflow` |
-| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/TriageItemCycleWorkflow.cs` |
-| **Started by** | [Issue Triage](Workflow-Issue-Triage), once per untriaged item, fire and forget (`IssueTriageWorkflow.cs:117`) |
-| **Waits** | Inside its two children (each has a [Document Lifecycle](Workflow-Document-Lifecycle) accept gate) |
-
-Line references without a path point into the source file above.
+**Definition ID:** `triage-item-cycle`
+**Class:** `TriageItemCycleWorkflow`
+**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/TriageItemCycleWorkflow.cs`
 
 ## Purpose
 
-Triages one issue or pull request: gather context, get a product owner decision (reviewed by a panel), then apply labels and a comment. It fails closed: no labels are applied unless the decision is usable.
+Triages one item (an issue or an alert). Triage decides what the item is, how urgent it is, how much of it Tamma can do alone, and whether it should be split. **Triage never starts work on the item.** The development cycle picks it up later and reads the triage results instead of gathering context again.
+
+Runs as a **singleton**: items are triaged one at a time, in the order they were dispatched.
 
 ## Steps
 
-1. **Initialize** (line 95). The item key is `repository#number`, or `repository:source:title` when there is no number (`Helpers/TriageItemCycleHelper.cs:68`).
-2. **Compute Re-Entry Position** (line 116) on the item key and document type `triage-decision`, then **Read Position Stage** (line 128).
-3. **Already Complete?** (line 149). Yes → **TRIAGE.ISSUE.COMPLETED** (re-entry) → result `triaged` → finish. Labels are not applied again.
-4. **TRIAGE.ISSUE.STARTED** (line 156).
-5. **Gather Triage Context** (line 165). Dispatches [Triage Context Gathering](Workflow-Triage-Context-Gathering) and waits. **Extract Context** (line 181).
-6. **Context Gathered?** (line 207). No → reason `context-failed` → output `triageSkipped = true` → **TRIAGE.ISSUE.SKIPPED** → result `skipped`.
-7. **PO Decision** (line 215). Dispatches [Triage PO Decision](Workflow-Triage-PO-Decision) and waits. **Extract Decision** (line 233).
-8. **Decision OK?** (line 267). No → reason `decisionUnusable[:status]` → **TRIAGE.ISSUE.FAILED** → result `failed`.
-9. **Build Apply Inputs** (line 274). Drops labels outside the allowed list and renders the comment from the parsed decision.
-10. **TRIAGE.LABELS.INVALID** (line 289), then a `failed` result is written first (line 304) so a crash during apply is not reported as success.
-11. **Apply Labels & Comment** (line 317, `ApplyTriageResultActivity`).
-    - Success → **TRIAGE.ISSUE.COMPLETED** → result `triaged`.
-    - Failure → reason `applyFailed` → **TRIAGE.ISSUE.FAILED** → result `failed`.
+```
+1. Mark            add tamma:triaging (issues only)
+2. Context         triage-context-gathering  → Findings
+3. Ambiguity       triage-ambiguity          → clear | clarified | assumed
+4. Decision        acceptance criteria (when the issue has none)
+                   triage-po-decision        → TriageDecision (panel-reviewed)
+5. Split           triage-split              → split | not-split | partial
+                   (only when the decision asks for it)
+6. Labels          write tamma: labels + post the triage comment
+7. Unmark          remove tamma:triaging
+```
+
+| Step | Sub-workflow | Wait | Notes |
+|---|---|---|---|
+| Mark / Unmark | `update-issue-status` | Yes | Adds / removes `tamma:triaging`. |
+| Context | `triage-context-gathering` | Yes | Produces the `Findings` document the cycle reuses. |
+| Ambiguity | [`triage-ambiguity`](Workflow-Triage-Ambiguity) | Yes | Asks questions only when the issue is unclear. If nobody answers, triage carries on and notes the assumption. |
+| Acceptance criteria | `acceptance-criteria-authoring` | Yes | Only when the issue states none. |
+| Decision | [`triage-po-decision`](Workflow-Triage-PO-Decision) | Yes | Kind, priority, automation, split. Reviewed by the 4-role panel. |
+| Split | [`triage-split`](Workflow-Triage-Split) | Yes | Creates linked child issues. |
+
+## Labels
+
+Tamma writes only labels that start with `tamma:`. Labels people set are read as hints and never count as a triage result.
+
+| Label | Meaning |
+|---|---|
+| `tamma:<kind>` | `ui-bug`, `backend-bug`, `security-bug`, `feature`, `docs`, `design`, `test`, `investigation`, `chore`, `question` |
+| `tamma:p0` … `tamma:p3` | Priority (`p0` most urgent). |
+| `tamma:auto` / `tamma:assist` / `tamma:needs-human` | How much Tamma can do alone. |
+| `tamma:split` | The issue was split into child issues. It stays open until they are done. |
+| `tamma:triaging` | Triage is running. |
+| `tamma:error` | Triage failed (context, ambiguity, or a partial split). |
+
+An item is **triaged** when it has a `tamma:` kind label and a `tamma:` automation label. Triaged items, and items marked `tamma:triaging`, `tamma:needs-human` or `tamma:error`, are not picked up by triage again. Split children are created triaged, so they are never triaged or split again.
+
+## Failures
+
+Each failure path attempts to write its failure label and remove `tamma:triaging`. A tracker that fails to confirm removal yields a failed triage result:
+
+| Failure | Label |
+|---|---|
+| Context or ambiguity step failed | `tamma:error` |
+| Acceptance criteria or decision not accepted | `tamma:needs-human` |
+| Some child issues could not be created | decision labels + `tamma:error` |
 
 ## Inputs
 
 | Input | Type | Description |
 |-------|------|-------------|
 | `repository` | string | `owner/repo` |
-| `itemJson` | string | The issue or PR |
-| `tenantId` | string | Tenant scope |
+| `itemJson` | string | JSON of the untriaged item |
+| `tenantId` | string | Tenant id |
 
 ## Outputs
 
-| Output | Description |
-|--------|-------------|
-| `itemResult` | Item key, outcome (`triaged`, `skipped`, `failed`), decision status, reason |
-| `triageSkipped` | `true` when context gathering failed |
-| `skipReason` | Reason when skipped |
+`itemResult` reports `triaged` or `failed`; the cycle emits `TRIAGE.ISSUE.STARTED`, then `TRIAGE.ISSUE.COMPLETED` or `TRIAGE.ISSUE.FAILED`. A re-run of an item that already finished returns its earlier result without running again.
 
-## Dispatches
+## How the development cycle uses triage
 
-| Child | When |
-|-------|------|
-| [Triage Context Gathering](Workflow-Triage-Context-Gathering) | Always on a fresh run |
-| [Triage PO Decision](Workflow-Triage-PO-Decision) | After context succeeds |
+`single-issue-cycle` checks for a triage result (an accepted `TriageDecision`, or `tamma:` kind + automation labels). When it finds one, it reads the triage `Findings` and the clarified requirement and skips its own context gathering and ambiguity scoring. If the findings are missing it gathers context as before.
 
-## Events
+## Desktop
 
-`TRIAGE.ISSUE.STARTED`, `.COMPLETED`, `.SKIPPED`, `.FAILED`, `TRIAGE.LABELS.INVALID` (`apps/tamma-elsa/src/Tamma.Activities/ADL/TriageCycleEvents.cs`), plus the children's events.
-
-## Known gaps
-
-- `TRIAGE.LABELS.INVALID` is emitted for every usable decision, even when no label was dropped (line 514 connects it without a check).
-- The default triage rules always escalate `triage-intake` (`Helpers/TriageBindingHelper.cs:155`). When the orchestrator handles the accept request, it escalates at once (`apps/tamma-elsa/src/Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs:216`). The PO decision then returns its needs-human fallback, and this workflow marks the item `failed` without applying labels (`Helpers/TriageItemCycleHelper.cs:222`). Unless a human accepts the decision first, no item gets labels.
+Desktop runs the same steps in the brain cell, one step at a time on the user's computer. See [Desktop Triage](/desktop/workflows/desktop-triage).
 
 ---
 
-_See also: [Issue Triage](Workflow-Issue-Triage) · [Triage Context Gathering](Workflow-Triage-Context-Gathering) · [Triage PO Decision](Workflow-Triage-PO-Decision) · [Workflows](Workflows)_
+_See also: [Issue Triage](Workflow-Issue-Triage) | [Workflows Index](Workflows)_

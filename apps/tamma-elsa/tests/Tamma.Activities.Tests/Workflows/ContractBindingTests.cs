@@ -203,7 +203,7 @@ public class ContractBindingTests
             // was rewritten from the P0-P3 / ownerRole vocabulary to the 26-1 TriageDecision wire (D7).
             [("product_owner", "triage-intake")] = new("TriageDecisionDocumentType.Validate",
             [
-                One("\"priority\""), One("\"type\""), One("\"complexity\""),
+                One("\"kind\""), One("\"priority\""), One("\"complexity\""),
                 One("\"automation\""), One("\"reasoning\""),
             ]),
 

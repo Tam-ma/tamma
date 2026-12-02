@@ -163,7 +163,8 @@ public sealed class TaskFlowRouterTests
 
         HasEdge("IssuePreRoute", "Plan", "EmitCycleStarted").Should().BeTrue();
         // Planning starts only after the clarity check (ask for requirements before planning).
-        HasEdge("EmitCycleStarted", null, "ScoreAmbiguity").Should().BeTrue();
+        HasEdge("EmitCycleStarted", null, "TriagedAlready").Should().BeTrue();
+        HasEdge("TriagedAlready", "False", "ScoreAmbiguity").Should().BeTrue();
     }
 
     // ── AC5 & AC7: RouteEvents replay + ResumeBehavior preservation ───────
@@ -402,6 +403,7 @@ public sealed class TaskFlowRouterTests
             elsa.AddWorkflow<RouterStubs.DesignProposal>();
             elsa.AddWorkflow<RouterStubs.TddRetry>();
             elsa.AddWorkflow<RouterStubs.CiGate>();
+            elsa.AddWorkflow<RouterStubs.BranchSync>();
             elsa.AddWorkflow<RouterStubs.CodeReview>();
             elsa.AddWorkflow<RouterStubs.SecurityScan>();
             elsa.AddWorkflow<RouterStubs.CodeReviewPanel>();
@@ -580,6 +582,7 @@ public sealed class TaskFlowRouterTests
         public sealed class DesignProposal : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "design-proposal", () => new() { ["status"] = "accepted", ["approved"] = true }); }
         public sealed class TddRetry : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "tdd-with-debug-retry", () => new() { ["success"] = true }); }
         public sealed class CiGate : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "ci-with-debug-retry", () => new() { ["passed"] = true }); }
+        public sealed class BranchSync : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "branch-sync", () => new() { ["outcome"] = "up_to_date", ["changed"] = false }); }
         public sealed class CodeReview : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review", () => new()); }
         public sealed class SecurityScan : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "security-scan", () => new() { ["status"] = "passed", ["reported"] = true }); }
         public sealed class CodeReviewPanel : WorkflowBase { protected override void Build(IWorkflowBuilder b) => Stub(b, "code-review-panel", () => new() { ["decision"] = "approve", ["findingsPosted"] = true }); }

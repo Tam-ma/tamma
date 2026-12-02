@@ -43,6 +43,8 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 26 | **Issue Triage** | `issue-triage` | Finds untriaged items and starts one cycle per item | [Details](Workflow-Issue-Triage) |
 | 27 | **Triage Item Cycle** | `triage-item-cycle` | Context, decision and labels for one item | [Details](Workflow-Triage-Item-Cycle) |
 | 28 | **Triage Context Gathering** | `triage-context-gathering` | Produces the triage findings document | [Details](Workflow-Triage-Context-Gathering) |
+| | **Triage Ambiguity** | `triage-ambiguity` | Checks whether the issue needs clarification | [Details](Workflow-Triage-Ambiguity) |
+| | **Triage Split** | `triage-split` | Creates linked child issues | [Details](Workflow-Triage-Split) |
 | 29 | **Triage PO Decision** | `triage-po-decision` | Produces the product owner's triage decision | [Details](Workflow-Triage-PO-Decision) |
 
 ### Documents and review
@@ -93,7 +95,8 @@ Each page below was checked against the C# source. A page says who starts the wo
 |---|----------|---------------|-------------|------|
 | 52 | **Git Commit Push** | `git-commit-push` | Coordinates a secret-path check, approval, commit, and optional push | [Details](Workflow-Git-Commit-Push) |
 | 53 | **Branch Cleanup** | `branch-cleanup` | Scheduled, no model calls: deletes Tamma branches (`tamma/`, `adl/`) that are no longer needed | [Details](Workflow-Branch-Cleanup) |
-| 54 | **CI Health** | `ci-health` | Broken or flaky main: rerun once, record flakes, hold Tamma's merges while main is red, diagnose, then a revert PR, a quarantine PR or a ready issue | [Details](Workflow-CI-Health) |
+| 54 | **Branch Sync** | `branch-sync` | Update a Tamma branch from its base, or resolve conflicts and rerun CI | [Details](Workflow-Branch-Sync) |
+| 55 | **CI Health** | `ci-health` | Broken or flaky main: rerun once, record flakes, hold Tamma's merges while main is red, diagnose, then a revert PR, a quarantine PR or a ready issue | [Details](Workflow-CI-Health) |
 
 ## Who starts what
 
@@ -112,12 +115,13 @@ ADL Orchestrator (restarts itself)
     ├── Plan Generation → Document Lifecycle; then Plan Review
     ├── Task Creation → Document Lifecycle; then Task Review
     ├── Branch Creation, Pull Request (draft)
+    ├── Branch Sync
     ├── Test Case Creation → Document Lifecycle
     ├── coding agent run per task; on failure TDD With Debug Retry
     │   └── TDD Cycle, Debugging → Debug Diagnosis, Testing Pipeline
     ├── CI With Debug Retry → Testing Pipeline, Debugging
     ├── Security Scan → Code Review Panel
-    ├── Merge Approval → Merge, CI With Debug Retry
+    ├── Merge Approval → Branch Sync, Merge, CI With Debug Retry
     ├── Deployment Pipeline → LLM Call
     └── Update Issue Status (fire and forget, many steps)
 

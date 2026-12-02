@@ -51,6 +51,34 @@ public class CreateIssuesActivityTests
     }
 
     [Test]
+    public async Task Split_stops_at_a_failed_blocker_and_resumes_using_the_same_parent()
+    {
+        const string drafts = """
+            [
+              {"key":"a","title":"First","parentNumber":7},
+              {"key":"b","title":"Second","parentNumber":7,"dependsOn":["a"]},
+              {"key":"c","title":"Third","parentNumber":7}
+            ]
+            """;
+        var client = new ScriptedIssueCreateClient { FailWith = title => title == "First" ? 500 : 0 };
+        client.Existing.Add(new ExistingIssueRef(99, "First", "open", "Part of #8"));
+
+        var failed = await CreateIssuesActivity.CreateIssuesCoreAsync(client, Repo, drafts);
+        failed.FailedCount.Should().Be(1);
+        client.CreateCalls.Should().Be(1);
+
+        client.FailWith = title => title == "Second" ? 500 : 0;
+        var partial = await CreateIssuesActivity.CreateIssuesCoreAsync(client, Repo, drafts);
+        var first = partial.Items.Should().ContainSingle().Subject;
+
+        client.FailWith = null;
+        var resumed = await CreateIssuesActivity.CreateIssuesCoreAsync(client, Repo, drafts);
+        resumed.SkippedCount.Should().Be(1);
+        resumed.CreatedCount.Should().Be(2);
+        client.Created.Single(i => i.Title == "Second").Body.Should().Contain($"Blocked by #{first.Number}");
+    }
+
+    [Test]
     public async Task PreExistingTitle_IsSkipped_NotDoubleCreated()
     {
         var client = new ScriptedIssueCreateClient();
@@ -237,8 +265,18 @@ public class CreateIssuesActivityTests
 
             var number = _nextNumber++;
             Created.Add((title, body, labels));
-            Existing.Add(new ExistingIssueRef(number, title, "open"));
+            Existing.Add(new ExistingIssueRef(number, title, "open", body));
             return Task.FromResult(IssueCreateResult.Ok(number));
+        }
+
+        public Task<IssueCreateResult> CreateLinkedIssueAsync(
+            string repository, string title, string body, IReadOnlyList<string> labels,
+            int? parentNumber, IReadOnlyList<int> blockedBy, CancellationToken ct)
+        {
+            body += $"\n\nPart of #{parentNumber}";
+            if (blockedBy.Count > 0)
+                body += "\nBlocked by " + string.Join(", ", blockedBy.Select(n => $"#{n}"));
+            return CreateIssueAsync(repository, title, body, labels, ct);
         }
 
         public Task<IReadOnlyList<ExistingIssueRef>> ListIssuesAsync(

@@ -486,6 +486,85 @@ public sealed class GitHubPlatformClientTests
     }
 
     [Test]
+    public async Task UpdateBranchFromBase_puts_update_branch_with_the_expected_head()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/update-branch",
+            HttpStatusCode.Accepted, """{ "message": "Updating pull request branch." }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7", " abc123 ");
+
+        result.Should().BeOfType<PlatformResult<bool>.Ok>();
+        handler.Requests.First().Body.Should().Contain("\"expected_head_sha\":\"abc123\"");
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_conflict_maps_to_merge_conflict()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/update-branch",
+            HttpStatusCode.UnprocessableEntity, """{ "message": "merge conflict between base and head" }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7");
+
+        var err = result.Should().BeOfType<PlatformResult<bool>.Failed>().Subject.Error;
+        err.Should().BeOfType<PlatformError.InvalidRequest>()
+            .Which.Code.Should().Be("merge_conflict");
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_rebase_runs_the_graphql_rebase_update()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/pulls/7", HttpStatusCode.OK, PrJson().Replace("headsha", "abc"));
+        handler.EnqueueJson(HttpMethod.Post, $"{Api}/graphql", HttpStatusCode.OK,
+            """{ "data": { "updatePullRequestBranch": { "pullRequest": { "number": 7 } } } }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7", "abc", rebase: true);
+
+        result.Should().BeOfType<PlatformResult<bool>.Ok>();
+        var gql = handler.Requests.Single(r => r.Url == $"{Api}/graphql");
+        gql.Body.Should().Contain("updateMethod: REBASE").And.Contain("PR_node1").And.Contain("abc");
+        handler.Requests.Should().NotContain(r => r.Url.EndsWith("/update-branch"));
+    }
+
+    [TestCase(2, "tamma[bot]", true, true)]
+    [TestCase(3, "tamma[bot]", true, false)]
+    [TestCase(2, "alice", true, false)]
+    [TestCase(2, "tamma[bot]", false, false)]
+    public async Task AllBranchCommitsVerified_RequiresTheCompleteVerifiedRange(
+        int total, string author, bool verified, bool expected)
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/compare/base...head?per_page=100", HttpStatusCode.OK,
+            $$"""
+            {"total_commits": {{total}}, "commits": [
+                {"sha":"early", "author":{"login":"{{author}}"}, "committer":{"login":"tamma[bot]"},
+                 "commit":{"verification":{"verified":{{(verified ? "true" : "false")}} } } },
+                {"sha":"head", "author":{"login":"tamma[bot]"}, "committer":{"login":"tamma[bot]"},
+                 "commit":{"verification":{"verified":true } } }
+            ]}
+            """);
+
+        (await client.AllBranchCommitsVerifiedAsync("o", "r", "base", "head", author => author == "tamma[bot]"))
+            .Should().Be(expected);
+    }
+
+    [Test]
+    public async Task UpdateBranchFromBase_other_validation_errors_stay_validation_failed()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Put, $"{Api}/repos/o/r/pulls/7/update-branch",
+            HttpStatusCode.UnprocessableEntity, """{ "message": "expected head sha didn't match current head ref." }""");
+
+        var result = await client.UpdateBranchFromBaseAsync("o", "r", "7", "abc");
+
+        var err = result.Should().BeOfType<PlatformResult<bool>.Failed>().Subject.Error;
+        err.Should().BeOfType<PlatformError.InvalidRequest>()
+            .Which.Code.Should().Be("validation_failed");
+    }
+
+    [Test]
     public async Task MergePullRequest_405_maps_to_not_mergeable()
     {
         var (client, handler) = Build();

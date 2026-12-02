@@ -146,6 +146,12 @@ public class PlatformCapabilityContractTests
             async d => Classify(await d.Client.CommitFilesAsync(
                 new CommitFilesRequest("o", "r", "main", "m", [new CommitFileChange("f.txt", [1])])))),
 
+        // branch-sync — merge the base branch into a PR branch on the platform.
+        new(PlatformCapability.UpdateBranch, "UpdateBranchFromBaseAsync",
+            async d => Classify(await d.Client.UpdateBranchFromBaseAsync("o", "r", "1"))),
+        new(PlatformCapability.UpdateBranch, "ListOpenPullRequestsAsync",
+            async d => Classify(await d.Client.ListOpenPullRequestsAsync("o", "r", "main"))),
+
         // Epic 31 P1 stage 2 — the two capabilities GitHub used to stub
         // while the matrix advertised them. Relaxed not-advertised arm:
         // their interface contract predates the typed-refusal convention
@@ -465,10 +471,11 @@ public class PlatformCapabilityContractTests
             PlatformCapability.PrFileReview,
             PlatformCapability.ListAccessibleRepos,
             PlatformCapability.FileWrites,
+            PlatformCapability.UpdateBranch,
         ]);
-        CapabilityVerbs.Should().HaveCount(16,
+        CapabilityVerbs.Should().HaveCount(18,
             "6 lifecycle + 3 issue-lifecycle + 1 release + 1 review-comment-read + 2 commit-read "
-            + "+ 1 pr-file-review + 1 accessible-repos + 1 file-write (Story 40-1) verbs; a new capability-gated verb must be "
+            + "+ 1 pr-file-review + 1 accessible-repos + 1 file-write (Story 40-1) + 2 update-branch (branch-sync) verbs; a new capability-gated verb must be "
             + "added here in the same commit");
     }
 }

@@ -42,7 +42,7 @@ public class FetchUntriagedItemsActivityTests
                           "number": 102,
                           "title": "Already triaged bug",
                           "html_url": "https://github.com/Tam-ma/tamma/issues/102",
-                          "labels": [{ "name": "bug" }, { "name": "priority-high" }]
+                          "labels": [{ "name": "bug" }, { "name": "tamma:backend-bug" }, { "name": "tamma:auto" }]
                         }
                       ],
                       "total": 2

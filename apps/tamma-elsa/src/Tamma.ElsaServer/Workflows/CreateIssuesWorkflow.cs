@@ -74,6 +74,7 @@ public class CreateIssuesWorkflow : WorkflowBase
         var failedCountVar = builder.WithVariable<int>("FailedCount", 0).Persisted();
         var skippedCountVar = builder.WithVariable<int>("SkippedCount", 0).Persisted();
         var issueNumbersJsonVar = builder.WithVariable<string>("IssueNumbersJson", "[]").Persisted();
+        var itemsJsonVar = builder.WithVariable<string>("ItemsJson", "[]").Persisted();
 
         // ================================================================
         // 1. Read inputs
@@ -100,10 +101,12 @@ public class CreateIssuesWorkflow : WorkflowBase
             Id = "CreateIssues", Name = "Create Issues",
             Repository = new Input<string>(ctx => repositoryVar.Get(ctx)),
             IssuesJson = new Input<string>(ctx => issuesJsonVar.Get(ctx)),
+            TenantId = new(ctx => tenantIdVar.Get(ctx)),
             CreatedCount = new Output<int>(createdCountVar),
             FailedCount = new Output<int>(failedCountVar),
             SkippedCount = new Output<int>(skippedCountVar),
             IssueNumbersJson = new Output<string>(issueNumbersJsonVar),
+            ItemsJson = new Output<string>(itemsJsonVar),
         };
         createIssues.SetDisplayText("Create Issues");
 
@@ -121,6 +124,7 @@ public class CreateIssuesWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "OutFailedCount", OutputName = new("failedCount"), OutputValue = new(ctx => (object)failedCountVar.Get(ctx)) }, "Output failedCount"),
                 WithLabel(new SetOutput { Id = "OutSkippedCount", OutputName = new("skippedCount"), OutputValue = new(ctx => (object)skippedCountVar.Get(ctx)) }, "Output skippedCount"),
                 WithLabel(new SetOutput { Id = "OutIssueNumbers", OutputName = new("issueNumbersJson"), OutputValue = new(ctx => (object)issueNumbersJsonVar.Get(ctx)) }, "Output issueNumbersJson"),
+                WithLabel(new SetOutput { Id = "OutItems", OutputName = new("itemsJson"), OutputValue = new(ctx => (object)itemsJsonVar.Get(ctx)) }, "Output itemsJson"),
             }
         };
         successOutputs.SetDisplayText("Success Outputs");
@@ -135,6 +139,7 @@ public class CreateIssuesWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "OutFailFailedCount", OutputName = new("failedCount"), OutputValue = new(ctx => (object)failedCountVar.Get(ctx)) }, "Output failedCount"),
                 WithLabel(new SetOutput { Id = "OutFailSkippedCount", OutputName = new("skippedCount"), OutputValue = new(ctx => (object)skippedCountVar.Get(ctx)) }, "Output skippedCount"),
                 WithLabel(new SetOutput { Id = "OutFailIssueNumbers", OutputName = new("issueNumbersJson"), OutputValue = new(ctx => (object)issueNumbersJsonVar.Get(ctx)) }, "Output issueNumbersJson"),
+                WithLabel(new SetOutput { Id = "OutFailItems", OutputName = new("itemsJson"), OutputValue = new(ctx => (object)itemsJsonVar.Get(ctx)) }, "Output itemsJson"),
             }
         };
         failureOutputs.SetDisplayText("Failure Outputs");

@@ -108,6 +108,8 @@ public class GovernedEndpointEnforcementSweepTests
             "POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/reviewers",
             "PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/labels",
             "PUT /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/draft",
+            // branch-sync — sync-branch (35). Born bound + enforcing; below the shipped dial.
+            "POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync",
             // Story 31-13 — the 4 formerly-ungoverned issue callbacks, now bound +
             // enforcing (their KnownUngovernedEndpoints baseline entries are deleted
             // in the same commit). Auth unchanged (WorkflowsManage); level 35 < 70.
@@ -168,8 +170,8 @@ public class GovernedEndpointEnforcementSweepTests
             + "binding is still there — which is exactly why this set is pinned in both "
             + "directions:" + Environment.NewLine + string.Join(Environment.NewLine, missing));
 
-        live.Should().HaveCount(31,
-            "16 mediation routes (Story 43-9) + the reveal route (Story 42-10, secret.read) "
+        live.Should().HaveCount(32,
+            "16 mediation routes (Story 43-9) + the branch-sync route + the reveal route (Story 42-10, secret.read) "
             + "+ the 11 PR/issue verbs (Story 31-13: 7 PR-lifecycle routes + 4 issue callbacks) "
             + "+ the 2 formerly-unowned engine callbacks (43-17 follow-up: trigger-ci, execute-task) "
             + "+ the runner scaffold install (Story 40-1 AC7) "

@@ -159,12 +159,12 @@ public class IssueDecompositionWorkflowStructureTests
     }
 
     [Test]
-    public void Workflow_HasExactlyTheThreeExpectedFlowDecisions()
+    public void Workflow_HasExactlyTheFourExpectedFlowDecisions()
     {
         var decisionIds = AllActivities().OfType<FlowDecision>().Select(d => d.Id).OrderBy(x => x).ToList();
-        decisionIds.Should().BeEquivalentTo(new[] { "FreshRun", "LifecycleAccepted", "WasCompleteReEntry" },
-            "D2 pins the binding's routing to exactly three typed FlowDecisions — no parse/success gate can " +
-            "reappear unnoticed");
+        decisionIds.Should().BeEquivalentTo(new[] { "ContextGiven", "FreshRun", "LifecycleAccepted", "WasCompleteReEntry" },
+            "D2 pins the binding's routing to typed FlowDecisions (plus ContextGiven, which lets triage-split " +
+            "reuse triage findings) — no parse/success gate can reappear unnoticed");
     }
 
     // ── AC4 — legacy event compatibility ────────────────────────────────

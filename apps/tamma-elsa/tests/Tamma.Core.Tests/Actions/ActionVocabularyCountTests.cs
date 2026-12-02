@@ -24,12 +24,13 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void AgentAction_plane_has_96_members()
+    public void AgentAction_plane_has_97_members()
     {
         // Derivation: grep -c '\[Wire(' src/Tamma.Core/Agents/AgentAction.cs → 96.
         // 80 → 96 (Story 41-1a): the 16 Epic 41 tokens (incl. the 41-8 Phase B
         // write-retro-narrative lockstep cell).
-        Enum.GetValues<AgentAction>().Should().HaveCount(96);
+        // 96 → 97 (branch-sync): + resolve-conflicts.
+        Enum.GetValues<AgentAction>().Should().HaveCount(97);
     }
 
     [Test]
@@ -51,7 +52,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_95_members()
+    public void ExternalEffect_has_96_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -110,7 +111,8 @@ public class ActionVocabularyCountTests
         // 85 -> 87 (Story 39-17: + effect:orchestrator.config.{set,delete} — principal orchestrator config upsert/delete routes, born .Governs-bound as machinery).
         // 87 -> 88 (Story 34-10: + effect:pricing.backfill.run — admin pricing backfill re-run trigger, born .Governs-bound as machinery).
         // 94 -> 95 (+ effect:security.scan.override — reserved, level 100: the issue cycle stops at a blocked security scan and nothing performs the override).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(95);
+        // 95 -> 96 (branch-sync: + effect:git.pull-request.sync-branch, born .Governs-bound).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(96);
     }
 
     [Test]
@@ -174,7 +176,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_273()
+    public void TotalCatalogMembers_is_275()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -224,7 +226,8 @@ public class ActionVocabularyCountTests
         // 265 → 266 — effect 87 → 88 (+pricing.backfill.run) (Story 34-10).
         // 271 → 272 — effect 94 → 95 (+security.scan.override, reserved).
         // 272 → 273 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
-        ActionCatalog.All.Should().HaveCount(273);
-        ActionCatalog.ByKey.Should().HaveCount(273);
+        // 273 → 275 (branch-sync: + agent-action:resolve-conflicts, + effect:git.pull-request.sync-branch).
+        ActionCatalog.All.Should().HaveCount(275);
+        ActionCatalog.ByKey.Should().HaveCount(275);
     }
 }

@@ -14,6 +14,10 @@ Only the issue author, the repository owner, or someone with write access can an
 
 The coding agent, the code review and the security scan run in the team's own GitHub Actions, through a workflow Tamma installs in the repository: `.github/workflows/tamma-agent.yml` and the scripts under `.github/tamma/scripts/`. Agent keys are repository secrets. They stay on the runner; Tamma never sees them.
 
+### Runner 1.4.0: conflict resolution
+
+Runner 1.4.0 adds the `resolve-conflicts` task used by [Branch Sync](Workflow-Branch-Sync). Install it on the pull request's base branch. The runner stops before starting the agent if a migration or CI configuration file conflicts. For other files, it checks the agent's resolution report and the staged changes before pushing. An incomplete resolution goes to a person.
+
 ### Upgrading to runner 1.2.0
 
 Runner 1.2.0 is needed for the [Code Review Panel](Workflow-Code-Review-Panel) and the [Security Scan](Workflow-Security-Scan). Both run the copy of the runner on the pull request's **base branch**, so that is where 1.2.0 has to be.
@@ -35,7 +39,7 @@ How to upgrade:
 - With the GitHub App: `POST /api/v1/repos/{owner}/{repo}/runner/install` with the body `{"upgrade": true}`. It opens a pull request with the new files. The runner is upgraded once that pull request is merged into the base branch.
 - Without the App: run `apps/tamma-elsa/runner/github-actions/install-runner.sh --repo <path> --upgrade` from a Tamma checkout, commit the files, and merge them into the base branch.
 
-Until the base branch has 1.2.0, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.3.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
+Until the base branch has 1.2.0, Tamma does not review or scan pull requests there. The cycle comments "Upgrade the Tamma runner to 1.4.0 to enable code review and security scan" on the issue and the pull request and hands the issue to a person. It does not end in an error.
 
 Optional repository variables for the scan:
 

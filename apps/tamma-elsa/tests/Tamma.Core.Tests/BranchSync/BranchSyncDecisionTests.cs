@@ -1,0 +1,50 @@
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.Core.BranchSync;
+
+namespace Tamma.Core.Tests.BranchSync;
+
+[TestFixture]
+public class BranchSyncDecisionTests
+{
+    [TestCase(null, "dirty", BranchSyncAction.Conflict)]
+    [TestCase(false, "unknown", BranchSyncAction.Conflict)]
+    [TestCase(true, "behind", BranchSyncAction.Update)]
+    [TestCase(true, "clean", BranchSyncAction.None)]
+    [TestCase(true, "blocked", BranchSyncAction.None)]
+    [TestCase(null, null, BranchSyncAction.None)]
+    public void Decide_MapsMergeableState(bool? mergeable, string? state, BranchSyncAction expected)
+        => BranchSyncDecision.Decide(mergeable, state).Should().Be(expected);
+
+    [TestCase(null, null, false)]
+    [TestCase(null, "unknown", false)]
+    [TestCase(null, "dirty", true)]
+    [TestCase(true, null, true)]
+    public void IsKnown(bool? mergeable, string? state, bool expected)
+        => BranchSyncDecision.IsKnown(mergeable, state).Should().Be(expected);
+
+    [TestCase("tamma-agent[bot]", true)]
+    [TestCase("Tamma[bot]", true)]
+    [TestCase("tamma-fake[bot]", false)]
+    [TestCase("tamma", false)]
+    public void IsTammaAuthor_RecognizesOnlyTammaBots(string author, bool expected)
+        => BranchSyncDecision.IsTammaAuthor(author).Should().Be(expected);
+
+    [TestCase("rebase", true)]
+    [TestCase(" Rebase ", true)]
+    [TestCase("merge", false)]
+    [TestCase(null, false)]
+    public void WantsRebase(string? value, bool expected)
+        => BranchSyncDecision.WantsRebase(value).Should().Be(expected);
+
+    [Test]
+    public void Outcomes()
+    {
+        BranchSyncOutcome.Changed(BranchSyncOutcome.Updated).Should().BeTrue();
+        BranchSyncOutcome.Changed(BranchSyncOutcome.Resolved).Should().BeTrue();
+        BranchSyncOutcome.Changed(BranchSyncOutcome.UpToDate).Should().BeFalse();
+        BranchSyncOutcome.IsSynced(BranchSyncOutcome.UpToDate).Should().BeTrue();
+        BranchSyncOutcome.IsSynced(BranchSyncOutcome.NeedsHuman).Should().BeFalse();
+        BranchSyncOutcome.IsSynced(null).Should().BeFalse();
+    }
+}

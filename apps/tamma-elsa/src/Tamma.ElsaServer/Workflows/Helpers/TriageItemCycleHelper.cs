@@ -57,7 +57,10 @@ public static class TriageItemCycleHelper
         string Complexity,
         string Automation,
         IReadOnlyList<string> Labels,
-        string Comment);
+        string Comment,
+        string Kind = "",
+        bool Split = false,
+        string SplitReason = "");
 
     /// <summary>
     /// Derive a deterministic, replay-stable key for the item from its JSON. An issue →
@@ -104,6 +107,18 @@ public static class TriageItemCycleHelper
 
     /// <summary>Read the item <c>source</c> field (issue / dependabot / codeql / ...)
     /// for the event tags; empty when absent / unparseable.</summary>
+    /// <summary>The item's title, or "" when the JSON has none.</summary>
+    public static string ReadItemTitle(string? itemJson)
+    {
+        if (string.IsNullOrWhiteSpace(itemJson)) return "";
+        try
+        {
+            using var doc = JsonDocument.Parse(itemJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object ? ReadString(doc.RootElement, "title") : "";
+        }
+        catch (JsonException) { return ""; }
+    }
+
     public static string ReadItemSource(string? itemJson)
     {
         if (string.IsNullOrWhiteSpace(itemJson)) return "";
@@ -191,18 +206,21 @@ public static class TriageItemCycleHelper
                 return Empty("");
 
             var complete = !string.IsNullOrWhiteSpace(d.Priority)
-                && !string.IsNullOrWhiteSpace(d.Type)
+                && !string.IsNullOrWhiteSpace(d.ResolvedType())
                 && !string.IsNullOrWhiteSpace(d.Complexity)
                 && !string.IsNullOrWhiteSpace(d.Automation);
 
             return new CycleDecision(
                 complete ? TriagePoDecisionHelper.StatusOk : "",
                 d.Priority ?? "",
-                d.Type ?? "",
+                d.ResolvedType(),
                 d.Complexity ?? "",
                 d.Automation ?? "",
                 (d.Labels ?? Array.Empty<string>()).ToList(),
-                d.Comment ?? "");
+                d.Comment ?? "",
+                d.Kind ?? "",
+                d.Split,
+                d.SplitReason ?? "");
         }
         catch (JsonException)
         {
@@ -276,6 +294,8 @@ public static class TriageItemCycleHelper
         sb.AppendLine();
         sb.AppendLine("| Field | Value |");
         sb.AppendLine("| --- | --- |");
+        if (!string.IsNullOrWhiteSpace(decision.Kind))
+            sb.AppendLine($"| Kind | {decision.Kind.Trim()} |");
         sb.AppendLine($"| Type | {Display(decision.Type, TriagePoDecisionHelper.DefaultType)} |");
         sb.AppendLine($"| Priority | {Display(decision.Priority, TriagePoDecisionHelper.DefaultPriority)} |");
         sb.AppendLine($"| Complexity | {Display(decision.Complexity, TriagePoDecisionHelper.DefaultComplexity)} |");

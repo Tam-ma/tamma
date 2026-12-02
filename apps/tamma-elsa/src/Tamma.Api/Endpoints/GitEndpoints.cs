@@ -187,6 +187,15 @@ public static class GitEndpoints
         return result.ToHttpResult();
     }
 
+    /// <summary>branch-sync — update a PR branch from its base when needed, or report a conflict.</summary>
+    public static async Task<IResult> SyncPullRequestBranch(
+        string owner, string repo, int n, SyncBranchRequest body,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.SyncPullRequestBranchAsync(tenantContext.TenantId, Repo(owner, repo), n, body, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
     /// <summary>
     /// Epic 31 P2 (plan §4) — the READ-ONLY capability probe the engine's
     /// <c>CheckPlatformCapabilityActivity</c> consults before a
