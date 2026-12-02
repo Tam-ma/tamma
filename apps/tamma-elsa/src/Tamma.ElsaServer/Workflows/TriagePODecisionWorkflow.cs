@@ -264,7 +264,7 @@ public class TriagePODecisionWorkflow : WorkflowBase
                     var d = TryReadDecision(exit.DocumentJson);
                     decisionStatus.Set(ctx, TriagePoDecisionHelper.StatusOk);
                     priority.Set(ctx, d?.Priority ?? "");
-                    type.Set(ctx, d?.Type ?? "");
+                    type.Set(ctx, d?.ResolvedType() ?? "");
                     complexity.Set(ctx, d?.Complexity ?? "");
                     automation.Set(ctx, d?.Automation ?? "");
                     return (object)TriageBindingHelper.ProjectLegacyDecisionJson(exit.DocumentJson);

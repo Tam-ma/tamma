@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Tamma.Core.Documents.Types;
 using Tamma.Core.Tracking;
 
 namespace Tamma.Activities.ADL;
@@ -62,10 +63,15 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
 
         try
         {
-            var httpClient = _httpClientFactory.CreateClient();
+            var httpClient = _httpClientFactory.CreateClient("tamma-engine");
+            if (!string.IsNullOrWhiteSpace(query.TenantId))
+                httpClient.DefaultRequestHeaders.Add("X-Tenant-Id", query.TenantId);
             var baseUrl = callbackUrl.TrimEnd('/');
             var autoLabels = query.AutoLabels ?? Array.Empty<string>();
             var excludeLabels = query.ExcludeLabels ?? Array.Empty<string>();
+            // TODO(#607): When every split child is closed, run final-acceptance on
+            // the parent and close it after acceptance.
+            var blockedParents = new[] { TriageLabels.Split, TriageLabels.Triaging, TriageLabels.NeedsHuman, TriageLabels.Error };
 
             var response = await httpClient.GetAsync(
                 $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(query.Repository)}&labels={string.Join(",", autoLabels)}",
@@ -84,7 +90,8 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
             {
                 foreach (var issue in issues)
                 {
-                    if (issue.Labels.Any(l => excludeLabels.Contains(l)))
+                    if (issue.Labels.Any(l => excludeLabels.Contains(l, StringComparer.OrdinalIgnoreCase)
+                        || blockedParents.Contains(l, StringComparer.OrdinalIgnoreCase)))
                         continue;
                     if (!string.IsNullOrEmpty(issue.Assignee) && issue.Assignee != query.BotAssignee)
                         continue;
@@ -97,11 +104,6 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
                 }
             }
 
-            var triagedLabels = new HashSet<string>(autoLabels.Concat(
-            [
-                "bug", "feature", "chore", "question", "security", "docs",
-                "priority-critical", "priority-high", "priority-medium", "priority-low",
-            ]));
 
             var untriagedResponse = await httpClient.GetAsync(
                 $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(query.Repository)}&state=open",
@@ -112,7 +114,32 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
                 var untriagedJson = await untriagedResponse.Content.ReadAsStringAsync(ct);
                 var allIssues = JsonSerializer.Deserialize<EngineIssuesResponse>(untriagedJson, s_jsonOptions)?.Issues;
                 if (allIssues is not null)
-                    untriaged = allIssues.Count(i => !i.Labels.Any(l => triagedLabels.Contains(l)));
+                    untriaged = allIssues.Count(i => !TriageLabels.SkipTriage(i.Labels));
+            }
+
+            var dependencies = candidates.ToDictionary(c => c.Number, c => TriageLabels.BlockedByNumbers(c.Body));
+            if (dependencies.Values.Any(ids => ids.Count > 0))
+            {
+                // Only a confirmed closed issue unblocks a child. The first page of open
+                // issues is insufficient to tell whether an older blocker is still open.
+                var remaining = dependencies.Values.SelectMany(ids => ids).ToHashSet();
+                var closed = new HashSet<int>();
+                const int pageSize = 100;
+                for (var page = 1; remaining.Count > 0; page++)
+                {
+                    using var closedResponse = await httpClient.GetAsync(
+                        $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(query.Repository)}&state=closed&per_page={pageSize}&page={page}",
+                        ct);
+                    if (!closedResponse.IsSuccessStatusCode) break;
+                    var closedJson = await closedResponse.Content.ReadAsStringAsync(ct);
+                    var closedIssues = JsonSerializer.Deserialize<EngineIssuesResponse>(closedJson, s_jsonOptions)?.Issues;
+                    if (closedIssues is null) break;
+                    foreach (var issue in closedIssues)
+                        if (remaining.Remove(issue.Number))
+                            closed.Add(issue.Number);
+                    if (closedIssues.Count < pageSize) break;
+                }
+                candidates.RemoveAll(c => dependencies[c.Number].Any(id => !closed.Contains(id)));
             }
 
             return new WorkIntakeResult(candidates, untriaged, Failed: false);

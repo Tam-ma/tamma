@@ -30,6 +30,26 @@ public enum TriageIssueType
     [Wire("docs")] Docs,
 }
 
+/// <summary>
+/// The triage kind: what sort of work the issue is. Written to the tracker as
+/// <c>tamma:&lt;kind&gt;</c>. Each kind maps to one <see cref="TriageIssueType"/> through
+/// <see cref="TriageVocabulary.TypeForKind"/>, so the tracker and the cycle's pre-route keep
+/// reading the coarse type.
+/// </summary>
+public enum TriageKind
+{
+    [Wire("ui-bug")] UiBug,
+    [Wire("backend-bug")] BackendBug,
+    [Wire("security-bug")] SecurityBug,
+    [Wire("feature")] Feature,
+    [Wire("docs")] Docs,
+    [Wire("design")] Design,
+    [Wire("test")] Test,
+    [Wire("investigation")] Investigation,
+    [Wire("chore")] Chore,
+    [Wire("question")] Question,
+}
+
 /// <summary>The closed triage-complexity vocabulary (D6 — Story 26-1).</summary>
 public enum TriageComplexity
 {
@@ -55,16 +75,56 @@ public static class TriageVocabulary
     public static string ToWire(this TriageIssueType v) => EnumWire<TriageIssueType>.ToWire(v);
     public static string ToWire(this TriageComplexity v) => EnumWire<TriageComplexity>.ToWire(v);
     public static string ToWire(this TriageAutomation v) => EnumWire<TriageAutomation>.ToWire(v);
+    public static string ToWire(this TriageKind v) => EnumWire<TriageKind>.ToWire(v);
+
+    /// <summary>The priority as a label value: <c>p0</c> (urgent) .. <c>p3</c> (low).</summary>
+    public static string ToLabel(this TriagePriority v) => v switch
+    {
+        TriagePriority.Urgent => "p0",
+        TriagePriority.High => "p1",
+        TriagePriority.Normal => "p2",
+        _ => "p3",
+    };
+
+    /// <summary>The automation level as a label value: <c>auto</c> | <c>assist</c> | <c>needs-human</c>.</summary>
+    public static string ToLabel(this TriageAutomation v) => v switch
+    {
+        TriageAutomation.TammaAuto => "auto",
+        TriageAutomation.TammaAssist => "assist",
+        _ => "needs-human",
+    };
+
+    /// <summary>The coarse issue type a kind belongs to.</summary>
+    public static TriageIssueType TypeForKind(TriageKind kind) => kind switch
+    {
+        TriageKind.UiBug or TriageKind.BackendBug => TriageIssueType.Bug,
+        TriageKind.SecurityBug => TriageIssueType.Security,
+        TriageKind.Docs => TriageIssueType.Docs,
+        TriageKind.Test or TriageKind.Chore => TriageIssueType.Chore,
+        TriageKind.Question => TriageIssueType.Question,
+        _ => TriageIssueType.Feature, // feature, design, investigation
+    };
+
+    /// <summary>Parse a kind (case-insensitive, optional <c>tamma:</c> prefix).</summary>
+    public static bool TryParseKind(string? raw, out TriageKind value)
+        => EnumWire<TriageKind>.TryParse(StripTammaPrefix(raw), out value);
+
+    /// <summary>Lower-case, trim and drop a leading <c>tamma:</c>.</summary>
+    public static string StripTammaPrefix(string? raw)
+    {
+        var s = (raw ?? "").Trim().ToLowerInvariant();
+        return s.StartsWith(TriageLabels.Prefix, StringComparison.Ordinal) ? s[TriageLabels.Prefix.Length..] : s;
+    }
 
     /// <summary>Parse a priority, folding the helper's <c>critical</c>/<c>medium</c> synonyms.</summary>
     public static bool TryParsePriority(string? raw, out TriagePriority value)
     {
-        switch ((raw ?? "").Trim().ToLowerInvariant())
+        switch (StripTammaPrefix(raw))
         {
-            case "urgent": case "critical": value = TriagePriority.Urgent; return true;
-            case "high": value = TriagePriority.High; return true;
-            case "normal": case "medium": value = TriagePriority.Normal; return true;
-            case "low": value = TriagePriority.Low; return true;
+            case "urgent": case "critical": case "p0": value = TriagePriority.Urgent; return true;
+            case "high": case "p1": value = TriagePriority.High; return true;
+            case "normal": case "medium": case "p2": value = TriagePriority.Normal; return true;
+            case "low": case "p3": value = TriagePriority.Low; return true;
             default: value = default; return false;
         }
     }
@@ -98,10 +158,10 @@ public static class TriageVocabulary
 
     public static bool TryParseAutomation(string? raw, out TriageAutomation value)
     {
-        switch ((raw ?? "").Trim().ToLowerInvariant())
+        switch (StripTammaPrefix(raw))
         {
-            case "tamma-auto": value = TriageAutomation.TammaAuto; return true;
-            case "tamma-assist": value = TriageAutomation.TammaAssist; return true;
+            case "tamma-auto": case "auto": value = TriageAutomation.TammaAuto; return true;
+            case "tamma-assist": case "assist": value = TriageAutomation.TammaAssist; return true;
             case "needs-human": value = TriageAutomation.NeedsHuman; return true;
             default: value = default; return false;
         }
@@ -123,11 +183,21 @@ public sealed record TriageDecision
 {
     [JsonPropertyName("priority")] public string Priority { get; init; } = "";
     [JsonPropertyName("type")] public string Type { get; init; } = "";
+    [JsonPropertyName("kind")] public string Kind { get; init; } = "";
+    [JsonPropertyName("split")] public bool Split { get; init; }
+    [JsonPropertyName("splitReason")] public string? SplitReason { get; init; }
     [JsonPropertyName("complexity")] public string Complexity { get; init; } = "";
     [JsonPropertyName("automation")] public string Automation { get; init; } = "";
     [JsonPropertyName("reasoning")] public string Reasoning { get; init; } = "";
     [JsonPropertyName("labels")] public IReadOnlyList<string>? Labels { get; init; }
     [JsonPropertyName("comment")] public string? Comment { get; init; }
+
+    /// <summary>The coarse type: <see cref="Type"/> when set, else the one <see cref="Kind"/> maps to.</summary>
+    public string ResolvedType()
+    {
+        if (TriageVocabulary.TryParseType(Type, out var t)) return t.ToWire();
+        return TriageVocabulary.TryParseKind(Kind, out var k) ? TriageVocabulary.TypeForKind(k).ToWire() : "";
+    }
 }
 
 /// <summary>
@@ -145,11 +215,17 @@ public sealed class TriageDecisionDocumentType : IDocumentType
     /// <summary>A classification field is missing or outside its closed vocabulary (names field + value).</summary>
     public const string OutOfVocabulary = "OUT_OF_VOCABULARY";
 
+    /// <summary><c>split</c> is true without a <c>splitReason</c>.</summary>
+    public const string SplitReasonRequired = "SPLIT_REASON_REQUIRED";
+
+    private const string KindList =
+        "ui-bug, backend-bug, security-bug, feature, docs, design, test, investigation, chore, question";
+
     /// <summary>The <c>reasoning</c> is missing/empty — a decision must justify itself.</summary>
     public const string ReasoningRequired = "REASONING_REQUIRED";
 
     public string Key => DocumentTypeKey.TriageDecision.ToWire();
-    public int SchemaVersion => 1;
+    public int SchemaVersion => 2;
     public Type PayloadClrType => typeof(TriageDecision);
 
     public DocumentValidationResult Validate(JsonElement payload) =>
@@ -163,14 +239,29 @@ public sealed class TriageDecisionDocumentType : IDocumentType
 
         var violations = new List<DocumentViolation>();
 
-        CheckField(payload, "priority", "urgent, high, normal, low",
+        // "kind" is required unless an older producer (the tech-debt / PR / regression
+        // triage cells) gives "type"; a present kind must always be valid.
+        if (payload.TryGetProperty("kind", out _) || !payload.TryGetProperty("type", out _))
+            CheckField(payload, "kind", KindList,
+                raw => TriageVocabulary.TryParseKind(raw, out _), violations);
+        CheckField(payload, "priority", "p0, p1, p2, p3",
             raw => TriageVocabulary.TryParsePriority(raw, out _), violations);
-        CheckField(payload, "type", "bug, feature, chore, question, security, docs",
-            raw => TriageVocabulary.TryParseType(raw, out _), violations);
         CheckField(payload, "complexity", "trivial, simple, medium, complex, epic",
             raw => TriageVocabulary.TryParseComplexity(raw, out _), violations);
-        CheckField(payload, "automation", "tamma-auto, tamma-assist, needs-human",
+        CheckField(payload, "automation", "auto, assist, needs-human",
             raw => TriageVocabulary.TryParseAutomation(raw, out _), violations);
+        // "type" is optional now: the kind decides it. A present type must still be valid.
+        if (payload.TryGetProperty("type", out _))
+            CheckField(payload, "type", "bug, feature, chore, question, security, docs",
+                raw => TriageVocabulary.TryParseType(raw, out _), violations);
+
+        if (payload.TryGetProperty("split", out var split)
+            && split.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            violations.Add(new DocumentViolation(OutOfVocabulary, "'split' must be true or false."));
+        else if (split.ValueKind == JsonValueKind.True
+                 && string.IsNullOrWhiteSpace(ReadString(payload, "splitReason")))
+            violations.Add(new DocumentViolation(
+                SplitReasonRequired, "'split' is true but 'splitReason' is empty — say why the issue should be split."));
 
         var reasoning = ReadString(payload, "reasoning");
         if (string.IsNullOrWhiteSpace(reasoning))
@@ -222,16 +313,20 @@ public sealed class TriageDecisionDocumentType : IDocumentType
         """
         Return ONLY a JSON object of this shape:
         {
-          "priority": "urgent | high | normal | low",
-          "type": "bug | feature | chore | question | security | docs",
+          "kind": "ui-bug | backend-bug | security-bug | feature | docs | design | test | investigation | chore | question",
+          "priority": "p0 | p1 | p2 | p3",
           "complexity": "trivial | simple | medium | complex | epic",
-          "automation": "tamma-auto | tamma-assist | needs-human",
+          "automation": "auto | assist | needs-human",
+          "split": false,
+          "splitReason": "why the issue should become several issues (required when split is true)",
           "reasoning": "why this classification",
-          "labels": ["optional", "labels"],
           "comment": "optional human-facing note"
         }
-        Rules: "priority", "type", "complexity", and "automation" must each be one of the
-        closed sets above; "reasoning" is required and non-empty.
+        Rules: "kind", "priority", "complexity" and "automation" must each be one of the
+        closed sets above; "reasoning" is required and non-empty. p0 is the most urgent.
+        Set "split" to true only when the work has two or more parts that can be done and
+        reviewed on their own (always when complexity is "epic").
+        Labels already on the issue were set by people: treat them as hints, not answers.
         """;
 
     private static readonly IReadOnlyList<DocumentExample> s_examples = new[]
@@ -241,24 +336,24 @@ public sealed class TriageDecisionDocumentType : IDocumentType
             true,
             """
             {
-              "priority": "high",
-              "type": "bug",
+              "kind": "backend-bug",
+              "priority": "p1",
               "complexity": "simple",
-              "automation": "tamma-auto",
-              "reasoning": "Reproducible null-ref with a clear fix scope; safe to automate.",
-              "labels": ["bug"]
+              "automation": "auto",
+              "split": false,
+              "reasoning": "Reproducible null-ref with a clear fix scope; safe to automate."
             }
             """),
         new DocumentExample(
-            "invalid-out-of-vocab-priority",
+            "invalid-out-of-vocab-kind",
             false,
             """
             {
-              "priority": "P0",
-              "type": "feature",
+              "kind": "enhancement",
+              "priority": "p2",
               "complexity": "medium",
               "automation": "needs-human",
-              "reasoning": "Uses the un-migrated P-vocabulary."
+              "reasoning": "Uses a kind outside the closed set."
             }
             """,
             new[] { OutOfVocabulary }),

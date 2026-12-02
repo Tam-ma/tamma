@@ -27,6 +27,10 @@ public sealed record ListIssuesRequest(
 /// issue-creation flow's engine callback). Drivers that cannot apply
 /// labels/assignees at creation time apply them best-effort and never
 /// fail the create for it.
+/// <para><see cref="ParentNumber"/> and <see cref="BlockedBy"/> link a child issue
+/// to the issue it was split from and to the issues it must wait for. Drivers write
+/// them as plain issue references in the body (<see cref="IssueLinks.BodyFor"/>), which
+/// every platform links.</para>
 /// </summary>
 public sealed record CreateIssueRequest(
     string Owner,
@@ -34,7 +38,35 @@ public sealed record CreateIssueRequest(
     string Title,
     string? Body = null,
     IReadOnlyList<string>? Labels = null,
-    IReadOnlyList<string>? Assignees = null);
+    IReadOnlyList<string>? Assignees = null,
+    string? ParentNumber = null,
+    IReadOnlyList<string>? BlockedBy = null);
+
+/// <summary>Writes the parent and blocked-by links of a new issue into its body.</summary>
+public static class IssueLinks
+{
+    /// <summary>
+    /// The body with a links footer: <c>Part of #12</c> and <c>Blocked by #13, #14</c>.
+    /// The body is returned unchanged when the request has no links.
+    /// </summary>
+    public static string? BodyFor(CreateIssueRequest request)
+    {
+        var lines = new List<string>();
+        if (!string.IsNullOrWhiteSpace(request.ParentNumber))
+            lines.Add($"Part of #{request.ParentNumber!.Trim().TrimStart('#')}");
+        var blockers = (request.BlockedBy ?? Array.Empty<string>())
+            .Where(b => !string.IsNullOrWhiteSpace(b))
+            .Select(b => "#" + b.Trim().TrimStart('#'))
+            .Distinct()
+            .ToList();
+        if (blockers.Count > 0)
+            lines.Add("Blocked by " + string.Join(", ", blockers));
+        if (lines.Count == 0) return request.Body;
+
+        var body = string.IsNullOrWhiteSpace(request.Body) ? "" : request.Body!.TrimEnd() + "\n\n---\n";
+        return body + string.Join("\n", lines);
+    }
+}
 
 /// <summary>
 /// Epic 31 P3 (seam 5) — result of

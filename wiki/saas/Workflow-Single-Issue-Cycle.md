@@ -86,9 +86,13 @@ The interactive diagram on this page at wiki.tamma.dev is generated from the wor
 | 14 | `deployment-pipeline` (sub-workflow, wait) | QA -> UAT -> Prod deployment pipeline after merge |
 | 15 | Close issue, then `ReportCycleResultActivity` | After a successful deployment the issue is closed and the close is confirmed. Then the result is reported to the orchestrator and the cycle finishes |
 
+## Reusing the triage result
+
+Before scoring the request, the cycle checks whether triage already ran on the issue: an accepted `TriageDecision`, or a `tamma:` kind label plus a `tamma:` automation label. If so, it reads the triage `Findings` and the clarified requirement, and skips its own ambiguity scoring and context gathering. If the triage findings are missing, it gathers context as usual. See [Triage Item Cycle](Workflow-Triage-Item-Cycle).
+
 ## Asking for requirements before planning
 
-After the pre-route, and before any context gathering or planning, the cycle checks whether the request is clear enough to build.
+After the pre-route, and before any context gathering or planning, the cycle checks whether an issue that was not triaged is clear enough to build.
 
 1. **Score the request.** The cycle runs [Ambiguity Scoring](Workflow-Ambiguity-Scoring) (product owner role). It reads only the child's decision: `proceed` or `clarify`. The threshold comes from the acceptance rules, not from the cycle. Any other result (for example, the scoring run failed) fails the cycle loudly.
 2. **Clear request.** The cycle goes straight on to context gathering.

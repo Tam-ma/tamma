@@ -136,6 +136,24 @@ public class ReviewPanelAggregationTests
     }
 
     [Test]
+    public void Triage_majority_is_of_the_selected_roster()
+    {
+        var members = new[]
+        {
+            Usable("developer", MakeReview(ReviewDecision.Approve)),
+            Usable("tester", MakeReview(ReviewDecision.Approve)),
+            new Agg.PanelMember("security", null, null, false, "failed"),
+            new Agg.PanelMember("devops", null, null, false, "failed"),
+        };
+        var rules = new Agg.PanelAggregationRules(Agg.PanelDecisionRule.Majority, 2);
+        var subject = Subject with { DocumentType = "triage-decision" };
+        Agg.Aggregate(members, rules, subject).Decided.Should().BeFalse();
+
+        members[2] = Usable("security", MakeReview(ReviewDecision.Approve));
+        Agg.Aggregate(members, rules, subject).Aggregate!.Decision.Should().Be(ReviewDecision.Approve);
+    }
+
+    [Test]
     public void MajorityRule_ClearMajorityApprove_Approves()
     {
         var members = new[]

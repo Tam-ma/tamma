@@ -120,6 +120,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public static readonly IReadOnlyDictionary<string, string> RootWorkflows = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [DesktopCyclePolicy.RootWorkflowId] = DesktopIssueCycleWorkflow.WorkflowDefinitionId,
+        [DesktopTriagePolicy.WorkflowId] = DesktopTriageWorkflow.WorkflowDefinitionId,
         [RepoGitPolicy.GitCommitPushId] = GitCommitPushWorkflow.WorkflowDefinitionId,
         [RepoGitPolicy.RepoHygieneId] = RepoHygieneWorkflow.WorkflowDefinitionId,
     };
@@ -213,7 +214,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var protocolVersion = string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase)
                 ? "v2"
                 : BrainCellWire.ProtocolVersion;
-            var issueJson = BrainCellWire.Serialize(request.Issue);
+            var issueJson = request.WorkflowId == DesktopTriagePolicy.WorkflowId
+                ? DesktopTriagePolicy.SafeIssueJson(request.Issue)
+                : BrainCellWire.Serialize(request.Issue);
             var input = new Dictionary<string, object>
             {
                 [DesktopCycleWorkflowBase.InputIssueJson] = issueJson,
@@ -246,7 +249,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 request.WorkflowId, state.Id, request.RunId);
 
             var response = await RespondAsync(client, state, ct).ConfigureAwait(false);
-            if (response.Ok && response.Value!.Decision is not InternalCellDecision.Execute)
+            if (response.Ok && response.Value!.Decision is not InternalCellDecision.Execute
+                && !(request.WorkflowId == DesktopTriagePolicy.WorkflowId
+                    && response.Value.Decision is InternalCellDecision.Complete))
             {
                 // The contract: a start answers with the first step.
                 _logger.LogError("Brain cell start of {WorkflowId} did not suspend on a first step", request.WorkflowId);
@@ -286,9 +291,12 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 
             var input = new Dictionary<string, object>
             {
-                [DesktopStepMailbox.InputReceipt] = RepoGitPolicy.IsRepoWorkflow(PropString(state, PropWorkflowId))
-                    ? RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt)
-                    : BrainCellWire.Serialize(request.Receipt),
+                [DesktopStepMailbox.InputReceipt] = PropString(state, PropWorkflowId) switch
+                {
+                    DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt),
+                    var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
+                    _ => BrainCellWire.Serialize(request.Receipt),
+                },
             };
 
             switch (directive.Kind)
@@ -426,7 +434,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 [DesktopStepMailbox.InputHumanChoice] = choice,
                 [DesktopStepMailbox.InputHumanAnsweredBy] = request.AnsweredBy == AnsweredBy.Auto ? "auto" : "user",
             };
-            if (request.Answer is not null)
+            if (request.Answer is not null && PropString(state, PropWorkflowId) != DesktopTriagePolicy.WorkflowId)
                 input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
 
             var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
