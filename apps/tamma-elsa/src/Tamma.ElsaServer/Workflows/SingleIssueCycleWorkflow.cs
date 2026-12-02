@@ -1267,6 +1267,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         //   PlanJson      = currentTaskJson (the one-task slice)
         //   SessionId     = deterministic session id for this task
         //   AgentProvider = default "claude-code"
+        //   Role / Action = PlanRouting.CodingAgentFor(task kind)
         //   TimeoutMinutes = 30 (TDD task default)
         //
         // Output: AgentExecutionResult is set on the activity's outputs and
@@ -1287,6 +1288,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             SessionId = new Input<string>(ctx =>
                 TaskSessionId.For(issueNumber.Get(ctx), currentTaskIndex.Get(ctx))),
             AgentProvider = new Input<string>("claude-code"),
+            // The role and action for the task's kind (code/chore → developer/implement-feature,
+            // infra → devops/implement-infrastructure). The API validates the pair and puts
+            // the tenant's resolved prompt in the run's plan.
+            Role = new Input<string?>(ctx => PlanRouting.CodingAgentFor(currentTaskKind.Get(ctx)).Role),
+            Action = new Input<string?>(ctx => PlanRouting.CodingAgentFor(currentTaskKind.Get(ctx)).Action),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
@@ -1349,7 +1355,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             "🔧 The Tamma runner on the base branch is too old to scan or review this pull request. "
             + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
             + " Until then a person needs to take this pull request from here.",
-            new[] { "needs-human" });
+            new[] { "needs-human" }, tenantId: tenantId, waitForCompletion: true);
         var emitRunnerOutdatedAtScan = GateEvent("EmitRunnerOutdatedAtScan", "Emit REVIEW_GATES.RUNNER.OUTDATED",
             ReviewGateEvents.RunnerOutdated, Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated,
             _ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote, issueNumber, prNumber, repository, tenantId);
@@ -1359,7 +1365,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             "🔧 The Tamma runner on the base branch is too old to scan or review this pull request. "
             + Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote
             + " Until then a person needs to take this pull request from here.",
-            new[] { "needs-human" });
+            new[] { "needs-human" }, tenantId: tenantId, waitForCompletion: true);
         var emitRunnerOutdatedAtReview = GateEvent("EmitRunnerOutdatedAtReview", "Emit REVIEW_GATES.RUNNER.OUTDATED",
             ReviewGateEvents.RunnerOutdated, Tamma.Core.CodeReview.CodeReviewPanel.RunnerOutdated,
             _ => Tamma.Core.CodeReview.CodeReviewPanel.RunnerUpgradeNote, issueNumber, prNumber, repository, tenantId);
@@ -1818,7 +1824,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                    + DescribeIssueUpdateFailure(subResult.Get(ctx)));
 
         // ================================================================
-        // 15. Deployment Pipeline (sub-workflow — QA → UAT → Prod)
+        // 15. Deployment Pipeline (sub-workflow — dev → staging → production)
         // ================================================================
         var deploymentPipeline = new DispatchWorkflow
         {
@@ -2632,9 +2638,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(securityScanOk, "False", emitStepFailed),
                 // A runner too old to scan cannot review either: hand over with the upgrade note.
                 ConnectOutcome(securityScanOk, "True", scanRunnerOutdatedCheck),
-                ConnectOutcome(scanRunnerOutdatedCheck, "True", notifyRunnerOutdatedAtScan),
                 ConnectOutcome(scanRunnerOutdatedCheck, "True", emitRunnerOutdatedAtScan),
-                Connect(emitRunnerOutdatedAtScan, reportRunnerOutdatedAtScan),
+                Connect(emitRunnerOutdatedAtScan, notifyRunnerOutdatedAtScan),
+                Connect(notifyRunnerOutdatedAtScan, reportRunnerOutdatedAtScan),
                 Connect(reportRunnerOutdatedAtScan, finish),
                 ConnectOutcome(scanRunnerOutdatedCheck, "False", securityScanRoute),
                 // A block never reaches the review or the merge gate: a person takes over.
@@ -2652,9 +2658,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 Connect(codeReviewPanel, reviewPanelOk),
                 ConnectOutcome(reviewPanelOk, "False", emitStepFailed),
                 ConnectOutcome(reviewPanelOk, "True", panelRunnerOutdatedCheck),
-                ConnectOutcome(panelRunnerOutdatedCheck, "True", notifyRunnerOutdatedAtReview),
                 ConnectOutcome(panelRunnerOutdatedCheck, "True", emitRunnerOutdatedAtReview),
-                Connect(emitRunnerOutdatedAtReview, reportRunnerOutdatedAtReview),
+                Connect(emitRunnerOutdatedAtReview, notifyRunnerOutdatedAtReview),
+                Connect(notifyRunnerOutdatedAtReview, reportRunnerOutdatedAtReview),
                 Connect(reportRunnerOutdatedAtReview, finish),
                 ConnectOutcome(panelRunnerOutdatedCheck, "False", reviewApproved),
                 ConnectOutcome(reviewApproved, "True", checkUndraftSupported),
@@ -3028,7 +3034,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
     }
 
     /// <summary>
-    /// Fire-and-forget dispatch to update-issue-status sub-workflow.
+    /// Dispatch to update-issue-status. A handoff can wait for the notice before reporting completion.
     /// </summary>
     private static DispatchWorkflow NotifyIssue(
         string id,
@@ -3036,7 +3042,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         Variable<int> issueNumber,
         string message,
         string[]? addLabels = null,
-        string[]? removeLabels = null)
+        string[]? removeLabels = null,
+        Variable<string>? tenantId = null,
+        bool waitForCompletion = false)
     {
         var dispatch = new DispatchWorkflow
         {
@@ -3053,9 +3061,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 };
                 if (addLabels != null) input["addLabels"] = addLabels;
                 if (removeLabels != null) input["removeLabels"] = removeLabels;
+                if (tenantId != null) input["tenantId"] = tenantId.Get(ctx);
                 return input;
             }),
-            WaitForCompletion = new(false), // fire and forget
+            WaitForCompletion = new(waitForCompletion),
         };
         dispatch.SetDisplayText($"Notify: {message[..Math.Min(message.Length, 30)]}");
         return dispatch;

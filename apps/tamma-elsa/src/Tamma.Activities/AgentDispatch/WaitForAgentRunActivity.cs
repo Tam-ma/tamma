@@ -80,6 +80,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         ["sessionId"] = SessionId.Get(context),
         ["task"] = Task.Get(context),
         ["agentProvider"] = AgentProvider.Get(context),
+        ["role"] = Role.GetOrDefault(context),
+        ["action"] = Action.GetOrDefault(context),
         ["timeoutMinutes"] = TimeoutMinutes.Get(context),
         ["mode"] = ExecutionModeNames.GitHubActions,
     };
@@ -134,6 +136,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
 
     [Input(Description = "Agent config JSON")]
     public Input<string?> AgentConfigJson { get; set; } = default!;
+
+    [Input(Description = "Agent role wire (e.g. developer). Empty with Action empty = today's runner instructions")]
+    public Input<string?> Role { get; set; } = new((string?)null);
+
+    [Input(Description = "Agent action wire (e.g. implement-feature); validated with Role by the API")]
+    public Input<string?> Action { get; set; } = new((string?)null);
 
     [Input(Description = "Agent timeout in minutes (the wait deadline adds a safety margin)")]
     public Input<int> TimeoutMinutes { get; set; } = new(30);
@@ -548,7 +556,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             WorkflowFileName: "tamma-agent.yml",
             TimeoutMinutes: TimeoutMinutes.Get(context),
             TenantId: TenantRunScope.Require(tenantRaw),
-            WorkflowRef: WorkflowRef.GetOrDefault(context));
+            WorkflowRef: WorkflowRef.GetOrDefault(context),
+            Role: Role.GetOrDefault(context),
+            Action: Action.GetOrDefault(context));
     }
 
     private void SetResult(ActivityExecutionContext context, AgentExecutionResult r)

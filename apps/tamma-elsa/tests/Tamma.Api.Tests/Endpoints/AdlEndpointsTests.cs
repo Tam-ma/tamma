@@ -281,8 +281,8 @@ public class AdlEndpointsTests
             5, callerTenant.ToString(), "victim/repo", "sha", "approve", null, It.IsAny<string?>(), "production"), Times.Once);
     }
 
-    [TestCase("qa", "qa")]
-    [TestCase("UAT", "uat")]
+    [TestCase("dev", "dev")]
+    [TestCase("Staging", "staging")]
     [TestCase("prod", "production")]
     public async Task ResumeDeploymentApproval_StageSpecified_ForwardsCanonicalStage(string rawStage, string expectedStage)
     {
@@ -302,12 +302,12 @@ public class AdlEndpointsTests
             10, tenant.ToString(), "octo/repo", "abc123", "approve", "ok", "alice@example.com", expectedStage), Times.Once);
     }
 
-    [TestCase("qa")]
-    [TestCase("uat")]
+    [TestCase("dev")]
+    [TestCase("staging")]
     public async Task ResumeDeploymentApproval_NonProdStageApprove_NeverLocatesOrMintsDeployTail(string nonProdStage)
     {
-        // Security pin (Story 43-19): approving QA or UAT must NEVER mint ApprovalChains.DeployTail
-        // (effect:deploy.prod + effect:git.release.create) — otherwise a QA approval would bypass
+        // Security pin (Story 43-19): approving Dev or Staging must NEVER mint ApprovalChains.DeployTail
+        // (effect:deploy.prod + effect:git.release.create) — otherwise a Dev approval would bypass
         // the production gate.
         var tenant = Guid.NewGuid();
         var ledger = new Mock<Tamma.Data.Repositories.IActionAuthorizationLedger>();
@@ -335,8 +335,8 @@ public class AdlEndpointsTests
             Times.Never, "non-prod stage approval must never mint prod/release grants");
     }
 
-    [TestCase("dev")]
-    [TestCase("staging")]
+    [TestCase("qa")]
+    [TestCase("uat")]
     [TestCase("canary")]
     public async Task ResumeDeploymentApproval_ReservedOrUnknownStage_Returns400_NoForward(string badStage)
     {
@@ -346,7 +346,7 @@ public class AdlEndpointsTests
             req, _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.test"), _loggerFactory);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest,
-            "deploy.dev and deploy.staging remain reserved and must be rejected");
+            "qa and uat are not pipeline stages and must be rejected");
         VerifyDeployNeverForwarded();
     }
 

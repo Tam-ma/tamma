@@ -6,6 +6,7 @@ using Moq;
 using NUnit.Framework;
 using Tamma.Api.Services.AgentDispatch;
 using Tamma.Api.Services.Git;
+using Tamma.Api.Services.PromptStore;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 using Tamma.Platforms.Abstractions;
@@ -385,7 +386,7 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.4.0");
+        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.5.0");
         _actions.DispatchCalls.Should().BeEmpty();
     }
 
@@ -969,6 +970,240 @@ public class AgentDispatchMediationServiceTests
         var prop = result.GetType().GetProperty("StatusCode");
         var value = prop?.GetValue(result);
         return value is int code ? code : 200;
+    }
+
+    // ===================================================================
+    // The role and action on a dispatch: validated, and the tenant's prompt
+    // rides in plan_json. Neither set ⇒ the inputs go out unchanged.
+    // ===================================================================
+
+    private sealed class FakePromptRenderer : IAgentRunPromptRenderer
+    {
+        public List<(Guid Tenant, string Role, string Action, IReadOnlyDictionary<string, string> Vars)> Calls { get; } = new();
+        public Func<string, string, string> Render { get; set; } = (role, action) => $"PROMPT {role}/{action}";
+
+        public Task<string> RenderAsync(Guid tenantId, string role, string action,
+            IReadOnlyDictionary<string, string> variables, CancellationToken ct)
+        {
+            Calls.Add((tenantId, role, action, variables));
+            return Task.FromResult(Render(role, action));
+        }
+    }
+
+    private AgentDispatchMediationService WithRenderer(IAgentRunPromptRenderer? renderer) => new(
+        _authorizer.Object, _resolver.Object, _installations.Object, _aggregator.Object, _events,
+        NullLogger<AgentDispatchMediationService>.Instance, promptRenderer: renderer);
+
+    private static DispatchAgentRunRequest CodingBody(string? role, string? action) => DispatchBody() with
+    {
+        Inputs = new Dictionary<string, string>
+        {
+            ["task"] = "implement",
+            ["branch_name"] = "tamma/issue-7",
+            ["plan_json"] = "{\"id\":\"t1\",\"description\":\"add the endpoint\"}",
+            ["agent_config_json"] = "use NUnit",
+        },
+        Role = role,
+        Action = action,
+        WorkItemJson = "{\"title\":\"Add endpoint\"}",
+    };
+
+    [Test]
+    public async Task Trigger_WithRoleAndAction_PutsTheResolvedPromptInPlanJson()
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
+        var renderer = new FakePromptRenderer();
+
+        var result = await WithRenderer(renderer).TriggerRunAsync(_tenant, Repo, CodingBody("devops", "implement-infrastructure"));
+
+        result.Success.Should().BeTrue();
+        renderer.Calls.Should().ContainSingle();
+        renderer.Calls[0].Tenant.Should().Be(_tenant);
+        renderer.Calls[0].Vars["currentTask"].Should().Contain("add the endpoint");
+        renderer.Calls[0].Vars["conventions"].Should().Be("use NUnit");
+        renderer.Calls[0].Vars["workItemJson"].Should().Contain("Add endpoint");
+
+        var plan = JsonDocument.Parse(_actions.DispatchCalls.Single().Request.Inputs["plan_json"]).RootElement;
+        plan.GetProperty("id").GetString().Should().Be("t1", "the task slice is kept");
+        plan.GetProperty(AgentRunRolePrompt.RoleKey).GetString().Should().Be("devops");
+        plan.GetProperty(AgentRunRolePrompt.ActionKey).GetString().Should().Be("implement-infrastructure");
+        plan.GetProperty(AgentRunRolePrompt.PromptKey).GetString().Should().Be("PROMPT devops/implement-infrastructure");
+    }
+
+    [Test]
+    public async Task Trigger_WithoutRoleOrAction_SendsTheInputsUnchanged()
+    {
+        Allow();
+        var renderer = new FakePromptRenderer();
+        var body = CodingBody(null, null);
+
+        var result = await WithRenderer(renderer).TriggerRunAsync(_tenant, Repo, body);
+
+        result.Success.Should().BeTrue();
+        renderer.Calls.Should().BeEmpty();
+        _actions.DispatchCalls.Single().Request.Inputs["plan_json"].Should().Be(body.Inputs["plan_json"]);
+    }
+
+    [TestCase("developer", null)]
+    [TestCase(null, "implement-feature")]
+    [TestCase("wizard", "implement-feature")]
+    [TestCase("developer", "make-coffee")]
+    [TestCase("product_owner", "implement-infrastructure")]
+    public async Task Trigger_WithAnInvalidRoleActionPair_IsRejected_AndNothingIsDispatched(string? role, string? action)
+    {
+        Allow();
+        var renderer = new FakePromptRenderer();
+
+        var result = await WithRenderer(renderer).TriggerRunAsync(_tenant, Repo, CodingBody(role, action));
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+        renderer.Calls.Should().BeEmpty();
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Trigger_WhenThePromptCannotBeResolved_FailsClosed()
+    {
+        Allow();
+        var renderer = new FakePromptRenderer { Render = (_, _) => throw new InvalidOperationException("no prompt row") };
+
+        var result = await WithRenderer(renderer).TriggerRunAsync(_tenant, Repo, CodingBody("developer", "implement-feature"));
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+        result.FailureReason.Should().Contain("developer/implement-feature").And.NotContain("no prompt row");
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Trigger_WithRoleButNoPromptStore_FailsClosed()
+    {
+        Allow();
+
+        var result = await WithRenderer(null).TriggerRunAsync(_tenant, Repo, CodingBody("developer", "implement-feature"));
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [TestCase("# tamma-runner-version: 1.4.0\n")]
+    [TestCase("name: Tamma Agent\n")]
+    public async Task Trigger_WithRoleAndAnOldOrUnmarkedRunner_RequiresUpgrade(string workflow)
+    {
+        Allow();
+        InstalledWorkflow(workflow);
+
+        var result = await WithRenderer(new FakePromptRenderer())
+            .TriggerRunAsync(_tenant, Repo, CodingBody("developer", "implement-feature"));
+
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        result.FailureReason.Should().Contain("1.5.0");
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [TestCase("review")]
+    [TestCase("security-scan")]
+    [TestCase("resolve-conflicts")]
+    public async Task Trigger_WithRoleOnASpecializedTask_RejectsTheIgnoredRole(string task)
+    {
+        Allow();
+        var body = CodingBody("developer", "implement-feature");
+        body.Inputs["task"] = task;
+
+        var result = await WithRenderer(new FakePromptRenderer()).TriggerRunAsync(_tenant, Repo, body);
+
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Trigger_WithCallerSuppliedRoleMetadata_RejectsThePlan()
+    {
+        Allow();
+        var body = CodingBody(null, null);
+        body.Inputs["plan_json"] = """{"tammaPrompt":"caller-supplied instructions"}""";
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, body);
+
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Trigger_WhenTheCombinedInputsExceedTheLimit_RejectsTheDispatch()
+    {
+        Allow();
+        var body = CodingBody("developer", "implement-feature");
+        body.Inputs["agent_config_json"] = new string('c', 35_000);
+        var renderer = new FakePromptRenderer { Render = (_, _) => new string('p', 35_000) };
+
+        var result = await WithRenderer(renderer).TriggerRunAsync(_tenant, Repo, body);
+
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+        result.FailureReason.Should().Contain("65535");
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [TestCase("prompt")]
+    [TestCase("plan")]
+    [TestCase("work item")]
+    [TestCase("config")]
+    public async Task Trigger_WithACredentialInTheRoleInputs_DoesNotSendOrEchoIt(string source)
+    {
+        Allow();
+        const string credential = "ghp_012345678901234567890123456789012345";
+        var body = CodingBody("developer", "implement-feature");
+        var renderer = new FakePromptRenderer();
+        switch (source)
+        {
+            case "prompt":
+                renderer.Render = (_, _) => credential;
+                break;
+            case "plan":
+                body.Inputs["plan_json"] = JsonSerializer.Serialize(new { text = credential });
+                break;
+            case "work item":
+                body = body with { WorkItemJson = """{"password":"arbitrary credential value"}""" };
+                break;
+            case "config":
+                body.Inputs["agent_config_json"] = JsonSerializer.Serialize(new { text = credential });
+                break;
+        }
+
+        var result = await WithRenderer(renderer).TriggerRunAsync(_tenant, Repo, body);
+
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+        result.FailureReason.Should().NotContain(credential).And.NotContain("arbitrary credential value");
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task PromptRenderer_UsesOnlyTheActingTenantsOverride()
+    {
+        var tenantWithoutOverride = Guid.NewGuid();
+        var repo = new Mock<IPromptRepository>(MockBehavior.Strict);
+        repo.Setup(r => r.GetByTenantAsync(_tenant, "role-action", "developer", "implement-feature"))
+            .ReturnsAsync(new PromptOverride { Template = "Tenant override for {{role}}.", SystemPrompt = "Tenant preamble." });
+        repo.Setup(r => r.GetByTenantAsync(tenantWithoutOverride, "role-action", "developer", "implement-feature"))
+            .ReturnsAsync((PromptOverride?)null);
+        var renderer = new PromptStoreAgentRunPromptRenderer(new PromptStoreService(repo.Object));
+        var variables = AgentRunRolePrompt.Variables("developer", null, null);
+
+        var own = await renderer.RenderAsync(_tenant, "developer", "implement-feature", variables, default);
+        var other = await renderer.RenderAsync(tenantWithoutOverride, "developer", "implement-feature", variables, default);
+
+        own.Should().Be("Tenant preamble.\n\nTenant override for developer.");
+        other.Should().NotContain("Tenant override").And.NotContain("Tenant preamble.").And.Contain("developer");
+    }
+
+    [TestCase("[1,2]")]
+    [TestCase("""{"id":1,"id":2}""")]
+    public void AddToPlan_RejectsAnAmbiguousOrNonObjectPlan(string plan)
+    {
+        AgentRunRolePrompt.AddToPlan(plan, "developer", "implement-feature", "p").Error.Should().NotBeNull();
     }
 
     private sealed class RecordingEventRepository : IEventRepository

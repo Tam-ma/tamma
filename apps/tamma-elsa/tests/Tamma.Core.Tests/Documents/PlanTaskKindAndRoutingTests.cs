@@ -3,6 +3,7 @@ using FluentAssertions;
 using NUnit.Framework;
 using Tamma.Core.Documents;
 using Tamma.Core.Documents.Types;
+using Tamma.Api.Services.Agents;
 
 namespace Tamma.Core.Tests.Documents;
 
@@ -183,5 +184,25 @@ public sealed class PlanTaskKindAndRoutingTests
             .ChosenFlow.Should().Be(PlanRouting.FlowNeedsHuman);
         PlanRouting.ResolveIssuePreRoute(null, """{"labels":["documentation"]}""")
             .ChosenFlow.Should().Be(PlanRouting.FlowPlan);
+    }
+
+    [TestCase("code", "developer", "implement-feature")]
+    [TestCase("chore", "developer", "implement-feature")]
+    [TestCase("infra", "devops", "implement-infrastructure")]
+    [TestCase("INFRA", "devops", "implement-infrastructure")]
+    [TestCase(null, "developer", "implement-feature")]
+    public void CodingAgentFor_MapsTheTaskKindToARoleAndAction(string? kind, string role, string action)
+    {
+        PlanRouting.CodingAgentFor(kind).Should().Be((role, action));
+    }
+
+    [Test]
+    public void CodingAgentFor_EveryKind_IsAnEligibleRoleActionPair()
+    {
+        foreach (var kind in Enum.GetValues<TaskKind>())
+        {
+            var (role, action) = PlanRouting.CodingAgentFor(kind.ToWire());
+            RolePhaseMap.IsRoleEligibleForPhase(action, role).Should().BeTrue($"{kind} → {role}/{action}");
+        }
     }
 }

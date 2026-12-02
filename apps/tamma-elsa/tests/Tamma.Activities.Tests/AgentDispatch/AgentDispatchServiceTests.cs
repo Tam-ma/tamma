@@ -67,6 +67,44 @@ public class AgentDispatchServiceTests
     }
 
     [Test]
+    public async Task DispatchAsync_SendsTheRoleAndAction_WithTheWorkItem_ButNotAsRunnerInputs()
+    {
+        var api = new FakeTammaApiClient
+        {
+            OnDispatch = (_, _, _) => new AgentDispatchRunApiResponse { Success = true, DispatchedAt = DateTime.UtcNow }
+        };
+        var request = MakeRequest() with { Role = "devops", Action = "implement-infrastructure" };
+
+        await new AgentDispatchService(api).DispatchAsync(request);
+
+        var call = api.DispatchCalls.Single();
+        call.Request.Role.Should().Be("devops");
+        call.Request.Action.Should().Be("implement-infrastructure");
+        call.Request.WorkItemJson.Should().Be("Fix it");
+        // The runner's declared inputs are unchanged: the API puts the prompt in plan_json.
+        call.Request.Inputs.Keys.Should().BeEquivalentTo(new[]
+        {
+            "issue_number", "task", "plan_json", "branch_name", "tamma_session_id", "agent_provider", "agent_config_json",
+        });
+    }
+
+    [Test]
+    public async Task DispatchAsync_WithoutRoleOrAction_SendsNeither()
+    {
+        var api = new FakeTammaApiClient
+        {
+            OnDispatch = (_, _, _) => new AgentDispatchRunApiResponse { Success = true, DispatchedAt = DateTime.UtcNow }
+        };
+
+        await new AgentDispatchService(api).DispatchAsync(MakeRequest());
+
+        var call = api.DispatchCalls.Single();
+        call.Request.Role.Should().BeNull();
+        call.Request.Action.Should().BeNull();
+        call.Request.WorkItemJson.Should().BeNull();
+    }
+
+    [Test]
     public async Task DispatchAsync_AReviewRunsTheBaseBranchsWorkflow_AndGetsTheWorkBranchOnlyAsData()
     {
         var api = new FakeTammaApiClient

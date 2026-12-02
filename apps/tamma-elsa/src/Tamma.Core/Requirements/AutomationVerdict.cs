@@ -75,8 +75,8 @@ public static class AutomationVerdict
         Effect(ExternalEffect.GitPullRequestSetDraft),
         Effect(ExternalEffect.GitPullRequestSyncBranch),
         Effect(ExternalEffect.GitMergeMain),
-        Effect(ExternalEffect.DeployQa),
-        Effect(ExternalEffect.DeployUat),
+        Effect(ExternalEffect.DeployDev),
+        Effect(ExternalEffect.DeployStaging),
         Effect(ExternalEffect.DeployProd),
     };
 

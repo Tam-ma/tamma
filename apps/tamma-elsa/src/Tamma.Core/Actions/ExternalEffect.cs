@@ -23,7 +23,7 @@ namespace Tamma.Core.Actions;
 /// attribute-routed controller) = 39 — plus Story 43-12's per-target
 /// merge/deploy zone-ladder edit: retire the two coarse effects
 /// (git.pull-request.merge + deploy.promote-prod, -2) and mint
-/// git.merge.{dev,qa,main}, deploy.{dev,qa,uat,staging,prod}, git.checks.bypass,
+/// git.merge.{dev,qa,main}, deploy.{dev,qa,staging,prod}, git.checks.bypass,
 /// git.webhook.register (+10) = 47.
 ///
 /// <para>
@@ -229,30 +229,22 @@ public enum ExternalEffect
     [Wire("process.spawn")] ProcessSpawn,
 
     // ── Story 43-12 — the coarse effect:deploy.promote-prod is RETIRED and split
-    //    per target environment (43-11 Amendment 3's zone ladder: dev 70 / qa 75 /
-    //    uat 80 / staging 85 / prod 90). CORRECTION: the shipped pipeline is
-    //    QA -> UAT -> Prod ONLY (DeploymentPipelineWorkflow.cs:113) — there is no
-    //    dev or staging stage — so effect:deploy.dev and effect:deploy.staging are
-    //    RESERVED keys (real catalog rows at their zone levels, no performer) until
-    //    a pipeline stage exists. Seam E gates effect:deploy.prod where it gated
-    //    deploy.promote-prod. ──
+    //    per target environment. The environments are local / dev / qa / staging /
+    //    prod (local never deploys). The shipped pipeline is dev -> staging -> prod,
+    //    so effect:deploy.qa is a RESERVED key (a real catalog row at its zone level,
+    //    no performer) until a project adds a qa stage. Seam E gates
+    //    effect:deploy.prod where it gated deploy.promote-prod. ──
 
-    /// <summary>RESERVED (Story 43-12) — deploy to <c>dev</c> (zone level 70). No
-    /// dev stage exists in <c>DeploymentPipelineWorkflow</c> (QA->UAT->Prod only), so
-    /// no action performs it; reserved at its zone level.</summary>
+    /// <summary>Deploy to <c>dev</c> (zone level 70) — the dev stage transition in
+    /// <c>Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow</c>.</summary>
     [Wire("deploy.dev")] DeployDev,
 
-    /// <summary>Deploy to <c>qa</c> (zone level 75) — the QA stage transition in
-    /// <c>Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow</c>.</summary>
+    /// <summary>RESERVED — deploy to <c>qa</c> (zone level 75). The pipeline has no qa
+    /// stage (dev -> staging -> prod), so no action performs it yet.</summary>
     [Wire("deploy.qa")] DeployQa,
 
-    /// <summary>Deploy to <c>uat</c> (zone level 80) — the UAT stage transition in
+    /// <summary>Deploy to <c>staging</c> (zone level 85) — the staging stage transition in
     /// <c>Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow</c>.</summary>
-    [Wire("deploy.uat")] DeployUat,
-
-    /// <summary>RESERVED (Story 43-12) — deploy to <c>staging</c> (zone level 85). No
-    /// staging stage exists in <c>DeploymentPipelineWorkflow</c> (QA->UAT->Prod only),
-    /// so no action performs it; reserved at its zone level.</summary>
     [Wire("deploy.staging")] DeployStaging,
 
     /// <summary>Production promotion stage transition (zone level 90) in

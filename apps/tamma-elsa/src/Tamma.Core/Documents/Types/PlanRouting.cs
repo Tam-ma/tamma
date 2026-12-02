@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Tamma.Api.Services.Agents;
 
 namespace Tamma.Core.Documents.Types;
 
@@ -54,6 +55,18 @@ public static class PlanRouting
     public const string ModeSubWorkflow = "subworkflow";
     public const string ModeDeferToHuman = "defer-to-human";
     public const string ModeUnknown = "unknown";
+
+    /// <summary>
+    /// The role and action the coding agent runs as for a task of this kind (the classic
+    /// cycle's per-task agent run). code and chore → developer / implement-feature;
+    /// infra → devops / implement-infrastructure. Any other kind does not reach the coding
+    /// agent; it gets developer / implement-feature, the runner's default. Every pair is
+    /// eligible in <see cref="RolePhaseMap"/> (pinned by a test).
+    /// </summary>
+    public static (string Role, string Action) CodingAgentFor(string? kindWire) =>
+        string.Equals(kindWire?.Trim(), "infra", StringComparison.OrdinalIgnoreCase)
+            ? (AgentRole.Devops.ToWire(), AgentAction.ImplementInfrastructure.ToWire())
+            : (AgentRole.Developer.ToWire(), AgentAction.ImplementFeature.ToWire());
 
     /// <summary>
     /// Resolve one serialized <see cref="PlanTask"/> slice into its

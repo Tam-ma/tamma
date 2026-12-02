@@ -91,12 +91,9 @@ public class ActionPerformerCoverageSweepTests
     internal static readonly IReadOnlyDictionary<string, ReservedAction> ReservedActions =
         new Dictionary<string, ReservedAction>(StringComparer.Ordinal)
         {
-            // ── Effects reserved with no live pipeline/performer yet (4) ────
-            ["effect:deploy.dev"] = new(
-                "No dev stage exists in DeploymentPipelineWorkflow (shipped pipeline is QA -> UAT -> Prod only).",
-                "43-12"),
-            ["effect:deploy.staging"] = new(
-                "No staging stage exists in DeploymentPipelineWorkflow (shipped pipeline is QA -> UAT -> Prod only).",
+            // ── Effects reserved with no live pipeline/performer yet (3) ────
+            ["effect:deploy.qa"] = new(
+                "No qa stage exists in DeploymentPipelineWorkflow (shipped pipeline is dev -> staging -> prod).",
                 "43-12"),
             ["effect:git.checks.bypass"] = new(
                 "No code path in the tree bypasses required PR checks yet.",
@@ -507,13 +504,13 @@ public class ActionPerformerCoverageSweepTests
                 "in-process ShellExecuteTool (ProcessStartInfo)"));
         }
 
-        //     - effect:deploy.{qa,uat,prod,rollback} -> DeploymentPipelineWorkflow
+        //     - effect:deploy.{dev,staging,prod,rollback} -> DeploymentPipelineWorkflow
         var deployWorkflowCs = File.ReadAllText(
             Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DeploymentPipelineWorkflow.cs"));
         var deployEffects = new[]
         {
-            ExternalEffect.DeployQa,
-            ExternalEffect.DeployUat,
+            ExternalEffect.DeployDev,
+            ExternalEffect.DeployStaging,
             ExternalEffect.DeployProd,
             ExternalEffect.DeployRollback,
         };

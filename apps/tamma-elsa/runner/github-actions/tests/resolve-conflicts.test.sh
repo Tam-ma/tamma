@@ -21,7 +21,8 @@ chmod +x "$work/prepare" "$work/commit"
 
 export TAMMA_DIR=.tamma TASK=resolve-conflicts BRANCH_NAME=tamma/1-test
 export GITHUB_REF_NAME=main ISSUE_NUMBER=1 SESSION_ID=test
-export PLAN_JSON='{"baseBranch":"main"}' AGENT_CONFIG_JSON='{}'
+export GITHUB_EVENT_PATH="$work/event.json"
+jq -n --arg plan '{"baseBranch":"main"}' '{inputs: {plan_json: $plan}}' > "$GITHUB_EVENT_PATH"
 export TAMMA_RUN_SCRIPTS_DIR="$runner/scripts"
 
 make_conflict() {

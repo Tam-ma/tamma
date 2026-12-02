@@ -26,6 +26,7 @@ using Tamma.Api.Dtos.Engine;
 using Tamma.Api.Endpoints;
 using Tamma.Api.Services.AgentDispatch;
 using Tamma.Core.AgentDispatch.Resume;
+using Tamma.Core.CodeReview;
 using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -420,10 +421,11 @@ public class SingleIssueCycleCrashReEntryTests
         var moved = _world.Events(ReviewGateEvents.HeadMoved).Should().ContainSingle().Subject;
         Data(moved).GetProperty("detail").GetString().Should().Contain("merge gate was about to open")
             .And.Contain(JudgedCommit[..12]).And.Contain("111111111111");
-        Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
-                             && (m as string ?? "").Contains("changed after the security scan and code review ran")
-                             && (m as string ?? "").Contains("did not merge"))
-            .Should().BeTrue("the issue says plainly why nothing was merged");
+        await WaitUntilAsync(() => Stubs.Calls.Any(c => c.Id == "update-issue-status"
+                && c.Input.TryGetValue("message", out var message) && message is string text
+                && text.Contains("changed after the security scan and code review ran")
+                && text.Contains("did not merge")),
+            "the issue says why nothing was merged");
     }
 
     [Test]
@@ -498,9 +500,10 @@ public class SingleIssueCycleCrashReEntryTests
     {
         _world.RunnerOutdatedFor = "security-scan";
         await using var host = await HostAsync("github_actions");
-        await StartCycleAsync(host);
+        var instanceId = await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
-        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(host, instanceId, TimeSpan.FromSeconds(30));
+        state.SubStatus.Should().Be(WorkflowSubStatus.Finished);
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" }, "an old runner is something a person fixes, not a cycle error");
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
@@ -509,11 +512,11 @@ public class SingleIssueCycleCrashReEntryTests
 
         var note = Stubs.Calls.Single(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
                                            && (m as string ?? "").Contains("Upgrade the Tamma runner"));
-        ((string)note.Input["message"]).Should().Contain("Upgrade the Tamma runner to 1.4.0 to enable code review and security scan")
-            .And.Contain("/runner/install").And.Contain("install-runner.sh --upgrade");
+        note.Input["message"].Should().BeOfType<string>().Which.Should().Contain(CodeReviewPanel.RunnerUpgradeNote);
+        note.Input["tenantId"].Should().Be(Tenant.ToString());
         ((string[])note.Input["addLabels"]).Should().Contain("needs-human");
         _world.PrComments.Should().ContainSingle().Which.Should().Contain("security scan: could not run")
-            .And.Contain("Upgrade the Tamma runner to 1.4.0");
+            .And.Contain(CodeReviewPanel.RunnerUpgradeNote);
         var recorded = _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle().Subject;
         Data(recorded).GetProperty("outcome").GetString().Should().Be("runner_outdated");
         await WaitUntilAsync(() => _world.Events(CycleEvents.OutcomeRecorded).Any(), "the attempt's outcome row");
@@ -525,16 +528,22 @@ public class SingleIssueCycleCrashReEntryTests
     {
         _world.RunnerOutdatedFor = "review";
         await using var host = await HostAsync("github_actions");
-        await StartCycleAsync(host);
+        var instanceId = await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
         await DeliverScanAsync(host);
-        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+        var state = await ElsaRuntimeHarness.WaitForFinishedAsync(host, instanceId, TimeSpan.FromSeconds(30));
+        state.SubStatus.Should().Be(WorkflowSubStatus.Finished);
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" });
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
         Stubs.Invoked.Should().NotContain("merge-approval");
+        var note = Stubs.Calls.Single(c => c.Id == "update-issue-status"
+            && c.Input.TryGetValue("message", out var message)
+            && message is string text && text.Contains(CodeReviewPanel.RunnerUpgradeNote));
+        note.Input["tenantId"].Should().Be(Tenant.ToString());
+        ((string[])note.Input["addLabels"]).Should().Contain("needs-human");
         _world.PrComments.Should().Contain(c => c.Contains("code review panel: did not run")
-                                                && c.Contains("Upgrade the Tamma runner to 1.4.0") && c.Contains("not an approval"));
+                                                && c.Contains(CodeReviewPanel.RunnerUpgradeNote) && c.Contains("not an approval"));
         _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle();
     }
 
@@ -620,7 +629,7 @@ public class SingleIssueCycleCrashReEntryTests
     public async Task A_failed_deployment_never_closes_the_issue()
     {
         MergeApproved();
-        Stubs.DeploymentStatus = "failed:qa";
+        Stubs.DeploymentStatus = "failed:dev";
         await using var host = await HostAsync("github_actions");
         await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);

@@ -39,6 +39,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     private readonly IEventRepository _events;
     private readonly ILogger<AgentDispatchMediationService> _logger;
     private readonly IAgentRunWaitRecorder? _waitRecorder;
+    private readonly IAgentRunPromptRenderer? _promptRenderer;
 
     // Retry budget for rate-limited dispatch — aggregate wait ≤ 7s (1s, 2s, 4s),
     // ported verbatim from the former engine-side AgentDispatchService so the
@@ -67,8 +68,11 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         IActionsResultAggregator aggregator,
         IEventRepository events,
         ILogger<AgentDispatchMediationService> logger,
-        IAgentRunWaitRecorder? waitRecorder = null)
+        IAgentRunWaitRecorder? waitRecorder = null,
+        IAgentRunPromptRenderer? promptRenderer = null)
     {
+        // Optional: without it, a dispatch that names a role and action fails closed.
+        _promptRenderer = promptRenderer;
         // Story 40-3 — optional so non-suspending deployments/tests compose unchanged;
         // when present, a successful dispatch writes the durable agent_run_waits row.
         _waitRecorder = waitRecorder;
@@ -170,6 +174,27 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 AgentDispatchFailureCodes.PlatformError, $"Invalid repository format '{repo}' (expected 'owner/repo')", null, ct)
                 .ConfigureAwait(false);
 
+        var hasRole = AgentRunRolePrompt.IsRequested(body.Role, body.Action);
+        if (hasRole && (RequiredRunnerVersion(body.Inputs) is not null || IsResolveConflictsTask(body.Inputs)))
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                "Review, security scan and conflict resolution runs use their own runner instructions.", null, ct).ConfigureAwait(false);
+
+        if (body.Inputs?.TryGetValue("plan_json", out var suppliedPlan) == true
+            && AgentRunRolePrompt.HasRoleMetadata(suppliedPlan))
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.DispatchRejected,
+                "Role prompt fields in plan_json are reserved for the dispatch API.", null, ct).ConfigureAwait(false);
+
+        if (hasRole)
+        {
+            var (withPrompt, promptError) = await AddRolePromptAsync(tenantId, body, ct).ConfigureAwait(false);
+            if (withPrompt is null)
+                return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                    AgentDispatchFailureCodes.DispatchRejected, promptError!, null, ct).ConfigureAwait(false);
+            body = withPrompt;
+        }
+
         var driver = await ResolveDriverAsync(tenantId, repo, ct).ConfigureAwait(false);
         if (driver?.Actions is null)
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
@@ -178,6 +203,11 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 .ConfigureAwait(false);
 
         var workflowFile = string.IsNullOrWhiteSpace(body.WorkflowFileName) ? DefaultWorkflowFile : body.WorkflowFileName;
+
+        if (hasRole && driver.Kind == PlatformKind.GitLab)
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.CapabilityUnsupported,
+                "This platform's runner does not support role prompts.", null, ct).ConfigureAwait(false);
 
         // A review or a security scan judges a branch, so that branch must not supply the
         // workflow that does the judging. The run is dispatched on another ref (the PR's
@@ -217,6 +247,14 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                     404, ct)
                     .ConfigureAwait(false);
 
+            if (hasRole && (probe is not PlatformResult<byte[]>.Ok verified
+                || !RunnerSupports(Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(verified.Value), RolePromptRunnerVersion)))
+                return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                    AgentDispatchFailureCodes.RunnerOutdated,
+                    $"The dispatch ref '{body.Ref}' needs Tamma runner {RolePromptRunnerVersion} or later to use a role prompt. " +
+                    $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
+                    null, ct).ConfigureAwait(false);
+
             // A runner older than the version that added a read-only task treats that task
             // as "implement the plan slice" with write access and pushes. A review or a
             // security scan dispatched to it must never run, so an old, unmarked or
@@ -234,7 +272,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         probe is PlatformResult<byte[]>.Ok
                             ? $"The Tamma runner in {owner}/{name} is version '{installed?.Trim() ?? "unmarked"}'; a {what} needs " +
                               $"{required} or later. Older runners implement instead, so the {what} was not dispatched. " +
-                              $"Upgrade it: POST /api/v1/repos/{owner}/{name}/runner/install, or install-runner.sh --upgrade."
+                              $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade."
                             : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports a {what} " +
                               $"({required} or later), so the {what} was not dispatched.",
                         null, ct)
@@ -253,7 +291,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         AgentDispatchFailureCodes.RunnerOutdated,
                         $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
                         $"resolving conflicts needs {ResolveConflictsRunnerVersion} or later, so it was not dispatched. " +
-                        $"Upgrade it: POST /api/v1/repos/{owner}/{name}/runner/install, or install-runner.sh --upgrade.",
+                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
                         null, ct)
                         .ConfigureAwait(false);
             }
@@ -274,7 +312,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
 
             var api = await driver.Actions.DispatchWorkflowAsync(
                 owner, name,
-                new PModels.WorkflowDispatchRequest(body.Ref, workflowFile, body.Inputs),
+                new PModels.WorkflowDispatchRequest(body.Ref, workflowFile, body.Inputs ?? new()),
                 ct).ConfigureAwait(false);
 
             switch (api)
@@ -396,6 +434,62 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
 
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
+
+    internal const string ShippedRunnerVersion = "1.5.0";
+    internal const string RolePromptRunnerVersion = "1.5.0";
+
+    /// <summary>
+    /// Validates the request's role and action and returns a copy whose <c>plan_json</c>
+    /// carries them and the tenant's rendered prompt. Fails closed: an invalid pair, no
+    /// tenant, no prompt or an oversized plan returns the reason and nothing is dispatched.
+    /// </summary>
+    private async Task<(DispatchAgentRunRequest? Body, string? Error)> AddRolePromptAsync(
+        Guid? tenantId, DispatchAgentRunRequest body, CancellationToken ct)
+    {
+        if (AgentRunRolePrompt.Validate(body.Role, body.Action) is { } invalid)
+            return (null, invalid);
+        var role = body.Role!.Trim();
+        var action = body.Action!.Trim();
+        if (tenantId is not Guid tid || tid == Guid.Empty)
+            return (null, $"The {role}/{action} prompt needs a tenant; the agent run was not dispatched.");
+        if (_promptRenderer is null)
+            return (null, $"No prompt store is configured, so the {role}/{action} prompt cannot be resolved.");
+
+        if (body.WorkItemJson is { } workItem && AgentRunRolePrompt.ContextContainsSecret(workItem))
+            return (null, "The agent run's work item contains a possible credential.");
+
+        string prompt;
+        try
+        {
+            prompt = await _promptRenderer.RenderAsync(
+                tid, role, action, AgentRunRolePrompt.Variables(role, body.WorkItemJson, body.Inputs), ct)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Could not resolve the {Role}/{Action} prompt for an agent run ({ErrorType})",
+                role, action, ex.GetType().Name);
+            return (null, $"The {role}/{action} prompt could not be resolved.");
+        }
+        if (string.IsNullOrWhiteSpace(prompt))
+            return (null, $"The {role}/{action} prompt is empty; the agent run was not dispatched.");
+
+        if (AgentRunRolePrompt.ContainsSecret(prompt))
+            return (null, $"The {role}/{action} prompt contains a possible credential.");
+
+        string? planJson = null;
+        body.Inputs?.TryGetValue("plan_json", out planJson);
+        var (plan, planError) = AgentRunRolePrompt.AddToPlan(planJson, role, action, prompt);
+        if (plan is null) return (null, planError);
+
+        var inputs = new Dictionary<string, string>(body.Inputs ?? new(), StringComparer.Ordinal) { ["plan_json"] = plan };
+        if (inputs.TryGetValue("agent_config_json", out var config) && AgentRunRolePrompt.ContextContainsSecret(config))
+            return (null, "The agent run's configuration contains a possible credential.");
+        var length = JsonSerializer.SerializeToUtf8Bytes(inputs).Length;
+        if (length > AgentRunRolePrompt.MaxInputsPayloadLength)
+            return (null, $"The serialized dispatch inputs are {length} bytes. The limit is {AgentRunRolePrompt.MaxInputsPayloadLength}.");
+        return (body with { Inputs = inputs }, null);
+    }
 
     /// <summary>The first runner version with task=resolve-conflicts (branch-sync).</summary>
     internal const string ResolveConflictsRunnerVersion = "1.4.0";

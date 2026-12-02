@@ -89,6 +89,16 @@ ExecuteAgentActivity
 
 `SingleIssueCycleWorkflow` has been refactored to use `ExecuteAgentActivity` in place of its previous inline agent-dispatch logic.
 
+## Role and action on a run
+
+A dispatch can name a role and an action (`WaitForAgentRunActivity` inputs `Role` and `Action`). The classic cycle sets them from the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure` (`PlanRouting.CodingAgentFor`).
+
+- The engine sends `role`, `action` and the work item to the API in the dispatch request. The runner input names stay the same.
+- The API checks the pair against `RolePhaseMap`, renders the acting tenant's override or the system default, and writes `tammaRole`, `tammaAction` and `tammaPrompt` into `plan_json`.
+- The dispatch ref needs runner 1.5.0 or later. The runner puts the prompt at the top of the agent's instructions and removes the prompt fields from the task slice it displays. Upgrade the installed runner as a set and bring existing work branches up to date before retrying.
+- The API rejects an invalid pair, an unresolved prompt, a possible credential in the role-bearing inputs, or an oversized dispatch. GitHub's 65,535-character limit applies to the full inputs payload. Tamma checks the serialized inputs before sending them.
+- Runs that omit both fields keep their existing runner instructions and version requirements.
+
 ## Security hardening (from code-review 2026-04-20)
 
 Two P1 findings were closed before merge; others are scheduled follow-ups.

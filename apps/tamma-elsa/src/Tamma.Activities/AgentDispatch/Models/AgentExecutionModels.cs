@@ -52,7 +52,12 @@ public sealed record AgentExecutionRequest(
     // The ref whose copy of the runner workflow runs (null = BranchName). A review or a
     // security scan sets it to the PR's base branch: the branch under review is then only
     // data, and cannot supply the workflow or the scripts that judge it.
-    string? WorkflowRef = null)
+    string? WorkflowRef = null,
+    // The agent role and action wires for this run (e.g. developer / implement-feature).
+    // The API validates the pair against RolePhaseMap and puts the tenant's resolved
+    // prompt in the run's plan. Both null ⇒ today's runner instructions.
+    string? Role = null,
+    string? Action = null)
 {
     /// <summary>The ref the run is dispatched on: <see cref="WorkflowRef"/>, or the work branch.</summary>
     public string RunRef => string.IsNullOrWhiteSpace(WorkflowRef) ? BranchName : WorkflowRef!;

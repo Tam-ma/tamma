@@ -86,7 +86,7 @@ public class DeploymentActivityTests
     public void BookmarkName_MatchesEngineEndpointBuilder()
     {
         // Suspend-side and resume-side must compute the SAME name byte-for-byte for every stage.
-        foreach (var stage in new[] { "qa", "uat", "production", null })
+        foreach (var stage in new[] { "dev", "staging", "production", null })
         {
             var activitySide = WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 7, "deadbeef", stage);
             var endpointSide = Tamma.ElsaServer.Endpoints.DeploymentApprovalResumeEndpoint.BookmarkName(
@@ -98,29 +98,29 @@ public class DeploymentActivityTests
     [Test]
     public void BookmarkName_DifferentStages_ProduceDistinctNames_AndProductionPreservesLegacyPrefix()
     {
-        var qa = WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 42, "sha1", "qa");
-        var uat = WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 42, "sha1", "uat");
+        var dev = WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 42, "sha1", "dev");
+        var staging = WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 42, "sha1", "staging");
         var prod = WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 42, "sha1", "production");
         var prodDefault = WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 42, "sha1");
 
-        qa.Should().StartWith("adl-deploy-qa-approval-");
-        uat.Should().StartWith("adl-deploy-uat-approval-");
+        dev.Should().StartWith("adl-deploy-dev-approval-");
+        staging.Should().StartWith("adl-deploy-staging-approval-");
         prod.Should().StartWith("adl-deploy-prod-approval-");
         prod.Should().Be(prodDefault, "omitting stage must stay byte-for-byte identical to production");
 
-        new[] { qa, uat, prod }.Should().OnlyHaveUniqueItems(
-            "QA, UAT, and production bookmarks in the same run must never collide");
+        new[] { dev, staging, prod }.Should().OnlyHaveUniqueItems(
+            "Dev, Staging, and production bookmarks in the same run must never collide");
     }
 
     [TestCase(null, true, "production")]
     [TestCase("", true, "production")]
-    [TestCase("qa", true, "qa")]
-    [TestCase("QA", true, "qa")]
-    [TestCase("uat", true, "uat")]
+    [TestCase("dev", true, "dev")]
+    [TestCase("Dev", true, "dev")]
+    [TestCase("staging", true, "staging")]
     [TestCase("production", true, "production")]
     [TestCase("prod", true, "production")]
-    [TestCase("dev", false, "")]
-    [TestCase("staging", false, "")]
+    [TestCase("qa", false, "")]
+    [TestCase("uat", false, "")]
     [TestCase("canary", false, "")]
     public void TryNormalizeStage_AcceptsLiveStagesOnly_RejectsReservedAndUnknown(
         string? raw, bool expectedOk, string expectedCanonical)
@@ -162,7 +162,7 @@ public class DeploymentActivityTests
         var data = new Dictionary<string, object?> { ["status"] = "started" };
         var evt = EmitDeploymentEventActivity.BuildTammaEvent(
             DeployEvents.StageStarted, issueNumber: 12, repository: "acme/app",
-            mergeSha: "abc1234", stage: "qa", tenantId: null, data: data);
+            mergeSha: "abc1234", stage: "dev", tenantId: null, data: data);
 
         evt.EventType.Should().Be("DEPLOY.STAGE.STARTED");
         evt.Status.Should().Be("success");
@@ -171,7 +171,7 @@ public class DeploymentActivityTests
         evt.Tags["issueNumber"].Should().Be("12");
         evt.Tags["repository"].Should().Be("acme/app");
         evt.Tags["mergeSha"].Should().Be("abc1234");
-        evt.Tags["stage"].Should().Be("qa");
+        evt.Tags["stage"].Should().Be("dev");
         evt.Tags.Should().NotContainKey("mode");
         evt.Tags.Should().NotContainKey("tenantId");
         evt.Data["status"].Should().Be("started");
