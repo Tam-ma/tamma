@@ -367,6 +367,47 @@ public class AgentDispatchMediationServiceTests
         _actions.DispatchCalls.Should().ContainSingle();
     }
 
+    // Conflict resolution runs the trusted base workflow and requires runner 1.4.0.
+    private static DispatchAgentRunRequest ResolveBody() => DispatchBody() with
+    {
+        Ref = BaseBranch,
+        Inputs = new Dictionary<string, string> { ["task"] = "resolve-conflicts", ["branch_name"] = WorkBranch },
+    };
+
+    [TestCase("# tamma-runner-version: 1.3.0\nname: Tamma Agent\n")]
+    [TestCase("name: Tamma Agent\n")]
+    public async Task Trigger_ResolveConflicts_OnAnOlderRunner_IsRefused(string installed)
+    {
+        Allow();
+        InstalledWorkflow(installed);
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ResolveBody());
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        result.FailureReason.Should().Contain("1.4.0");
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Trigger_ResolveConflicts_OnTheBase_With_A_1_4_Runner_Dispatches()
+    {
+        Allow();
+        InstalledWorkflow("# tamma-runner-version: 1.4.0\nname: Tamma Agent\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ResolveBody());
+
+        result.Success.Should().BeTrue();
+        _actions.DispatchCalls.Should().ContainSingle();
+    }
+
+    [Test]
+    public void TheShippedRunner_SupportsResolveConflicts()
+    {
+        var shipped = new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version;
+        AgentDispatchMediationService.RunnerSupports(shipped, AgentDispatchMediationService.ResolveConflictsRunnerVersion).Should().BeTrue();
+    }
+
     [Test]
     public void TheShippedRunner_SupportsBothReadOnlyTasks()
     {

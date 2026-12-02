@@ -55,6 +55,7 @@ public static class PlatformKindCapabilityMatrix
                 PlatformCapability.PrReviewCommentRead,
                 // Story 40-1 AC7 — atomic multi-file commit via the Git Data API.
                 PlatformCapability.FileWrites,
+                PlatformCapability.UpdateBranch,
             }.ToFrozenSet(),
 
             [PlatformKind.Gitea] = new[]

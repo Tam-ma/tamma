@@ -467,6 +467,30 @@ public class SingleIssueCycleCrashReEntryTests
         _world.Events(CycleEvents.DeliveryAcknowledged).Should().BeEmpty("nothing was merged");
     }
 
+    [Test]
+    public async Task A_merge_time_sync_rechecks_the_new_head_once_and_then_hands_off()
+    {
+        _world.SupportsCi = true;
+        Stubs.GateOutcome = MergeApprovalWorkflow.SyncedOutcome;
+        await using var host = await HostAsync("github_actions");
+        await RunToTheGatesAsync(host);
+        await WaitUntilAsync(() => Stubs.Invoked.Contains("merge-approval"), "first merge gate opened");
+
+        const string newHead = "1111111111111111111111111111111111111111";
+        _world.BranchHead = newHead;
+        _world.ReviewedCommit = newHead;
+        _world.ScanReportJson = CleanScanJson.Replace(JudgedCommit, newHead);
+
+        await DeliverReviewAsync(host, round: 1);
+        await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "cycle handed off after a second sync");
+
+        Stubs.Calls.Where(c => c.Id == "merge-approval").Select(c => c.Input["expectedHeadSha"])
+            .Should().Equal(JudgedCommit, newHead);
+        Stubs.Invoked.Count(id => id == "ci-with-debug-retry").Should().Be(2);
+        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
+        _world.Events(CycleEvents.DeliveryAcknowledged).Should().BeEmpty();
+    }
+
     // ── A base branch whose runner is too old ─────────────────────────────
 
     [Test]
@@ -485,11 +509,11 @@ public class SingleIssueCycleCrashReEntryTests
 
         var note = Stubs.Calls.Single(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
                                            && (m as string ?? "").Contains("Upgrade the Tamma runner"));
-        ((string)note.Input["message"]).Should().Contain("Upgrade the Tamma runner to 1.3.0 to enable code review and security scan")
+        ((string)note.Input["message"]).Should().Contain("Upgrade the Tamma runner to 1.4.0 to enable code review and security scan")
             .And.Contain("/runner/install").And.Contain("install-runner.sh --upgrade");
         ((string[])note.Input["addLabels"]).Should().Contain("needs-human");
         _world.PrComments.Should().ContainSingle().Which.Should().Contain("security scan: could not run")
-            .And.Contain("Upgrade the Tamma runner to 1.3.0");
+            .And.Contain("Upgrade the Tamma runner to 1.4.0");
         var recorded = _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle().Subject;
         Data(recorded).GetProperty("outcome").GetString().Should().Be("runner_outdated");
         await WaitUntilAsync(() => _world.Events(CycleEvents.OutcomeRecorded).Any(), "the attempt's outcome row");
@@ -510,7 +534,7 @@ public class SingleIssueCycleCrashReEntryTests
         _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
         Stubs.Invoked.Should().NotContain("merge-approval");
         _world.PrComments.Should().Contain(c => c.Contains("code review panel: did not run")
-                                                && c.Contains("Upgrade the Tamma runner to 1.3.0") && c.Contains("not an approval"));
+                                                && c.Contains("Upgrade the Tamma runner to 1.4.0") && c.Contains("not an approval"));
         _world.Events(ReviewGateEvents.RunnerOutdated).Should().ContainSingle();
     }
 
@@ -768,6 +792,7 @@ public class SingleIssueCycleCrashReEntryTests
         public int ScansDispatched;
         /// <summary>What the capability probe names as the platform.</summary>
         public string PlatformKind { get; set; } = "test";
+        public bool SupportsCi { get; set; }
         /// <summary>False makes the platform refuse pull-request comments.</summary>
         public bool PrCommentsAccepted { get; set; } = true;
         /// <summary>Summary comments posted on the PR, in order.</summary>
@@ -875,6 +900,7 @@ public class SingleIssueCycleCrashReEntryTests
             elsa.AddWorkflow<Stubs.TestCaseCreation>();
             elsa.AddWorkflow<Stubs.TddRetry>();
             elsa.AddWorkflow<Stubs.CiGate>();
+            elsa.AddWorkflow<Stubs.BranchSync>();
             elsa.AddWorkflow<Stubs.CodeReview>();
             elsa.AddWorkflow<Stubs.ReviewFix>();
             elsa.AddWorkflow<Stubs.MergeApproval>();
@@ -919,18 +945,18 @@ public class SingleIssueCycleCrashReEntryTests
     private const string BaseBranch = "main";
 
     /// <summary>Deliver the security scan run (after the task loop and CI) like the webhook path.</summary>
-    private Task DeliverScanAsync(IServiceProvider provider)
-        => DeliverSessionAsync(provider, Tamma.Core.Security.SecurityScanGate.SessionId(Issue), 1990, BaseBranch);
+    private Task DeliverScanAsync(IServiceProvider provider, int round = 0)
+        => DeliverSessionAsync(provider, Tamma.Core.Security.SecurityScanGate.SessionId(Issue, round), 1990 + round * 100, BaseBranch);
 
     /// <summary>Deliver one panel member's review run.</summary>
-    private Task DeliverMemberAsync(IServiceProvider provider, string role)
-        => DeliverSessionAsync(provider, Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, role), 2000 + Array.IndexOf(PanelRoles, role), BaseBranch);
+    private Task DeliverMemberAsync(IServiceProvider provider, string role, int round = 0)
+        => DeliverSessionAsync(provider, Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, role, round), 2000 + Array.IndexOf(PanelRoles, role) + round * 100, BaseBranch);
 
     /// <summary>Deliver the scan, then every panel member's review run, in roster order.</summary>
-    private async Task DeliverReviewAsync(IServiceProvider provider)
+    private async Task DeliverReviewAsync(IServiceProvider provider, int round = 0)
     {
-        await DeliverScanAsync(provider);
-        foreach (var role in PanelRoles) await DeliverMemberAsync(provider, role);
+        await DeliverScanAsync(provider, round);
+        foreach (var role in PanelRoles) await DeliverMemberAsync(provider, role, round);
     }
 
     private async Task DeliverSessionAsync(IServiceProvider provider, string session, int runId, string runRef = Branch)
@@ -1078,7 +1104,7 @@ public class SingleIssueCycleCrashReEntryTests
                 return Json(HttpStatusCode.OK, new { renderedTemplate = "Review this pull request.", renderedSystemPrompt = "" });
             }
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
-                return Json(HttpStatusCode.OK, new { success = true, platformKind = world.PlatformKind, capabilities = Array.Empty<string>() });
+                return Json(HttpStatusCode.OK, new { success = true, platformKind = world.PlatformKind, capabilities = world.SupportsCi ? new[] { "Actions" } : Array.Empty<string>() });
             if (path.EndsWith("/commits", StringComparison.Ordinal))
                 return world.BranchHead is null
                     ? Json(HttpStatusCode.OK, new { success = false, outcome = "platform_error" })
@@ -1212,7 +1238,16 @@ public class SingleIssueCycleCrashReEntryTests
 
         public class TestCaseCreation : Stub { protected override string Id => "test-case-creation"; }
         public class TddRetry : Stub { protected override string Id => "tdd-with-debug-retry"; }
-        public class CiGate : Stub { protected override string Id => "ci-with-debug-retry"; }
+        public class CiGate : Stub
+        {
+            protected override string Id => "ci-with-debug-retry";
+            protected override Dictionary<string, Func<object>> Outputs => new() { ["passed"] = () => true };
+        }
+        public class BranchSync : Stub
+        {
+            protected override string Id => "branch-sync";
+            protected override Dictionary<string, Func<object>> Outputs => new() { ["outcome"] = () => "up_to_date", ["changed"] = () => false };
+        }
         public class CodeReview : Stub { protected override string Id => "code-review"; }
         public class ReviewFix : Stub { protected override string Id => "review-fix"; }
         public class CreateIssues : Stub { protected override string Id => "create-issues"; }

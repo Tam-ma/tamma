@@ -900,6 +900,12 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
         CommitFilesRequest request, CancellationToken ct = default) =>
         LoopVerbUnsupported<FileCommit>("file commit");
 
+    // Not advertised (UpdateBranch): branch-sync on GitLab goes to a person.
+    public Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+        string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+        bool rebase = false, CancellationToken ct = default) =>
+        LoopVerbUnsupported<bool>("update branch");
+
     public Task<PlatformResult<SecurityAlerts>> ListSecurityAlertsAsync(
         string owner, string repoName, string alertType, CancellationToken ct = default) =>
         LoopVerbUnsupported<SecurityAlerts>("security alerts");

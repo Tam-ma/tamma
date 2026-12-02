@@ -71,7 +71,8 @@ public class RolePhaseMapTests
         // audit-accessibility under ux_designer; triage-tech-debt + design-system
         // (architect), triage-pr (senior_developer), manage-regression (tester),
         // incident-rootcause (devops). 80 → 96.
-        RolePhaseMap.ValidActions.Should().HaveCount(96);
+        // branch-sync — 96 → 97: developer resolve-conflicts.
+        RolePhaseMap.ValidActions.Should().HaveCount(97);
     }
 
     [Test]

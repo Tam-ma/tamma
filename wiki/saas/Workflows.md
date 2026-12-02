@@ -95,6 +95,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 |---|----------|---------------|-------------|------|
 | 52 | **Git Commit Push** | `git-commit-push` | Coordinates a secret-path check, approval, commit, and optional push | [Details](Workflow-Git-Commit-Push) |
 | 53 | **Branch Cleanup** | `branch-cleanup` | Scheduled, no model calls: deletes Tamma branches (`tamma/`, `adl/`) that are no longer needed | [Details](Workflow-Branch-Cleanup) |
+| 54 | **Branch Sync** | `branch-sync` | Update a Tamma branch from its base, or resolve conflicts and rerun CI | [Details](Workflow-Branch-Sync) |
 
 ## Who starts what
 
@@ -113,12 +114,13 @@ ADL Orchestrator (restarts itself)
     ├── Plan Generation → Document Lifecycle; then Plan Review
     ├── Task Creation → Document Lifecycle; then Task Review
     ├── Branch Creation, Pull Request (draft)
+    ├── Branch Sync
     ├── Test Case Creation → Document Lifecycle
     ├── coding agent run per task; on failure TDD With Debug Retry
     │   └── TDD Cycle, Debugging → Debug Diagnosis, Testing Pipeline
     ├── CI With Debug Retry → Testing Pipeline, Debugging
     ├── Security Scan → Code Review Panel
-    ├── Merge Approval → Merge, CI With Debug Retry
+    ├── Merge Approval → Branch Sync, Merge, CI With Debug Retry
     ├── Deployment Pipeline → LLM Call
     └── Update Issue Status (fire and forget, many steps)
 

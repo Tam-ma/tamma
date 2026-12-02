@@ -902,6 +902,15 @@ public sealed class GiteaPlatformClient : IGitPlatformClient
                 "the Gitea driver does not implement the multi-file commit verb yet")));
 
     /// <inheritdoc />
+    /// <remarks>Not advertised (UpdateBranch): branch-sync on Gitea goes to a person.</remarks>
+    public Task<PlatformResult<bool>> UpdateBranchFromBaseAsync(
+        string owner, string repoName, string prNumber, string? expectedHeadSha = null,
+        bool rebase = false, CancellationToken ct = default) =>
+        Task.FromResult(PlatformResult<bool>.FromError(
+            new PlatformError.InvalidRequest("capability_unsupported",
+                "the Gitea driver does not implement update-branch")));
+
+    /// <inheritdoc />
     public Task<PlatformResult<SecurityAlerts>> ListSecurityAlertsAsync(
         string owner, string repoName, string alertType, CancellationToken ct = default) =>
         Task.FromResult(PlatformResult<SecurityAlerts>.FromError(

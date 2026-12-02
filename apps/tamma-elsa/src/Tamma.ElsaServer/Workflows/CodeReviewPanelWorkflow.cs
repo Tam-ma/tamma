@@ -64,6 +64,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
         var repository = builder.WithVariable<string>("Repository", "").Persisted();
         var branchName = builder.WithVariable<string>("BranchName", "").Persisted();
         var baseBranch = builder.WithVariable<string>("BaseBranch", "main").Persisted();
+        var round = builder.WithVariable<int>("Round", 0).Persisted();
         var issueNumber = builder.WithVariable<int>("IssueNumber", 0).Persisted();
         var prNumber = builder.WithVariable<int>("PrNumber", 0).Persisted();
         var prUrl = builder.WithVariable<string>("PrUrl", "").Persisted();
@@ -109,6 +110,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                 branchName.Set(ctx, ctx.GetInput<string>("branchName") ?? "");
                 var b = ctx.GetInput<string>("baseBranch");
                 baseBranch.Set(ctx, string.IsNullOrWhiteSpace(b) ? "main" : b);
+                round.Set(ctx, ctx.GetInput<int>("round"));
                 issueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 prNumber.Set(ctx, ctx.GetInput<int>("prNumber"));
                 prUrl.Set(ctx, ctx.GetInput<string>("prUrl") ?? "");
@@ -227,7 +229,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
             PlanJson = new Input<string>(ctx => reviewPlanJson.Get(ctx)),
             SessionId = new Input<string>(ctx => CodeReviewPanel.SessionId(
                 issueNumber.Get(ctx),
-                CodeReviewPanelHelper.SeatAt(seatsJson.Get(ctx), memberIndex.Get(ctx))?.Role ?? "unknown")),
+                CodeReviewPanelHelper.SeatAt(seatsJson.Get(ctx), memberIndex.Get(ctx))?.Role ?? "unknown", round.Get(ctx))),
             AgentProvider = new Input<string>("claude-code"),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
             TimeoutMinutes = new Input<int>(30),

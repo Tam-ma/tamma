@@ -114,7 +114,9 @@ public static class RolePhaseMap
                 AgentAction.ReviewFeasibility,
                 AgentAction.TriageDefect,
                 // Story 39-15 (D5) — the split Findings-producing triage-context cell.
-                AgentAction.TriageContextScan),
+                AgentAction.TriageContextScan,
+                // branch-sync — resolve merge conflicts with the base branch.
+                AgentAction.ResolveConflicts),
 
             // tester — QA, test engineering
             [AgentRole.Tester] = FreezeSet(
