@@ -905,6 +905,14 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
         var path = $"/repos/{Encode(owner)}/{Encode(repoName)}" +
                    $"/compare/{Encode(baseRef)}...{Encode(branch)}";
         var result = await _http.GetJsonAsync<GitHubCompareDto>(path, ct).ConfigureAwait(false);
+        // The compare response lists at most 250 commits. A cut or missing list is not the whole
+        // branch, so it is reported as an error and the caller keeps the branch.
+        if (result is PlatformResult<GitHubCompareDto>.Ok cmp
+            && (cmp.Value.Commits is null || cmp.Value.TotalCommits is not { } total || total != cmp.Value.Commits.Count))
+        {
+            return PlatformResult<IReadOnlyList<Commit>>.FromError(new PlatformError.InvalidRequest(
+                "commit_list_incomplete", "the compare response did not list every commit on the branch"));
+        }
         return result.Map(dto =>
         {
             IReadOnlyList<Commit> commits = (dto.Commits ?? [])
@@ -1321,6 +1329,7 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
             MergeCommitSha = dto.MergeCommitSha,
             Mergeable = dto.Mergeable,
             MergeableState = dto.MergeableState,
+            ClosedAt = dto.ClosedAt ?? dto.MergedAt,
         };
     }
 

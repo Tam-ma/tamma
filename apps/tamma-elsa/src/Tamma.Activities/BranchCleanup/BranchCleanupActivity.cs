@@ -125,9 +125,30 @@ public class BranchCleanupActivity : Activity
             var instances = await store.FindManyAsync(
                 new WorkflowInstanceFilter { WorkflowStatus = WorkflowStatus.Running }, ct).ConfigureAwait(false);
             var selfId = context.WorkflowExecutionContext.Id;
-            return RunningFlowBranches.FromRawInputs(instances
-                .Where(i => i.Id != selfId)
-                .Select(i => i.WorkflowState?.Input));
+            var inputs = new List<IDictionary<string, object>?>();
+            foreach (var i in instances.Where(i => i.Id != selfId))
+            {
+                // Elsa persists only some inputs, so also read the identity an issue cycle keeps
+                // in its properties (repository + issue number).
+                var merged = new Dictionary<string, object>(
+                    i.WorkflowState?.Input ?? new Dictionary<string, object>(), StringComparer.OrdinalIgnoreCase);
+                var props = i.WorkflowState?.Properties;
+                if (props is not null
+                    && CycleEndedNotificationHandler.TryReadCycle(props, out var issue, out var repo, out _))
+                {
+                    merged["repository"] = repo ?? string.Empty;
+                    merged["issueNumber"] = issue;
+                }
+                else if (string.Equals(i.DefinitionId, CycleEndedNotificationHandler.CycleDefinitionId, StringComparison.Ordinal)
+                         && !merged.ContainsKey("issueNumber"))
+                {
+                    // A cycle whose issue we cannot read yet: unsure, so keep every branch this run.
+                    logger?.LogInformation("branch-cleanup found a running cycle without a readable issue; keeping every branch");
+                    return null;
+                }
+                inputs.Add(merged);
+            }
+            return RunningFlowBranches.FromRawInputs(inputs);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {

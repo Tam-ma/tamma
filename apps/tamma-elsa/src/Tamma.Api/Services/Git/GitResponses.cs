@@ -135,8 +135,8 @@ public sealed record GitCleanupBranchDto
     public DateTime? LastCommitAt { get; init; }
 }
 
-/// <summary>A PR seen by the branch-cleanup scan. <see cref="ClosedAt"/> is the PR's last
-/// update time when it is closed or merged (never earlier than the real close).</summary>
+/// <summary>A PR seen by the branch-cleanup scan. <see cref="ClosedAt"/> is when it was closed or
+/// merged; the last update time (never earlier) when the platform does not report it.</summary>
 public sealed record GitCleanupPrDto
 {
     /// <summary>open | closed | merged</summary>

@@ -1,7 +1,7 @@
 namespace Tamma.Core.Git;
 
 /// <summary>A pull request seen for a branch. <paramref name="ClosedAt"/> is when it was
-/// closed or merged (the platform's last-update time is used, which is never earlier).</summary>
+/// closed or merged (the last-update time, never earlier, when the platform gives no close time).</summary>
 public sealed record BranchCleanupPr(BranchCleanupPrState State, DateTimeOffset? ClosedAt);
 
 public enum BranchCleanupPrState

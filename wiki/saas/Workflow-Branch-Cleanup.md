@@ -38,10 +38,10 @@ For each Tamma branch, the first rule that matches wins.
 
 How each fact is read:
 
-- **A person committed:** any commit on the branch that is not on the default branch whose author name does not end in `[bot]`. Tamma's agent commits as `tamma-agent[bot]`, and commits made through a GitHub App are authored as `<app>[bot]`. An empty author name counts as a person.
-- **Closed time:** the PR's last update time. It is never earlier than the real close, so it can only delay a delete.
+- **A person committed:** any commit on the branch that is not on the default branch whose author name does not end in `[bot]`. If the platform cannot list every such commit (GitHub lists at most 250), the branch is kept. Tamma's agent commits as `tamma-agent[bot]`, and commits made through a GitHub App are authored as `<app>[bot]`. An empty author name counts as a person.
+- **Closed time:** the PR's close time. If the platform does not give one, its last update time is used, which can only delay a delete.
 - **Last commit:** the time of the newest commit on the branch.
-- **Running flow:** a running Elsa flow uses a branch when one of its inputs is the branch name, or when it runs on the same repository for the issue number in the branch name (`tamma/42-…` → issue 42). If the branch name has no issue number and an issue flow runs on that repository, the branch is kept.
+- **Running flow:** a running Elsa flow uses a branch when one of its inputs is the branch name, or when it runs on the same repository for the issue number in the branch name (`tamma/42-…` → issue 42). If the branch name has no issue number and an issue flow runs on that repository, the branch is kept. An issue cycle's repository and issue number are also read from what the cycle stores about itself; if a running cycle has not stored them yet, every branch is kept that run.
 
 ## Flow
 
@@ -96,6 +96,9 @@ Each delete also writes the standard git audit event (`GIT.BRANCH_DELETED.SUCCES
 The scan needs two platform reads: PRs for a branch (any state) and the branch's own commits. GitHub has both. Other platforms answer "unsupported", so every branch is marked unsure and kept.
 
 ## Not included
+
+- A guard against a person pushing to a branch in the seconds between the scan and its delete.
+- Finding a person's commits after the PR was merged with a merge commit (Tamma squash-merges, so its branches keep their own commits).
 
 - Desktop worktree pruning. That runs in Tamma Desktop, not in this repo.
 - Per-repo settings for the 7 and 30 day limits. They are fixed.

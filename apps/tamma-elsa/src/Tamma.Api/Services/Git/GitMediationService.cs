@@ -1034,7 +1034,9 @@ public sealed class GitMediationService : IGitMediationService
                 .Select(p => new GitCleanupPrDto
                 {
                     State = PrStateWire(p.State),
-                    ClosedAt = p.State == PModels.PullRequestState.Open ? null : p.UpdatedAt.UtcDateTime,
+                    // The real close time; the last update (never earlier) when the platform
+                    // does not report it.
+                    ClosedAt = p.State == PModels.PullRequestState.Open ? null : (p.ClosedAt ?? p.UpdatedAt).UtcDateTime,
                 }));
         }
         else

@@ -95,6 +95,7 @@ internal sealed class GitHubPullRequestDto
     [JsonPropertyName("state")] public string? State { get; set; }
     [JsonPropertyName("merged")] public bool Merged { get; set; }
     [JsonPropertyName("merged_at")] public DateTimeOffset? MergedAt { get; set; }
+    [JsonPropertyName("closed_at")] public DateTimeOffset? ClosedAt { get; set; }
     [JsonPropertyName("merge_commit_sha")] public string? MergeCommitSha { get; set; }
     [JsonPropertyName("mergeable")] public bool? Mergeable { get; set; }
     [JsonPropertyName("mergeable_state")] public string? MergeableState { get; set; }
@@ -121,6 +122,7 @@ internal sealed class GitHubCompareDto
 {
     [JsonPropertyName("files")] public List<GitHubPrFileDto>? Files { get; set; }
     [JsonPropertyName("commits")] public List<GitHubCommitDto>? Commits { get; set; }
+    [JsonPropertyName("total_commits")] public int? TotalCommits { get; set; }
 }
 
 internal sealed class GitHubCommentDto
