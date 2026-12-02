@@ -29,6 +29,8 @@ const saasWorkflowPages = [
   'Pull-Request',
   'Code-Review',
   'Code-Review-Panel',
+  'Final-Acceptance',
+  'Split-Parent-Acceptance',
   'Security-Scan',
   'PR-Review-Feedback',
   'Merge-Approval',
@@ -60,6 +62,7 @@ const saasWorkflowPages = [
   'Hourly-Analytics-Rollup',
   'Branch-Cleanup',
   'CI-Health',
+  'Dependency-Updates',
   'Release',
 ].map((name) => `saas/Workflow-${name}`);
 

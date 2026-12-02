@@ -102,6 +102,9 @@ public static class LifecycleBookmarks
         => $"{IssueReplyGate}-{EscapeSegment(tenantId)}-{EscapeSegment(repository)}-"
            + issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
+    public static string ForIssueAcceptance(string? tenantId, string? repository, int issueNumber)
+        => "accept-" + ForIssueReply(tenantId, repository, issueNumber);
+
     /// <summary>
     /// Collision-free segment escape: lower-cased <c>[a-z0-9]</c> stay as they are; every other
     /// character becomes <c>_</c> plus the lower-case hex of each of its UTF-8 bytes. <c>_</c>

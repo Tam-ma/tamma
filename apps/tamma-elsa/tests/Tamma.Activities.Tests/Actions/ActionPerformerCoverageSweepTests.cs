@@ -129,7 +129,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:assess-technical-risk"] = new("Awaiting tech-debt/risk triage workflow.", "41-11"),
             ["agent-action:assess-vulnerability"] = new("Awaiting security audit workflow.", "41-20"),
             ["agent-action:audit-accessibility"] = new("Awaiting design/accessibility review workflow.", "41-28"),
-            ["agent-action:audit-dependencies"] = new("Awaiting dependency audit workflow.", "41-20"),
             ["agent-action:audit-secrets"] = new("Awaiting security audit workflow (metadata-only pin owned by 42-10 AC7).", "41-20"),
             ["agent-action:author-ui-spec"] = new("Awaiting UX/UI spec authoring workflow.", "41-27"),
             ["agent-action:design-system"] = new("Awaiting system design workflow.", "41-10"),
@@ -167,7 +166,8 @@ public class ActionPerformerCoverageSweepTests
             // (Re-derived from the live tree: agent-action:refactor is performed
             // by ApplyRefactoringActivity.cs:95; review-feasibility and
             // review-testability are performed by TaskReviewWorkflow.DevReview
-            // and TaskReviewWorkflow.TesterReview — leaving 19 unowned rows.)
+            // and TaskReviewWorkflow.TesterReview; review-acceptance by
+            // FinalAcceptanceWorkflow.ReviewAcceptance — leaving 18 unowned rows.)
             ["agent-action:configure-cicd"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-api-contract"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-data-model"] = new("No dispatcher and no owning story.", "none"),
@@ -179,7 +179,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:plan-implementation"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-review-security"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-scope"] = new("No dispatcher and no owning story.", "none"),
-            ["agent-action:review-acceptance"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:review-compliance"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:review-scope"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:self-review"] = new("No dispatcher and no owning story.", "none"),
@@ -490,6 +489,19 @@ public class ActionPerformerCoverageSweepTests
                 "ResolveConflictsPromptActivity -> runner task resolve-conflicts (branch-sync)"));
         }
 
+        //        - agent-action:audit-dependencies -> dependency-updates scan run (task deps-scan)
+        var dependencyUpdatesCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DependencyUpdatesWorkflow.cs"));
+        if (dependencyUpdatesCs.Contains("AgentAction.AuditDependencies.ToWire()", StringComparison.Ordinal))
+        {
+            var wire = AgentAction.AuditDependencies.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "DependencyUpdatesWorkflow -> runner task deps-scan (dependency-updates)"));
+        }
+
         // 4d. In-process non-HTTP effects verified directly against live code.
         //     - effect:process.spawn -> ShellExecuteTool
         var shellToolCs = File.ReadAllText(
@@ -798,7 +810,8 @@ public class ActionPerformerCoverageSweepTests
         }
 
         // Exact pin of the unowned list so product-owner retirement or assignment is
-        // always a visible, reviewed diff (19 rows — refactor graduated via
+        // always a visible, reviewed diff (18 rows — review-acceptance graduated via
+        // FinalAcceptanceWorkflow.ReviewAcceptance; refactor graduated via
         // ApplyRefactoringActivity.cs:95; review-feasibility and review-testability
         // graduated via TaskReviewWorkflow.DevReview / TesterReview).
         unowned.Should().Equal(
@@ -813,7 +826,6 @@ public class ActionPerformerCoverageSweepTests
             "agent-action:plan-implementation",
             "agent-action:plan-review-security",
             "agent-action:plan-scope",
-            "agent-action:review-acceptance",
             "agent-action:review-compliance",
             "agent-action:review-scope",
             "agent-action:self-review",

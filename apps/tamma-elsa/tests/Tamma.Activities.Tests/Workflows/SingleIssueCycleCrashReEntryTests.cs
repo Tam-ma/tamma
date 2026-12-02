@@ -259,32 +259,30 @@ public class SingleIssueCycleCrashReEntryTests
     // ── The PR review gates the merge on its verdict ─────────────────────
 
     [Test]
-    public async Task Review_requesting_changes_hands_the_issue_to_a_human_without_a_fix_round()
+    public async Task ReviewAndAcceptanceUseTwoSharedReworkRoundsBeforeHandingOver()
     {
-        // senior_developer approves; security requests changes; the other two approve.
         _world.ReviewVerdicts.Enqueue("approve");
         _world.ReviewVerdicts.Enqueue("request_changes");
         await using var host = await HostAsync("github_actions");
         await StartCycleAsync(host);
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
-        await DeliverReviewAsync(host);
+        await DeliverReviewAsync(host, round: 0);
+        await DeliverSessionAsync(host, $"adl-{Issue}-acceptance-fix-1", 3001, hasRunKey: true);
+        await DeliverReviewAsync(host, round: 1);
+        await DeliverSessionAsync(host, $"adl-{Issue}-acceptance-fix-2", 3002, hasRunKey: true);
+        await DeliverReviewAsync(host, round: 2);
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
 
-        _world.CycleResults.Should().Equal(new[] { "needsHuman" });
-        Stubs.Invoked.Should().NotContain("review-fix",
-            "review-fix does not commit, so a fix round would report fixes that are not on the branch");
-        Stubs.Invoked.Should().NotContain("merge-approval", "an unapproved PR never reaches the merge gate");
-        _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty("changes requested is a hand-over, not an error");
-
-        // Every member ran, and the findings the hand-over points at are really on the PR.
-        _world.ReviewSessions.Should().HaveCount(4);
-        var summary = _world.PrComments.Single(c => c.Contains("code review panel"));
-        summary.Should().Contain("changes requested").And.Contain("src/a.cs:3").And.Contain("null check missing");
-        _world.PrLineComments.Should().ContainSingle().Which.Should().StartWith("src/a.cs:3 ").And.Contain("security");
-        var handOver = Stubs.Calls.Single(c => c.Id == "update-issue-status" && c.Input.TryGetValue("message", out var m)
-                                               && (m as string ?? "").Contains("requested changes"));
-        ((string)handOver.Input["message"]).Should().Contain("posted on the pull request");
-        Data(_world.Events(ReviewGateEvents.PanelCompleted).Single()).GetProperty("outcome").GetString().Should().Be("request_changes");
+        _world.CycleResults.Should().Equal("needsHuman");
+        _world.ReworkPlans.Should().HaveCount(2);
+        _world.ReworkPlans.First().Should().Contain("null check missing");
+        _world.ReworkPlans.Last().Should().Contain("AC-1");
+        Stubs.Calls.Where(c => c.Id == "final-acceptance")
+            .Select(c => Convert.ToBoolean(c.Input["canRevise"])).Should().Equal(true, false);
+        Stubs.Invoked.Should().NotContain("merge-approval");
+        _world.Events("CYCLE.STEP_FAILED").Should().BeEmpty();
+        _world.ReviewSessions.Should().HaveCount(12).And.OnlyHaveUniqueItems();
+        _world.ScansDispatched.Should().Be(3);
     }
 
     [Test]
@@ -299,7 +297,8 @@ public class SingleIssueCycleCrashReEntryTests
         _world.RenderedPrompts.Should().Equal(
             "senior_developer/code-review", "security/code-review-security",
             "tester/code-review-coverage", "architect/code-review-architecture");
-        _world.ReviewSessions.Should().Equal(PanelRoles.Select(r => Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, r)));
+        _world.ReviewSessions.Select(s => s[..s.LastIndexOf('-')]).Should()
+            .Equal(PanelRoles.Select(r => Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, r)));
         _world.Events(ReviewGateEvents.MemberReviewed).Should().HaveCount(4);
         _world.ReadOnlyRunRefs.Should().HaveCount(5, "one scan and four reviews")
             .And.OnlyContain(r => r.RunRef == BaseBranch && r.Branch == Branch,
@@ -809,6 +808,7 @@ public class SingleIssueCycleCrashReEntryTests
         /// <summary>Line-anchored review comments posted on the PR: "path:line body".</summary>
         public ConcurrentQueue<string> PrLineComments { get; } = new();
         public List<string> Dispatched { get; } = new();
+        public ConcurrentQueue<string> ReworkPlans { get; } = new();
         public List<string> LocalRuns { get; } = new();
         public Mock<IEventRepository> EventRepo { get; } = new();
         public Mock<IDocumentInstanceRepository> Documents { get; } = new();
@@ -909,6 +909,7 @@ public class SingleIssueCycleCrashReEntryTests
             elsa.AddWorkflow<Stubs.TestCaseCreation>();
             elsa.AddWorkflow<Stubs.TddRetry>();
             elsa.AddWorkflow<Stubs.CiGate>();
+            elsa.AddWorkflow<Stubs.FinalAcceptance>();
             elsa.AddWorkflow<Stubs.BranchSync>();
             elsa.AddWorkflow<Stubs.CodeReview>();
             elsa.AddWorkflow<Stubs.ReviewFix>();
@@ -955,11 +956,12 @@ public class SingleIssueCycleCrashReEntryTests
 
     /// <summary>Deliver the security scan run (after the task loop and CI) like the webhook path.</summary>
     private Task DeliverScanAsync(IServiceProvider provider, int round = 0)
-        => DeliverSessionAsync(provider, Tamma.Core.Security.SecurityScanGate.SessionId(Issue, round), 1990 + round * 100, BaseBranch);
+        => DeliverSessionAsync(provider, Tamma.Core.Security.SecurityScanGate.SessionId(Issue, round), 1990 + round * 100, BaseBranch, hasRunKey: true);
 
     /// <summary>Deliver one panel member's review run.</summary>
     private Task DeliverMemberAsync(IServiceProvider provider, string role, int round = 0)
-        => DeliverSessionAsync(provider, Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, role, round), 2000 + Array.IndexOf(PanelRoles, role) + round * 100, BaseBranch);
+        => DeliverSessionAsync(provider, Tamma.Core.CodeReview.CodeReviewPanel.SessionId(Issue, role, round),
+            2000 + Array.IndexOf(PanelRoles, role) + round * 100, BaseBranch, hasRunKey: true);
 
     /// <summary>Deliver the scan, then every panel member's review run, in roster order.</summary>
     private async Task DeliverReviewAsync(IServiceProvider provider, int round = 0)
@@ -968,10 +970,16 @@ public class SingleIssueCycleCrashReEntryTests
         foreach (var role in PanelRoles) await DeliverMemberAsync(provider, role, round);
     }
 
-    private async Task DeliverSessionAsync(IServiceProvider provider, string session, int runId, string runRef = Branch)
+    private async Task DeliverSessionAsync(IServiceProvider provider, string session, int runId, string runRef = Branch,
+        bool hasRunKey = false)
     {
-        var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, runRef, session);
-        await WaitForBookmarkAsync(provider, b => b.Name == name, $"the wait for {session}");
+        var prefix = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, runRef, session);
+        // The bookmark normalizes delimiters. Recover the session from the original dispatch.
+        var bookmark = await WaitForBookmarkAsync(provider,
+            b => hasRunKey ? b.Name.StartsWith(prefix, StringComparison.Ordinal) && b.Name.Length == prefix.Length + 33 : b.Name == prefix,
+            $"the wait for {session}");
+        var name = bookmark.Name;
+        if (hasRunKey) session += "-" + name[^32..];
 
         var result = await AgentRunResumeEndpoint.Resume(
             new AgentRunResumeEndpoint.ResumeRequest(Tenant.ToString(), Repo, runRef, session, name, null,
@@ -1043,6 +1051,8 @@ public class SingleIssueCycleCrashReEntryTests
                 if (request.Task == "review") world.ReviewSessions.Enqueue(request.SessionId);
                 else Interlocked.Increment(ref world.ScansDispatched);
             }
+            else if (request.Task == "fix")
+                world.ReworkPlans.Enqueue(request.PlanJson ?? "");
             else
                 lock (world.Dispatched) world.Dispatched.Add(request.SessionId);
             return Task.FromResult(new AgentDispatchResult(true, "https://gh.test/run", null, DateTime.UtcNow));
@@ -1072,6 +1082,9 @@ public class SingleIssueCycleCrashReEntryTests
                         ? "[{\"File\":\"src/a.cs\",\"Line\":3,\"Comment\":\"null check missing\",\"Severity\":\"major\"}]"
                         : "[]"));
             }
+            if (request.Task == "fix")
+                return Task.FromResult(new AgentExecutionResult(true, 7, "https://gh.test/pr/7", $"sha-{request.SessionId}",
+                    Array.Empty<string>(), 0, true, 10, 60, null, "fixed", request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions));
             lock (world.LocalRuns) world.LocalRuns.Add(request.SessionId);
             var file = StoredTasks[IndexOf(request.SessionId)].File;
             world.Push(file);
@@ -1266,6 +1279,23 @@ public class SingleIssueCycleCrashReEntryTests
             protected override Dictionary<string, Func<object>> Outputs => new() { ["deploymentStatus"] = () => DeploymentStatus };
         }
         public class UpdateIssueStatus : Stub { protected override string Id => "update-issue-status"; }
+
+        /// <summary>Every criterion met, recorded on the issue: the cycle goes on to the un-draft.</summary>
+        public class FinalAcceptance : Stub
+        {
+            protected override string Id => "final-acceptance";
+            protected override Dictionary<string, Func<object>> Outputs => new()
+            {
+                ["decision"] = () => Calls.Last(c => c.Id == "final-acceptance").Input["round"] switch
+                {
+                    1 => "gaps",
+                    2 => "needs_human",
+                    _ => "accept",
+                },
+                ["recorded"] = () => true,
+                ["gapsJson"] = () => """[{"criterionId":"AC-1","missing":"test the change"}]""",
+            };
+        }
 
         public class MergeApproval : Stub
         {

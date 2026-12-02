@@ -20,7 +20,7 @@ namespace Tamma.ElsaServer.Workflows;
 /// <see cref="WorkflowSeeder"/> seeds it into Postgres as an editable, versioned definition
 /// that platform engineers can inspect and modify live in Elsa Studio.</para>
 ///
-/// <para>Shape: <c>plan → implement (optional fan-out) → verify ⇄ repair → sync → review → push → open_pull_request → merge → complete</c>,
+/// <para>Shape: <c>plan → implement (optional fan-out) → verify ⇄ repair → sync → review → accept → push → open_pull_request → merge → complete</c>,
 /// with durable <see cref="WaitForHumanResponseActivity"/> pause/resume bookmarks for decisions,
 /// per-action approvals and escalations.</para>
 /// </summary>
@@ -73,7 +73,7 @@ public abstract class DesktopCycleWorkflowBase : WorkflowBase
         builder.Version = WorkflowVersions.ComputedVersion;
         builder.Description = IsChild
             ? "tamma-brain cell sub-workflow: implement → verify ⇄ repair → complete, one client step at a time"
-            : "tamma-brain cell issue cycle: plan → implement → verify ⇄ repair → sync → review → push → open_pull_request → merge → complete, with durable pause/resume waits";
+            : "tamma-brain cell issue cycle: plan → implement → verify ⇄ repair → sync → review → accept → push → open_pull_request → merge → complete, with durable pause/resume waits";
 
         var cycleVar = builder.WithVariable<string>("CycleStateJson", string.Empty).Persisted();
         var stageVar = builder.WithVariable<string>("CurrentStageId", string.Empty).Persisted();

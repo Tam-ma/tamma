@@ -22,6 +22,7 @@
     "agent_version",
     "review",
     "security_scan",
+    "report",
     "hygiene"
   ],
   "properties": {
@@ -117,6 +118,10 @@
           }
         }
       }
+    },
+    "report": {
+      "type": ["object", "null"],
+      "description": "The structured report the plan asked the agent to write at .tamma/report.json (for example the dependency-updates scan and apply runs). Passed back only from a successful run and only when it is one JSON object of at most 64 KB; null otherwise. A flow that asked for a report treats null as a failed run."
     },
     "security_scan": {
       "type": ["object", "null"],

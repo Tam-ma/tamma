@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
+using Tamma.Core.Acceptance;
 using Tamma.Core.Documents.Types;
 using Tamma.Core.Tracking;
 
@@ -47,6 +48,37 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
     public static string FormatPlatformKey(string? repository, int issueNumber) =>
         $"{repository ?? string.Empty}#{issueNumber}";
 
+    /// <summary>
+    /// Pages through every open issue and adds the parent number of each one that says
+    /// "Part of #N". Only an empty page ends the list: a short page is not proof (platforms
+    /// cap page sizes, and GitHub drops pull requests after paging). False when a page cannot
+    /// be read or the list runs past <see cref="MaxOpenIssuePages"/>: then no parent counts
+    /// as done (fail closed).
+    /// </summary>
+    private static async Task<bool> AddOpenChildParentsAsync(
+        HttpClient httpClient, string baseUrl, string repository, HashSet<int> openChildParents, CancellationToken ct)
+    {
+        const int pageSize = 100;
+        for (var page = 1; page <= MaxOpenIssuePages; page++)
+        {
+            using var response = await httpClient.GetAsync(
+                $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(repository)}&state=open&per_page={pageSize}&page={page}",
+                ct);
+            if (!response.IsSuccessStatusCode) return false;
+            var json = await response.Content.ReadAsStringAsync(ct);
+            var issues = JsonSerializer.Deserialize<EngineIssuesResponse>(json, s_jsonOptions)?.Issues;
+            if (issues is null) return false;
+            foreach (var issue in issues)
+                if (TriageLabels.ParentNumber(issue.Body) is { } parent)
+                    openChildParents.Add(parent);
+            if (issues.Count == 0) return true;
+        }
+        return false;
+    }
+
+    /// <summary>The most pages of open issues read when checking a split parent's children.</summary>
+    public const int MaxOpenIssuePages = 50;
+
     public async Task<WorkIntakeResult> FetchAsync(WorkIntakeQuery query, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(query);
@@ -69,9 +101,10 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
             var baseUrl = callbackUrl.TrimEnd('/');
             var autoLabels = query.AutoLabels ?? Array.Empty<string>();
             var excludeLabels = query.ExcludeLabels ?? Array.Empty<string>();
-            // TODO(#607): When every split child is closed, run final-acceptance on
-            // the parent and close it after acceptance.
-            var blockedParents = new[] { TriageLabels.Split, TriageLabels.Triaging, TriageLabels.NeedsHuman, TriageLabels.Error };
+            // Triage-owned stops. A split parent is handled below: it waits for its children.
+            var blocked = new[] { TriageLabels.Triaging, TriageLabels.NeedsHuman, TriageLabels.Error };
+            var splitParents = new List<WorkItem>();
+            var openChildParents = new HashSet<int>();
 
             var response = await httpClient.GetAsync(
                 $"{baseUrl}/api/engine/issues?repo={Uri.EscapeDataString(query.Repository)}&labels={string.Join(",", autoLabels)}",
@@ -90,8 +123,11 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
             {
                 foreach (var issue in issues)
                 {
+                    // Any open issue that says "Part of #N" keeps parent N waiting.
+                    if (TriageLabels.ParentNumber(issue.Body) is { } parent)
+                        openChildParents.Add(parent);
                     if (issue.Labels.Any(l => excludeLabels.Contains(l, StringComparer.OrdinalIgnoreCase)
-                        || blockedParents.Contains(l, StringComparer.OrdinalIgnoreCase)))
+                        || blocked.Contains(l, StringComparer.OrdinalIgnoreCase)))
                         continue;
                     if (!string.IsNullOrEmpty(issue.Assignee) && issue.Assignee != query.BotAssignee)
                         continue;
@@ -100,7 +136,10 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
                     issue.Type = "issue";
                     issue.Source = WorkIntakeSourceKind.PlatformIssue;
                     issue.Key = FormatPlatformKey(query.Repository, issue.Number);
-                    candidates.Add(issue);
+                    if (TriageLabels.IsSplitParent(issue.Labels))
+                        splitParents.Add(issue);
+                    else
+                        candidates.Add(issue);
                 }
             }
 
@@ -140,6 +179,18 @@ public sealed class PlatformIssueIntakeSource : IWorkIntakeSource
                     if (closedIssues.Count < pageSize) break;
                 }
                 candidates.RemoveAll(c => dependencies[c.Number].Any(id => !closed.Contains(id)));
+            }
+
+            // A split parent is never worked as an issue. Once no child is open, it goes to
+            // final acceptance (split-parent-acceptance), which closes it or hands it to a person.
+            var waiting = splitParents.Where(p => !openChildParents.Contains(p.Number)).ToList();
+            if (waiting.Count > 0 && await AddOpenChildParentsAsync(httpClient, baseUrl, query.Repository, openChildParents, ct))
+            {
+                foreach (var parent in waiting.Where(p => !openChildParents.Contains(p.Number)))
+                {
+                    parent.Type = SplitParentAcceptance.WorkItemType;
+                    candidates.Add(parent);
+                }
             }
 
             return new WorkIntakeResult(candidates, untriaged, Failed: false);

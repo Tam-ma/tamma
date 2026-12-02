@@ -1,0 +1,179 @@
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.Core.Acceptance;
+
+namespace Tamma.Core.Tests.Acceptance;
+
+[TestFixture]
+public class FinalAcceptanceTests
+{
+    private const string CriteriaDoc = """
+        {"issueId":"o/r#1","criteria":[
+          {"id":"AC-1","form":"checklist","statement":"Export button exists","verifiable":true},
+          {"id":"AC-2","form":"given-when-then","given":"a report","when":"exported","then":"the file is UTF-8","verifiable":true}
+        ]}
+        """;
+
+    private static IReadOnlyList<(string Id, string Text)> Criteria => FinalAcceptance.ReadCriteria(CriteriaDoc);
+
+    private static IReadOnlyList<CriterionResult> Results(string ac1, string ac2) => new[]
+    {
+        new CriterionResult("AC-1", ac1, "e1"),
+        new CriterionResult("AC-2", ac2, "e2"),
+    };
+
+    [Test]
+    public void ReadCriteria_ReadsBothForms()
+    {
+        Criteria.Should().HaveCount(2);
+        Criteria[0].Should().Be(("AC-1", "Export button exists"));
+        Criteria[1].Text.Should().Be("Given a report, when exported, then the file is UTF-8");
+    }
+
+    [TestCase(null)]
+    [TestCase("")]
+    [TestCase("{}")]
+    [TestCase("not json")]
+    [TestCase("{\"criteria\":[]}")]
+    public void ReadCriteria_NoCriteria_IsEmpty(string? json)
+        => FinalAcceptance.ReadCriteria(json).Should().BeEmpty();
+
+    [Test]
+    public void ReadVerification_EveryCriterionGetsOneResult_MissingIsUntested_ExtraIsDropped()
+    {
+        const string comments = """
+            [{"File":"AC-1","Line":null,"Comment":"covered by ExportTests","Severity":"met"},
+             {"file":"AC-9","comment":"invented","severity":"unmet"}]
+            """;
+        var results = FinalAcceptance.ReadVerification(Criteria, comments);
+
+        results.Select(r => r.Id).Should().Equal("AC-1", "AC-2");
+        results[0].Status.Should().Be(FinalAcceptance.Met);
+        results[0].Evidence.Should().Be("covered by ExportTests");
+        results[1].Status.Should().Be(FinalAcceptance.Untested, "the verifier said nothing about AC-2");
+    }
+
+    [TestCase("""[{"file":"AC-1","severity":"met","comment":"passes"},{"file":"AC-1","severity":"unmet","comment":"fails"}]""")]
+    [TestCase("""[{"file":"AC-1","severity":"met"}]""")]
+    [TestCase("""[{"file":"ac-1","severity":"met","comment":"passes"}]""")]
+    public void ReadVerification_RequiresOneResultWithTheExactIdAndEvidence(string comments)
+        => FinalAcceptance.ReadVerification(Criteria, comments)[0].Status.Should().Be(FinalAcceptance.Untested);
+
+    [Test]
+    public void ReadVerification_CaseDistinctCriteriaRequireSeparateResults()
+    {
+        var criteria = new[] { ("AC-1", "Export"), ("ac-1", "Import") };
+        var results = FinalAcceptance.ReadVerification(criteria, """[{"File":"AC-1","Severity":"met","Comment":"Covered"}]""");
+        results.Select(r => r.Status).Should().Equal(FinalAcceptance.Met, FinalAcceptance.Untested);
+    }
+
+    [Test]
+    public void ReadCriteria_RejectsAPartialDocument()
+        => FinalAcceptance.ReadCriteria("""{"criteria":[{"id":"AC-1","statement":"a"},{"id":"AC-2"}]}""").Should().BeEmpty();
+
+    [Test]
+    public void ReadVerification_UnknownStatus_IsUntested()
+    {
+        var results = FinalAcceptance.ReadVerification(Criteria,
+            "[{\"file\":\"AC-1\",\"comment\":\"x\",\"severity\":\"major\"}]");
+        results[0].Status.Should().Be(FinalAcceptance.Untested);
+    }
+
+    [Test]
+    public void ReadDecision_ReadsTheLastJsonObject()
+    {
+        var po = FinalAcceptance.ReadDecision(
+            "Thinking {not json}\n{\"decision\":\"Gaps\",\"gaps\":[{\"criterionId\":\"AC-2\",\"missing\":\"a test\"}],\"summary\":\"s\"}");
+        po.Should().NotBeNull();
+        po!.Decision.Should().Be(FinalAcceptance.Gaps);
+        po.Gaps.Should().ContainSingle().Which.Should().Be(new AcceptanceGap("AC-2", "a test"));
+    }
+
+    [TestCase(null)]
+    [TestCase("no json here")]
+    [TestCase("{\"decision\":\"maybe\"}")]
+    [TestCase("""{"decision":"maybe","example":{"decision":"accept"}}""")]
+    public void ReadDecision_Unreadable_IsNull(string? text)
+        => FinalAcceptance.ReadDecision(text).Should().BeNull();
+
+    [Test]
+    public void Decide_Accepts_OnlyWhenAllMet_AndPoAccepts()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Accept, Array.Empty<AcceptanceGap>(), "");
+        FinalAcceptance.Decide(Results("met", "met"), po, canRevise: true).Decision.Should().Be(FinalAcceptance.Accept);
+    }
+
+    [TestCase("unmet")]
+    [TestCase("untested")]
+    public void Decide_PoAccept_WithAnyUnmetOrUntested_IsGaps(string status)
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Accept, Array.Empty<AcceptanceGap>(), "");
+        var outcome = FinalAcceptance.Decide(Results("met", status), po, canRevise: true);
+        outcome.Decision.Should().Be(FinalAcceptance.Gaps);
+        outcome.Gaps.Should().ContainSingle().Which.CriterionId.Should().Be("AC-2");
+    }
+
+    [Test]
+    public void Decide_Gaps_WithoutBudget_IsNeedsHuman_AndKeepsTheGaps()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, new[] { new AcceptanceGap("AC-2", "a UTF-8 test") }, "");
+        var outcome = FinalAcceptance.Decide(Results("met", "untested"), po, canRevise: false);
+        outcome.Decision.Should().Be(FinalAcceptance.NeedsHuman);
+        outcome.Gaps.Should().ContainSingle().Which.Missing.Should().Be("a UTF-8 test");
+    }
+
+    [Test]
+    public void Decide_GapsForCriteriaTriageNeverWrote_AreDropped()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps,
+            new[] { new AcceptanceGap("AC-9", "an invented criterion") }, "");
+        var outcome = FinalAcceptance.Decide(Results("met", "met"), po, canRevise: true);
+        outcome.Decision.Should().Be(FinalAcceptance.NeedsHuman);
+        outcome.Gaps.Should().BeEmpty();
+    }
+
+    [Test]
+    public void Decide_PoGapOnAMetCriterion_IsAGap()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, new[] { new AcceptanceGap("AC-1", "wrong label") }, "");
+        var outcome = FinalAcceptance.Decide(Results("met", "met"), po, canRevise: true);
+        outcome.Decision.Should().Be(FinalAcceptance.Gaps);
+        outcome.Gaps.Should().ContainSingle().Which.CriterionId.Should().Be("AC-1");
+    }
+
+    [Test]
+    public void Decide_Unsure_OrUnreadable_IsNeedsHuman()
+    {
+        var unsure = new ProductOwnerDecision(FinalAcceptance.Unsure, Array.Empty<AcceptanceGap>(), "");
+        FinalAcceptance.Decide(Results("met", "met"), unsure, canRevise: true).Decision.Should().Be(FinalAcceptance.NeedsHuman);
+        FinalAcceptance.Decide(Results("met", "met"), null, canRevise: true).Decision.Should().Be(FinalAcceptance.NeedsHuman);
+    }
+
+    [TestCase("/tamma accept", true)]
+    [TestCase("  /Tamma Accept\r\n", true)]
+    [TestCase("Please do not use /tamma accept", false)]
+    [TestCase("> /tamma accept", false)]
+    [TestCase("accept", false)]
+    [TestCase("please don't /tamma acept", false)]
+    [TestCase(null, false)]
+    public void IsAuthorAccept(string? reply, bool expected)
+        => FinalAcceptance.IsAuthorAccept(reply).Should().Be(expected);
+
+    [Test]
+    public void Labels_OneAddedAndTheOthersRemoved()
+    {
+        FinalAcceptance.LabelFor(FinalAcceptance.Accept).Should().Be("tamma:accepted");
+        FinalAcceptance.LabelFor(FinalAcceptance.Gaps).Should().Be("tamma:acceptance-gaps");
+        FinalAcceptance.LabelFor(FinalAcceptance.NeedsHuman).Should().Be("tamma:needs-human");
+        FinalAcceptance.LabelsToRemove(FinalAcceptance.Accept).Should().BeEquivalentTo("tamma:acceptance-gaps", "tamma:needs-human");
+    }
+
+    [Test]
+    public void Comment_HasTheTable_AndTheReplyHint_OnlyWhenUnsure()
+    {
+        var outcome = new AcceptanceOutcome(FinalAcceptance.NeedsHuman, Array.Empty<AcceptanceGap>(), "unsure");
+        var withHint = FinalAcceptance.BuildComment(outcome, Results("met", "untested"), unsure: true);
+        withHint.Should().Contain("| AC-2 | untested | e2 |").And.Contain("/tamma accept");
+        FinalAcceptance.BuildComment(outcome, Results("met", "untested"), unsure: false).Should().NotContain("/tamma accept");
+    }
+}

@@ -38,6 +38,9 @@ public static class SchedulableDefinitions
         // branch-cleanup — delete Tamma branches that are no longer needed
         // (input_json carries {"repository":"owner/name"}).
         "branch-cleanup",
+        // dependency-updates — update dependencies in one tested pull request (weekly
+        // by default; input_json carries {"repository":"owner/name"}).
+        "dependency-updates",
         // release — cut a release on a schedule (input_json carries
         // {"repository":"owner/name","baseBranch":"main"}).
         "release",

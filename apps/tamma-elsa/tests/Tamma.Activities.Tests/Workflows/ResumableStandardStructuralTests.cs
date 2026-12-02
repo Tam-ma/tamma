@@ -61,6 +61,7 @@ public class ResumableStandardStructuralTests
             // re-run never double-creates; pinned by CreateIssuesActivityTests).
             ["CreateIssuesWorkflow"] = "issue-create side-effect leaf; idempotent re-run via platform dedupe (40-8 D3); declares LatestStateReEntry the moment 40-4's clause-(c) registry seam lands.",
             ["TriageAmbiguityWorkflow"] = "thin triage composite over ambiguity-scoring + clarifying-questions; the children own their suspend/re-entry, and triage-item-cycle re-enters from accepted documents (burn-down: with 40-4's registry seam).",
+            ["SplitParentAcceptanceWorkflow"] = "thin composite over final-acceptance (which declares its own suspend) + update-issue-status; a crashed run is re-selected by intake while tamma:split stays and no tamma:needs-human/error is set (burn-down: with 40-4's registry seam).",
             ["TriageSplitWorkflow"] = "thin triage composite over issue-decomposition + create-issues; re-run is idempotent via create-issues title dedupe (burn-down: with 40-4's registry seam).",
             ["CreateTenantWorkflow"] = "platform provisioning saga, no document lifecycle (burn-down: n/a — platform).",
             // DebuggingWorkflow burned down in Story 39-15 — it now declares

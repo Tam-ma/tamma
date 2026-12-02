@@ -67,7 +67,7 @@ public class CreateBranchActivity : Activity
     [Input(Description = "Base branch to cut from (default main)")]
     public Input<string> BaseBranch { get; set; } = new(DefaultBaseBranch);
 
-    [Input(Description = "Conflict strategy: suffix | timestamp | abort (default suffix)")]
+    [Input(Description = "Conflict strategy: suffix | timestamp | reuse | abort (default suffix)")]
     public Input<string> ConflictStrategy { get; set; } = new(DefaultConflictStrategy);
 
     [Input(Description = "Tenant id (GUID string) for BYOK token resolution; empty = single-user/platform")]
@@ -211,6 +211,15 @@ public class CreateBranchActivity : Activity
             var finalName = resolved.FinalName!;
             var conflictResolved = resolved.ConflictResolved;
 
+            // ── reuse: the branch exists and is used as it is; nothing is created. ──
+            if (resolved.Reused)
+            {
+                var existing = await client.GetBranchAsync(owner, repoName, finalName);
+                return existing is PlatformResult<Tamma.Platforms.Abstractions.Models.Branch>.Ok existingOk
+                    ? BranchCreationOutcome.Created(finalName, existingOk.Value.Sha, conflictResolved: false)
+                    : BranchCreationOutcome.Failed("transient", $"branch {finalName} exists but could not be read");
+            }
+
             // ── Base-branch resolution + create (AC2 / AC4). The live path's
             //    CreateGitHubBranchAsync resolved the base ref internally and
             //    surfaced a "base_branch_not_found: …" sentinel on a missing
@@ -316,6 +325,12 @@ public class CreateBranchActivity : Activity
 
         switch (strategy.ToLowerInvariant())
         {
+            case "reuse":
+                // The dependency flow keeps one branch per tracking issue: an existing
+                // branch is the open dependency pull request's branch, so it is reused.
+                logger?.LogInformation("Branch {Branch} already exists; reuse strategy → reusing it", candidate);
+                return ConflictResolution.Reuse(candidate);
+
             case "abort":
                 logger?.LogWarning("Branch {Branch} already exists; abort strategy → failing", candidate);
                 return ConflictResolution.Fail("branch_exists", $"branch {candidate} already exists");
@@ -436,6 +451,12 @@ public class CreateBranchActivity : Activity
 
         public static ConflictResolution Ok(string finalName, bool conflictResolved)
             => new() { Success = true, FinalName = finalName, ConflictResolved = conflictResolved };
+
+        /// <summary>The branch already exists and is used as it is (strategy <c>reuse</c>).</summary>
+        public bool Reused { get; private init; }
+
+        public static ConflictResolution Reuse(string name)
+            => new() { Success = true, FinalName = name, Reused = true };
 
         public static ConflictResolution Fail(string errorCode, string error)
             => new() { Success = false, ErrorCode = errorCode, Error = error };

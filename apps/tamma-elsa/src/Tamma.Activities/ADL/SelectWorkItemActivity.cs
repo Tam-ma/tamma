@@ -59,8 +59,9 @@ public class SelectWorkItemActivity : TammaOutcomeActivity
     public Input<string[]> ExcludeLabels { get; set; } = new(new[]
     {
         "blocked", "wontfix", "needs-human",
-        // A split parent waits for its children; triage-owned stops.
-        "tamma:split", "tamma:triaging", "tamma:needs-human", "tamma:error",
+        // Triage-owned stops. A split parent (tamma:split) is not excluded: intake holds it
+        // until its children are closed, then hands it to split-parent-acceptance.
+        "tamma:triaging", "tamma:needs-human", "tamma:error",
     });
 
     [Input(Description = "Bot username for assignment")]

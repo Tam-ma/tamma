@@ -271,6 +271,62 @@ public class AgentDispatchMediationServiceTests
         _actions.DispatchCalls.Should().BeEmpty("the branch under review would supply the workflow that judges it");
     }
 
+    private void DefaultBranchIs(string branch) => _client
+        .Setup(c => c.GetRepoAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+        .ReturnsAsync(PlatformResult<Tamma.Platforms.Abstractions.Models.Repo>.FromOk(
+            new Tamma.Platforms.Abstractions.Models.Repo("github.com", "o", "r", branch, false, null, "", "")));
+
+    private static DispatchAgentRunRequest DefaultBranchReview(string task = "review") => DispatchBody() with
+    {
+        Ref = BaseBranch,
+        Inputs = new Dictionary<string, string> { ["task"] = task, ["branch_name"] = BaseBranch },
+    };
+
+    [Test]
+    public async Task Trigger_Review_OfTheDefaultBranchItself_IsDispatched_OnRunner170()
+    {
+        // Final acceptance on a split parent: the children are merged, so the trusted
+        // default branch is what is judged.
+        Allow();
+        DefaultBranchIs(BaseBranch);
+        InstalledWorkflow("# tamma-runner-version: 1.7.0\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, DefaultBranchReview());
+
+        result.Success.Should().BeTrue(result.FailureReason);
+        _actions.DispatchCalls.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task Trigger_Review_OfTheDefaultBranchItself_OnAnOlderRunner_IsRefused()
+    {
+        Allow();
+        DefaultBranchIs(BaseBranch);
+        InstalledWorkflow("# tamma-runner-version: 1.6.0\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, DefaultBranchReview());
+
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        result.FailureReason.Should().Contain("1.7.0");
+        _actions.DispatchCalls.Should().BeEmpty("an older runner refuses a review with no diff");
+    }
+
+    [Test]
+    public async Task Trigger_ReadOnlyTask_OnItsOwnBranch_ThatIsNotTheDefault_IsRefused()
+    {
+        Allow();
+        DefaultBranchIs("trunk");
+        InstalledWorkflow("# tamma-runner-version: 1.7.0\n");
+
+        var review = await _sut.TriggerRunAsync(_tenant, Repo, DefaultBranchReview());
+        review.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected);
+
+        DefaultBranchIs(BaseBranch);
+        var scan = await _sut.TriggerRunAsync(_tenant, Repo, DefaultBranchReview("security-scan"));
+        scan.FailureCode.Should().Be(AgentDispatchFailureCodes.DispatchRejected, "only a review may judge the default branch itself");
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
     [TestCase("review")]
     [TestCase("security-scan")]
     public async Task Trigger_ReadOnlyTask_WithNoBranchToCompare_IsRefused(string task)
@@ -386,7 +442,7 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.5.0");
+        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.7.0");
         _actions.DispatchCalls.Should().BeEmpty();
     }
 

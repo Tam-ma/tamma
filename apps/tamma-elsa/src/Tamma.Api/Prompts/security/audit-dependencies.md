@@ -1,44 +1,49 @@
 ---
-variables: role, prDescription, diff, conventions
-enableTools: false
-maxTokens: 8192
-version: 1
+variables: role, workItemJson, planJson, conventions
+enableTools: true
+maxTokens: 16384
+version: 2
 ---
-You are a {{role}} auditing the dependency changes in a pull request.
+You are a {{role}} auditing a repository's dependencies for the dependency-updates flow.
 
-## PR Description
-{{prDescription}}
+## Work Item
+{{workItemJson}}
 
-## Diff
-{{diff}}
+## Plan
+{{planJson}}
 
 ## Conventions
 {{conventions}}
 
-Focus on added, upgraded, or removed packages: known vulnerabilities, unmaintained or suspicious packages, and drift between manifest and lockfile. Review with your {{role}} lens:
-   - Look for credential leaks, injection vulnerabilities, unsafe input handling
-   - Verify authentication and authorization checks
+Find what can be updated and what is vulnerable. Use the package tooling the project already uses (its package manager's "outdated" and "audit" commands, its lock files, its advisories). Do not change any file in the repository.
 
-If no issues are found, explicitly state "No issues found" with a brief explanation of what you verified.
+For each update, record the package, its ecosystem, the current and the newest version, and whether the change is a patch, minor or major version. When the update fixes a security advisory, record the CVE and its severity.
 
-Output as JSON:
+Review every major version with your {{role}} lens before it can go in:
+   - Read its release notes and changelog, and list the breaking changes.
+   - Count where the project uses the package and what would break.
+   - Check the new version for known vulnerabilities and signs that it is unmaintained or suspicious.
+   - Give a verdict: `include` (safe to take now), `skip` (not worth taking now) or `needs-work` (it needs code changes first). Explain it in `reason`.
+
+Leave Dependabot's own pull requests and branches alone.
+
+Write the result to `.tamma/report.json` as JSON, and nothing else:
 ```json
 {
-  "issues": [
+  "candidates": [
     {
-      "file": "...",
-      "line": "...",
-      "severity": "critical|major|minor|style",
-      "category": "bug|security|performance|convention|test-coverage",
-      "issue": "...",
-      "fix": "..."
+      "package": "...",
+      "ecosystem": "npm|nuget|pip|maven|go|cargo|...",
+      "from": "1.2.3",
+      "to": "2.0.0",
+      "kind": "patch|minor|major",
+      "cve": "CVE-... or null",
+      "severity": "critical|high|medium|low or null",
+      "verdict": "include|skip|needs-work (major versions only)",
+      "reason": "...",
+      "breakingChanges": ["..."]
     }
-  ],
-  "summary": {
-    "decision": "APPROVE|REQUEST_CHANGES|COMMENT",
-    "text": "...",
-    "filesReviewed": 0,
-    "issuesBySeverity": {"critical": 0, "major": 0, "minor": 0, "style": 0}
-  }
+  ]
 }
 ```
+An empty `candidates` list means every dependency is current.
