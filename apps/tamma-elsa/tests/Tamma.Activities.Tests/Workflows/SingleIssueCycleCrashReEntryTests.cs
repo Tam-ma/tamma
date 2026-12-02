@@ -1104,7 +1104,7 @@ public class SingleIssueCycleCrashReEntryTests
                 return Json(HttpStatusCode.OK, new { renderedTemplate = "Review this pull request.", renderedSystemPrompt = "" });
             }
             if (path.EndsWith("/capabilities", StringComparison.Ordinal))
-                return Json(HttpStatusCode.OK, new { success = true, platformKind = world.PlatformKind, capabilities = world.SupportsCi ? new[] { "ci-trigger", "ci-monitor" } : Array.Empty<string>() });
+                return Json(HttpStatusCode.OK, new { success = true, platformKind = world.PlatformKind, capabilities = world.SupportsCi ? new[] { "Actions" } : Array.Empty<string>() });
             if (path.EndsWith("/commits", StringComparison.Ordinal))
                 return world.BranchHead is null
                     ? Json(HttpStatusCode.OK, new { success = false, outcome = "platform_error" })

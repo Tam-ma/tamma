@@ -165,6 +165,42 @@ public class GitMediationServiceTests
     }
 
     [Test]
+    public async Task SyncBranch_DeniedTenantCannotReadOrUpdateThePullRequest()
+    {
+        Deny();
+
+        var result = await _sut.SyncPullRequestBranchAsync(_tenant, Repo, 15, SyncBody());
+        var candidates = await _sut.ListConflictingTammaPullRequestsAsync(_tenant, Repo, "main");
+
+        result.FailureCode.Should().Be(GitFailureCodes.RepoNotAuthorized);
+        candidates.Should().BeNull();
+        _authorizer.Verify(a => a.AuthorizeAsync(_tenant, Repo, It.IsAny<CancellationToken>()), Times.Exactly(2));
+        _resolver.VerifyNoOtherCalls();
+        _client.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task ListConflictingTammaPullRequests_RequiresAConfirmedConflict()
+    {
+        Allow();
+        ResolveDriver(GitCredentialSources.Byok);
+        var first = Pr("15", source: "tamma/15-a") with { AuthorLogin = "tamma-app[bot]", SourceRepository = Repo };
+        var second = Pr("16", source: "adl/16-b") with { AuthorLogin = "tamma-app[bot]", SourceRepository = Repo };
+        var human = Pr("17", source: "tamma/17-c") with { AuthorLogin = "alice", SourceRepository = Repo };
+        _client.Setup(c => c.ListOpenPullRequestsAsync("acme", "widgets", "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok<IReadOnlyList<PullRequest>>(new[] { first, second, human }));
+        _client.Setup(c => c.GetPullRequestAsync("acme", "widgets", "15", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(first with { Mergeable = false, MergeableState = "dirty" }));
+        _client.Setup(c => c.GetPullRequestAsync("acme", "widgets", "16", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Ok(second with { Mergeable = true, MergeableState = "behind" }));
+
+        var candidates = await _sut.ListConflictingTammaPullRequestsAsync(_tenant, Repo, "main");
+
+        candidates!.Select(pr => pr.Number).Should().Equal("15");
+        _client.Verify(c => c.GetPullRequestAsync("acme", "widgets", "17", It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
     public async Task SyncBranch_Clean_IsUpToDate_NoUpdateCall()
     {
         Allow(); ResolveDriver(GitCredentialSources.Byok); PrWithState("clean");

@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.DependencyInjection;
 using Tamma.Api.Services.Git;
 using Tamma.Core.BranchSync;
+using Tamma.Core.Git;
 using Tamma.Core.Logging;
 using Tamma.Platforms.Abstractions;
 using PModels = Tamma.Platforms.Abstractions.Models;
@@ -43,12 +44,12 @@ public sealed class BasePushBranchSyncWebhookHandler : IWebhookHandler
         var baseBranch = PushedBranch(evt.ParsedJson);
         var repo = evt.RepoFullName;
         // A push to a Tamma branch is the cycle's own work, not a base that moved.
-        if (baseBranch is null || string.IsNullOrWhiteSpace(repo) || BranchSyncDecision.IsTammaBranch(baseBranch))
+        if (baseBranch is null || string.IsNullOrWhiteSpace(repo) || TammaBranchNames.IsTammaBranch(baseBranch))
             return;
 
         using var scope = _scopeFactory.CreateScope();
         var git = scope.ServiceProvider.GetRequiredService<IGitMediationService>();
-        var prs = await git.ListOpenPullRequestsAsync(evt.TenantId, repo, baseBranch, ct).ConfigureAwait(false);
+        var prs = await git.ListConflictingTammaPullRequestsAsync(evt.TenantId, repo, baseBranch, ct).ConfigureAwait(false);
         if (prs is null)
         {
             _logger.LogWarning("Could not list open pull requests on {Base} in {Repo}; no branch-sync started",
@@ -98,7 +99,7 @@ public sealed class BasePushBranchSyncWebhookHandler : IWebhookHandler
             ["prNumber"] = int.TryParse(pr.Number, out var n) ? n : 0,
             ["branchName"] = pr.SourceBranch,
             ["baseBranch"] = baseBranch,
-            ["issueNumber"] = BranchSyncDecision.IssueNumberFromBranch(pr.SourceBranch),
+            ["issueNumber"] = TammaBranchNames.IssueNumber(pr.SourceBranch) ?? 0,
             ["tenantId"] = tenantId?.ToString("D") ?? "",
             ["workItemJson"] = JsonSerializer.Serialize(new { title = pr.Title, body = pr.Body }),
             ["reTest"] = true,

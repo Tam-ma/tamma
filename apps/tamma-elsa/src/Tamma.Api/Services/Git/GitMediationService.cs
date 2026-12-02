@@ -2,6 +2,7 @@ using System.Text.Json;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.ADL;
 using Tamma.Core.BranchSync;
+using Tamma.Core.Git;
 using Tamma.Core.Logging;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -195,7 +196,7 @@ public sealed class GitMediationService : IGitMediationService
             () => SetPullRequestDraftCoreAsync(tenantId, repo, prNumber, body, ct));
     }
 
-    public async Task<IReadOnlyList<PModels.PullRequest>?> ListOpenPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default)
+    public async Task<IReadOnlyList<PModels.PullRequest>?> ListConflictingTammaPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default)
     {
         try
         {
@@ -238,7 +239,7 @@ public sealed class GitMediationService : IGitMediationService
            && !pr.IsDraft
            && (baseBranch is null || string.Equals(pr.TargetBranch, baseBranch, StringComparison.Ordinal))
            && string.Equals(pr.SourceRepository, repo, StringComparison.OrdinalIgnoreCase)
-           && BranchSyncDecision.IsTammaBranch(pr.SourceBranch)
+           && TammaBranchNames.IsTammaBranch(pr.SourceBranch)
            && BranchSyncDecision.IsTammaAuthor(pr.AuthorLogin);
 
     public Task<GitMediationResult> SyncPullRequestBranchAsync(Guid? tenantId, string repo, int prNumber, SyncBranchRequest body, CancellationToken ct = default)

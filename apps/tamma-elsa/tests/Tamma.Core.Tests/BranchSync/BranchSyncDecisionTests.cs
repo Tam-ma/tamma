@@ -30,17 +30,6 @@ public class BranchSyncDecisionTests
     public void IsTammaAuthor_RecognizesOnlyTammaBots(string author, bool expected)
         => BranchSyncDecision.IsTammaAuthor(author).Should().Be(expected);
 
-    [TestCase("tamma/42-add-x", true, 42)]
-    [TestCase("adl/7-fix", true, 7)]
-    [TestCase("feature/42-x", false, 0)]
-    [TestCase("tamma/no-number", true, 0)]
-    [TestCase(null, false, 0)]
-    public void Branches(string? branch, bool isTamma, int issue)
-    {
-        BranchSyncDecision.IsTammaBranch(branch).Should().Be(isTamma);
-        BranchSyncDecision.IssueNumberFromBranch(branch).Should().Be(issue);
-    }
-
     [TestCase("rebase", true)]
     [TestCase(" Rebase ", true)]
     [TestCase("merge", false)]

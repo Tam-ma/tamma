@@ -91,7 +91,6 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
                 {
                     conventions = conventionsElement.GetString() ?? "";
                 }
-
             }
             else
             {

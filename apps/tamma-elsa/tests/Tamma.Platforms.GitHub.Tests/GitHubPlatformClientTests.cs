@@ -542,7 +542,7 @@ public sealed class GitHubPlatformClientTests
                 {"sha":"early", "author":{"login":"{{author}}"}, "committer":{"login":"tamma[bot]"},
                  "commit":{"verification":{"verified":{{(verified ? "true" : "false")}} } } },
                 {"sha":"head", "author":{"login":"tamma[bot]"}, "committer":{"login":"tamma[bot]"},
-                 "commit":{"verification":{"verified":true}}}
+                 "commit":{"verification":{"verified":true } } }
             ]}
             """);
 

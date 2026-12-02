@@ -232,6 +232,11 @@ jobs:
             BASE_BRANCH="$(jq -r '.baseBranch // "main"' "$TAMMA_DIR/plan.json")"
             [ "$GITHUB_REF_NAME" = "$BASE_BRANCH" ] && [ "$BASE_BRANCH" != "$BRANCH_NAME" ] \
               || resolve_fail "Conflict resolution must use the pull request base branch's runner."
+            # A queued run can find the base already merged by the earlier run.
+            if git merge-base --is-ancestor "$GITHUB_SHA" HEAD; then
+              touch "$TAMMA_DIR/sync-up-to-date"
+              exit 0
+            fi
             # A conflicting merge exits non-zero but leaves MERGE_HEAD; any other
             # failure (unrelated histories, a dirty tree) leaves none and stops here.
             if ! git -c user.name="tamma-agent[bot]" -c user.email="tamma-agent[bot]@users.noreply.github.com" \
@@ -240,11 +245,12 @@ jobs:
             fi
             git diff --name-only --diff-filter=U -z > "$TAMMA_DIR/conflicts.zlist"
             while IFS= read -r -d '' file; do
-              case "/${file,,}" in
+              case "/$(printf '%s' "$file" | tr '[:upper:]' '[:lower:]')" in
                 */migrations/*|*/migration/*|*/db/migrate/*|*/database/changes/*|*/liquibase/*|*/flyway/*|\
                 */.github/workflows/*|*/.github/actions/*|*/.gitlab/*|*/.gitlab-ci.yml|*/.circleci/*|*/.buildkite/*|*/.drone.yml|\
                 */jenkinsfile|*/azure-pipelines*.yml|*/bitbucket-pipelines.yml|*/ci/*|*/infra/*|*/infrastructure/*|*/deploy/*|*/.gitea/workflows/*)
-                  resolve_fail "A person must resolve the conflict in ${file@Q}."
+                  printf -v quoted '%q' "$file"
+                  resolve_fail "A person must resolve the conflict in ${quoted}."
                   ;;
               esac
             done < "$TAMMA_DIR/conflicts.zlist"
@@ -386,6 +392,9 @@ jobs:
           TAMMA_CLAUDE_EXTRA_ARGS: ${{ vars.TAMMA_CLAUDE_EXTRA_ARGS }}
         run: |
           set -euo pipefail
+          if [ "$TAMMA_TASK" = "resolve-conflicts" ] && [ -f "$TAMMA_DIR/sync-up-to-date" ]; then
+            exit 0
+          fi
           # Provider dispatch seam: one script per agent, all producing the same
           # side effects (edited working tree + .tamma/{agent.log,tokens,agent-version}).
           # Adding an agent = add a script + a case branch; nothing else moves.
@@ -420,7 +429,8 @@ jobs:
             while IFS= read -r -d '' f; do
               if ! jq -e --arg p "$f" '[.files[] | select(.path == $p)] | length == 1 and .[0].status == "resolved"' \
                   "$TAMMA_DIR/conflicts.json" >/dev/null 2>&1; then
-                unsure="${unsure}${unsure:+, }${f@Q}"
+                printf -v quoted '%q' "$f"
+                unsure="${unsure}${unsure:+, }${quoted}"
               fi
             done < "$TAMMA_DIR/conflicts.zlist"
             if [ -n "$unsure" ]; then
@@ -495,7 +505,7 @@ jobs:
               exit 1
             fi
             while IFS= read -r -d '' f; do
-              if git grep --cached -Iq -E '^(<{7,}|>{7,}|[|]{7,})( |$)' -- "$f"; then
+              if git --literal-pathspecs grep --cached -Iq -E '^(<{7,}|>{7,}|[|]{7,})( |$)' -- "$f"; then
                 printf 'unsure: conflict markers left in %q\n' "$f" | tee "$TAMMA_DIR/agent-error.txt"
                 exit 1
               fi

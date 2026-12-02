@@ -406,7 +406,7 @@ public class GitEndpointsTests
             return Task.FromResult(new GitMediationResult { Success = true, Outcome = "UpToDate", PrNumber = prNumber });
         }
 
-        public Task<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?> ListOpenPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default)
+        public Task<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?> ListConflictingTammaPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?>(Array.Empty<Tamma.Platforms.Abstractions.Models.PullRequest>());
     }
 

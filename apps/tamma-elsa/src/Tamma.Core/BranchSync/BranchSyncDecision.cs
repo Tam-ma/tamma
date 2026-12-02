@@ -52,26 +52,6 @@ public static class BranchSyncDecision
     }
 
     /// <summary>
-    /// True for a branch Tamma opened: <c>tamma/</c>, or the older <c>adl/</c> prefix.
-    /// </summary>
-    public static bool IsTammaBranch(string? branch)
-    {
-        var b = branch?.Trim() ?? "";
-        return b.StartsWith("tamma/", StringComparison.Ordinal) || b.StartsWith("adl/", StringComparison.Ordinal);
-    }
-
-    /// <summary>The issue number in a Tamma branch name (<c>adl/42-title</c>,
-    /// <c>tamma/42-title</c>), or 0.</summary>
-    public static int IssueNumberFromBranch(string? branch)
-    {
-        var b = branch?.Trim() ?? "";
-        var slash = b.IndexOf('/');
-        if (slash < 0 || !IsTammaBranch(b)) return 0;
-        var digits = new string(b[(slash + 1)..].TakeWhile(char.IsAsciiDigit).ToArray());
-        return int.TryParse(digits, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var n) ? n : 0;
-    }
-
-    /// <summary>
     /// The repo's branch-update setting from <c>.tamma/config.json</c>
     /// (<c>"branchUpdate": "merge" | "rebase"</c>). Anything but "rebase" is merge.
     /// </summary>

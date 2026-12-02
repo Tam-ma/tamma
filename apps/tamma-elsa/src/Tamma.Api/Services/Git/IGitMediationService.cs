@@ -101,10 +101,10 @@ public interface IGitMediationService
     /// <c>UpToDate</c>, <c>Updated</c>, <c>Conflict</c> (all success), or an error.</summary>
     Task<GitMediationResult> SyncPullRequestBranchAsync(Guid? tenantId, string repo, int prNumber, SyncBranchRequest body, CancellationToken ct = default);
 
-    /// <summary>branch-sync (base pushed) — the open pull requests that target
+    /// <summary>branch-sync (base pushed) — confirmed conflicts on open Tamma pull requests that target
     /// <paramref name="baseBranch"/>, or null when the tenant may not use the repo or the
     /// platform cannot list them. Read only; no audit event.</summary>
-    Task<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?> ListOpenPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default);
+    Task<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?> ListConflictingTammaPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default);
 }
 
 /// <summary>The answer to "may this commenter answer Tamma's clarifying questions?".</summary>
