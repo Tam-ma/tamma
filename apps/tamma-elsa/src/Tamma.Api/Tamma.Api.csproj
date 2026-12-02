@@ -87,7 +87,8 @@
        context is therefore apps/tamma-elsa (not src/) — see Dockerfile. Loaded by
        Services/Runner/EmbeddedRunnerTemplate.cs, which maps
        TammaRunner/workflows/* → .github/workflows/* and
-       TammaRunner/scripts/* → .github/tamma/scripts/* (executable). -->
+       TammaRunner/scripts/* → .github/tamma/scripts/* (*.sh executable; the
+       vendored secret-paths.v1.json is data). -->
   <PropertyGroup>
     <TammaRunnerDir>$(MSBuildThisFileDirectory)..\..\runner\github-actions\</TammaRunnerDir>
   </PropertyGroup>
@@ -95,7 +96,7 @@
     <EmbeddedResource Include="$(TammaRunnerDir)*.yml">
       <LogicalName>TammaRunner/workflows/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
-    <EmbeddedResource Include="$(TammaRunnerDir)scripts\*.sh">
+    <EmbeddedResource Include="$(TammaRunnerDir)scripts\*.sh;$(TammaRunnerDir)scripts\*.json">
       <LogicalName>TammaRunner/scripts/%(Filename)%(Extension)</LogicalName>
     </EmbeddedResource>
   </ItemGroup>

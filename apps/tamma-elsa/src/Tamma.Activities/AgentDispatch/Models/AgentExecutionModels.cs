@@ -194,7 +194,23 @@ public sealed record AgentResultArtifact(
     string AgentProvider,
     string? AgentVersion,
     ReviewVerdict? Review = null,
-    Tamma.Core.Security.SecurityScanReport? SecurityScan = null);
+    Tamma.Core.Security.SecurityScanReport? SecurityScan = null,
+    AgentHygieneReceipt? Hygiene = null);
+
+/// <summary>
+/// The runner's secret-file check before it commits (tamma-desktop
+/// <c>docs/spec/REPO-HYGIENE-CONTRACT.md</c>, workflow <c>git-commit-push</c>,
+/// step <c>hygiene-check</c>). Counts only — the runner never reports paths.
+/// </summary>
+/// <param name="Outcome"><c>clean</c>, <c>secret-staged</c> or <c>failed</c>.</param>
+/// <param name="WorkflowOutcome"><c>pushed</c>, <c>blocked-secret</c> or <c>failed</c>.</param>
+/// <param name="SecretCount">How many staged files matched the secret list.</param>
+public sealed record AgentHygieneReceipt(
+    string WorkflowId,
+    string StepId,
+    string Outcome,
+    string WorkflowOutcome,
+    int SecretCount);
 
 /// <summary>
 /// The structured verdict of a <c>task=review</c> run (result.json <c>review</c>). Present

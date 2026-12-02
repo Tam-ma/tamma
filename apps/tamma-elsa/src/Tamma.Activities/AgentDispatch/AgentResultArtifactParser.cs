@@ -82,7 +82,8 @@ public static class AgentResultArtifactParser
                 AgentProvider: Clamp(ReadString(root, "agent_provider"), MaxShortStringChars) ?? "claude-code",
                 AgentVersion: Clamp(ReadString(root, "agent_version"), MaxShortStringChars),
                 Review: ReadReview(root),
-                SecurityScan: ReadSecurityScan(root));
+                SecurityScan: ReadSecurityScan(root),
+                Hygiene: ReadHygiene(root));
         }
         catch (JsonException)
         {
@@ -129,6 +130,20 @@ public static class AgentResultArtifactParser
             }
         }
         return new ReviewVerdict(decision, Clamp(ReadString(r, "summary"), MaxReviewTextChars) ?? string.Empty, comments);
+    }
+
+    private static AgentHygieneReceipt? ReadHygiene(JsonElement root)
+    {
+        if (!root.TryGetProperty("hygiene", out var h) || h.ValueKind != JsonValueKind.Object) return null;
+        var secrets = h.TryGetProperty("counts", out var c) && c.ValueKind == JsonValueKind.Object
+            ? ReadInt(c, "secret") ?? 0
+            : 0;
+        return new AgentHygieneReceipt(
+            WorkflowId: Clamp(ReadString(h, "workflow_id"), MaxShortStringChars) ?? string.Empty,
+            StepId: Clamp(ReadString(h, "step_id"), MaxShortStringChars) ?? string.Empty,
+            Outcome: Clamp(ReadString(h, "outcome"), MaxShortStringChars) ?? string.Empty,
+            WorkflowOutcome: Clamp(ReadString(h, "workflow_outcome"), MaxShortStringChars) ?? string.Empty,
+            SecretCount: Math.Max(0, secrets));
     }
 
     public static string? Clamp(string? value, int maxChars)
