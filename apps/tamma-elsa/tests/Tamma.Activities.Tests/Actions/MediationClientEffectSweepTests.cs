@@ -250,6 +250,8 @@ public class MediationClientEffectSweepTests
                 "engine-mediated git write"),
             [ExternalEffect.GitPullRequestSyncBranch] = new(SiteKind.MediationClient, "SyncPullRequestBranchAsync",
                 "engine-mediated git write (branch-sync)"),
+            [ExternalEffect.GitPullRequestReviewReply] = new(SiteKind.MediationClient, "ReplyToReviewThreadAsync",
+                "engine-mediated git write (pr-review-feedback thread reply)"),
 
             // ── Story 31-13 — the formerly-ungoverned issue callbacks. RouteOnly:
             // called by IssueCallbackClient / HttpTriageApplyClient, NOT the engine's
@@ -681,15 +683,26 @@ public class MediationClientEffectSweepTests
             + "GetClarificationAnswersAsync direction: gating the scan on the delete's governance "
             + "would require clearing the delete gate to learn whether any delete is needed, so a "
             + "denial would stop the run before it could keep anything."),
+
+        new("GetReviewThreadsAsync", "2026-12-02", "pr-review-feedback",
+            "read-only: pr-review-feedback's CHECK STEP (GET /api/v1/git/{owner}/{repo}/pull-requests/"
+            + "{n}/review-threads). It ASKS which review threads on Tamma's own pull request are still "
+            + "open, so the workflow can decide whether there is anything to fix or answer BEFORE any "
+            + "write runs, and it changes nothing outside Tamma; the actions it decides about "
+            + "(effect:git.pull-request.review-reply, the label and comment writes) are separately "
+            + "catalogued and bound. Mapping the read to an ExternalEffect would be circular in the "
+            + "GetClarificationAnswersAsync direction: gating the check on the reply's governance would "
+            + "require clearing the reply gate to learn whether a reply is needed, so a denial would "
+            + "deadlock the run at its first step instead of ending it cleanly."),
     ];
 
     /// <summary>The exception set's own count pin — RE-SEEDED 2026-11-26 (Story 35-6)
     /// at 3 when GetTokenQuotaAsync was admitted, and 2026-12-01 (PR #591) at 4 when
     /// GetClarificationAnswersAsync was admitted, and 2026-12-02 (branch-cleanup) at 5 when
-    /// ScanBranchesForCleanupAsync was admitted; a re-seed is a two-file edit (this
+    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6; a re-seed is a two-file edit (this
     /// seed + the RatchetDisciplineTests registry) made deliberately visible in the
     /// diff, per the D17 admission rule.</summary>
-    internal static readonly int[] NonEffectExceptionPinHistory = [5];
+    internal static readonly int[] NonEffectExceptionPinHistory = [6];
 
     /// <summary>
     /// The value <see cref="NonEffectExceptionPinHistory"/> was SEEDED at, and the
@@ -698,7 +711,7 @@ public class MediationClientEffectSweepTests
     /// named seed rather than an invisible edit to the array's first element
     /// (review F3).
     /// </summary>
-    internal const int NonEffectExceptionPinSeed = 5;
+    internal const int NonEffectExceptionPinSeed = 6;
 
     /// <summary>See <see cref="NonEffectExceptionPinSeed"/>.</summary>
     internal const int NonEffectPinSeed = 19;
@@ -911,9 +924,11 @@ public class MediationClientEffectSweepTests
         // branch-cleanup check step's read. Accounted for by a fifth D17 reviewed exception.
         // 48 → 49 (branch-sync): + SyncPullRequestBranchAsync, a governed effect
         // (effect:git.pull-request.sync-branch).
-        discovered.Should().HaveCount(49,
-            "the mediation surface is pinned exactly: 25 effect-performing + 19 baselined "
-            + "non-effect + 5 reviewed-exception methods. A change here is a new (or removed) "
+        // 49 → 51 (pr-review-feedback, 2026-12-02): + ReplyToReviewThreadAsync (governed effect
+        // git.pull-request.review-reply) and GetReviewThreadsAsync (a sixth D17 reviewed exception).
+        discovered.Should().HaveCount(51,
+            "the mediation surface is pinned exactly: 26 effect-performing + 19 baselined "
+            + "non-effect + 6 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
     }
@@ -968,9 +983,9 @@ public class MediationClientEffectSweepTests
             .Where(m => m.GetCustomAttributes<PerformsEffectAttribute>(inherit: false).Any())
             .ToList();
 
-        attributed.Should().HaveCount(25,
-            "all 25 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
-            + "PR-lifecycle verbs + branch-sync's sync-branch; the merge method carries three since Story 43-12's per-target "
+        attributed.Should().HaveCount(26,
+            "all 26 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
+            + "PR-lifecycle verbs + branch-sync's sync-branch + pr-review-feedback's thread reply; the merge method carries three since Story 43-12's per-target "
             + "split, but it is still ONE method). If this is 0 the attributes were stripped and the "
             + "agreement check below is vacuous; if it is higher, a method was attributed without a "
             + "corresponding EffectPerformingSites entry — decide which effect it performs, in the "
@@ -1006,12 +1021,12 @@ public class MediationClientEffectSweepTests
     public void MediationClientSites_countIsPinned()
     {
         EffectPerformingSites.Values.Count(s => s.Kind == SiteKind.MediationClient)
-            .Should().Be(27,
-                "26 -> 27 (branch-sync): git.pull-request.sync-branch via SyncPullRequestBranchAsync. "
-                + "17 -> 19 (Story 43-12): the coarse git.pull-request.merge (1 MediationClient entry) is "
+            .Should().Be(28,
+                "17 -> 19 (Story 43-12): the coarse git.pull-request.merge (1 MediationClient entry) is "
                 + "retired and replaced by the per-target trio git.merge.{dev,qa,main} (3 entries, all "
                 + "sharing MergePullRequestAsync). 19 -> 26 (Story 31-13, step 8): the 7 PR-lifecycle "
-                + "verbs flip from RouteOnly to MediationClient as their TammaApiClient methods land. A "
+                + "verbs flip from RouteOnly to MediationClient as their TammaApiClient methods land. 26 -> 28: "
+                + "git.pull-request.sync-branch and git.pull-request.review-reply. A "
                 + "change here means a mediation method became (or stopped being) a governed effect — "
                 + "that is a governance decision, not a refactor.");
     }
@@ -1101,13 +1116,12 @@ public class MediationClientEffectSweepTests
         // the MEMBERSHIP makes admitting a method a sentence a reviewer reads.
         ReviewedNonEffectExceptions.Select(e => e.Method)
             .Should().BeEquivalentTo(
-                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync" },
+                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync" },
                 "these methods, and only these methods, are D17 reviewed exceptions "
                 + "(EvaluateGovernanceAsync: Story 43-9; GetGitPlatformCapabilitiesAsync: Epic 31 "
                 + "P2's §4 capability probe; GetTokenQuotaAsync: Story 35-6's pre-flight plan "
                 + "token-quota probe; GetClarificationAnswersAsync: PR #591's clarification re-entry "
-                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step). Admitting "
-                + "another is a governance decision: name it "
+                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step). Admitting another is a governance decision: name it "
                 + "here, argue the circularity in its justification, and do NOT pay for it by "
                 + "dropping the baseline pin.");
     }

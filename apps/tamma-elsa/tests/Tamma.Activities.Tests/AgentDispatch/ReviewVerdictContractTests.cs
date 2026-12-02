@@ -52,18 +52,6 @@ public class ReviewVerdictContractTests
     }
 
     [Test]
-    public void ReviewFix_AnalysesTheVerdictComments_AsChangeRequests()
-    {
-        var analysis = AnalyzeReviewActivity.AnalyzeSuppliedComments(
-            """[{"File":"a.cs","Line":3,"Comment":"Consider renaming this","Severity":"major"}]""")!;
-        analysis.HasActionableComments.Should().BeTrue("a reviewer comment in a request_changes verdict is a change request");
-        Tamma.Activities.ADL.Models.ReviewCommentCategory.IsActionable(analysis.FixItems.Single().Category).Should().BeTrue();
-        AnalyzeReviewActivity.AnalyzeSuppliedComments("""[{"File":"a.cs","Comment":"why?","Severity":"major"}]""")!
-            .FixItems.Single().Category.Should().Be("bug", "a question-shaped major comment is still a change request");
-        AnalyzeReviewActivity.AnalyzeSuppliedComments("not json").Should().BeNull();
-    }
-
-    [Test]
     public void ReviewPlan_CarriesThePromptBaseBranchAndPr()
     {
         var json = ResolveReviewPromptActivity.BuildReviewPlanJson("Review it.", "You are a senior dev.", "develop", 3, "u", "{}");

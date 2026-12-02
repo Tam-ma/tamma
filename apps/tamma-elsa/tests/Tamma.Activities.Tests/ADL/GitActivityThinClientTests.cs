@@ -166,7 +166,7 @@ public class GitActivityThinClientTests
         typeof(CreatePullRequestActivity),
         typeof(MergePullRequestActivity),
         typeof(UpdateIssueStatusActivity),
-        typeof(AnalyzeReviewActivity),
+        typeof(CollectReviewThreadsActivity),
     };
 
     [Test]
@@ -221,7 +221,7 @@ public class GitActivityThinClientTests
         foreach (var name in new[]
         {
             "CreateBranchActivity.cs", "CreatePullRequestActivity.cs", "MergePullRequestActivity.cs",
-            "UpdateIssueStatusActivity.cs", "AnalyzeReviewActivity.cs",
+            "UpdateIssueStatusActivity.cs", "CollectReviewThreadsActivity.cs",
         })
         {
             var text = File.ReadAllText(Path.Combine(adlDir, name));

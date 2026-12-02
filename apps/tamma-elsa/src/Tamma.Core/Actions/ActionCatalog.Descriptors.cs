@@ -455,6 +455,8 @@ public static partial class ActionCatalog
         // (the create branch / PR zone): reversible by reverting the merge commit.
         Effect(ExternalEffect.GitPullRequestSyncBranch, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Sync pull request branch", "Merge (or rebase) the base branch into a Tamma pull request branch.",
             "POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync — GitEndpoints.SyncPullRequestBranch", min: 35),
+        Effect(ExternalEffect.GitPullRequestReviewReply, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Reply in PR review thread", "Reply inside a pull request review thread, and resolve it when asked.",
+            "POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/review-threads/reply — GitEndpoints.ReplyToReviewThread", min: 35),
         // Story 40-1 AC7 — runner scaffold. Level 35 (create branch / PR zone): the
         // install creates a branch + commit and OPENS A PR; nothing lands on the
         // default branch until a person merges it. Reversible (close the PR /

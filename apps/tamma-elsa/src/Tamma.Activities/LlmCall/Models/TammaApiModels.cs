@@ -546,10 +546,43 @@ public sealed record GitCallResponse
     [JsonPropertyName("releaseUrl")] public string? ReleaseUrl { get; init; }
     [JsonPropertyName("releaseTag")] public string? ReleaseTag { get; init; }
 
+    // pr-review-feedback — review threads that need an answer, people to re-request.
+    [JsonPropertyName("reviewThreads")] public IReadOnlyList<ReviewThreadDto>? ReviewThreads { get; init; }
+    [JsonPropertyName("changesRequestedBy")] public IReadOnlyList<string>? ChangesRequestedBy { get; init; }
+    [JsonPropertyName("threadResolved")] public bool? ThreadResolved { get; init; }
+
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("platformStatusCode")] public int? PlatformStatusCode { get; init; }
     [JsonPropertyName("correlationId")] public string? CorrelationId { get; init; }
+}
+
+/// <summary>A pull request review thread that needs an answer from Tamma. <see cref="IsBot"/>
+/// is true when the thread was started by a bot. Comments are oldest first.</summary>
+public sealed record ReviewThreadDto
+{
+    [JsonPropertyName("id")] public string Id { get; init; } = string.Empty;
+    [JsonPropertyName("path")] public string? Path { get; init; }
+    [JsonPropertyName("line")] public int? Line { get; init; }
+    [JsonPropertyName("isBot")] public bool IsBot { get; init; }
+    [JsonPropertyName("comments")] public IReadOnlyList<ReviewThreadCommentDto> Comments { get; init; } = Array.Empty<ReviewThreadCommentDto>();
+}
+
+/// <summary>One comment in a <see cref="ReviewThreadDto"/>.</summary>
+public sealed record ReviewThreadCommentDto
+{
+    [JsonPropertyName("author")] public string Author { get; init; } = string.Empty;
+    [JsonPropertyName("isBot")] public bool IsBot { get; init; }
+    [JsonPropertyName("body")] public string Body { get; init; } = string.Empty;
+}
+
+/// <summary>Engine→API body for <c>POST .../pull-requests/{n}/review-threads/reply</c>.</summary>
+public sealed record GitReviewThreadReplyRequest
+{
+    [JsonPropertyName("threadId")] public string ThreadId { get; init; } = string.Empty;
+    [JsonPropertyName("body")] public string Body { get; init; } = string.Empty;
+    [JsonPropertyName("resolve")] public bool Resolve { get; init; }
+    [JsonPropertyName("correlationId")] public string CorrelationId { get; init; } = string.Empty;
 }
 
 /// <summary>

@@ -27,7 +27,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 15 | **Debugging** | `debugging` | Diagnose, try a fix per hypothesis, re-test | [Details](Workflow-Debugging) |
 | 16 | **Debug Diagnosis** | `debug-diagnosis` | Produces a typed diagnosis through the document lifecycle | [Details](Workflow-Debug-Diagnosis) |
 | 17 | **Code Review** | `code-review` | Mentorship review loop: PR, guidance, fixes, merge | [Details](Workflow-Code-Review) |
-| 18 | **Review Fix** | `review-fix` | Turns PR review comments into fixes | [Details](Workflow-Review-Fix) |
+| 18 | **PR Review Feedback** | `pr-review-feedback` | Handles review threads on Tamma pull requests | [Details](Workflow-PR-Review-Feedback) |
 | 19 | **Merge Approval** | `merge-approval` | Human gate: merge, test again or reject | [Details](Workflow-Merge-Approval) |
 | 20 | **Merge** | `merge` | Merges the PR, deletes the branch and optionally closes the issue | [Details](Workflow-Merge) |
 | 21 | **Deployment Pipeline** | `deployment-pipeline` | dev, staging and production with gates, retries and rollback | [Details](Workflow-Deployment-Pipeline) |

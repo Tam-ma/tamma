@@ -124,7 +124,8 @@ public class GitBranchCleanupScanMediationTests
 
         var evt = _events.Appended.Should().ContainSingle().Which;
         evt.Type.Should().Be(GitEventTypes.BranchCleanupScanSuccess);
-        (evt.Data + evt.Tags).Should().NotContain("1-a").And.NotContain("2-b");
+        (evt.Data + evt.Tags).Should()
+            .NotContain("tamma/1-a").And.NotContain("adl/2-b").And.NotContain("tamma/3-locked");
         evt.Data.Should().Contain("branchCount").And.Contain("incompleteCount");
     }
 

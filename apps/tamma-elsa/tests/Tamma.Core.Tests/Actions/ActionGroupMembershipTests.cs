@@ -184,6 +184,8 @@ public class ActionGroupMembershipTests
             "effect:git.pull-request.set-draft",
             // 19 -> 20 (branch-sync): the PR branch update.
             "effect:git.pull-request.sync-branch",
+            // 20 -> 21 (pr-review-feedback): reply in a review thread.
+            "effect:git.pull-request.review-reply",
             // 17 -> 18 (Story 40-1 AC7): the runner scaffold install.
             "effect:git.runner.install",
             // 18 -> 19: the reserved security-scan override (level 100, no performer).
@@ -357,7 +359,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_275()
+    public void The_per_group_counts_sum_to_276()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -396,7 +398,8 @@ public class ActionGroupMembershipTests
             [ActionGroup.CommandExecution] = 2,
             [ActionGroup.CiAndTest] = 4,
             [ActionGroup.SourceControlRead] = 2,
-            [ActionGroup.SourceControlWrite] = 20,
+            // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
+            [ActionGroup.SourceControlWrite] = 21,
             [ActionGroup.IssueTracking] = 25,
             [ActionGroup.DeployControl] = 9,
             [ActionGroup.ExternalComms] = 2,
@@ -438,8 +441,9 @@ public class ActionGroupMembershipTests
         // 271 → 272: source-control-write 18 → 19 (+effect:security.scan.override, reserved).
         // 272 → 273 (2026-12-01): + automation:desktop-cell-retention-service.
         // 273 → 275 (branch-sync): authoring 23 → 24 (+resolve-conflicts), source-control-write 19 → 20 (+git.pull-request.sync-branch).
-        // 275 → 274: deploy-control 10 → 9 (effect:deploy.uat retired).
-        counts.Values.Sum().Should().Be(274);
+        // 275 → 276 (pr-review-feedback): adds a source-control write.
+        // 276 → 275: deploy-control 10 → 9 (effect:deploy.uat retired).
+        counts.Values.Sum().Should().Be(275);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

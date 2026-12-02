@@ -82,7 +82,6 @@ public class ResumableStandardStructuralTests
             // PlanGenerationWorkflow + PlanReviewWorkflow burned down in Story 39-14 — both now
             // declare [ResumeBehavior(LatestStateReEntry)] with the ComputeReEntryPositionActivity gate.
             ["PullRequestWorkflow"] = "PR side-effect workflow, no suspend gate (burn-down: 39-15+).",
-            ["ReviewFixWorkflow"] = "review-fix loop, no human suspend gate (burn-down: 39-14+).",
             ["RotateSecretWorkflow"] = "platform secret-rotation saga, no document lifecycle (burn-down: n/a — platform).",
             // SingleIssueCycleWorkflow burned down in Story 40-2 (BookmarkSuspend) and declares Both
             // since Story 40-5 — WaitForAgentRunActivity suspend + ComputeTaskResumeIndexActivity re-entry.
