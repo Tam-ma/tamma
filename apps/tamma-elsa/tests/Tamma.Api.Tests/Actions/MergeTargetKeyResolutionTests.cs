@@ -141,6 +141,7 @@ public class MergeTargetKeyResolutionTests
         public Task<GitMediationResult> GetCommitsAsync(Guid? tenantId, string repo, string branch, DateTime? since, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> DeleteBranchAsync(Guid? tenantId, string repo, string branchName, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
+        public Task<GitMediationResult> ScanBranchesForCleanupAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> CreateReleaseAsync(Guid? tenantId, string repo, CreateReleaseRequest body, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> ClosePullRequestAsync(Guid? tenantId, string repo, int prNumber, ClosePrRequest body, CancellationToken ct = default) => throw new NotImplementedException();
         public Task<GitMediationResult> ReopenPullRequestAsync(Guid? tenantId, string repo, int prNumber, ReopenPrRequest body, CancellationToken ct = default) => throw new NotImplementedException();

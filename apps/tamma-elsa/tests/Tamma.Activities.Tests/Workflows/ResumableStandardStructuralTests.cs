@@ -65,6 +65,7 @@ public class ResumableStandardStructuralTests
             // [ResumeBehavior(LatestStateReEntry)] with the ComputeReEntryPositionActivity gate
             // (its diagnosis step is a debug-diagnosis document-lifecycle binding; the child lifecycle
             // owns the accept-gate bookmark this workflow awaits).
+            ["BranchCleanupWorkflow"] = "scheduled branch cleanup, fixed rules, runs to completion, no document lifecycle (burn-down: n/a — platform).",
             ["DeleteTenantWorkflow"] = "platform deprovisioning saga, no document lifecycle (burn-down: n/a — platform).",
             ["DeploymentPipelineWorkflow"] = "deploy pipeline, no document-decision suspend (burn-down: 39-15+).",
             ["DesignDeliveryWorkflow"] = "39-13 pre-ACCEPT delivery leaf (emit GENERATED/DELIVERED + deliver), runs to completion, no suspend/re-entry (burn-down: n/a — delivery leaf).",

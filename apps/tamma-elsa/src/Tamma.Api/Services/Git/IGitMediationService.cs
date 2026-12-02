@@ -58,6 +58,12 @@ public interface IGitMediationService
     /// composite exposes, distinct from the verified post-merge delete). Write op.</summary>
     Task<GitMediationResult> DeleteBranchAsync(Guid? tenantId, string repo, string branchName, string correlationId, CancellationToken ct = default);
 
+    /// <summary>branch-cleanup — list the repo's Tamma branches (<c>tamma/</c>, <c>adl/</c>) with
+    /// what the cleanup rules need: protection, PRs, the authors of the branch's own commits and
+    /// its newest commit time. A failed read for one branch marks that branch incomplete (the
+    /// caller keeps it). Read op — guard→token→platform→one event (counts only).</summary>
+    Task<GitMediationResult> ScanBranchesForCleanupAsync(Guid? tenantId, string repo, string correlationId, CancellationToken ct = default);
+
     /// <summary>
     /// Epic 38 follow-up #21 — create a GitHub release/tag for the shipped version
     /// (the deployment-pipeline release step). Write op —

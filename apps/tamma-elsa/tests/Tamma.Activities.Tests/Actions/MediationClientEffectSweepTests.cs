@@ -670,14 +670,26 @@ public class MediationClientEffectSweepTests
             + "comment's governance would require clearing the comment gate to learn whether a "
             + "comment is needed at all, so a denial would deadlock the clarification at its "
             + "re-entry instead of routing to the honest hand-off."),
+
+        new("ScanBranchesForCleanupAsync", "2026-12-02", "branch-cleanup workflow",
+            "read-only: the branch-cleanup CHECK STEP (GET /api/v1/git/{owner}/{repo}/"
+            + "branch-cleanup-scan). It ASKS which Tamma branches exist and what their PRs, commit "
+            + "authors and newest commit are, so the fixed rules can decide which branches to keep "
+            + "BEFORE any delete runs, and it changes nothing outside Tamma; the action it decides "
+            + "about (effect:git.branch.delete) is separately catalogued and bound at "
+            + "DeleteBranchAsync. Mapping the read to an ExternalEffect would be circular in the "
+            + "GetClarificationAnswersAsync direction: gating the scan on the delete's governance "
+            + "would require clearing the delete gate to learn whether any delete is needed, so a "
+            + "denial would stop the run before it could keep anything."),
     ];
 
     /// <summary>The exception set's own count pin — RE-SEEDED 2026-11-26 (Story 35-6)
     /// at 3 when GetTokenQuotaAsync was admitted, and 2026-12-01 (PR #591) at 4 when
-    /// GetClarificationAnswersAsync was admitted; a re-seed is a two-file edit (this
+    /// GetClarificationAnswersAsync was admitted, and 2026-12-02 (branch-cleanup) at 5 when
+    /// ScanBranchesForCleanupAsync was admitted; a re-seed is a two-file edit (this
     /// seed + the RatchetDisciplineTests registry) made deliberately visible in the
     /// diff, per the D17 admission rule.</summary>
-    internal static readonly int[] NonEffectExceptionPinHistory = [4];
+    internal static readonly int[] NonEffectExceptionPinHistory = [5];
 
     /// <summary>
     /// The value <see cref="NonEffectExceptionPinHistory"/> was SEEDED at, and the
@@ -686,7 +698,7 @@ public class MediationClientEffectSweepTests
     /// named seed rather than an invisible edit to the array's first element
     /// (review F3).
     /// </summary>
-    internal const int NonEffectExceptionPinSeed = 4;
+    internal const int NonEffectExceptionPinSeed = 5;
 
     /// <summary>See <see cref="NonEffectExceptionPinSeed"/>.</summary>
     internal const int NonEffectPinSeed = 19;
@@ -895,9 +907,11 @@ public class MediationClientEffectSweepTests
         // Accounted for by a third D17 reviewed exception.
         // 46 → 47 (PR #591, 2026-12-01): + GetClarificationAnswersAsync, the clarification
         // re-entry check step's read. Accounted for by a fourth D17 reviewed exception.
-        discovered.Should().HaveCount(47,
+        // 47 → 48 (branch-cleanup, 2026-12-02): + ScanBranchesForCleanupAsync, the
+        // branch-cleanup check step's read. Accounted for by a fifth D17 reviewed exception.
+        discovered.Should().HaveCount(48,
             "the mediation surface is pinned exactly: 24 effect-performing + 19 baselined "
-            + "non-effect + 4 reviewed-exception methods. A change here is a new (or removed) "
+            + "non-effect + 5 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
     }
@@ -1084,12 +1098,13 @@ public class MediationClientEffectSweepTests
         // the MEMBERSHIP makes admitting a method a sentence a reviewer reads.
         ReviewedNonEffectExceptions.Select(e => e.Method)
             .Should().BeEquivalentTo(
-                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync" },
+                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync" },
                 "these methods, and only these methods, are D17 reviewed exceptions "
                 + "(EvaluateGovernanceAsync: Story 43-9; GetGitPlatformCapabilitiesAsync: Epic 31 "
                 + "P2's §4 capability probe; GetTokenQuotaAsync: Story 35-6's pre-flight plan "
                 + "token-quota probe; GetClarificationAnswersAsync: PR #591's clarification re-entry "
-                + "check step). Admitting another is a governance decision: name it "
+                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step). Admitting "
+                + "another is a governance decision: name it "
                 + "here, argue the circularity in its justification, and do NOT pay for it by "
                 + "dropping the baseline pin.");
     }

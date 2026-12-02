@@ -53,6 +53,10 @@ public sealed record PullRequest(
     /// <summary>Platform-specific mergeable detail (GitHub
     /// <c>mergeable_state</c>: clean/dirty/blocked/…); null elsewhere.</summary>
     public string? MergeableState { get; init; }
+
+    /// <summary>When the PR was closed or merged; null while open or when the platform did
+    /// not report it.</summary>
+    public DateTimeOffset? ClosedAt { get; init; }
 }
 
 /// <summary>
