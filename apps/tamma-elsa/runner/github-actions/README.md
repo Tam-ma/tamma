@@ -11,13 +11,32 @@ workflow that runs on Tamma's own CI (Tamma's own copy under
 | `scripts/run-claude-code.sh` | `.github/tamma/scripts/run-claude-code.sh` | claude-code provider: install → run |
 | `scripts/run-security-scan.sh` | `.github/tamma/scripts/run-security-scan.sh` | The deterministic security scan (`task=security-scan`) |
 | `scripts/collect-results.sh` | `.github/tamma/scripts/collect-results.sh` | Assembles `.tamma/result.json` |
+| `scripts/check-secret-paths.sh` | `.github/tamma/scripts/check-secret-paths.sh` | Blocks the commit when a secret file is staged |
+| `scripts/secret-paths.v1.json` | `.github/tamma/scripts/secret-paths.v1.json` | Shared secret-file list, copied from tamma-desktop |
+| `tests/check-secret-paths.test.sh` | *(not installed)* | Shell tests for the secret check (run in CI) |
 | `result.schema.json` | *(not installed)* | The result contract, pinned to Tamma's parser |
 | `result.example.json` | *(not installed)* | Golden fixture used by `RunnerContractTests` |
-| `install-runner.sh` | *(not installed)* | Installs the four files above into a repo |
+| `install-runner.sh` | *(not installed)* | Installs the workflow and scripts above into a repo |
 
-All five installable/contract files carry a `# tamma-runner-version:` marker. The
+The workflow, the scripts and the installer carry a `# tamma-runner-version:` marker. The
 workflow refuses to run if the scripts' marker differs from its own — a
 half-upgraded install fails loud instead of running a mismatched contract.
+
+## Secret files are never committed
+
+Before the commit step commits, `check-secret-paths.sh` checks every staged
+path (`git diff --cached --name-only -z`, deletions excluded) against
+`secret-paths.v1.json`. It matches path and file name only and never reads a
+file. If a secret file is staged, nothing is committed or pushed, the commit
+step fails, and `result.json` reports `success: false` with
+`hygiene.workflow_outcome: "blocked-secret"` (step `hygiene-check`, outcome
+`secret-staged`). Logs and the result carry counts only, never paths. The
+contract is tamma-desktop `docs/spec/REPO-HYGIENE-CONTRACT.md`.
+
+`secret-paths.v1.json` is a byte copy of tamma-desktop's file at the commit in
+`SECRET_PATHS_PIN` (top of `check-secret-paths.sh`). CI compares the two. To
+update it, copy the new file, change the pin, and re-run
+`tests/check-secret-paths.test.sh` with `TAMMA_CHECK_PIN=1`.
 
 ## Install (SaaS / GitHub App)
 
@@ -225,7 +244,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.2.0 to enable code review and security scan" with the upgrade
+runner to 1.3.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 

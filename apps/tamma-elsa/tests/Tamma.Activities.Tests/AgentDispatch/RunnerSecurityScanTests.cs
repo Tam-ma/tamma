@@ -58,7 +58,8 @@ public class RunnerSecurityScanTests
             "the collector reads the scan step's outcome for a scan run");
         yaml.Should().Contain("for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do",
             "the install check covers the scan script");
-        ReadRunnerFile("install-runner.sh").Should().Contain("for script in run-claude-code.sh run-security-scan.sh collect-results.sh; do");
+        ReadRunnerFile("install-runner.sh").Should().Contain(
+            "RUNNER_SCRIPTS=\"run-claude-code.sh run-security-scan.sh collect-results.sh check-secret-paths.sh secret-paths.v1.json\"");
     }
 
     [Test]

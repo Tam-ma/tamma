@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.2.0
+# tamma-runner-version: 1.3.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -26,7 +26,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan hygiene"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -89,6 +89,20 @@ if [ -n "$BRANCH" ] && command -v gh >/dev/null 2>&1 && [ -n "${GH_TOKEN:-}" ]; 
   case "$found" in (''|*[!0-9]*) : ;; (*) PR_NUMBER="$found" ;; esac
 fi
 
+# ── Hygiene check (repo-hygiene contract, git-commit-push) ───────────────
+# check-secret-paths.sh writes .tamma/hygiene.json in the commit step. It holds
+# step ids, outcomes and counts only — never paths. Absent → the check never
+# ran (nothing to commit, a review/scan, or the agent failed first) and
+# `hygiene` is null.
+HYGIENE_OUTCOME=""
+HYGIENE_SECRETS=0
+if [ -f "${TAMMA_DIR}/hygiene.json" ] && command -v jq >/dev/null 2>&1; then
+  HYGIENE_OUTCOME="$(jq -r '.outcome // ""' "${TAMMA_DIR}/hygiene.json" 2>/dev/null || echo failed)"
+  HYGIENE_SECRETS="$(jq -r '.counts.secret // 0' "${TAMMA_DIR}/hygiene.json" 2>/dev/null | tr -dc '0-9')"
+  [ -n "$HYGIENE_SECRETS" ] || HYGIENE_SECRETS=0
+  case "$HYGIENE_OUTCOME" in (clean|secret-staged) : ;; (*) HYGIENE_OUTCOME=failed ;; esac
+fi
+
 # ── Verdict ────────────────────────────────────────────────────────────────
 SUCCESS=false
 ERROR_MESSAGE=""
@@ -97,7 +111,11 @@ if [ -f "${TAMMA_DIR}/agent-error.txt" ]; then
 fi
 case "$AGENT_OUTCOME" in
   success)
-    if [ "$PUSH_OUTCOME" = "failure" ]; then
+    if [ "$HYGIENE_OUTCOME" = "secret-staged" ]; then
+      ERROR_MESSAGE="blocked-secret: ${HYGIENE_SECRETS} staged file(s) match the secret-file list, so nothing was committed or pushed."
+    elif [ "$HYGIENE_OUTCOME" = "failed" ]; then
+      ERROR_MESSAGE="hygiene-check failed, so nothing was committed or pushed."
+    elif [ "$PUSH_OUTCOME" = "failure" ]; then
       ERROR_MESSAGE="${ERROR_MESSAGE:-Agent succeeded but pushing to ${BRANCH} failed.}"
     else
       SUCCESS=true
@@ -209,6 +227,9 @@ if command -v jq >/dev/null 2>&1; then
     --arg agent_version "$AGENT_VERSION" \
     --argjson review "$REVIEW_JSON" \
     --argjson security_scan "$SECURITY_SCAN_JSON" \
+    --arg hygiene_outcome "$HYGIENE_OUTCOME" \
+    --argjson hygiene_secrets "$HYGIENE_SECRETS" \
+    --arg push_outcome "$PUSH_OUTCOME" \
     '{
       success: $success,
       task: $task,
@@ -225,7 +246,18 @@ if command -v jq >/dev/null 2>&1; then
       agent_provider: $agent_provider,
       agent_version: (if $agent_version == "" then null else $agent_version end),
       review: $review,
-      security_scan: $security_scan
+      security_scan: $security_scan,
+      hygiene: (if $hygiene_outcome == "" then null else {
+        workflow_id: "git-commit-push",
+        step_id: "hygiene-check",
+        outcome: $hygiene_outcome,
+        workflow_outcome: (
+          if $hygiene_outcome == "secret-staged" then "blocked-secret"
+          elif $hygiene_outcome == "failed" then "failed"
+          elif $push_outcome == "success" then "pushed"
+          else "failed" end),
+        counts: { secret: $hygiene_secrets }
+      } end)
     }' > "${RESULT_PATH}.raw"
 
   # ── Redaction ────────────────────────────────────────────────────────────
@@ -294,7 +326,8 @@ else
   "agent_provider": "${safe_provider}",
   "agent_version": null,
   "review": null,
-  "security_scan": null
+  "security_scan": null,
+  "hygiene": null
 }
 EOF
 fi
