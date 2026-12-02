@@ -105,8 +105,8 @@ public class DesktopRunRetentionTests
     }
 
     [Test]
-    public void DefinitionIds_AreTheTwoDesktopWorkflows()
-        => DesktopRunRetention.DefinitionIds.Should().BeEquivalentTo("desktop-issue-cycle", "desktop-subtask");
+    public void DefinitionIds_AreTheDesktopWorkflows()
+        => DesktopRunRetention.DefinitionIds.Should().BeEquivalentTo("desktop-issue-cycle", "desktop-subtask", "desktop-triage");
 
     [Test]
     public void EffectiveBounds_WithTheDefaults_KeepThePolicyWithHeadroom()

@@ -163,7 +163,8 @@ public sealed class TaskFlowRouterTests
 
         HasEdge("IssuePreRoute", "Plan", "EmitCycleStarted").Should().BeTrue();
         // Planning starts only after the clarity check (ask for requirements before planning).
-        HasEdge("EmitCycleStarted", null, "ScoreAmbiguity").Should().BeTrue();
+        HasEdge("EmitCycleStarted", null, "TriagedAlready").Should().BeTrue();
+        HasEdge("TriagedAlready", "False", "ScoreAmbiguity").Should().BeTrue();
     }
 
     // ── AC5 & AC7: RouteEvents replay + ResumeBehavior preservation ───────

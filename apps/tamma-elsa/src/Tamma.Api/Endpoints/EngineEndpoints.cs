@@ -796,8 +796,12 @@ public static class EngineEndpoints
         if (owner is null || name is null)
             return Results.BadRequest(new { error = "Invalid repo format" });
 
-        var result = await platform.CreateIssueAsync(
-            tc.TenantId, owner, name, req.Title, req.Body, req.Labels, req.Assignees);
+        var linked = req.ParentNumber is > 0 || req.BlockedBy is { Length: > 0 };
+        var result = linked
+            ? await platform.CreateChildIssueAsync(
+                tc.TenantId, owner, name, req.Title, req.Body, req.Labels, req.ParentNumber, req.BlockedBy)
+            : await platform.CreateIssueAsync(
+                tc.TenantId, owner, name, req.Title, req.Body, req.Labels, req.Assignees);
         // Epic 31 P3: the Location header carries the platform's REAL issue
         // URL (drivers populate Issue.HtmlUrl) — the fabricated
         // https://github.com/... URL is gone. Falls back to the API path when

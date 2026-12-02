@@ -43,6 +43,8 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 26 | **Issue Triage** | `issue-triage` | Finds untriaged items and starts one cycle per item | [Details](Workflow-Issue-Triage) |
 | 27 | **Triage Item Cycle** | `triage-item-cycle` | Context, decision and labels for one item | [Details](Workflow-Triage-Item-Cycle) |
 | 28 | **Triage Context Gathering** | `triage-context-gathering` | Produces the triage findings document | [Details](Workflow-Triage-Context-Gathering) |
+| | **Triage Ambiguity** | `triage-ambiguity` | Checks whether the issue needs clarification | [Details](Workflow-Triage-Ambiguity) |
+| | **Triage Split** | `triage-split` | Creates linked child issues | [Details](Workflow-Triage-Split) |
 | 29 | **Triage PO Decision** | `triage-po-decision` | Produces the product owner's triage decision | [Details](Workflow-Triage-PO-Decision) |
 
 ### Documents and review

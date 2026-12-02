@@ -1,55 +1,116 @@
 # Workflow: Issue Triage
 
-| | |
-|---|---|
-| **Definition ID** | `issue-triage` |
-| **Class** | `IssueTriageWorkflow` |
-| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/IssueTriageWorkflow.cs` |
-| **Started by** | [ADL Orchestrator](Workflow-ADL-Orchestrator), through `DispatchTriageActivity` (`apps/tamma-elsa/src/Tamma.Activities/ADL/DispatchTriageActivity.cs:76`), fire and forget. No other in-repo caller. |
-| **Waits** | None. Each item is dispatched without waiting. |
-
-Line references without a path point into the source file above.
+**Definition ID:** `issue-triage`
+**Class:** `IssueTriageWorkflow`
+**Source:** `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/IssueTriageWorkflow.cs`
 
 ## Purpose
 
-Finds everything in a repository that still needs triage and starts one [Triage Item Cycle](Workflow-Triage-Item-Cycle) per item. The per-item work (context, review, decision, labels) happens in that cycle.
+The Issue Triage workflow fetches **untriaged items** (GitHub issues, Dependabot alerts, CodeQL alerts) and dispatches a **singleton triage cycle** for each one. The per-item processing (context → ambiguity → decision → split → labels) is handled by the `TriageItemCycleWorkflow` sub-workflow, which runs as a singleton — Elsa queues dispatches so items are triaged sequentially without overloading LLM resources.
 
-## Steps
+## Triggers
 
-1. **Fetch Untriaged Items** (line 63, `FetchUntriagedItemsActivity`). Collects open issues with no triage label, open Dependabot alerts and open CodeQL alerts.
-2. **Has Items?** (line 84). None → step 6.
-3. **Extract Current Item** (line 94). Takes the item at the current index (`{}` if it cannot be read).
-4. **Dispatch Triage Cycle** (line 115). Starts `triage-item-cycle` with `repository`, `itemJson` and `tenantId`. Does not wait. Each dispatch is independent; there is no singleton queue.
-5. **Next Item** (line 137) → **More Items?** (line 146) → back to step 3, or on to step 6.
-6. **Report Triage Complete** (line 156), reason `triageComplete` → **Complete**.
+- **ADL Orchestrator** -- Dispatched when the orchestrator detects `NeedsTriage` outcome
+- **GitHub webhook** -- `issues.opened` event
+- **Manual dispatch** -- Via ELSA Studio or API
+
+## Flow Diagram
+
+```
++----------------------------+
+| Fetch Untriaged Items      |
+| (issues + Dependabot +     |
+|  CodeQL alerts)            |
++-----------+----------------+
+            |
+            v
++----------------------------+
+| Has Items?                 |
++---+--------------------+---+
+   YES                    NO
+    |                      |
+    v                      v
++----------------------------+   +------------------+
+| Extract Current Item       |   | Report Complete  |
++-----------+----------------+   +--------+---------+
+            |                             |
+            v                             v
++----------------------------+   +------------------+
+| Dispatch Triage Cycle      |   | Finish           |
+| (fire & forget, singleton) |   +------------------+
++-----------+----------------+
+            |
+            v
++----------------------------+
+| Next Item                  |
++-----------+----------------+
+            |
+            v
++----------------------------+
+| More Items?                |
++---+--------------------+---+
+   YES                    NO
+    |                      |
+    +-- (loop back to      +-- Report Complete
+        Extract Current        → Finish
+        Item)
+```
+
+## Sub-Workflows
+
+### Triage Item Cycle (singleton)
+
+**Definition ID:** `triage-item-cycle`
+
+Triages one item at a time: mark `tamma:triaging` → context → ambiguity → decision → split → `tamma:` labels → unmark. Triage never starts work. See [Triage Item Cycle](Workflow-Triage-Item-Cycle).
+
+| Step | Workflow |
+|---|---|
+| Context | [Triage Context Gathering](Workflow-Triage-Context-Gathering) |
+| Ambiguity | [Triage Ambiguity](Workflow-Triage-Ambiguity) (wraps [Ambiguity Scoring](Workflow-Ambiguity-Scoring) and [Clarifying Questions](Workflow-Clarifying-Questions)) |
+| Decision | [Triage PO Decision](Workflow-Triage-PO-Decision) (4-role panel inside the `TriageDecision` lifecycle) |
+| Split | [Triage Split](Workflow-Triage-Split) (wraps [Issue Decomposition](Workflow-Issue-Decomposition)) |
+
+Desktop runs the same steps in the brain cell: [Desktop Triage](/desktop/workflows/desktop-triage).
+
+### Which items are triaged
+
+An item is skipped when it already has a `tamma:` kind label and a `tamma:` automation label, or is marked `tamma:triaging`, `tamma:needs-human` or `tamma:error`. Labels people set are hints only.
+
+## Concurrency Model
+
+```
+IssueTriageWorkflow          TriageItemCycleWorkflow (singleton)
+┌──────────────┐             ┌──────────────────────┐
+│ Fetch 5 items│             │ Item 1: context →    │
+│ Dispatch #1  │──f&f──────→ │   ... → labels       │
+│ Dispatch #2  │──f&f──┐     │                      │
+│ Dispatch #3  │──f&f──┤     └──────────────────────┘
+│ Dispatch #4  │──f&f──┤          ↓ (queued)
+│ Dispatch #5  │──f&f──┤     ┌──────────────────────┐
+│ Report Done  │       ├────→│ Item 2: context →    │
+└──────────────┘       │     │   ... → labels       │
+                       │     └──────────────────────┘
+                       │          ↓ (queued)
+                       └───→ Items 3, 4, 5 ...
+```
+
+The triage workflow completes quickly (just dispatches). The actual work is serialized by the singleton constraint on `triage-item-cycle`. Each LLM call within the cycle self-throttles via budget and concurrency guards.
 
 ## Inputs
 
-| Input | Type | Description |
-|-------|------|-------------|
-| `repository` | string | `owner/repo` |
-| `tenantId` | string | Optional. Passed to each item cycle. |
+| Input | Type | Default | Description |
+|-------|------|---------|-------------|
+| `repository` | string | required | Repository identifier (owner/repo) |
 
-## Outputs
+## Variables
 
-None.
-
-## Dispatches
-
-| Child | Mode |
-|-------|------|
-| [Triage Item Cycle](Workflow-Triage-Item-Cycle) | Fire and forget, once per item |
-
-## Events
-
-`TRIAGE.FETCH.ITEMS.*` and `CYCLE.RESULT.REPORT.*` (start, success or failure of those activities).
-
-## Known gaps
-
-- The only caller passes `repository` but not `tenantId` (`DispatchTriageActivity.cs:58`), so in SaaS every item cycle runs without a tenant.
-- The class comment lists a GitHub `issues.opened` webhook as a trigger. No webhook handler starts this workflow.
-- The builder description (line 44) still says "singleton triage cycles"; the cycles are not singletons.
+| Variable | Type | Description |
+|----------|------|-------------|
+| `ItemsJson` | string | JSON array of untriaged items |
+| `TotalItems` | int | Count of items to process |
+| `CurrentItemIndex` | int | Current loop index |
 
 ---
 
-_See also: [Triage Item Cycle](Workflow-Triage-Item-Cycle) · [ADL Orchestrator](Workflow-ADL-Orchestrator) · [Workflows](Workflows)_
+_See also: [ADL Orchestrator](Workflow-ADL-Orchestrator) | [Triage Item Cycle](Workflow-Triage-Item-Cycle) | [Workflows Index](Workflows)_

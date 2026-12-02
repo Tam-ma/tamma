@@ -190,6 +190,15 @@ public static class PlanRouting
                 issueType = parsedType.ToWire();
             }
 
+            // A decision with only a kind: the kind decides the type.
+            if (string.IsNullOrWhiteSpace(issueType) &&
+                TryGetPropertyIgnoreCase(doc.RootElement, "kind", out var kEl) &&
+                kEl.ValueKind == JsonValueKind.String &&
+                TriageVocabulary.TryParseKind(kEl.GetString(), out var parsedKind))
+            {
+                issueType = TriageVocabulary.TypeForKind(parsedKind).ToWire();
+            }
+
             if (string.IsNullOrWhiteSpace(automation) &&
                 TryGetPropertyIgnoreCase(doc.RootElement, "automation", out var aEl) &&
                 aEl.ValueKind == JsonValueKind.String &&
@@ -241,6 +250,17 @@ public static class PlanRouting
                     };
                     if (string.IsNullOrWhiteSpace(label)) continue;
                     var norm = label.Trim().ToLowerInvariant();
+
+                    // Triage's own labels (tamma:<kind>, tamma:<automation>) win over
+                    // human labels, which are only hints.
+                    if (TriageLabels.IsTammaLabel(norm))
+                    {
+                        if (TriageVocabulary.TryParseAutomation(norm, out var tammaAuto))
+                            automation = tammaAuto.ToWire();
+                        else if (TriageVocabulary.TryParseKind(norm, out var tammaKind))
+                            issueType = TriageVocabulary.TypeForKind(tammaKind).ToWire();
+                        continue;
+                    }
 
                     if (string.IsNullOrWhiteSpace(automation) &&
                         TriageVocabulary.TryParseAutomation(norm, out var labelAuto))

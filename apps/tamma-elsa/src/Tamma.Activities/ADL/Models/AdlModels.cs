@@ -98,7 +98,7 @@ public class CycleResult
 public class AdlConfig
 {
     public string Repository { get; set; } = string.Empty;
-    public string[] IssueLabels { get; set; } = new[] { "tamma-auto" };
+    public string[] IssueLabels { get; set; } = new[] { "tamma:auto" };
     public string BotAssignee { get; set; } = "tamma-bot";
     public string BaseBranch { get; set; } = "main";
     public int MaxIssuesPerRun { get; set; } = 10;

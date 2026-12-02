@@ -306,7 +306,7 @@ public class SingleIssueCycleSafetyTests
         // before the clarity check that precedes GatherContext).
         ReachableFromPort("ValidateWorkItem", "Valid").Should().Contain("EmitCycleStarted");
         HasEdge("IssuePreRoute", "EmitCycleStarted", "Plan").Should().BeTrue();
-        HasEdge("EmitCycleStarted", "ScoreAmbiguity").Should().BeTrue();
+        HasEdge("EmitCycleStarted", "TriagedAlready").Should().BeTrue();
     }
 
     // ── #386 mode/tenant threading into the deployment pipeline preserved ──

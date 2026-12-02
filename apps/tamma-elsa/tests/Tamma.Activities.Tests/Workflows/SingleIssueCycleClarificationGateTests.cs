@@ -37,7 +37,8 @@ public class SingleIssueCycleClarificationGateTests
         Target(score).Should().Be("ambiguity-scoring");
         WaitsForCompletion(score).Should().BeTrue("the score decides whether to ask; it must be awaited");
 
-        g.HasEdge("EmitCycleStarted", "ScoreAmbiguity").Should().BeTrue();
+        g.HasEdge("EmitCycleStarted", "TriagedAlready").Should().BeTrue();
+        g.HasEdge("TriagedAlready", "ScoreAmbiguity", "False").Should().BeTrue("an issue triage has not seen is scored first");
         g.HasEdge("EmitCycleStarted", "GatherContext").Should().BeFalse("planning never starts before the clarity check");
         g.Reachable("IssuePreRoute", "Plan").Should().Contain("ScoreAmbiguity");
         g.Reachable("IssuePreRoute", "Question").Should().NotContain("ScoreAmbiguity");
@@ -200,4 +201,13 @@ public class SingleIssueCycleClarificationGateTests
     [Test]
     public void The_cycle_previews_the_same_actions_the_verdict_knows_about()
         => AutomationVerdict.CycleDeliveryActions.Should().Contain("effect:git.merge.main");
+
+    [Test]
+    public void A_triaged_issue_reuses_the_triage_findings_instead_of_gathering_context_again()
+    {
+        var g = Cycle();
+        g.HasEdge("TriagedAlready", "ReadTriageFindings", "True").Should().BeTrue();
+        g.HasEdge("TriageFindingsUsable", "ContextOk", "True").Should().BeTrue();
+        g.HasEdge("TriageFindingsUsable", "GatherContext", "False").Should().BeTrue("missing findings fall back to a normal scan");
+    }
 }
