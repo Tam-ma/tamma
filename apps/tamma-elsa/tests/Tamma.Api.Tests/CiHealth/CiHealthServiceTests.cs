@@ -34,7 +34,8 @@ public sealed class CiHealthServiceTests
                 data.TryGetValue("runId", out var r) ? r as string : null,
                 data.TryGetValue("sha", out var s) ? s as string : null,
                 data.TryGetValue("job", out var j) ? j as string : null,
-                data.TryGetValue("jobs", out var js) ? js as IReadOnlyList<string> : null));
+                data.TryGetValue("jobs", out var js) ? js as IReadOnlyList<string> : null,
+                Workflow: data.TryGetValue("workflow", out var w) ? w as string : null));
             return Task.CompletedTask;
         }
 
@@ -230,6 +231,19 @@ public sealed class CiHealthServiceTests
 
         await _service.HandleAsync(Tenant, Run(1, "success") with { Workflow = "test" }, "main", _driver.Object);
         _store.Appended.Single().Type.Should().Be(CiHealthEvents.MainRecovered);
+    }
+
+    [Test]
+    public async Task A_green_run_for_an_older_commit_leaves_main_red()
+    {
+        _store.Records.Add(new CiHealthRecord(CiHealthEvents.MainBroken, DateTime.UtcNow.AddHours(-1), "99", Sha));
+        _client.Setup(c => c.GetBranchAsync("o", "r", "main", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<Branch>.FromOk(new Branch("main", "new-tip", true)));
+
+        await Handle(1, "success");
+
+        _store.Appended.Should().BeEmpty();
+        new CiHealthLedger(_store.Records).IsMainRed.Should().BeTrue();
     }
 
     [Test]

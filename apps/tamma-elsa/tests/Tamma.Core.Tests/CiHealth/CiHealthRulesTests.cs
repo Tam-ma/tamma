@@ -90,6 +90,20 @@ public sealed class CiHealthRulesTests
     }
 
     [Test]
+    public void Recovering_one_workflow_keeps_the_hold_for_another_broken_workflow()
+    {
+        var ledger = Ledger(
+            new CiHealthRecord(CiHealthEvents.MainBroken, Now.AddHours(-3), "1", "a", Workflow: "test"),
+            new CiHealthRecord(CiHealthEvents.MainBroken, Now.AddHours(-2), "2", "a", Workflow: "lint"),
+            new CiHealthRecord(CiHealthEvents.MainRecovered, Now.AddHours(-1), "3", "b", Workflow: "lint"));
+
+        ledger.IsMainRed.Should().BeTrue();
+        ledger.RecoversWith("test").Should().BeTrue();
+        ledger.RecoversWith("lint").Should().BeFalse();
+        ledger.RecoversWith(null).Should().BeFalse();
+    }
+
+    [Test]
     public void Merge_hold_spares_the_fix_for_tammas_ci_broken_issue()
     {
         var ledger = Ledger(
@@ -108,10 +122,11 @@ public sealed class CiHealthRulesTests
         var ledger = Ledger(
             new CiHealthRecord(CiHealthEvents.IssueFiled, Now.AddDays(-3), IssueNumber: 1, Kind: CiHealthEvents.KindCiBroken),
             new CiHealthRecord(CiHealthEvents.MainRecovered, Now.AddDays(-2)),
-            new CiHealthRecord(CiHealthEvents.IssueFiled, Now.AddDays(-1), IssueNumber: 2, Kind: CiHealthEvents.KindCiBroken),
+            new CiHealthRecord(CiHealthEvents.MainBroken, Now.AddDays(-1), "b"),
+            new CiHealthRecord(CiHealthEvents.IssueFiled, Now.AddDays(-1), "b", IssueNumber: 2, Kind: CiHealthEvents.KindCiBroken),
             new CiHealthRecord(CiHealthEvents.IssueFiled, Now.AddDays(-1), IssueNumber: 3, Kind: CiHealthEvents.KindFlaky));
 
-        ledger.CiBrokenIssuesSinceRecovery().Should().Equal(2);
+        ledger.CiBrokenIssuesFor(null).Should().Equal(2);
     }
 
     [Test]

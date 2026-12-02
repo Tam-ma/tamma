@@ -156,19 +156,24 @@ public sealed class CiHealthService
         }
 
         if (!ledger.RecoversWith(run.Workflow)) return;
+        if (await driver.Client.GetBranchAsync(owner, name, defaultBranch, ct).ConfigureAwait(false)
+                is not PlatformResult<Branch>.Ok branch
+            || !string.Equals(branch.Value.Sha, run.HeadSha, StringComparison.OrdinalIgnoreCase))
+            return;
 
         await _store.AppendAsync(tenantId, run.Repository, CiHealthEvents.MainRecovered, new Dictionary<string, object?>
         {
             ["runId"] = run.RunId,
             ["sha"] = run.HeadSha,
+            ["workflow"] = run.Workflow,
         }, ct).ConfigureAwait(false);
-        _logger.LogInformation("ci-health: main is green again on {Repo} at {Sha}",
-            LogSanitizer.Clean(run.Repository), LogSanitizer.Clean(run.HeadSha));
+        _logger.LogInformation("ci-health: workflow {Workflow} recovered on {Repo} at {Sha}",
+            LogSanitizer.Clean(run.Workflow ?? ""), LogSanitizer.Clean(run.Repository), LogSanitizer.Clean(run.HeadSha));
 
-        foreach (var issue in ledger.CiBrokenIssuesSinceRecovery())
+        foreach (var issue in ledger.CiBrokenIssuesFor(run.Workflow))
         {
             var closed = await driver.Client.CloseIssueAsync(owner, name, issue.ToString(System.Globalization.CultureInfo.InvariantCulture),
-                $"CI on main passed at `{run.HeadSha}`, so Tamma is closing this. Tamma's merges into this repository are no longer held.",
+                $"The failing CI workflow passed on main at `{run.HeadSha}`, so Tamma is closing this.",
                 ct).ConfigureAwait(false);
             if (closed is not PlatformResult<Issue>.Ok)
             {
@@ -197,7 +202,7 @@ public sealed class CiHealthService
                 logTail = tail.Value;
             }
             rerunStarted = await actions.RerunFailedJobsAsync(owner, name, run.RunId, ct).ConfigureAwait(false)
-                is PlatformResult<bool>.Ok;
+                is PlatformResult<bool>.Ok { Value: true };
         }
 
         // Recorded either way: the one rerun for this failure is used up.

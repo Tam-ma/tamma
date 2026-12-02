@@ -44,7 +44,7 @@ public static class CiHealthDecider
     {
         if (ledger.HasRerun(run.RunId))
         {
-            return run.Attempt > 1 && !ledger.IsBrokenHandled(run.HeadSha)
+            return run.Attempt == 2 && !ledger.HasStoodDown(run.RunId) && !ledger.IsBrokenHandled(run.HeadSha, run.Workflow)
                 ? CiFailureAction.Broken
                 : CiFailureAction.Ignore;
         }
@@ -61,7 +61,7 @@ public static class CiHealthDecider
     /// </summary>
     public static IReadOnlyList<string> FlakesFor(CiRunCompleted run, CiHealthLedger ledger)
     {
-        if (run.Attempt <= 1 || !ledger.HasRerun(run.RunId) || ledger.HasFlakesFor(run.RunId)) return [];
+        if (run.Attempt != 2 || !ledger.HasRerun(run.RunId) || ledger.HasFlakesFor(run.RunId)) return [];
         return ledger.RerunJobs(run.RunId);
     }
 }

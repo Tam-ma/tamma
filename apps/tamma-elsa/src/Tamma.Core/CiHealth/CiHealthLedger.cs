@@ -44,22 +44,17 @@ public sealed class CiHealthLedger
 
     public IReadOnlyList<CiHealthRecord> Records => _records;
 
-    /// <summary>True when main is red: the latest of broken/recovered is broken.</summary>
-    public bool IsMainRed =>
-        _records.LastOrDefault(r => r.Type is CiHealthEvents.MainBroken or CiHealthEvents.MainRecovered)
-            ?.Type == CiHealthEvents.MainBroken;
+    private IEnumerable<CiHealthRecord> WorkflowStates =>
+        _records.Where(r => r.Type is CiHealthEvents.MainBroken or CiHealthEvents.MainRecovered)
+            .GroupBy(r => r.Workflow)
+            .Select(g => g.Last());
 
-    /// <summary>
-    /// True when this passing run clears <c>main_red</c>: main is red and the run is the
-    /// same CI workflow that broke (another workflow passing does not prove main is green).
-    /// </summary>
-    public bool RecoversWith(string? workflow)
-    {
-        if (!IsMainRed) return false;
-        var broken = _records.Last(r => r.Type == CiHealthEvents.MainBroken).Workflow;
-        return string.IsNullOrEmpty(broken) || string.IsNullOrEmpty(workflow)
-            || string.Equals(broken, workflow, StringComparison.Ordinal);
-    }
+    /// <summary>True while any workflow that broke has yet to recover.</summary>
+    public bool IsMainRed => WorkflowStates.Any(r => r.Type == CiHealthEvents.MainBroken);
+
+    public bool RecoversWith(string? workflow) =>
+        WorkflowStates.Any(r => r.Type == CiHealthEvents.MainBroken
+            && string.Equals(r.Workflow, workflow, StringComparison.Ordinal));
 
     /// <summary>True when Tamma already asked for the one rerun of this run.</summary>
     public bool HasRerun(string runId) => Find(CiHealthEvents.RerunRequested, runId) is not null;
@@ -79,8 +74,9 @@ public sealed class CiHealthLedger
     public bool HasStoodDown(string runId) => Find(CiHealthEvents.StoodDown, runId) is not null;
 
     /// <summary>True when this failing commit was already handled as a broken main (one diagnosis per sha).</summary>
-    public bool IsBrokenHandled(string sha) =>
-        _records.Any(r => r.Type == CiHealthEvents.MainBroken && string.Equals(r.Sha, sha, StringComparison.OrdinalIgnoreCase));
+    public bool IsBrokenHandled(string sha, string? workflow) =>
+        _records.Any(r => r.Type == CiHealthEvents.MainBroken && r.Workflow == workflow
+            && string.Equals(r.Sha, sha, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>Flakes of <paramref name="job"/> recorded since <paramref name="now"/> minus the window.</summary>
     public int FlakeCount(string job, DateTime now) =>
@@ -104,13 +100,16 @@ public sealed class CiHealthLedger
         _records.Where(r => r.Type == CiHealthEvents.IssueFiled && r.Kind == CiHealthEvents.KindCiBroken && r.IssueNumber > 0)
             .Select(r => r.IssueNumber).ToHashSet();
 
-    /// <summary>The ci-broken issues Tamma filed since main last went green (closed on recovery).</summary>
-    public IReadOnlyList<int> CiBrokenIssuesSinceRecovery()
+    /// <summary>The ci-broken issues filed for failures in the recovering workflow.</summary>
+    public IReadOnlyList<int> CiBrokenIssuesFor(string? workflow)
     {
-        var lastRecovered = _records.LastOrDefault(r => r.Type == CiHealthEvents.MainRecovered)?.At ?? DateTime.MinValue;
+        var lastRecovered = _records.LastOrDefault(r => r.Type == CiHealthEvents.MainRecovered
+            && r.Workflow == workflow)?.At ?? DateTime.MinValue;
+        var brokenRuns = _records.Where(r => r.Type == CiHealthEvents.MainBroken && r.Workflow == workflow
+            && r.At > lastRecovered).Select(r => r.RunId).ToHashSet();
         return _records
             .Where(r => r.Type == CiHealthEvents.IssueFiled && r.Kind == CiHealthEvents.KindCiBroken
-                && r.IssueNumber > 0 && r.At > lastRecovered)
+                && r.IssueNumber > 0 && brokenRuns.Contains(r.RunId))
             .Select(r => r.IssueNumber).Distinct().ToList();
     }
 

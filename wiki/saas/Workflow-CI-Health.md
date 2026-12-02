@@ -38,7 +38,7 @@ workflow_run completed on the default branch
     |         -> ci-health workflow, mode=broken
     |
     '-- passed while main is red
-           clear main_red (CI.HEALTH.MAIN.RECOVERED)
+           record recovery when the failing workflow passes at the branch tip
            close Tamma's ci-broken issues with a comment
 ```
 
@@ -87,7 +87,7 @@ Tamma never reopens an issue or pull request a person closed.
 
 ## The merge hold (`main_red`)
 
-While main is red, Tamma's merge step (`PUT /api/v1/git/{owner}/{repo}/pull-requests/{n}/merge`) refuses with `MAIN_RED` for that repository only. People can still merge on the platform. A merge for one of Tamma's own `tamma:ci-broken` issues is the fix, so it is not held. The flag clears on the next passing run of the same CI workflow on the default branch.
+While main is red, Tamma's merge step (`PUT /api/v1/git/{owner}/{repo}/pull-requests/{n}/merge`) refuses with `MAIN_RED` for that repository only. People can still merge on the platform. A merge for one of Tamma's own `tamma:ci-broken` issues is the fix, so it is not held. A passing run at the current default-branch tip clears the failure for that CI workflow. The merge hold ends after every failing workflow has recovered.
 
 ## The ledger
 
@@ -100,7 +100,7 @@ The flake record, the `main_red` flag and the "done once" marks are the tenant's
 | `CI.HEALTH.QUARANTINE.STARTED` | A job reached 3 flakes in 14 days |
 | `CI.HEALTH.STOOD_DOWN` | A person is already on it |
 | `CI.HEALTH.MAIN.BROKEN` | Failed twice; `main_red` is set |
-| `CI.HEALTH.MAIN.RECOVERED` | Passed again; `main_red` is cleared |
+| `CI.HEALTH.MAIN.RECOVERED` | A failed workflow passed at the branch tip |
 | `CI.HEALTH.DIAGNOSED` | The devops diagnosis |
 | `CI.HEALTH.ISSUE.FILED` | A `ci-broken` or `flaky` issue was filed |
 | `CI.HEALTH.REVERT.PROPOSED` | A revert pull request was opened |
