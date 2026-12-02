@@ -101,8 +101,9 @@ public sealed record DesktopCycleState
 /// Pure — the Elsa workflow is a serializable Flowchart of registered activities around it.
 ///
 /// <code>
-/// root (v1): plan → implement (or fan-out) → verify ⇄ repair → review → accept → complete
-/// root (v2): plan → implement (or fan-out) → verify ⇄ repair → review → accept → push → open_pull_request → merge → complete
+/// root (v1): plan → implement (or fan-out) → verify ⇄ repair → sync → review → accept → complete
+/// root (v2): plan → implement (or fan-out) → verify ⇄ repair → sync → review → accept → push → open_pull_request → merge → complete
+/// sync brings the branch up to date with its base; a receipt with "changed": true goes back to verify.
 /// accept: final acceptance on the computer. Gaps (needs_revision) → implement, on the review
 ///   budget. The gap list stays in the run folder; the cell sees only outcomes and counts.
 ///   A succeeded receipt counts only with criteria > 0 and 0 unmet and 0 untested.
@@ -125,6 +126,7 @@ public static class DesktopCyclePolicy
     public const string Implement = "implement";
     public const string Verify = "verify";
     public const string Repair = "repair";
+    public const string Sync = "sync";
     public const string Review = "review";
     public const string Accept = "accept";
     public const string Push = "push";
@@ -295,6 +297,17 @@ public static class DesktopCyclePolicy
                         new[] { "read", "grep", "glob", "edit", "write", "bash" }, 40),
                     new ExactCall.GitAction("commit"),
                 }),
+            Sync => (BrainRole.Implementer, ModelTier.Balanced, (byte)2,
+                "Bring the branch up to date with its base branch: fetch the base and merge it in. "
+                + "Resolve any conflicts keeping the intent of both sides, and commit the merge. "
+                + "If a conflict is in a migration or in CI or deploy config, or you are not sure how to resolve a file, "
+                + "stop and report blocked. Report \"changed\": true when the branch got new commits, false when it was already up to date.",
+                new List<string> { "the branch contains the latest base", "no conflict markers remain", "changed is reported" },
+                new List<ExactCall>
+                {
+                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced,
+                        new[] { "read", "grep", "glob", "edit", "write", "bash" }, 40),
+                }),
             Review => (BrainRole.Reviewer, ModelTier.Frontier, (byte)2,
                 "Review the change against the issue and the plan. Approve it, or list the changes it needs.",
                 new List<string> { "every requirement of the issue is met", "review_approved is reported" },
@@ -348,6 +361,7 @@ public static class DesktopCyclePolicy
         Plan => 2,
         Implement => 3,
         Verify or Repair => 3,
+        Sync => 3,
         Review or Accept => 2,
         Push or OpenPr or Merge => 1,
         _ => 0,
@@ -416,6 +430,19 @@ public static class DesktopCyclePolicy
                             new DesktopWaitOption("abort", "Abort run"),
                         },
                         originalReason: "plan_rejected");
+                }
+
+                if (s.Stage == Sync && ChangedOf(receiptJson))
+                {
+                    var used = s.Attempts.GetValueOrDefault(Verify) + 1;
+                    if (used > MaxRetriesFor(Verify))
+                        return Terminal(next, Escalate, "retries_exhausted",
+                            "The base branch kept moving or verification exhausted its retry budget.");
+                    return next with
+                    {
+                        Stage = Verify,
+                        Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used },
+                    };
                 }
 
                 return next with
@@ -626,7 +653,8 @@ public static class DesktopCyclePolicy
         Plan => Implement,
         Implement => Verify,
         Repair => Verify,
-        Verify => isChild ? Complete : Review,
+        Verify => isChild ? Complete : Sync,
+        Sync => Review,
         Review => Accept,
         Accept => isV2 ? Push : Complete,
         Push => OpenPr,
@@ -767,7 +795,7 @@ public static class DesktopCyclePolicy
     /// <summary>Acceptance gaps spend the review budget (one rework budget for both).</summary>
     public static string BudgetKey(string stage) => stage switch
     {
-        Repair => Verify,
+        Repair or Sync => Verify,
         Accept => Review,
         _ => stage,
     };
@@ -856,6 +884,20 @@ public static class DesktopCyclePolicy
                 : null;
         }
         catch (JsonException) { return null; }
+    }
+
+    /// <summary>The sync receipt's <c>changed</c> flag. Only an explicit <c>true</c> sends the cycle back to verify.</summary>
+    public static bool ChangedOf(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(receiptJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                   && doc.RootElement.TryGetProperty("changed", out var c)
+                   && c.ValueKind == JsonValueKind.True;
+        }
+        catch (JsonException) { return false; }
     }
 
     private static string? ActionKeyOf(string? receiptJson)

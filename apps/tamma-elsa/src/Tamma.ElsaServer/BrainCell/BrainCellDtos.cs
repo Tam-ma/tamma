@@ -159,6 +159,11 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ActionKey { get; init; }
 
+    /// <summary>Sync stage: true when the branch got new commits from its base (verify runs again).</summary>
+    [JsonPropertyName("changed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Changed { get; init; }
+
     /// <summary>Repo-hygiene contract v1: the step outcome (e.g. <c>staged</c>, <c>secret-staged</c>).</summary>
     [JsonPropertyName("outcome")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]

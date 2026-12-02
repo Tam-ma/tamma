@@ -246,9 +246,25 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.3.0 to enable code review and security scan" with the upgrade
+runner to 1.4.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
+
+## Conflict resolution runs (`task=resolve-conflicts`, runner 1.4.0+)
+
+Branch sync dispatches this task when a Tamma pull request conflicts with its
+base. `plan_json` carries `resolvePrompt` and `baseBranch`. The run:
+
+1. Runs the base branch's workflow and merges the dispatched base commit with
+   `git merge --no-commit --no-ff`. Conflicts in migrations or CI configuration
+   stop the run before the agent starts.
+2. Starts the agent with the prompt and the list of other conflicted files. The agent resolves
+   each file and writes `.tamma/conflicts.json`:
+   `{"files":[{"path":"...","status":"resolved|unsure","reason":"..."}]}`.
+3. Fails, and pushes nothing, when a conflicted file is missing from the report,
+   is marked `unsure`, or still has conflict markers. The reason is in the run's
+   `agent-error.txt`; Tamma hands the branch to a person.
+4. Otherwise stages the files and the commit step pushes the merge commit.
 
 ## The merge is for the commit that was judged
 

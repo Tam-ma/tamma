@@ -211,6 +211,8 @@ public class BrainCellDecisionTests
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
         s.Stage.Should().Be(DesktopCyclePolicy.Verify);
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Sync);
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
         s.Stage.Should().Be(DesktopCyclePolicy.Review);
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
         s.Stage.Should().Be(DesktopCyclePolicy.Accept);
@@ -397,4 +399,58 @@ public class BrainCellInstanceLocksTests
         held.Dispose();
         locks.Count.Should().Be(0);
     }
+
+    [Test]
+    public void Sync_LoopsBackToVerify_OnlyWhenItChangedTheBranch()
+    {
+        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: "v2")
+            with { Stage = DesktopCyclePolicy.Verify };
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Sync);
+
+        var changed = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, "{\"changed\":true}");
+        changed.Stage.Should().Be(DesktopCyclePolicy.Verify);
+
+        var same = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, "{\"changed\":false}");
+        same.Stage.Should().Be(DesktopCyclePolicy.Review);
+    }
+
+    [Test]
+    public void Sync_UsesTheRemainingVerifyBudget()
+    {
+        var state = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false) with
+        {
+            Stage = DesktopCyclePolicy.Sync,
+            Attempts = new Dictionary<string, int> { [DesktopCyclePolicy.Verify] = DesktopCyclePolicy.MaxRetriesFor(DesktopCyclePolicy.Verify) },
+        };
+
+        DesktopCyclePolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded, """{"changed":true}""")
+            .Stage.Should().Be(DesktopCyclePolicy.Escalate);
+    }
+
+    [Test]
+    public void Sync_Blocked_GoesToHuman()
+    {
+        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: false, protocolVersion: "v2")
+            with { Stage = DesktopCyclePolicy.Sync };
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeBlocked, null);
+        s.PendingWait.Should().NotBeNull();
+        s.PendingWait!.Kind.Should().Be("escalation");
+    }
+
+    [Test]
+    public void Child_SkipsSync()
+    {
+        var s = DesktopCyclePolicy.Initial("{\"title\":\"t\"}", isChild: true) with { Stage = DesktopCyclePolicy.Verify };
+        s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeSucceeded, null);
+        s.Stage.Should().Be(DesktopCyclePolicy.Complete);
+    }
+
+    [TestCase(null, false)]
+    [TestCase("{\"changed\":true}", true)]
+    [TestCase("{\"changed\":false}", false)]
+    [TestCase("{\"changed\":\"yes\"}", false)]
+    [TestCase("not json", false)]
+    public void ChangedOf_ReadsOnlyAnExplicitTrue(string? receipt, bool expected)
+        => DesktopCyclePolicy.ChangedOf(receipt).Should().Be(expected);
 }

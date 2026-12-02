@@ -229,7 +229,7 @@ public class BrainCellWireFormatTests
     private static IEnumerable<InternalCellDecision> SampleDecisions()
     {
         var state = DesktopCyclePolicy.Initial("{\"title\":\"Add a widget\",\"labels\":[\"fanout\"]}", isChild: false);
-        foreach (var stage in new[] { DesktopCyclePolicy.Plan, DesktopCyclePolicy.Verify, DesktopCyclePolicy.Repair, DesktopCyclePolicy.Review, DesktopCyclePolicy.Push, DesktopCyclePolicy.OpenPr, DesktopCyclePolicy.Merge })
+        foreach (var stage in new[] { DesktopCyclePolicy.Plan, DesktopCyclePolicy.Verify, DesktopCyclePolicy.Repair, DesktopCyclePolicy.Sync, DesktopCyclePolicy.Review, DesktopCyclePolicy.Push, DesktopCyclePolicy.OpenPr, DesktopCyclePolicy.Merge })
             yield return new InternalCellDecision.Execute(DesktopCyclePolicy.StepFor(state with { Stage = stage }));
         yield return new InternalCellDecision.Execute(DesktopCyclePolicy.StepFor(state with { Stage = DesktopCyclePolicy.Implement, FannedOut = true }));
         yield return new InternalCellDecision.AwaitHuman(new InternalAwaitHuman

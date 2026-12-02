@@ -399,6 +399,15 @@ public class GitEndpointsTests
             LastTenantId = tenantId; LastRepo = repo;
             return Task.FromResult(new GitMediationResult { Success = true, Outcome = "DraftSet", PrNumber = prNumber, IsDraft = body.Draft });
         }
+
+        public Task<GitMediationResult> SyncPullRequestBranchAsync(Guid? tenantId, string repo, int prNumber, SyncBranchRequest body, CancellationToken ct = default)
+        {
+            LastTenantId = tenantId; LastRepo = repo;
+            return Task.FromResult(new GitMediationResult { Success = true, Outcome = "UpToDate", PrNumber = prNumber });
+        }
+
+        public Task<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?> ListConflictingTammaPullRequestsAsync(Guid? tenantId, string repo, string baseBranch, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<Tamma.Platforms.Abstractions.Models.PullRequest>?>(Array.Empty<Tamma.Platforms.Abstractions.Models.PullRequest>());
     }
 
     private sealed class TestEngineAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
