@@ -341,6 +341,10 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.PricingBackfillRun] = new(SiteKind.RouteOnly, null,
                 "POST /api/admin/pricing/backfill — platform-owner pricing backfill re-run trigger (machinery member), no TammaApiClient method"),
 
+            // release: start the release workflow on command (machinery member).
+            [ExternalEffect.ReleaseRunStart] = new(SiteKind.RouteOnly, null,
+                "POST /api/releases/start — a tenant member starts the release workflow (machinery member), no TammaApiClient method"),
+
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
             [ExternalEffect.BillingWebhookReplay] = new(SiteKind.RouteOnly, null,

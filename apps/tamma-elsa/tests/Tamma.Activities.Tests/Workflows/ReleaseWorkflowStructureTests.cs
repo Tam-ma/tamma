@@ -40,8 +40,7 @@ public class ReleaseWorkflowStructureTests
         g.HasEdge("NotesOk", "CreateReleaseBranch", "True").Should().BeTrue();
         g.HasEdge("CreateReleaseBranch", "ChangelogRun", "Done").Should().BeTrue();
         g.HasEdge("ChangelogLanded", "OpenReleasePr", "True").Should().BeTrue();
-        g.HasEdge("CiOk", "MergeApproval", "True").Should().BeTrue();
-        g.HasEdge("MergeDecision", "WaitForPRMerged", "Merge").Should().BeTrue();
+        g.HasEdge("CiOk", "WaitForPRMerged", "True").Should().BeTrue();
         g.HasEdge("WaitForPRMerged", "CheckReleaseGate", "Merged").Should().BeTrue();
         g.HasEdge("GateAutomates", "CreateRelease", "True").Should().BeTrue();
         g.HasEdge("CreateRelease", "EmitTagged", "Created").Should().BeTrue();
@@ -72,21 +71,16 @@ public class ReleaseWorkflowStructureTests
     }
 
     [Test]
-    public void TheReleasePr_IsNeverMergedWithoutTheHumanGate()
+    public void TheReleasePr_IsMergedByAPerson_NeverByTamma()
     {
         var g = Graph();
-        // The only way to the tag is through merge-approval's Merge outcome.
-        g.Sources("WaitForPRMerged").Should().Equal("MergeDecision");
+        // The only way to the tag is a platform merge after green CI. No step merges the PR.
+        g.Sources("WaitForPRMerged").Should().Equal("CiOk");
+        g.Flowchart.Activities.OfType<Elsa.Workflows.Runtime.Activities.DispatchWorkflow>()
+            .Select(d => d.WorkflowDefinitionId.Expression!.Value as string)
+            .Should().NotContain("merge-approval");
         g.Sources("CheckReleaseGate").Should().Equal("WaitForPRMerged");
         g.Sources("CreateRelease").Should().Equal("GateAutomates");
-    }
-
-    [Test]
-    public void Rejection_ClosesThePr_AndReleasesNothing()
-    {
-        var g = Graph();
-        g.HasEdge("MergeDecision", "CloseReleasePr", "Reject").Should().BeTrue();
-        g.Reachable("CloseReleasePr").Should().Contain("EmitRejected").And.NotContain("CreateRelease");
     }
 
     [Test]
@@ -99,7 +93,7 @@ public class ReleaseWorkflowStructureTests
             ("CreateReleaseBranch", "Error"),
             ("ChangelogRun", WaitForAgentRunActivity.OutcomeTimeout), ("ChangelogRun", WaitForAgentRunActivity.OutcomeFailed),
             ("ChangelogLanded", "False"), ("OpenReleasePr", "Error"), ("CiOk", "False"),
-            ("MergeDecision", "Default"), ("WaitForPRMerged", "TimedOut"), ("CreateRelease", "Error"),
+            ("WaitForPRMerged", "TimedOut"), ("CreateRelease", "Error"),
         })
         {
             g.Reachable(source, port).Should().Contain("EmitFailed", $"{source}/{port} must fail loudly")

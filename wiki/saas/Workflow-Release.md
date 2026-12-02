@@ -8,13 +8,13 @@ title: "Workflow: Release"
 
 ## Purpose
 
-Release cuts a release of one repository from the changes merged since the last release. It picks the version, writes the release notes and the changelog, and opens a release pull request. A person merges it. Then Tamma tags the merge commit, publishes the release and starts the deployment.
+Release cuts a release of one repository from the changes merged since the last release. It picks the version, writes the release notes and the changelog, and opens a release pull request. A person merges it on the platform; Tamma never merges a release PR. Then Tamma tags the merge commit, publishes the release and starts the deployment.
 
 The flow sets the steps, the gates and the outcomes. The coding agent picks the files and the tools: it uses whatever the project already uses for its version and its changelog.
 
 ## Starting it
 
-- **On command:** `POST /elsa/api/adl/release/start` with `{"tenantId", "repository", "baseBranch", "forceBump"}`. The dashboard, the CLI or another service calls it. One run per repository at a time: a second start while one runs answers `already_running`.
+- **On command:** `POST /api/releases/start` with `{"repository", "baseBranch", "forceBump"}` (needs workflow-manage rights; the tenant comes from the caller). The API forwards to the engine's internal `/elsa/api/adl/release/start`. One run per repository at a time: a second start while one runs answers `already_running`.
 - **On a schedule:** add a tenant schedule (`/api/admin/scheduled-triggers`) with definition id `release`, a cron expression, and input JSON `{"repository":"owner/name","baseBranch":"main"}`. Releases run only on command when no schedule is set.
 
 It never runs after every merge, and the issue cycle never starts it.
@@ -33,7 +33,7 @@ collect:  GET /api/v1/git/{owner}/{repo}/release-changes
    │   blockers               → RELEASE.RUN.BLOCKED, end (blocked)
    ▼
 project_manager / coordinate-release → bump + blockers
-   │   unreadable reply, or last tag not vX.Y.Z → RELEASE.RUN.FAILED
+   │   unreadable reply                         → RELEASE.RUN.FAILED
    │   blockers                                 → RELEASE.RUN.BLOCKED
    ▼  RELEASE.PLANNED.SUCCESS
 tech_writer / write-release-notes → notes
@@ -49,11 +49,8 @@ open the release PR (notes in the body)   RELEASE.PR.OPENED
 CI once (ci-with-debug-retry, no debug retry)
    │   failed → RELEASE.RUN.FAILED (needs_human)
    ▼
-HUMAN GATE: merge-approval (merge | reject)
-   │   reject → close the PR, RELEASE.RUN.REJECTED, end (rejected)
-   │   other  → RELEASE.RUN.FAILED (needs_human)
-   ▼
-wait for the PR merged (12h SLA)
+HUMAN MERGE: wait for a person to merge the PR on the platform (12h SLA)
+   │   not merged in time (or closed) → RELEASE.RUN.FAILED (needs_human)
    ▼
 action gate: effect:git.release.create
    │   requires a person, denied or unreadable → RELEASE.RUN.BLOCKED (needs_human)
@@ -75,11 +72,11 @@ The commits since the last release set the lowest bump:
 | `feat:` subject | minor |
 | anything else | patch |
 
-`forceBump` and the project_manager can raise the bump, never lower it. The first release is `0.1.0` (or `1.0.0` for a major bump). A last release whose tag is not `vX.Y.Z` stops the run.
+`forceBump` and the project_manager can raise the bump, never lower it. The first release is `0.1.0` (or `1.0.0` for a major bump). A last release whose tag is not `vX.Y.Z` (for example an old per-issue `deploy-<sha>` release) counts as no versioned release, so this one is the first.
 
 ## Gates
 
-- **Human merge.** A release PR is always merged by a person through [Merge Approval](Workflow-Merge-Approval). Autonomy never merges it.
+- **Human merge.** A person merges the release PR on the platform. No step in the flow merges it, whatever the autonomy level. To reject a release, close the PR; the run ends `needs_human` when the wait runs out.
 - **Action gate.** Publishing the release is outward-facing, so the flow asks the action governance about `effect:git.release.create` (`CheckActionGateActivity`) after the merge and before the tag. Only an automated answer publishes. "Requires a person", "denied" or an unreadable gate ends the run as `needs_human`: the PR has merged, so a person tags and publishes by hand. The API's `POST /releases` route checks the same key again.
 - **Deployment.** [Deployment Pipeline](Workflow-Deployment-Pipeline) runs its own dev, staging and production gates. Given `releaseTag`, it cuts no second release.
 
@@ -106,7 +103,7 @@ No step names a provider.
 
 | Output | Values |
 |--------|--------|
-| `outcome` | `released`, `nothing_new`, `blocked`, `rejected`, `needs_human`, `deploy_failed`, `failed` |
+| `outcome` | `released`, `nothing_new`, `blocked`, `needs_human`, `deploy_failed`, `failed` |
 | `version` | e.g. `1.4.0` |
 | `prNumber` | the release PR, or 0 |
 | `releaseUrl` | the published release page |
@@ -125,7 +122,6 @@ A repo whose config has a `release` section uses this flow for its releases. Its
 | `RELEASE.SKIPPED.NOTHING_NEW` | No commits since the last release | `lastTag` |
 | `RELEASE.PLANNED.SUCCESS` | Version planned | `bump`, `ruleBump`, `lastTag`, `changeCount` |
 | `RELEASE.PR.OPENED` | Release PR opened | `prNumber`, `prUrl`, `branch` |
-| `RELEASE.RUN.REJECTED` | A person rejected the PR | `prNumber`, `prClosed` |
 | `RELEASE.TAGGED.SUCCESS` | Tag and release created | `tag`, `mergeSha`, `releaseUrl` |
 | `RELEASE.DEPLOY.DISPATCHED` | Deployment started | `tag`, `mergeSha` |
 | `RELEASE.RUN.BLOCKED` | A blocker, or the action gate did not allow the release | `reason`, `blockers`, `gateOutcome`, `authorizationId` |
@@ -143,8 +139,10 @@ The starting read needs the latest release, commit listing and issue listing. Gi
 - Commits are read since the last release's publish time, one page from the platform.
 - No retry of an unreadable plan reply, and no automatic fix of a failing release CI.
 - A `/tamma release` issue comment does not start a run yet.
+- A closed (rejected) release PR is noticed only when the merge wait runs out.
+- The deployment it starts has no issue. A production gate that asks a person there cannot be answered from the approval endpoint yet, which needs an issue number.
 - The `release.schedule` key in `.tamma/config.json` is not read. The schedule is a tenant schedule.
 
 ---
 
-_See also: [Deployment Pipeline](Workflow-Deployment-Pipeline) · [Merge Approval](Workflow-Merge-Approval) · [Workflows](Workflows)_
+_See also: [Deployment Pipeline](Workflow-Deployment-Pipeline) · [Workflows](Workflows)_

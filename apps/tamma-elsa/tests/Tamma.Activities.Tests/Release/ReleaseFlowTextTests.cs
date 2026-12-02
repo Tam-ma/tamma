@@ -98,11 +98,11 @@ public class ReleaseFlowTextTests
     public void GitStepCheck_FailsClosed()
     {
         ReleaseGitStepActivity.Check("bogus", new GitCallResponse { Success = true }).Should().NotBeNull();
+        ReleaseGitStepActivity.Check("close-pr", new GitCallResponse { Success = true }).Should().NotBeNull();
         ReleaseGitStepActivity.Check(ReleaseGitStepActivity.CreateBranch, null).Should().NotBeNull();
         ReleaseGitStepActivity.Check(ReleaseGitStepActivity.OpenPullRequest, new GitCallResponse { Success = true, PrNumber = 0 })
             .Should().Be("the pull request was not created");
         ReleaseGitStepActivity.Check(ReleaseGitStepActivity.OpenPullRequest, new GitCallResponse { Success = true, PrNumber = 9 }).Should().BeNull();
-        ReleaseGitStepActivity.Check(ReleaseGitStepActivity.ClosePullRequest, new GitCallResponse { Success = true }).Should().BeNull();
     }
 
     [Test]

@@ -13,20 +13,19 @@ namespace Tamma.Activities.Release;
 
 /// <summary>
 /// The release flow's git writes, through the API (each one governed there): create the
-/// release branch, open the release pull request, or close it after a rejection.
+/// release branch, or open the release pull request.
 /// The issue-cycle activities name branches and PRs after an issue; a release has none.
 /// </summary>
 [Activity("Tamma.Release", "Release Git Step",
-    "Create the release branch, open the release pull request, or close it",
+    "Create the release branch or open the release pull request",
     Kind = ActivityKind.Task)]
 [FlowNode("Done", "Error")]
 public class ReleaseGitStepActivity : Activity
 {
     public const string CreateBranch = "create-branch";
     public const string OpenPullRequest = "open-pr";
-    public const string ClosePullRequest = "close-pr";
 
-    [Input(Description = "create-branch | open-pr | close-pr")]
+    [Input(Description = "create-branch | open-pr")]
     public Input<string> Operation { get; set; } = default!;
 
     [Input(Description = "Repository in owner/repo format")]
@@ -43,9 +42,6 @@ public class ReleaseGitStepActivity : Activity
 
     [Input(Description = "Pull request body (open-pr)")]
     public Input<string?> Body { get; set; } = new((string?)null);
-
-    [Input(Description = "Pull request number (close-pr)")]
-    public Input<int> PrNumber { get; set; } = new(0);
 
     [Input(Description = "Tenant id (GUID string)")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
@@ -94,8 +90,6 @@ public class ReleaseGitStepActivity : Activity
                 BaseRef = baseBranch,
                 CorrelationId = correlationId,
             }, tenantId, ct).ConfigureAwait(false),
-            ClosePullRequest => await api.ClosePullRequestAsync(repository, PrNumber.Get(context),
-                new GitClosePrRequest { CorrelationId = correlationId }, tenantId, ct).ConfigureAwait(false),
             _ => null,
         };
 
@@ -119,7 +113,7 @@ public class ReleaseGitStepActivity : Activity
     /// an unknown operation, or a PR create that returned no number.</summary>
     public static string? Check(string? operation, GitCallResponse? response)
     {
-        if (operation is not (CreateBranch or OpenPullRequest or ClosePullRequest))
+        if (operation is not (CreateBranch or OpenPullRequest))
             return $"unknown release git step '{operation}'";
         if (response is not { Success: true })
             return response?.FailureReason ?? response?.FailureCode ?? "the git mediation endpoint did not answer";

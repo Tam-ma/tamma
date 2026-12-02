@@ -27,7 +27,7 @@ namespace Tamma.ElsaServer.Workflows;
 
 /// <summary>
 /// <c>release</c> — cuts a release of one repository from the changes merged since the last
-/// release. Started on command (<c>POST /elsa/api/adl/release/start</c>) or by a tenant
+/// release. Started on command (<c>POST /api/releases/start</c>) or by a tenant
 /// schedule (<c>scheduled_triggers</c>, definition id <c>release</c>). Never after every merge.
 ///
 /// <para>Inputs: <c>repository</c>, <c>baseBranch</c> (default main), <c>tenantId</c>,
@@ -43,8 +43,8 @@ namespace Tamma.ElsaServer.Workflows;
 ///   <item><b>Notes</b> with tech_writer/write-release-notes.</item>
 ///   <item><b>Changelog and version</b>: an agent run (tech_writer/update-changelog) on
 ///     <c>tamma/release-vX.Y.Z</c> commits them. The agent picks the files and the tools.</item>
-///   <item><b>Release pull request</b> with the notes, CI once (no debug retry), then the human
-///     merge gate (<c>merge-approval</c>). A release PR is never merged without a person.</item>
+///   <item><b>Release pull request</b> with the notes, CI once (no debug retry), then wait for a
+///     person to merge it on the platform. Tamma never merges a release PR.</item>
 ///   <item><b>Publish</b>: after the merge, the action gate for <c>effect:git.release.create</c>
 ///     decides; then the tag and the platform release are created on the merge commit.</item>
 ///   <item><b>Deploy</b>: <c>deployment-pipeline</c> with the tag (its own gates apply; it cuts
@@ -155,6 +155,7 @@ public class ReleaseWorkflow : WorkflowBase
         {
             Id = "ReadRepoConfig", Name = "Read Repo Config",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Conventions = new Output<string>(conventions),
             ReleaseConfigJson = new Output<string>(releaseConfigJson),
         };
@@ -226,16 +227,12 @@ public class ReleaseWorkflow : WorkflowBase
             Value = new Input<object?>(ctx =>
             {
                 var reply = ReleasePlan.ParsePlan(ReleaseFlowText.LlmReply(llmResult.Get(ctx)), ruleBump.Get(ctx));
-                var last = lastTag.Get(ctx) ?? "";
-                var parsed = ReleasePlan.ParseVersion(last);
+                // A last tag that is not vX.Y.Z (e.g. an old per-issue deploy-<sha> release)
+                // means no versioned release yet: this one is the first.
+                var parsed = ReleasePlan.ParseVersion(lastTag.Get(ctx) ?? "");
                 if (reply is null)
                 {
                     stepError.Set(ctx, "plan_unreadable");
-                    return (object)"";
-                }
-                if (last.Length > 0 && parsed is null)
-                {
-                    stepError.Set(ctx, "last_tag_not_semver");
                     return (object)"";
                 }
                 blockersJson.Set(ctx, JsonSerializer.Serialize(reply.Blockers));
@@ -380,57 +377,8 @@ public class ReleaseWorkflow : WorkflowBase
         ciOk.SetDisplayText("CI Passed?");
         var needsHumanCi = Assign(failReason, _ => "ci_failed", "NeedsHumanCi", "Needs human: CI failed");
 
-        // ── Human merge gate ──
-        var mergeApproval = new DispatchWorkflow
-        {
-            Id = "MergeApproval", Name = "Merge Approval (human)",
-            WorkflowDefinitionId = new("merge-approval"),
-            Input = new(ctx => new Dictionary<string, object>
-            {
-                ["repository"] = repository.Get(ctx),
-                ["branchName"] = releaseBranch.Get(ctx),
-                ["baseBranch"] = baseBranch.Get(ctx),
-                ["issueNumber"] = 0,
-                ["prNumber"] = prNumber.Get(ctx),
-                ["prUrl"] = prUrl.Get(ctx),
-                ["tenantId"] = tenantId.Get(ctx),
-                ["closeAssociatedIssue"] = false,
-            }),
-            WaitForCompletion = new(true),
-            Result = new(subResult),
-        };
-        mergeApproval.SetDisplayText("Merge Approval (human)");
-        var mergeDecision = new FlowSwitch
-        {
-            Id = "MergeDecision", Name = "Merge Decision",
-            Cases =
-            {
-                new FlowSwitchCase("Merge", ctx => GateString(subResult.Get(ctx), "outcome") == "merge"),
-                new FlowSwitchCase("Reject", ctx => GateString(subResult.Get(ctx), "outcome") == "reject"),
-            },
-        };
-        mergeDecision.SetDisplayText("Merge Decision");
-        var needsHumanMerge = Assign(failReason,
-            ctx => "merge_" + (string.IsNullOrEmpty(GateString(subResult.Get(ctx), "outcome")) ? "unknown" : GateString(subResult.Get(ctx), "outcome")),
-            "NeedsHumanMerge", "Needs human: merge not done");
-
-        var closePr = new ReleaseGitStepActivity
-        {
-            Id = "CloseReleasePr", Name = "Close Release Pull Request",
-            Operation = new Input<string>(ReleaseGitStepActivity.ClosePullRequest),
-            Repository = new Input<string>(ctx => repository.Get(ctx)),
-            PrNumber = new Input<int>(ctx => prNumber.Get(ctx)),
-            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
-            Error = new Output<string?>(stepError),
-        };
-        closePr.SetDisplayText("Close Release Pull Request");
-        var emitRejected = Emit("EmitRejected", ReleaseEvents.Rejected, ctx => new Dictionary<string, object?>
-        {
-            ["prNumber"] = prNumber.Get(ctx),
-            ["prClosed"] = string.IsNullOrEmpty(stepError.Get(ctx)),
-        });
-        var setRejected = Assign(outcome, _ => ReleaseEvents.Outcomes.Rejected, "SetOutcomeRejected", "Outcome = rejected");
-
+        // ── Human merge: a person merges the release PR on the platform. Tamma never merges it.
+        // No merge within the SLA (or a closed PR) ends the run needs_human. ──
         var waitMerged = new WaitForPRMergedActivity
         {
             Id = "WaitForPRMerged", Name = "Wait for Release PR Merged",
@@ -573,7 +521,6 @@ public class ReleaseWorkflow : WorkflowBase
                 writeNotes, readNotes, notesOk, failNotes,
                 createBranch, failBranch, changelogRun, changelogLanded, failChangelog,
                 openPr, failPr, emitPrOpened, ciGate, ciOk, needsHumanCi,
-                mergeApproval, mergeDecision, needsHumanMerge, closePr, emitRejected, setRejected,
                 waitMerged, needsHumanMergeTimeout,
                 releaseGate, gateAutomates, blockGateHuman, blockGateDenied,
                 createRelease, needsHumanTag, emitTagged,
@@ -624,16 +571,7 @@ public class ReleaseWorkflow : WorkflowBase
                 Connect(emitPrOpened, ciGate),
                 Connect(ciGate, ciOk),
                 ConnectOutcome(ciOk, "False", needsHumanCi),
-                ConnectOutcome(ciOk, "True", mergeApproval),
-
-                Connect(mergeApproval, mergeDecision),
-                ConnectOutcome(mergeDecision, "Merge", waitMerged),
-                ConnectOutcome(mergeDecision, "Reject", closePr),
-                ConnectOutcome(mergeDecision, "Default", needsHumanMerge),
-                ConnectOutcome(closePr, "Done", emitRejected),
-                ConnectOutcome(closePr, "Error", emitRejected),
-                Connect(emitRejected, setRejected),
-                Connect(setRejected, output),
+                ConnectOutcome(ciOk, "True", waitMerged),
 
                 ConnectOutcome(waitMerged, "Merged", releaseGate),
                 ConnectOutcome(waitMerged, "TimedOut", needsHumanMergeTimeout),
@@ -670,7 +608,6 @@ public class ReleaseWorkflow : WorkflowBase
                 Connect(failChangelog, emitFailed),
                 Connect(failPr, emitFailed),
                 Connect(needsHumanCi, emitFailed),
-                Connect(needsHumanMerge, emitFailed),
                 Connect(needsHumanMergeTimeout, emitFailed),
                 Connect(needsHumanTag, emitFailed),
                 Connect(emitFailed, setFailed),
@@ -680,7 +617,7 @@ public class ReleaseWorkflow : WorkflowBase
             },
         };
 
-        FlowJoins.WaitAny(flowchart, failChangelog, emitRejected, blockGateHuman, emitBlocked, emitFailed, output);
+        FlowJoins.WaitAny(flowchart, failChangelog, blockGateHuman, emitBlocked, emitFailed, output);
         builder.Root = flowchart;
     }
 

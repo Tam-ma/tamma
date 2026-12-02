@@ -34,6 +34,9 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
     [Input(Description = "Repository (owner/repo)")]
     public Input<string> Repository { get; set; } = default!;
 
+    [Input(Description = "Tenant id (GUID string); sent as X-Tenant-Id so the API reads the tenant's repo")]
+    public Input<string?> TenantId { get; set; } = new((string?)null);
+
     [Output(Description = "Coding conventions string for LLM prompt injection")]
     public Output<string> Conventions { get; set; } = default!;
 
@@ -65,7 +68,14 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
         var configuration = _configuration ?? context.GetService<IConfiguration>();
         var httpClientFactory = _httpClientFactory ?? context.GetService<IHttpClientFactory>();
 
-        var callbackUrl = configuration?["Engine:CallbackUrl"];
+        // The route needs a credential (WorkflowsView): send the engine token and the tenant,
+        // the same ones TammaApiClient sends. Without them the read answered 401 and every
+        // repo looked like it had no config.
+        var callbackUrl = configuration?["Engine:CallbackUrl"]
+                          ?? configuration?["Tamma:ApiUrl"]
+                          ?? Environment.GetEnvironmentVariable("TAMMA_API_URL");
+        var token = configuration?["Tamma:ApiToken"] ?? Environment.GetEnvironmentVariable("TAMMA_API_TOKEN");
+        var tenantId = TenantId.GetOrDefault(context);
 
         if (string.IsNullOrEmpty(callbackUrl) || httpClientFactory == null)
         {
@@ -84,7 +94,12 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
 
             Logger?.LogInformation("Fetching repo config from {Url}", url);
 
-            var response = await httpClient.GetAsync(url);
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            if (!string.IsNullOrWhiteSpace(token))
+                request.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", token);
+            if (!string.IsNullOrWhiteSpace(tenantId))
+                request.Headers.TryAddWithoutValidation("X-Tenant-Id", tenantId);
+            using var response = await httpClient.SendAsync(request, context.CancellationToken);
 
             if (response.IsSuccessStatusCode)
             {

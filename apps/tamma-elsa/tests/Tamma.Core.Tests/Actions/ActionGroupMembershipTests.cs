@@ -322,6 +322,7 @@ public class ActionGroupMembershipTests
             "effect:orchestrator.config.set",
             "effect:orchestrator.config.delete",
             "effect:pricing.backfill.run",
+            "effect:release.run.start",
             "effect:billing.webhook.receive",
             "effect:billing.webhook.replay",
             "effect:billing.subscription.checkout",
@@ -354,7 +355,8 @@ public class ActionGroupMembershipTests
         // 70 → 71 (Story 35-8: + platform-task:billing.dunning.advance).
         // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
         // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
-        expected.Should().HaveCount(78, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 6 billing effects + 35 automation + 11 platform tasks");
+        // 78 → 79 (release: + effect:release.run.start).
+        expected.Should().HaveCount(79, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 6 billing effects + 35 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
@@ -415,7 +417,8 @@ public class ActionGroupMembershipTests
             // 70 → 71 (Story 35-8: + platform-task:billing.dunning.advance).
             // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
             // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
-            [ActionGroup.PlatformAutomation] = 78,
+            // 78 → 79 (release: + effect:release.run.start).
+            [ActionGroup.PlatformAutomation] = 79,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -443,7 +446,8 @@ public class ActionGroupMembershipTests
         // 273 → 275 (branch-sync): authoring 23 → 24 (+resolve-conflicts), source-control-write 19 → 20 (+git.pull-request.sync-branch).
         // 275 → 276 (pr-review-feedback): adds a source-control write.
         // 276 → 275: deploy-control 10 → 9 (effect:deploy.uat retired).
-        counts.Values.Sum().Should().Be(275);
+        // 275 → 276 (release): platform-automation 78 → 79 (+effect:release.run.start).
+        counts.Values.Sum().Should().Be(276);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

@@ -12,8 +12,9 @@ using Tamma.ElsaServer.Workflows;
 namespace Tamma.ElsaServer.Endpoints;
 
 /// <summary>
-/// Starts <c>release</c> for a repository on command (<c>POST /elsa/api/adl/release/start</c>):
-/// the dashboard, the CLI or another service calls it. A tenant schedule starts the same
+/// Starts <c>release</c> for a repository on command (<c>POST /elsa/api/adl/release/start</c>).
+/// The API calls it from <c>POST /api/releases/start</c> (the public proxy does not expose this
+/// route); a tenant schedule starts the same
 /// workflow through <c>scheduled_triggers</c>.
 ///
 /// <para><b>One run per repository.</b> A release already running for the repo (same

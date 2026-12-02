@@ -162,6 +162,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Id = "ReadRepoConventions",
             Name = "Read Repo Conventions",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Conventions = new Output<string>(conventions),
             ReleaseConfigJson = new Output<string>(releaseConfigJson),
         };

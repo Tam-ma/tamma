@@ -86,6 +86,8 @@ public class ReleasePlanTests
     [TestCase("{\"blockers\": []}")]
     [TestCase("{\"bump\": \"huge\"}")]
     [TestCase("{\"bump\": ")]
+    [TestCase("{\"bump\":\"patch\",\"blockers\":\"Migration is unfinished\"}")]
+    [TestCase("{\"bump\":\"patch\",\"blockers\":[{\"issue\":4}]}")]
     public void ParsePlan_Unreadable_IsNull(string? reply)
         => ReleasePlan.ParsePlan(reply, ReleasePlan.Patch).Should().BeNull();
 

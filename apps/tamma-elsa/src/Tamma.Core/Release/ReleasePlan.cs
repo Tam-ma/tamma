@@ -121,7 +121,7 @@ public static class ReleasePlan
     /// Reads the project_manager/coordinate-release reply (the last JSON object in it):
     /// <c>{"bump": "...", "blockers": [...], "summary": "..."}</c>. The bump can only raise
     /// <paramref name="ruleBump"/>. Null when the reply has no readable JSON object or no
-    /// known bump: the flow fails closed.
+    /// known bump, or blockers that are not a list of strings: the flow fails closed.
     /// </summary>
     public static PlanReply? ParsePlan(string? reply, string ruleBump)
     {
@@ -137,11 +137,17 @@ public static class ReleasePlan
                 : null;
             if (bump is null) return null;
 
+            // A blockers field that is not a list of strings is unreadable, never "no blockers".
             var blockers = new List<string>();
-            if (root.TryGetProperty("blockers", out var bl) && bl.ValueKind == JsonValueKind.Array)
+            if (root.TryGetProperty("blockers", out var bl) && bl.ValueKind != JsonValueKind.Null)
+            {
+                if (bl.ValueKind != JsonValueKind.Array) return null;
                 foreach (var item in bl.EnumerateArray())
-                    if (item.ValueKind == JsonValueKind.String && !string.IsNullOrWhiteSpace(item.GetString()))
-                        blockers.Add(item.GetString()!.Trim());
+                {
+                    if (item.ValueKind != JsonValueKind.String) return null;
+                    if (!string.IsNullOrWhiteSpace(item.GetString())) blockers.Add(item.GetString()!.Trim());
+                }
+            }
 
             var summary = root.TryGetProperty("summary", out var s) && s.ValueKind == JsonValueKind.String
                 ? s.GetString()?.Trim() ?? ""

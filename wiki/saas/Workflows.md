@@ -134,8 +134,7 @@ Mentorship (no in-repo caller) → Context Gathering, Assessment, Plan Generatio
 Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
 Started by a tenant schedule: Branch Cleanup, Release
-Started on command or by a tenant schedule: Release → Merge Approval, CI With Debug Retry,
-  Deployment Pipeline
+Started on command or by a tenant schedule: Release → CI With Debug Retry, Deployment Pipeline
 Create Tenant has no in-repo starter.
 ```
 

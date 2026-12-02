@@ -74,6 +74,8 @@ public class MachineryInventoryTests
         "effect:orchestrator.config.delete",
         // Story 34-10: admin pricing backfill re-run trigger (machinery).
         "effect:pricing.backfill.run",
+        // release: start the release workflow on command (machinery).
+        "effect:release.run.start",
         "effect:billing.webhook.receive",
         "effect:billing.webhook.replay",
         "effect:billing.subscription.checkout",
@@ -179,7 +181,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(77, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77");
+        MachineryInventory.Should().HaveCount(78, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

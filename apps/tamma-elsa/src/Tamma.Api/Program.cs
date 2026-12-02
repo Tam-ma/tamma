@@ -3746,6 +3746,12 @@ app.MapGet("/api/v1/git/{owner}/{repo}/branch-cleanup-scan", GitEndpoints.ScanBr
 app.MapGet("/api/v1/git/{owner}/{repo}/release-changes", GitEndpoints.GetReleaseChanges)
     .RequireAuthorization("EngineServiceOnly")
     .WithName("GitGetReleaseChanges");
+// Release on command: a tenant member starts the release flow; the API forwards to the
+// engine's internal start route (the public proxy does not expose /elsa/api/adl/).
+app.MapPost("/api/releases/start", ReleaseEndpoints.Start)
+    .RequireAuthorization("WorkflowsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ReleaseRunStart.ToWire()))
+    .WithName("StartRelease");
 // Epic 31 P2 (plan §4) — the READ-ONLY capability probe consumed by the engine's
 // CheckPlatformCapabilityActivity before each capability-gated action step. A GET
 // (no mutation) on the same engine-only plane as the mediation reads above — it
