@@ -86,8 +86,18 @@ public static class WebhookServiceCollectionExtensions
         //     mirror the payload but action vocabularies vary across versions,
         //     so they bind the bare event type and filter on a terminal
         //     conclusion; GitLab's Pipeline Hook has no action field at all.
-        services.AddSingleton<IWebhookHandler>(sp => BuildCiWakeHandler(
-            sp, PlatformKind.GitHub, "workflow_run.completed"));
+        //     On GitHub the same event also feeds ci-health (default-branch runs:
+        //     rerun once, flake record, main_red, diagnosis), so both share one
+        //     composite handler — the dispatcher keeps one handler per pattern.
+        services.AddSingleton<IWebhookHandler>(sp => new CompositeWebhookHandler(
+            PlatformKind.GitHub, "workflow_run.completed",
+            [
+                BuildCiWakeHandler(sp, PlatformKind.GitHub, "workflow_run.completed"),
+                new CiHealthWebhookHandler(
+                    sp.GetRequiredService<IServiceScopeFactory>(),
+                    "workflow_run.completed",
+                    sp.GetRequiredService<ILogger<CiHealthWebhookHandler>>()),
+            ]));
         services.AddSingleton<IWebhookHandler>(sp => BuildCiWakeHandler(
             sp, PlatformKind.Gitea, "workflow_run"));
         services.AddSingleton<IWebhookHandler>(sp => BuildCiWakeHandler(
@@ -146,6 +156,16 @@ public static class WebhookServiceCollectionExtensions
             }
             return dispatcher;
         });
+
+        // ── ci-health (rerun once, flake ledger, main_red, diagnosis start) ──
+        services.AddScoped<Tamma.Api.Services.CiHealth.CiHealthStore>();
+        services.AddScoped<Tamma.Api.Services.CiHealth.ICiHealthStore>(sp =>
+            sp.GetRequiredService<Tamma.Api.Services.CiHealth.CiHealthStore>());
+        services.AddScoped<Tamma.Api.Services.CiHealth.ICiMergeHold>(sp =>
+            sp.GetRequiredService<Tamma.Api.Services.CiHealth.CiHealthStore>());
+        services.AddScoped<Tamma.Api.Services.CiHealth.ICiHealthWorkflowStarter,
+            Tamma.Api.Services.CiHealth.ElsaCiHealthWorkflowStarter>();
+        services.AddScoped<Tamma.Api.Services.CiHealth.CiHealthService>();
 
         // ── Idempotency repo ──
         services.AddScoped<IPlatformWebhookDeliveryRepository, PlatformWebhookDeliveryRepository>();

@@ -383,3 +383,70 @@ public sealed class GitHubActionsPlatformClientTests
         runs[0].Event.Should().Be("push");
     }
 }
+
+/// <summary>ci-health — rerun failed jobs and the failed-job log tail.</summary>
+[TestFixture]
+public sealed class GitHubActionsCiHealthTests
+{
+    private const string Api = "https://api.github.com";
+
+    private static (GitHubActionsPlatformClient Client, FakeHttpMessageHandler Handler) Build()
+    {
+        var handler = new FakeHttpMessageHandler();
+        var http = new GitHubHttpClient(new HttpClient(handler), Api, new GitHubAuth.Pat("test-token"));
+        return (new GitHubActionsPlatformClient(http), handler);
+    }
+
+    [Test]
+    public async Task RerunFailedJobs_posts_to_the_rerun_endpoint()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Post, $"{Api}/repos/o/r/actions/runs/900/rerun-failed-jobs",
+            HttpStatusCode.Created, string.Empty);
+
+        var result = await client.RerunFailedJobsAsync("o", "r", "900");
+
+        result.Should().BeOfType<PlatformResult<bool>.Ok>();
+        handler.Requests.Should().ContainSingle(r => r.Url.EndsWith("/actions/runs/900/rerun-failed-jobs"));
+    }
+
+    [Test]
+    public async Task RerunFailedJobs_surfaces_a_platform_refusal()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Post, $"{Api}/repos/o/r/actions/runs/900/rerun-failed-jobs",
+            HttpStatusCode.Forbidden, """{ "message": "Resource not accessible" }""");
+
+        var result = await client.RerunFailedJobsAsync("o", "r", "900");
+
+        result.Should().NotBeOfType<PlatformResult<bool>.Ok>();
+    }
+
+    [Test]
+    public async Task RunLogTail_reads_only_failed_jobs_and_keeps_the_end()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/actions/runs/900/jobs", HttpStatusCode.OK,
+            """
+            { "total_count": 2, "jobs": [
+                { "id": 1, "name": "unit", "status": "completed", "conclusion": "failure" },
+                { "id": 2, "name": "lint", "status": "completed", "conclusion": "success" } ] }
+            """);
+        handler.Enqueue(HttpMethod.Get, $"{Api}/repos/o/r/actions/jobs/1/logs",
+            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent(new string('x', 5000) + "FAILED: test_foo") });
+
+        var result = await client.GetRunLogTailAsync("o", "r", "900", 200);
+
+        var text = result.Should().BeOfType<PlatformResult<string>.Ok>().Subject.Value;
+        text.Length.Should().BeLessThanOrEqualTo(200);
+        text.Should().EndWith("FAILED: test_foo\n");
+        handler.Requests.Should().NotContain(r => r.Url.Contains("/jobs/2/logs"));
+    }
+
+    [Test]
+    public async Task ReadTail_keeps_the_last_characters()
+    {
+        using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes("0123456789"));
+        (await GitHubActionsPlatformClient.ReadTailAsync(stream, 4, 1024, CancellationToken.None)).Should().Be("6789");
+    }
+}

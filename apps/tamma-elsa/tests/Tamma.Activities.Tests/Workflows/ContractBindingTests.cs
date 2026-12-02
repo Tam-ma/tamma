@@ -555,6 +555,12 @@ public class ContractBindingTests
             // from workflow variables (ReviewerRole/ReviewerAction), resolved fail-loud at
             // Init via ReviewerSelectionHelper.Resolve. Its reviewer cell contracts are
             // classified in ReviewProducerDispatchablePairs / IntentionallyUnbound.
+            // ci-health — the broken-main diagnosis is a role-only passthrough (devops role,
+            // ci-health's own prompt and output shape, no action). The store's
+            // devops/diagnose-incident cell is the triage panel's lens, so it is not reused.
+            [("CiHealthWorkflow", "DiagnoseIncident")] =
+                "role-only passthrough (devops, no action): ci-health builds its own prompt and parses " +
+                "{cause, culpritSha, summary} with CiHealthPlan.ParseDiagnosis; there is no store cell to bind.",
             [("SingleReviewerWorkflow", "DispatchReviewerCall")] =
                 "input-driven reviewer (role, action) resolved from policy at Init (39-7 D3); the reviewer " +
                 "cell's contract is classified via AllDispatchablePairs (ReviewProducerDispatchablePairs).",

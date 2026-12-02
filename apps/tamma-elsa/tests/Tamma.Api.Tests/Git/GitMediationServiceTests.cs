@@ -453,6 +453,34 @@ public class GitMediationServiceTests
     }
 
     [Test]
+    public async Task Merge_WhileMainIsRed_IsHeld_AndNothingIsMerged()
+    {
+        MergeableOpenPr();
+        var hold = new Mock<Tamma.Api.Services.CiHealth.ICiMergeHold>();
+        hold.Setup(h => h.IsHeldAsync(_tenant, Repo, It.IsAny<int>(), It.IsAny<CancellationToken>())).ReturnsAsync(true);
+        var sut = new GitMediationService(_authorizer.Object, _resolver.Object, _events,
+            NullLogger<GitMediationService>.Instance, hold.Object);
+
+        var result = await sut.MergePullRequestAsync(_tenant, Repo, 15, MergeBody());
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(GitFailureCodes.MainRed);
+        _client.Verify(c => c.MergePullRequestAsync(It.IsAny<MergePullRequestRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+        _events.Appended.Should().ContainSingle().Which.Type.Should().Be(GitEventTypes.PrMergeFailed);
+    }
+
+    [Test]
+    public async Task Merge_RecordsTheMergeCommit_SoCiHealthCanFindTammaMerges()
+    {
+        MergeableOpenPr();
+
+        var result = await _sut.MergePullRequestAsync(_tenant, Repo, 15, MergeBody());
+
+        result.Merged.Should().Be(true);
+        _events.Appended.Single(e => e.Type == GitEventTypes.PrMergedSuccess).Data.Should().Contain("\"mergeSha\":\"sha-123\"");
+    }
+
+    [Test]
     public async Task Merge_WhenTheBranchIsStillAtTheJudgedCommit_Merges_AndMakesTheMergeConditionalOnIt()
     {
         MergeableOpenPr();
