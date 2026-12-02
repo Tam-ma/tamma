@@ -126,6 +126,7 @@ public class ActionPerformerCoverageSweepTests
             // Note: 41-2 (define-acceptance-criteria), 41-3 (prioritize-backlog),
             // 41-9 (write-adr) already shipped; write-regression-test, plan-refactor,
             // refactor, and implement-feature are live via MediatedLlmText.CompleteAsync.
+            ["agent-action:address-review-comments"] = new("No dispatch site: pr-review-feedback fixes review threads through the coding-agent run (task review-fix).", "pr-review-feedback"),
             ["agent-action:analyze-security-incident"] = new("Awaiting security incident response workflow.", "41-21"),
             ["agent-action:assess-capacity"] = new("Awaiting capacity/SLO monitoring workflow.", "41-23"),
             ["agent-action:assess-technical-risk"] = new("Awaiting tech-debt/risk triage workflow.", "41-11"),
@@ -155,7 +156,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:synthesize-standup"] = new("Awaiting standup synthesis workflow.", "41-7"),
             ["agent-action:threat-model"] = new("Awaiting threat modeling workflow.", "41-19"),
             ["agent-action:track-impediments"] = new("Awaiting sprint impediment tracking workflow.", "41-6"),
-            ["agent-action:triage-pr"] = new("Awaiting standalone PR triage workflow.", "41-17"),
             ["agent-action:triage-tech-debt"] = new("Awaiting tech-debt triage workflow.", "41-11"),
             ["agent-action:update-changelog"] = new("Awaiting release changelog workflow.", "41-24"),
             ["agent-action:verify-acceptance"] = new("Awaiting acceptance verification workflow.", "41-15"),

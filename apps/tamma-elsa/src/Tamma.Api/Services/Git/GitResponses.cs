@@ -47,6 +47,17 @@ public sealed record GitMediationResult
     /// (the selector then fails closed to git.merge.main).</summary>
     public string? TargetBranch { get; init; }
 
+    // ── review threads (pr-review-feedback) ──
+    /// <summary>Open review threads that need an answer from Tamma (see
+    /// <see cref="IGitMediationService.ListReviewThreadsAsync"/>).</summary>
+    public IReadOnlyList<Tamma.Activities.LlmCall.Models.ReviewThreadDto>? ReviewThreads { get; init; }
+
+    /// <summary>People whose latest review requested changes (re-requested after a fix).</summary>
+    public IReadOnlyList<string>? ChangesRequestedBy { get; init; }
+
+    /// <summary>Whether a thread reply also resolved the thread (null = not asked).</summary>
+    public bool? ThreadResolved { get; init; }
+
     // ── merge ──
     public bool? Merged { get; init; }
     public string? MergeSha { get; init; }

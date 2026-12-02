@@ -94,7 +94,7 @@ public static class ScriptedCycleLibrary
     public const string DebugRegressionTest =
         """{"test_file_path":"src/scripted/scripted-regression.test.js","test_name":"scripted regression: feature contract holds","fails_as_expected":true}""";
 
-    /// <summary>developer/implement-fix — ApplyReviewFixesActivity.ParseFixResponse.</summary>
+    /// <summary>developer/implement-fix — a scripted fix response (fixedCode / filesFixed).</summary>
     public const string ReviewFixGeneration =
         """{"fixedCode":"// scripted fix: address the review comment with the minimum change","filesFixed":["src/scripted/scripted-feature.js"],"fixDescriptions":[]}""";
 

@@ -184,6 +184,8 @@ public class ActionCatalogLevelTests
         ["effect:git.issue.labels.remove"] = 35,
         // 40-1 AC7 — runner scaffold install (branch + commit + PR, never a direct push).
         ["effect:git.runner.install"] = 35,
+        // pr-review-feedback — reply in (and resolve) a review thread on Tamma's own PR.
+        ["effect:git.pull-request.review-reply"] = 35,
         // ── Level 40 — approve PRs / routine docs (28) ──
         // 31-13 — PR review output sits in the "Approve PRs" zone.
         ["effect:git.pull-request.review-comment"] = 40,
@@ -316,7 +318,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(198, "198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(199, "199 = 198 + effect:git.pull-request.review-reply; 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]

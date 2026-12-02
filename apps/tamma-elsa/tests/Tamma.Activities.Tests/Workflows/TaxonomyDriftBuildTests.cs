@@ -142,7 +142,7 @@ public class TaxonomyDriftBuildTests
         // PlanReviewWorkflow removed (Story 39-14): it became a zero-dispatch read-through shim over the store — it emits NO (role, action) dispatch pair, so it is no longer a contributor.
         "PullRequestWorkflow",
         "ResearchWorkflow",             // Story 3.4: dispatches the dedicated (product_owner, research) synthesis pair
-        "ReviewFixWorkflow",
+        "PrReviewFeedbackWorkflow",     // dispatches (senior_developer, triage-pr) to sort review threads
         "TaskCreationWorkflow",
         "TaskReviewWorkflow",
         "TestCaseCreationWorkflow",

@@ -386,6 +386,26 @@ public class TammaApiClient
         return SendJsonAsync<GitCallResponse>(HttpMethod.Put, url, request, tenantId, ct);
     }
 
+    /// <summary>pr-review-feedback — <c>GET /api/v1/git/{owner}/{repo}/pull-requests/{n}/review-threads</c>:
+    /// the open review threads that need an answer, and who requested changes.</summary>
+    public virtual Task<GitCallResponse?> GetReviewThreadsAsync(
+        string repo, int prNumber, string? correlationId = null, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/pull-requests/{prNumber}/review-threads";
+        if (!string.IsNullOrWhiteSpace(correlationId))
+            url += $"?correlationId={Uri.EscapeDataString(correlationId)}";
+        return GetAsync<GitCallResponse>(url, tenantId, ct);
+    }
+
+    /// <summary>pr-review-feedback — <c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n}/review-threads/reply</c>.</summary>
+    [PerformsEffect(ExternalEffect.GitPullRequestReviewReply)]
+    public virtual Task<GitCallResponse?> ReplyToReviewThreadAsync(
+        string repo, int prNumber, GitReviewThreadReplyRequest request, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/pull-requests/{prNumber}/review-threads/reply";
+        return PostAsync<GitCallResponse>(url, request, tenantId, ct);
+    }
+
     /// <summary>branch-sync — <c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync</c>.</summary>
     [PerformsEffect(ExternalEffect.GitPullRequestSyncBranch)]
     public virtual Task<GitCallResponse?> SyncPullRequestBranchAsync(

@@ -187,6 +187,23 @@ public static class GitEndpoints
         return result.ToHttpResult();
     }
 
+    public static async Task<IResult> GetReviewThreads(
+        string owner, string repo, int n, string? correlationId,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.ListReviewThreadsAsync(
+            tenantContext.TenantId, Repo(owner, repo), n, correlationId ?? string.Empty, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
+    public static async Task<IResult> ReplyToReviewThread(
+        string owner, string repo, int n, ReviewThreadReplyRequest body,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.ReplyToReviewThreadAsync(tenantContext.TenantId, Repo(owner, repo), n, body, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
     /// <summary>branch-sync — update a PR branch from its base when needed, or report a conflict.</summary>
     public static async Task<IResult> SyncPullRequestBranch(
         string owner, string repo, int n, SyncBranchRequest body,

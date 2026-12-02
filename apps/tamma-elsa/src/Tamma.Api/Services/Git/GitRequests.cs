@@ -177,6 +177,18 @@ public sealed record PrDraftRequest
 }
 
 /// <summary>
+/// <c>POST /api/v1/git/{owner}/{repo}/pull-requests/{n}/review-threads/reply</c> — reply inside
+/// a review thread, and resolve it when <see cref="Resolve"/> is set (pr-review-feedback).
+/// </summary>
+public sealed record ReviewThreadReplyRequest
+{
+    public string ThreadId { get; init; } = string.Empty;
+    public string Body { get; init; } = string.Empty;
+    public bool Resolve { get; init; }
+    public string CorrelationId { get; init; } = string.Empty;
+}
+
+/// <summary>
 /// branch-sync — <c>POST .../pull-requests/{n}/sync</c>: bring the PR branch up to date
 /// with its base when the platform says it must be (GitHub <c>behind</c>), or report a
 /// conflict (<c>dirty</c>). <see cref="Rebase"/> asks for a rebase; it is used only when

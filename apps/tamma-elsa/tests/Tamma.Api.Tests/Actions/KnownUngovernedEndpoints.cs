@@ -313,7 +313,9 @@ internal static class KnownUngovernedEndpoints
     // New state: 207 baselined + 2 exceptions + 62 bound = 271.
     // branch-sync — 277 → 278: POST /api/v1/git/{owner}/{repo}/pull-requests/{n:int}/sync, BORN .Governs-BOUND
     // to effect:git.pull-request.sync-branch.
-    internal const int PinnedInScopeCount = 278;
+    // pr-review-feedback — 278 → 279: POST .../pull-requests/{n:int}/review-threads/reply, BORN
+    // .Governs-BOUND to effect:git.pull-request.review-reply — PinnedCount and PinHistory unmodified.
+    internal const int PinnedInScopeCount = 279;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set

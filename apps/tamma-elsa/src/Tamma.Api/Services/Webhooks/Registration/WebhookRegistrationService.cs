@@ -396,10 +396,13 @@ public sealed class WebhookRegistrationService : IWebhookRegistrationService
     /// (GitLab) on the existing hook once, or reconnect the platform. GitHub App
     /// installations subscribe through the App's settings ("Issue comment" event),
     /// which live outside this repo.</para></summary>
-    internal static IReadOnlyList<string> EventsFor(PlatformKind kind) =>
-        kind == PlatformKind.GitLab
-            ? new[] { "push", "merge_request", "issue", "pipeline", "note" }
-            : new[] { "push", "pull_request", "issues", "workflow_run", "issue_comment" };
+    internal static IReadOnlyList<string> EventsFor(PlatformKind kind) => kind switch
+    {
+        PlatformKind.GitLab => new[] { "push", "merge_request", "issue", "pipeline", "note" },
+        // pull_request_review starts pr-review-feedback (PrReviewWebhookHandler, GitHub only).
+        PlatformKind.GitHub => new[] { "push", "pull_request", "issues", "workflow_run", "issue_comment", "pull_request_review" },
+        _ => new[] { "push", "pull_request", "issues", "workflow_run", "issue_comment" },
+    };
 
     private static string MintSecret() =>
         Convert.ToHexString(RandomNumberGenerator.GetBytes(32)).ToLowerInvariant();
