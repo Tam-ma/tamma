@@ -80,6 +80,9 @@ public sealed record GitMediationResult
     public IReadOnlyList<GitCommitDto>? Commits { get; init; }
     public IReadOnlyList<GitFileChangeDto>? FileChanges { get; init; }
 
+    // ── branch-cleanup scan ──
+    public IReadOnlyList<GitCleanupBranchDto>? CleanupBranches { get; init; }
+
     // ── release (Epic 38 follow-up #21 — deployment-pipeline release step) ──
     public long? ReleaseId { get; init; }
     public string? ReleaseUrl { get; init; }
@@ -115,6 +118,30 @@ public sealed record GitCommitDto
     public int Additions { get; init; }
     public int Deletions { get; init; }
     public IReadOnlyList<string> Files { get; init; } = Array.Empty<string>();
+}
+
+/// <summary>One Tamma branch as the branch-cleanup scan sees it. Mirrors the engine wire
+/// type <c>Tamma.Activities.LlmCall.Models.GitCleanupBranchDto</c>.</summary>
+public sealed record GitCleanupBranchDto
+{
+    public string Name { get; init; } = string.Empty;
+    public bool Protected { get; init; }
+    public bool IsDefault { get; init; }
+    /// <summary>False when any read for this branch failed.</summary>
+    public bool FactsComplete { get; init; }
+    /// <summary>Author names of the commits on this branch that are not on the default branch.</summary>
+    public IReadOnlyList<string> CommitAuthors { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<GitCleanupPrDto> PullRequests { get; init; } = Array.Empty<GitCleanupPrDto>();
+    public DateTime? LastCommitAt { get; init; }
+}
+
+/// <summary>A PR seen by the branch-cleanup scan. <see cref="ClosedAt"/> is when it was closed or
+/// merged; the last update time (never earlier) when the platform does not report it.</summary>
+public sealed record GitCleanupPrDto
+{
+    /// <summary>open | closed | merged</summary>
+    public string State { get; init; } = string.Empty;
+    public DateTime? ClosedAt { get; init; }
 }
 
 /// <summary>A key-free file-change projection (Story 38 Phase 1). Mirrors the engine

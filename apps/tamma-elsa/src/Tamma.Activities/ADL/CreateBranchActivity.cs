@@ -16,7 +16,8 @@ namespace Tamma.Activities.ADL;
 
 /// <summary>
 /// Creates (or idempotently reuses) a feature branch that isolates an issue's
-/// autonomous-development work. Branch name: <c>adl/{issueNumber}-{sanitized-title}</c>.
+/// autonomous-development work. Branch name: <c>tamma/{issueNumber}-{sanitized-title}</c>
+/// (<see cref="Tamma.Core.Git.TammaBranchNames.Prefix"/>; older branches used <c>adl/</c>).
 ///
 /// <para>Story 2.4 build-out: the activity now performs base-branch validation,
 /// idempotent conflict resolution (branch already exists → suffix / timestamp /
@@ -356,15 +357,15 @@ public class CreateBranchActivity : Activity
     // ================================================================
 
     /// <summary>
-    /// Generate the branch name <c>adl/{issueNumber}-{sanitized-title}</c>. When the
-    /// title sanitizes to empty the slug is just <c>adl/{issueNumber}</c>.
+    /// Generate the branch name <c>tamma/{issueNumber}-{sanitized-title}</c>. When the
+    /// title sanitizes to empty the slug is just <c>tamma/{issueNumber}</c>.
     /// </summary>
     public static string GenerateBranchName(int issueNumber, string? issueTitle)
     {
         var sanitized = SanitizeBranchName(issueTitle ?? "");
         return string.IsNullOrEmpty(sanitized)
-            ? $"adl/{issueNumber}"
-            : $"adl/{issueNumber}-{sanitized}";
+            ? $"{Tamma.Core.Git.TammaBranchNames.Prefix}{issueNumber}"
+            : $"{Tamma.Core.Git.TammaBranchNames.Prefix}{issueNumber}-{sanitized}";
     }
 
     private static string SanitizeBranchName(string title)
