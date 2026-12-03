@@ -442,7 +442,7 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.8.0");
+        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.9.0");
         _actions.DispatchCalls.Should().BeEmpty();
     }
 
@@ -504,6 +504,51 @@ public class AgentDispatchMediationServiceTests
     {
         var shipped = new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version;
         AgentDispatchMediationService.RunnerSupports(shipped, AgentDispatchMediationService.ResolveConflictsRunnerVersion).Should().BeTrue();
+    }
+
+    // db flow: database and migration-review tasks need runner 1.9.0; an older one would
+    // run them as "implement the plan" with write access.
+    private static DispatchAgentRunRequest DbBody(string task) => DispatchBody() with
+    {
+        Ref = BaseBranch,
+        Inputs = new Dictionary<string, string> { ["task"] = task, ["branch_name"] = BaseBranch },
+    };
+
+    [TestCase("db-read")]
+    [TestCase("db-write")]
+    [TestCase("review-migration")]
+    [TestCase("write-migration")]
+    public async Task Trigger_DbFlowTask_OnAnOlderRunner_IsRefused(string task)
+    {
+        Allow();
+        InstalledWorkflow("# tamma-runner-version: 1.8.0\nname: Tamma Agent\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, DbBody(task));
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        result.FailureReason.Should().Contain("1.9.0");
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Trigger_DbFlowTask_On_A_1_9_Runner_Dispatches()
+    {
+        Allow();
+        InstalledWorkflow("# tamma-runner-version: 1.9.0\nname: Tamma Agent\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, DbBody("db-dry-run"));
+
+        result.Success.Should().BeTrue();
+        _actions.DispatchCalls.Should().ContainSingle();
+    }
+
+    [Test]
+    public void TheShippedRunner_SupportsTheDbFlow()
+    {
+        var shipped = new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version;
+        AgentDispatchMediationService.RunnerSupports(shipped, AgentDispatchMediationService.DbFlowRunnerVersion).Should().BeTrue();
+        AgentDispatchMediationService.IsDbFlowTask(new Dictionary<string, string> { ["task"] = "implement" }).Should().BeFalse();
     }
 
     [Test]

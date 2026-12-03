@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.8.0
+# tamma-runner-version: 1.9.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -228,6 +228,14 @@ if [ "$IS_REVIEW" = true ]; then
     --settings '{"permissions":{"blockReadsOutsideWorkingDirectories":true}}'
     --disallowedTools "$REVIEW_DENY")
 fi
+
+# A database step or a migration review reads a branch Tamma did not write
+# itself: its .claude/settings.json (hooks) must never load, or a hook could run
+# with the API key or the database credential and forge the report.
+case "${TAMMA_TASK:-implement}" in
+  db-*|review-migration)
+    [ "$IS_REVIEW" = true ] || CLAUDE_ARGS+=(--setting-sources user) ;;
+esac
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
 set +e

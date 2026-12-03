@@ -411,6 +411,25 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
             CorrelationId: located?.CorrelationId);
     }
 
+    /// <inheritdoc />
+    public async Task<MergeApprovalResumeResult> ResumeDbApprovalAsync(
+        int issueNumber, string? tenantId, string repository, string approvalId, string decision, string? feedback, string? approver)
+    {
+        _logger.LogInformation("Resuming db-approval wait for issue #{Issue} (decision={Decision})",
+            issueNumber, SanitizeForLog(decision));
+        await EnsureHealthyAsync();
+        var payload = new { tenantId, repository, issueNumber, approvalId, decision, feedback, approver };
+        var response = await _httpClient.PostAsJsonAsync("/elsa/api/adl/db-approval/resume", payload, JsonOptions);
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+            return new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null);
+        response.EnsureSuccessStatusCode();
+        var result = await response.Content.ReadFromJsonAsync<EngineResumeResponse>(JsonOptions);
+        return new MergeApprovalResumeResult(
+            Resumed: result?.Resumed ?? true,
+            GateNotFound: false,
+            WorkflowInstanceId: result?.WorkflowInstanceId);
+    }
+
     /// <summary>
     /// Completeness audit P0 item 3 / Story 43-19 — forward a deployment-pipeline
     /// stage-scoped approval gate resume to the engine's in-process resume endpoint,

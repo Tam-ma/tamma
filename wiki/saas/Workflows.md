@@ -104,6 +104,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 59 | **Docs Task** | `docs-task` | tech_writer writes and reviews docs for a docs task or a code change; never blocks the merge, undone docs file an issue | [Details](Workflow-Docs-Task) |
 | 60 | **Debug By Environment** | `debug-by-environment` | Picks how to debug from where the bug lives; prod only from redacted telemetry, then reproduced locally; no telemetry files a finding | [Details](Workflow-Debug-By-Environment) |
 | 61 | **Debug Without Data** | `debug-without-data` | Reproduces a prod failure locally with fake data built from the shape of redacted telemetry; never copies prod data | [Details](Workflow-Debug-Without-Data) |
+| 62 | **Database** | `db` | Read, update, delete, schema change and migration apply on a project's database from its runner: access table per environment, dry run, recent-backup check, human approval for prod | [Details](Workflow-Database) |
 
 ## Who starts what
 
@@ -145,6 +146,7 @@ Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
 Started by a tenant schedule: Branch Cleanup, Dependency Updates, Release
 Started on command or by a tenant schedule: Release → CI With Debug Retry, Deployment Pipeline
+Database (no in-repo starter yet) → Branch Creation, Create Issues, Pull Request, CI With Debug Retry, Merge Approval
 Create Tenant has no in-repo starter.
 Debug By Environment (no in-repo starter yet) → Branch Creation, Debug Without Data, Debugging
 ```
