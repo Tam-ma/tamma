@@ -767,6 +767,22 @@ public class RunnerContractTests
     }
 
     [Test]
+    public void QualityFixRuns_GetTheChecklistAndReceiptInstructions()
+    {
+        // The testing-pipeline auto-fix (developer / implement-fix, plan kind quality-fix) runs in
+        // the runner, which commits; it must record the checklist evidence in .tamma/report.json.
+        var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
+        var start = yaml.IndexOf("elif [ \"$AGENT_ACTION\" = \"implement-fix\" ] && [ \"$(jq -r '.kind // \"\"' \"$PLAN_SLICE\" 2>/dev/null)\" = \"quality-fix\" ]; then", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0, "quality-fix runs are matched in the instructions step");
+        var elseAt = yaml.IndexOf("\n                else\n", start, StringComparison.Ordinal);
+        var branch = yaml[start..elseAt];
+
+        branch.Should().Contain("checklist").And.Contain(".tamma/report.json").And.Contain("lint-disable")
+            .And.Contain("Do not skip, weaken or delete a test").And.Contain("the runner does that");
+        Tamma.Core.Debugging.DebugFixRun.QualityFixPlanKind.Should().Be("quality-fix");
+    }
+
+    [Test]
     public void ADebugFixThatDeletesTheRegressionTest_FailsTheRunAndPushesNothing()
     {
         // A fix that removed the regression test would turn CI green without fixing anything.

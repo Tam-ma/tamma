@@ -156,7 +156,10 @@ public class TddWorkflow : WorkflowBase
                 ["SessionId"] = sessionId.Get(ctx),
                 ["Repository"] = repositoryUrl.Get(ctx),
                 ["Branch"] = branchName.Get(ctx),
-                ["SkillLevel"] = skillLevel.Get(ctx)
+                ["SkillLevel"] = skillLevel.Get(ctx),
+                ["storyId"] = storyId.Get(ctx) ?? "",
+                // RED expects the new tests to fail: no auto-fix (it would implement the feature).
+                ["maxRetries"] = 1
             }),
             WaitForCompletion = new(true),
             Result = new(testingPipelineResult)
@@ -238,7 +241,8 @@ public class TddWorkflow : WorkflowBase
                 ["SessionId"] = sessionId.Get(ctx),
                 ["Repository"] = repositoryUrl.Get(ctx),
                 ["Branch"] = branchName.Get(ctx),
-                ["SkillLevel"] = skillLevel.Get(ctx)
+                ["SkillLevel"] = skillLevel.Get(ctx),
+                ["storyId"] = storyId.Get(ctx) ?? ""
             }),
             WaitForCompletion = new(true),
             Result = new(testingPipelineResult)
@@ -339,7 +343,8 @@ public class TddWorkflow : WorkflowBase
                 ["SessionId"] = sessionId.Get(ctx),
                 ["Repository"] = repositoryUrl.Get(ctx),
                 ["Branch"] = branchName.Get(ctx),
-                ["SkillLevel"] = skillLevel.Get(ctx)
+                ["SkillLevel"] = skillLevel.Get(ctx),
+                ["storyId"] = storyId.Get(ctx) ?? ""
             }),
             WaitForCompletion = new(true),
             Result = new(testingPipelineResult)

@@ -3,6 +3,7 @@ using Elsa.Workflows.Activities.Flowchart.Activities;
 using Elsa.Workflows.Runtime.Activities;
 using FluentAssertions;
 using NUnit.Framework;
+using Tamma.Activities.AgentDispatch;
 using Tamma.Activities.Testing;
 using Tamma.ElsaServer.Workflows;
 
@@ -13,9 +14,9 @@ namespace Tamma.Activities.Tests.Workflows;
 /// built-out <c>testing-pipeline</c>. Asserts the P0/P1 guarantees the audit flagged as
 /// missing, by inspecting the BUILT Flowchart via <see cref="WorkflowTestHelper"/>:
 /// <list type="bullet">
-///   <item><description>#1/#6 — the MajorIssues path GENERATES a fix (mediated
-///     <c>llm-call</c>) BEFORE <c>CommitFix</c>, and a zero-files-changed commit is gated
-///     to escalation (no false-success loop);</description></item>
+///   <item><description>the MajorIssues path fixes in a runner run that commits to the PR
+///     branch; only an accepted commit re-runs CI, and CI after the fix counts only on that
+///     commit (the run itself is covered by <see cref="TestingPipelineExecutionTests"/>);</description></item>
 ///   <item><description>#2 — the CI wait exposes a <c>Timeout</c> edge that escalates (no
 ///     permanent hang);</description></item>
 ///   <item><description>#3 — DCB events at trigger / results / each gate / fix-commit /
@@ -47,53 +48,79 @@ public class TestingWorkflowTests
     }
 
     // ================================================================
-    // #1/#6 — auto-fix that actually GENERATES a fix (mediated) before committing.
+    // Auto-fix: a runner run that commits to the PR branch, judged, then CI on that commit.
     // ================================================================
 
     [Test]
-    public void AutoFix_GeneratesFixViaLlmCall_BeforeCommitting()
+    public void AutoFix_IsARunnerRunOnTheBranch_NotAnEditInTheApi()
     {
-        var generateFix = _flowchart.Activities.OfType<DispatchWorkflow>()
-            .FirstOrDefault(d => d.Id == "GenerateFix");
-        generateFix.Should().NotBeNull("the MajorIssues path must GENERATE a fix before committing");
-        ReadDefinitionId(generateFix!).Should().Be("llm-call",
-            "fix generation MUST be mediated through llm-call — a step never calls a provider directly");
+        var applyFix = _flowchart.Activities.OfType<WaitForAgentRunActivity>().Single();
+        applyFix.Id.Should().Be("ApplyFix");
+        ((string?)applyFix.Task.Expression?.Value).Should().Be("fix");
+        ((string?)applyFix.Role.Expression?.Value).Should().Be("developer");
+        ((string?)applyFix.Action.Expression?.Value).Should().Be("implement-fix");
 
-        // guard True -> GenerateFix -> CommitFix (generation precedes the commit)
-        HasEdge("MaxAttemptGuard", "True", "GenerateFix").Should().BeTrue();
-        HasEdge("GenerateFix", null, "CommitFix").Should().BeTrue();
+        _flowchart.Activities.OfType<DispatchWorkflow>().Should().BeEmpty(
+            "nothing is generated or committed in the API's workspace any more");
+
+        HasEdge("MaxAttemptGuard", "True", "HasRepoBranch").Should().BeTrue();
+        HasEdge("HasRepoBranch", "True", "ApplyFix").Should().BeTrue();
+        HasEdge("HasRepoBranch", "False", "SetReasonNoBranch").Should().BeTrue();
     }
 
     [Test]
-    public void OnlyMediatedDispatch_NoRawProviderCall()
+    public void EveryFixRunOutcome_IsJudged_AndOnlyAnAcceptedCommitReRunsCi()
     {
-        // The single dispatch in this workflow is the mediated llm-call fix generation.
-        _flowchart.Activities.OfType<DispatchWorkflow>()
-            .Select(ReadDefinitionId)
-            .Should().OnlyContain(id => id == "llm-call");
+        foreach (var outcome in new[] { WaitForAgentRunActivity.OutcomeReceived, WaitForAgentRunActivity.OutcomeTimeout, WaitForAgentRunActivity.OutcomeFailed })
+            HasEdge("ApplyFix", outcome, "ReadFix").Should().BeTrue($"the {outcome} outcome is judged, not dropped");
+
+        HasEdge("ReadFix", null, "FixAccepted").Should().BeTrue();
+        HasEdge("FixAccepted", "True", "EmitAutofixCommitted").Should().BeTrue();
+        ReachableFrom("EmitAutofixCommitted").Should().Contain("ReTriggerCI");
+
+        HasEdge("FixAccepted", "False", "EmitAutofixRejected").Should().BeTrue();
+        var rejected = ReachableFrom("EmitAutofixRejected");
+        rejected.Should().Contain("EmitGateEscalated");
+        rejected.Should().NotContain("ReTriggerCI", "an auto-fix with no commit is a failure, never a CI re-run");
+        rejected.Should().NotContain("FinishPass").And.NotContain("FinishRetryPass");
     }
 
     [Test]
-    public void ZeroFilesChangedCommit_IsTreatedAsNonFix_AndEscalates()
+    public void CiAfterTheFix_CountsOnlyOnTheFixCommit()
     {
-        // CommitFix -> a FlowDecision on whether files actually changed.
-        _flowchart.Activities.OfType<FlowDecision>()
-            .Any(d => d.Id == "CommitMadeChanges")
-            .Should().BeTrue("a no-op commit must be gated, not blindly re-CI'd");
+        HasEdge("EmitRetryResultsReceived", null, "RetryRanOnFixCommit").Should().BeTrue();
+        HasEdge("RetryRanOnFixCommit", "True", "EvaluateRetryResults").Should().BeTrue();
+        HasEdge("RetryRanOnFixCommit", "False", "SetReasonShaMismatch").Should().BeTrue();
+        ReachableFrom("SetReasonShaMismatch").Should().Contain("EmitGateEscalated").And.NotContain("FinishRetryPass");
+    }
 
-        HasEdge("CommitFix", null, "CommitMadeChanges").Should().BeTrue();
+    [Test]
+    public void CiTriggeredSuccess_IsEmittedOnlyAfterTheTriggerSucceeded()
+    {
+        HasEdge("TriggerCI", null, "TriggerSucceeded").Should().BeTrue();
+        HasEdge("TriggerSucceeded", "True", "EmitCiTriggered").Should().BeTrue();
+        HasEdge("EmitCiTriggered", null, "WaitForCIResults").Should().BeTrue();
+        ReachableFrom("SetReasonTriggerFailed").Should().NotContain("EmitCiTriggered");
 
-        // True (real change) -> emit committed -> index -> increment -> re-trigger.
-        HasEdge("CommitMadeChanges", "True", "EmitAutofixCommitted").Should().BeTrue();
-        HasEdge("EmitAutofixCommitted", null, "UpdateCodeIndex").Should().BeTrue();
+        HasEdge("ReTriggerCI", null, "ReTriggerSucceeded").Should().BeTrue();
+        HasEdge("ReTriggerSucceeded", "True", "EmitReCiTriggered").Should().BeTrue();
+        HasEdge("EmitReCiTriggered", null, "WaitForCIResultsRetry").Should().BeTrue();
+        _flowchart.Connections.Any(c => c.Source.Activity.Id is "TriggerCI" or "ReTriggerCI"
+                                        && c.Target.Activity.Id is "EmitCiTriggered" or "EmitReCiTriggered")
+            .Should().BeFalse("the success event never comes before the trigger result is read");
+    }
 
-        // False (no change) -> emit NOOP -> reason -> escalation terminal (NOT a re-trigger).
-        HasEdge("CommitMadeChanges", "False", "EmitAutofixNoop").Should().BeTrue();
-        var noopTargets = ReachableFrom("EmitAutofixNoop");
-        noopTargets.Should().Contain("EmitGateEscalated",
-            "a no-op fix must escalate, never loop pretending progress");
-        noopTargets.Should().NotContain("ReTriggerCI",
-            "a no-op fix must NOT re-trigger CI (no false-success loop)");
+    [Test]
+    public void AReportThatFailsOnReportedNumbers_EndsAtGateFailed_NotAtPass()
+    {
+        HasEdge("GenerateQualityReport", null, "ReportPassed").Should().BeTrue();
+        HasEdge("ReportPassed", "True", "EmitGatePassed").Should().BeTrue();
+        HasEdge("ReportPassed", "False", "SetReasonGateFailed").Should().BeTrue();
+        HasEdge("GenerateQualityReportRetry", null, "RetryReportPassed").Should().BeTrue();
+        HasEdge("RetryReportPassed", "False", "SetReasonGateFailed").Should().BeTrue();
+        var failed = ReachableFrom("SetReasonGateFailed");
+        failed.Should().Contain("EmitGateFailed").And.Contain("FinishGateFailed");
+        failed.Should().NotContain("FinishPass").And.NotContain("EmitGatePassed");
     }
 
     // ================================================================
@@ -107,8 +134,8 @@ public class TestingWorkflowTests
             .Any(d => d.Id == "TriggerSucceeded")
             .Should().BeTrue("a failed CI trigger must be gated before the wait");
 
-        // True -> wait; False -> escalate (ci-trigger-failed), never the wait.
-        HasEdge("TriggerSucceeded", "True", "WaitForCIResults").Should().BeTrue();
+        // True -> emit -> wait; False -> escalate (ci-trigger-failed), never the wait.
+        HasEdge("TriggerSucceeded", "True", "EmitCiTriggered").Should().BeTrue();
         var failTargets = ReachableFrom("SetReasonTriggerFailed");
         failTargets.Should().Contain("EmitGateEscalated");
 
@@ -159,7 +186,8 @@ public class TestingWorkflowTests
         emitIds.Should().Contain("EmitResultsReceived");    // TEST.RESULTS_RECEIVED
         emitIds.Should().Contain("EmitGateEvaluated");      // GATE.EVALUATED
         emitIds.Should().Contain("EmitAutofixCommitted");   // GATE.AUTOFIX_COMMITTED
-        emitIds.Should().Contain("EmitAutofixNoop");        // GATE.AUTOFIX_NOOP
+        emitIds.Should().Contain("EmitAutofixRejected");    // GATE.AUTOFIX_REJECTED
+        emitIds.Should().Contain("EmitGateFailed");         // GATE.FAILED
         emitIds.Should().Contain("EmitGatePassed");         // GATE.PASSED
         emitIds.Should().Contain("EmitGateEscalated");      // GATE.ESCALATED
         emitIds.Should().Contain("EmitCiTimedOut");         // TEST.CI_TIMED_OUT
@@ -233,8 +261,8 @@ public class TestingWorkflowTests
         passOutputs.Should().Contain("passed");
         passOutputs.Should().Contain("teachingFeedback");
 
-        // Pass path: report -> emit PASSED -> outputs -> finish.
-        HasEdge("GenerateQualityReport", null, "EmitGatePassed").Should().BeTrue();
+        // Pass path: report -> passed? -> emit PASSED -> outputs -> finish.
+        HasEdge("ReportPassed", "True", "EmitGatePassed").Should().BeTrue();
         ReachableFrom("EmitGatePassed").Should().Contain("FinishPass");
     }
 
@@ -249,6 +277,7 @@ public class TestingWorkflowTests
         retryOutputs.Should().Contain("qualityReport");
         retryOutputs.Should().Contain("passed");
         retryOutputs.Should().Contain("teachingFeedback");
+        retryOutputs.Should().Contain("fixCommitSha");
     }
 
     // ================================================================
@@ -259,7 +288,7 @@ public class TestingWorkflowTests
     public void EveryActivity_RoutesToATerminal_NoDanglingEdge()
     {
         // Epic 31 P3 — + FinishCiUnsupported (the §4.3 typed-unsupported terminal).
-        var terminals = new[] { "FinishPass", "FinishFail", "FinishRetryPass", "FinishCiUnsupported" };
+        var terminals = new[] { "FinishPass", "FinishFail", "FinishRetryPass", "FinishCiUnsupported", "FinishGateFailed" };
         var allIds = _flowchart.Activities.Select(a => a.Id!).ToHashSet();
         var sources = _flowchart.Connections.Select(c => c.Source.Activity.Id!).ToHashSet();
 
@@ -273,11 +302,12 @@ public class TestingWorkflowTests
     // Helpers
     // ================================================================
 
+    /// <summary>An edge from source to target, directly or through the WaitAny join in front of it.</summary>
     private bool HasEdge(string sourceId, string? port, string targetId)
         => _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == sourceId &&
             (port == null || c.Source.Port == port) &&
-            c.Target.Activity.Id == targetId);
+            (c.Target.Activity.Id == targetId || c.Target.Activity.Id == targetId + "Join"));
 
     /// <summary>BFS over the connection graph to collect every activity id reachable from a source.</summary>
     private HashSet<string> ReachableFrom(string startId)
@@ -295,14 +325,5 @@ public class TestingWorkflowTests
             }
         }
         return visited;
-    }
-
-    private static string? ReadDefinitionId(DispatchWorkflow dispatch)
-    {
-        var prop = typeof(DispatchWorkflow).GetProperty("WorkflowDefinitionId");
-        var value = prop?.GetValue(dispatch);
-        var expression = value?.GetType().GetProperty("Expression")?.GetValue(value)
-            as Elsa.Expressions.Models.Expression;
-        return expression?.Value?.ToString();
     }
 }

@@ -20,11 +20,11 @@ Runs red-green-refactor for one task: write tests, check they fail, write the co
 2. **RED.**
    - **Write Tests** (line 102). On a rewrite it gets the previous test code.
    - **Validate Test Syntax** (line 127). Invalid → finish with `finishReason = test-syntax-invalid` (line 465). If no compiler is on PATH, the check is skipped.
-   - **Run New Tests** (line 151): dispatch [Testing Pipeline](Workflow-Testing-Pipeline).
+   - **Run New Tests** (line 151): dispatch [Testing Pipeline](Workflow-Testing-Pipeline) with `maxRetries` 1, so its auto-fix never runs: RED expects the new tests to fail.
    - **Check Tests Fail** (line 180). Tests fail → GREEN. Tests pass → rewrite the tests (back to Write Tests), up to 2 rewrites; after that go to GREEN anyway (line 204).
 3. **GREEN.**
    - **Write Implementation** (line 212).
-   - **Run tests** (line 233): dispatch Testing Pipeline.
+   - **Run tests** (line 236): dispatch Testing Pipeline. Every run sends `storyId`, which gives an auto-fix run its issue number.
    - Pass → REFACTOR. Fail → write the implementation again, up to 3 tries (line 266). After 3 → finish failed (line 448).
 4. **REFACTOR.**
    - **Analyze Code** (line 274). Refactor only when there are suggestions and confidence ≥ 0.6 (line 294).

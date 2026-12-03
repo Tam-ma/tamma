@@ -4,13 +4,16 @@ using System.Text.Json.Nodes;
 namespace Tamma.Core.Debugging;
 
 /// <summary>
-/// The pure rules of how the SaaS <c>debugging</c> workflow changes code: the regression
-/// test and the fix are agent runs in the customer's runner on the PR branch, which commit
-/// and push there. This class builds their plans and judges what came back. No I/O.
+/// The pure rules of how the SaaS <c>debugging</c> and <c>testing-pipeline</c> workflows
+/// change code: the regression test and the fix are agent runs in the customer's runner on
+/// the PR branch, which commit and push there. This class builds their plans and judges what
+/// came back. No I/O.
 ///
-/// <para>A fix counts only when the run committed changed files, its receipt
+/// <para>A debugging fix counts only when the run committed changed files, its receipt
 /// (<c>.tamma/report.json</c>) carries the <see cref="DebugChecklist"/> evidence, the
-/// regression test is on the branch, and CI then passed on exactly the fix commit.</para>
+/// regression test is on the branch, and CI then passed on exactly the fix commit. A
+/// testing-pipeline auto-fix (<see cref="QualityFixPlanJson"/>) follows the same rules with
+/// the quality checklist and no regression test.</para>
 /// </summary>
 public static class DebugFixRun
 {
@@ -22,6 +25,9 @@ public static class DebugFixRun
 
     /// <summary>The plan kind the runner reads to give the fix run its own instructions.</summary>
     public const string FixPlanKind = "debug-fix";
+
+    /// <summary>The plan kind of a testing-pipeline auto-fix run.</summary>
+    public const string QualityFixPlanKind = "quality-fix";
 
     /// <summary>Why a debugging session was not resolved. Stamped on the escalation.</summary>
     public static class Reason
@@ -48,7 +54,7 @@ public static class DebugFixRun
         Reason.NoCommit => "the fix run committed nothing to the branch",
         Reason.NoChangedFiles => "the fix run reported no changed files",
         Reason.ReceiptMissing => "the fix run wrote no readable .tamma/report.json",
-        Reason.NotFixed => "the fix run reported that it did not fix the defect",
+        Reason.NotFixed => "the fix run reported that it did not fix the problem",
         Reason.Masking => "the fix hides the symptom instead of removing its cause",
         Reason.EvidenceMissing => "the fix run's receipt lacks required evidence",
         Reason.RegressionTestMissing => "no regression test for the defect is on the branch",
@@ -120,6 +126,36 @@ public static class DebugFixRun
         return plan.ToJsonString();
     }
 
+    /// <summary>
+    /// The plan of a testing-pipeline auto-fix run (developer / implement-fix, task fix). It
+    /// lists the issues CI reported, the quality checklist and the receipt the runner must write.
+    /// </summary>
+    public static string QualityFixPlanJson(string? issuesJson, string? summary, int attempt)
+    {
+        var checklist = new JsonArray();
+        foreach (var code in DebugChecklist.QualityFixReport)
+            checklist.Add(new JsonObject { ["check"] = code, ["mustRun"] = DebugChecklist.QualityFixMustRun.Contains(code), ["what"] = DebugChecklist.Describe[code] });
+        var masking = DebugChecklist.MaskingCodes.OrderBy(c => c, StringComparer.Ordinal).ToList();
+
+        return new JsonObject
+        {
+            ["kind"] = QualityFixPlanKind,
+            ["attempt"] = attempt,
+            ["issues"] = ParseArray(issuesJson),
+            ["summary"] = Cap(summary, 4_000),
+            ["checklist"] = checklist,
+            ["masking"] = ToArray(masking),
+            ["instructions"] =
+                "Fix each issue above at its cause. Do every checklist step and record each in the receipt with the " +
+                "commands you ran and a short summary of what they showed. A step you could not do is reported as " +
+                "unavailable or not_applicable, never left out; a mustRun step must be done. Do not weaken, skip or " +
+                "delete a test, and do not add lint-disable comments, coverage exclusions or audit ignores to hide an " +
+                "issue. List under masking any way the change hides an issue (" + string.Join(", ", masking) + "); it " +
+                "should be empty. Write .tamma/report.json as {\"fixed\":true|false,\"summary\":\"one line\"," +
+                "\"checks\":[{\"check\":\"fix_issues\",\"status\":\"done|failed|unavailable|not_applicable\",\"commands\":[\"…\"],\"evidence\":\"…\"}],\"masking\":[]}.",
+        }.ToJsonString();
+    }
+
     // ── Verdicts ─────────────────────────────────────────────────────────
 
     /// <summary>What the regression-test run left on the branch.</summary>
@@ -163,24 +199,10 @@ public static class DebugFixRun
         bool runOk, string? commitSha, string? filesChangedJson, string? reportJson,
         IReadOnlyCollection<string>? regressionTestFiles)
     {
-        var files = ParseFiles(filesChangedJson);
-        var sha = commitSha?.Trim() ?? "";
-        FixVerdict Reject(string reason, IReadOnlyList<string>? missing = null, string regression = "", string summary = "")
+        var (rejected, report, sha, files, summary) = ReadCommittedFix(runOk, commitSha, filesChangedJson, reportJson);
+        if (rejected is not null) return rejected;
+        FixVerdict Reject(string reason, IReadOnlyList<string>? missing = null, string regression = "")
             => new(false, reason, missing ?? Array.Empty<string>(), sha, files, regression, summary);
-
-        if (!runOk) return Reject(Reason.FixRunFailed);
-        if (sha.Length == 0) return Reject(Reason.NoCommit);
-        if (files.Count == 0) return Reject(Reason.NoChangedFiles);
-
-        var report = ParseObject(reportJson);
-        if (report is null) return Reject(Reason.ReceiptMissing);
-        var summary = Cap(Str(report, "summary"), 300);
-        if (!(TryBool(report, "fixed", out var fixedFlag) && fixedFlag)) return Reject(Reason.NotFixed, summary: summary);
-
-        // Only known codes reach the escalation detail; anything else the agent wrote is "other".
-        var masking = StrArray(report, "masking")
-            .Select(m => DebugChecklist.MaskingCodes.Contains(m) ? m : "other").Distinct().ToList();
-        if (masking.Count > 0) return Reject(Reason.Masking, masking.Select(m => "masking:" + m).ToList(), summary: summary);
 
         var known = new HashSet<string>(regressionTestFiles ?? Array.Empty<string>(), StringComparer.Ordinal);
         var named = Str(report, "regressionTest")?.Trim() ?? "";
@@ -188,14 +210,62 @@ public static class DebugFixRun
         var regression = known.Count > 0
             ? (known.Contains(named) ? named : known.First())
             : (named.Length > 0 && files.Contains(named, StringComparer.Ordinal) ? named : "");
-        if (regression.Length == 0) return Reject(Reason.RegressionTestMissing, summary: summary);
+        if (regression.Length == 0) return Reject(Reason.RegressionTestMissing);
 
         var missing = new List<string>();
-        CheckSection(report, "checks", DebugChecklist.FixReport, DebugChecklist.FixMustRun, missing);
-        CheckSection(report, "verify", DebugChecklist.VerifyReport, DebugChecklist.VerifyMustRun, missing);
-        if (missing.Count > 0) return Reject(Reason.EvidenceMissing, missing, regression, summary);
+        CheckSection(report!, "checks", DebugChecklist.FixReport, DebugChecklist.FixMustRun, missing);
+        CheckSection(report!, "verify", DebugChecklist.VerifyReport, DebugChecklist.VerifyMustRun, missing);
+        if (missing.Count > 0) return Reject(Reason.EvidenceMissing, missing, regression);
 
         return new FixVerdict(true, "", Array.Empty<string>(), sha, files, regression, summary);
+    }
+
+    /// <summary>
+    /// Judge a testing-pipeline auto-fix run. The same order as <see cref="EvaluateFix"/> (the
+    /// run finished, committed changed files, wrote a readable receipt that says fixed, masks
+    /// nothing), then every <see cref="DebugChecklist.QualityFixReport"/> check is reported, the
+    /// must-run ones ran with a command, and none failed. No regression test is required. Pure.
+    /// </summary>
+    public static FixVerdict EvaluateQualityFix(bool runOk, string? commitSha, string? filesChangedJson, string? reportJson)
+    {
+        var (rejected, report, sha, files, summary) = ReadCommittedFix(runOk, commitSha, filesChangedJson, reportJson);
+        if (rejected is not null) return rejected;
+
+        var missing = new List<string>();
+        CheckSection(report!, "checks", DebugChecklist.QualityFixReport, DebugChecklist.QualityFixMustRun, missing);
+        return missing.Count > 0
+            ? new FixVerdict(false, Reason.EvidenceMissing, missing, sha, files, "", summary)
+            : new FixVerdict(true, "", Array.Empty<string>(), sha, files, "", summary);
+    }
+
+    /// <summary>
+    /// The checks every fix run shares: it finished, committed, changed files, wrote a readable
+    /// receipt that says fixed, and lists no masking. Returns the rejection, or null and the receipt.
+    /// </summary>
+    private static (FixVerdict? Rejected, JsonObject? Report, string Sha, IReadOnlyList<string> Files, string Summary)
+        ReadCommittedFix(bool runOk, string? commitSha, string? filesChangedJson, string? reportJson)
+    {
+        var files = ParseFiles(filesChangedJson);
+        var sha = commitSha?.Trim() ?? "";
+        FixVerdict Reject(string reason, string summary = "", IReadOnlyList<string>? missing = null)
+            => new(false, reason, missing ?? Array.Empty<string>(), sha, files, "", summary);
+
+        if (!runOk) return (Reject(Reason.FixRunFailed), null, sha, files, "");
+        if (sha.Length == 0) return (Reject(Reason.NoCommit), null, sha, files, "");
+        if (files.Count == 0) return (Reject(Reason.NoChangedFiles), null, sha, files, "");
+
+        var report = ParseObject(reportJson);
+        if (report is null) return (Reject(Reason.ReceiptMissing), null, sha, files, "");
+        var summary = Cap(Str(report, "summary"), 300);
+        if (!(TryBool(report, "fixed", out var fixedFlag) && fixedFlag)) return (Reject(Reason.NotFixed, summary), report, sha, files, summary);
+
+        // Only known codes reach the escalation detail; anything else the agent wrote is "other".
+        var masking = StrArray(report, "masking")
+            .Select(m => DebugChecklist.MaskingCodes.Contains(m) ? m : "other").Distinct().ToList();
+        if (masking.Count > 0)
+            return (Reject(Reason.Masking, summary, masking.Select(m => "masking:" + m).ToList()), report, sha, files, summary);
+
+        return (null, report, sha, files, summary);
     }
 
     /// <summary>
@@ -311,6 +381,19 @@ public static class DebugFixRun
         foreach (var i in items ?? Array.Empty<string>())
             if (!string.IsNullOrWhiteSpace(i)) a.Add(i);
         return a;
+    }
+
+    private static JsonArray ParseArray(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new JsonArray();
+        try
+        {
+            return JsonNode.Parse(json) as JsonArray ?? new JsonArray();
+        }
+        catch (JsonException)
+        {
+            return new JsonArray();
+        }
     }
 
     private static bool Flag(IDictionary<string, object> d, string key)

@@ -36,11 +36,13 @@ namespace Tamma.Activities.Testing;
 ///     takes a deterministic failure edge instead of suspending forever.</description></item>
 ///   <item><description><c>GATE.EVALUATED</c> — a quality-gate evaluation completed
 ///     (carries outcome / score / skillLevel).</description></item>
-///   <item><description><c>GATE.AUTOFIX_COMMITTED</c> — an auto-fix commit landed real
-///     changes (carries attempt / filesChanged).</description></item>
-///   <item><description><c>GATE.AUTOFIX_NOOP</c> — the fix generation produced NO file
-///     changes; treated as a non-fix and routed to escalation rather than re-triggering CI
-///     and pretending progress. LOUD (error) — closes the false-success hole.</description></item>
+///   <item><description><c>GATE.AUTOFIX_COMMITTED</c> — the auto-fix runner run committed and
+///     pushed changed files to the branch and its receipt was accepted (carries attempt /
+///     filesChanged / commitSha).</description></item>
+///   <item><description><c>GATE.AUTOFIX_REJECTED</c> — the auto-fix run did not finish,
+///     committed nothing, or its receipt was missing, said not fixed, lacked evidence or masked
+///     an issue (carries the <c>DebugFixRun.Reason</c> code). Routed to escalation, never to a
+///     CI re-run. LOUD (error).</description></item>
 ///   <item><description><c>GATE.PASSED</c> — a terminal pass (all gates green on a real
 ///     CI result).</description></item>
 ///   <item><description><c>GATE.FAILED</c> — a terminal fail. LOUD (error).</description></item>
@@ -58,7 +60,7 @@ public static class TestingEvents
     public const string CiTimedOut = "TEST.CI_TIMED_OUT.FAILED";
     public const string GateEvaluated = "GATE.EVALUATED.SUCCESS";
     public const string AutofixCommitted = "GATE.AUTOFIX_COMMITTED.SUCCESS";
-    public const string AutofixNoop = "GATE.AUTOFIX_NOOP.FAILED";
+    public const string AutofixRejected = "GATE.AUTOFIX_REJECTED.FAILED";
     public const string GatePassed = "GATE.PASSED.SUCCESS";
     public const string GateFailed = "GATE.FAILED.FAILED";
     public const string GateEscalated = "GATE.ESCALATED.FAILED";
@@ -73,7 +75,8 @@ public static class TestingEvents
     public const string ReasonRetryExhausted = "retry-budget-exhausted";
     public const string ReasonCiTimeout = "ci-timeout";
     public const string ReasonCiTriggerFailed = "ci-trigger-failed";
-    public const string ReasonAutofixNoop = "autofix-no-op";
+    /// <summary>CI passed, but a coverage, lint or security number it reported is below the bar.</summary>
+    public const string ReasonQualityGateFailed = "quality-gate-failed";
 
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow inputs.
@@ -85,7 +88,7 @@ public static class TestingEvents
         => Guid.TryParse(tenantId, out var g) ? g : null;
 
     /// <summary>
-    /// Status convention: a CI trigger failure, a CI timeout, an auto-fix no-op, a terminal
+    /// Status convention: a CI trigger failure, a CI timeout, a rejected auto-fix, a terminal
     /// fail and a terminal escalation are LOUD (error-status) audit rows; every other
     /// transition (CI triggered, results received, gate evaluated, auto-fix committed,
     /// terminal pass) is a normal (success-status) row. Keeps a degraded / failed terminal
@@ -95,7 +98,7 @@ public static class TestingEvents
     {
         CiTriggeredFailed => "error",
         CiTimedOut => "error",
-        AutofixNoop => "error",
+        AutofixRejected => "error",
         GateFailed => "error",
         GateEscalated => "error",
         _ => "success",

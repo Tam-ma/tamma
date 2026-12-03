@@ -207,6 +207,80 @@ public class QualityCheckActivitiesTests
         report.TeachingFeedback.Should().StartWith(opening);
     }
 
+    // ── Not reported is not 0 ───────────────────────────────────────────────
+
+    /// <summary>What the API's CI poller sends: the conclusion only.</summary>
+    private static CIResultsPayload ConclusionOnly(bool build = true) => new()
+    {
+        RunId = "run-8",
+        Status = build ? "success" : "failure",
+        BuildPassed = build,
+    };
+
+    [Test]
+    public async Task Checks_WithNothingReported_SayNotReported_AndDoNotFail()
+    {
+        var coverage = await RunCoverageAsync(ConclusionOnly(), 5);
+        var lint = await RunLintAsync(ConclusionOnly(), 5);
+        var security = await RunSecurityAsync(ConclusionOnly(), 5);
+
+        coverage.Reported.Should().BeFalse();
+        coverage.Passed.Should().BeTrue("a coverage CI did not report is not 0%");
+        coverage.ActualCoverage.Should().BeNull();
+        coverage.Message.Should().Contain("not reported");
+        lint.Reported.Should().BeFalse();
+        lint.Passed.Should().BeTrue();
+        lint.Message.Should().Contain("not reported");
+        security.Reported.Should().BeFalse();
+        security.Passed.Should().BeTrue();
+        security.Message.Should().Contain("not reported");
+    }
+
+    [Test]
+    public async Task Report_OnAGreenRunWithNothingReported_Passes_AndListsWhatWasNotReported()
+    {
+        var report = await RunReportAsync(ConclusionOnly(), skillLevel: 5, consecutivePasses: 0);
+
+        report.Passed.Should().BeTrue("CI's own conclusion is the baseline");
+        report.OverallScore.Should().Be(100, "only the reported build counts toward the score");
+        report.NotReported.Should().Equal("coverage", "lint", "security");
+    }
+
+    [Test]
+    public async Task Report_OnARedRunWithNothingReported_Fails()
+    {
+        var report = await RunReportAsync(ConclusionOnly(build: false), skillLevel: 1, consecutivePasses: 0);
+
+        report.Passed.Should().BeFalse();
+        report.OverallScore.Should().Be(0);
+    }
+
+    [Test]
+    public async Task Report_JudgesOnlyTheNumbersCiReported()
+    {
+        var ci = ConclusionOnly();
+        ci.CoveragePercentage = 50; // reported and below every level's bar
+
+        var report = await RunReportAsync(ci, skillLevel: 1, consecutivePasses: 0);
+
+        report.Passed.Should().BeFalse("a reported number below the bar fails the gate");
+        report.Coverage.Reported.Should().BeTrue();
+        report.NotReported.Should().Equal("lint", "security");
+    }
+
+    [Test]
+    public async Task Lint_JudgesOnlyTheCountCiReported()
+    {
+        var ci = ConclusionOnly();
+        ci.LintWarnings = 0; // errors not reported
+
+        var result = await RunLintAsync(ci, 5);
+
+        result.Reported.Should().BeTrue();
+        result.Passed.Should().BeTrue();
+        result.Message.Should().Contain("not reported error(s)");
+    }
+
     // ── Harness ─────────────────────────────────────────────────────────────
 
     private static Task<CoverageCheckResult> RunCoverageAsync(CIResultsPayload ci, int level, double? overrideMin = null) =>

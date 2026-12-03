@@ -403,7 +403,7 @@ public class ActionPerformerCoverageSweepTests
 
         // 4b. Direct MediatedLlmText.CompleteAsync(..., action: "<wire>") call sites
         //     in Tamma.Activities (captures WriteImplementationActivity → implement-feature,
-        //     WriteRegressionTestActivity, AnalyzeCodeActivity, ApplyRefactoringActivity, etc.).
+        //     AnalyzeCodeActivity, ApplyRefactoringActivity, etc.).
         var activitiesDir = Path.Combine(root, "src", "Tamma.Activities");
         var mediatedRegex = new Regex(
             @"MediatedLlmText\.CompleteAsync\s*\([^;]*?action\s*:\s*""([^""]+)""",

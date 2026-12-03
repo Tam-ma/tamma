@@ -119,6 +119,8 @@ public class CiWithDebugRetryWorkflow : WorkflowBase
                 ["Repository"] = repository.Get(ctx),
                 ["Branch"] = branchName.Get(ctx),
                 ["SkillLevel"] = skillLevel.Get(ctx),
+                // The issue the pipeline's auto-fix run commits under.
+                ["issueNumber"] = issueNumber.Get(ctx),
                 // Epic 31 review (F-high) — TriggerCI/WaitForCIResults inside
                 // testing-pipeline resolve tenant ambiently; without this the
                 // CI trigger + the DG-5 poller run platform-scoped in SaaS.
