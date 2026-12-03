@@ -654,6 +654,8 @@ public sealed record GitFileChangeDto
     [JsonPropertyName("changeType")] public string ChangeType { get; init; } = string.Empty;
     [JsonPropertyName("additions")] public int Additions { get; init; }
     [JsonPropertyName("deletions")] public int Deletions { get; init; }
+    /// <summary>The file's unified diff hunks when the platform returns them; null otherwise.</summary>
+    [JsonPropertyName("patch")] public string? Patch { get; init; }
 }
 
 // ============================================================

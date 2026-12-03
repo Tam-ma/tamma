@@ -85,9 +85,32 @@ public class PromptRenderTests
                 ["big"] = huge,
             });
 
-        // Over-size values are treated as unresolved to prevent template bloat
-        result.Rendered.Should().Contain("{{big}}");
-        result.Unresolved.Should().Contain("big");
+        // An over-size value is cut with a visible marker, never left as a placeholder.
+        result.Rendered.Should().NotContain("{{big}}");
+        result.Unresolved.Should().NotContain("big");
+        result.Rendered.Should().StartWith("Value: " + new string('x', PromptStoreService.MaxVariableValueLength));
+        result.Rendered.Should().EndWith(
+            $"\n[truncated: this input was {PromptStoreService.MaxVariableValueLength + 1} characters long; " +
+            $"only the first {PromptStoreService.MaxVariableValueLength} are shown]");
+    }
+
+    [Test]
+    public void TruncateValue_KeepsAValueAtTheLimitUnchanged()
+    {
+        var atLimit = new string('y', PromptStoreService.MaxVariableValueLength);
+        PromptStoreService.TruncateValue(atLimit).Should().BeSameAs(atLimit);
+    }
+
+    [Test]
+    public void TruncateValue_DoesNotSplitASurrogatePair()
+    {
+        // An emoji (a surrogate pair) straddles the cut: the cut moves one character back.
+        var value = new string('z', PromptStoreService.MaxVariableValueLength - 1) + "\U0001F600" + "tail";
+
+        var cut = PromptStoreService.TruncateValue(value);
+
+        cut.Should().StartWith(new string('z', PromptStoreService.MaxVariableValueLength - 1) + "\n[truncated:");
+        cut.Should().Contain($"only the first {PromptStoreService.MaxVariableValueLength - 1} are shown]");
     }
 
     [Test]

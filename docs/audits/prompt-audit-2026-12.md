@@ -206,6 +206,24 @@ These need a product or design decision, or a change larger than a prompt fix.
 14. **A tenant reviewer override written against the old templates loses its repair notes.** Reviewer repair notes now go to `repairNotes`; an override that still renders them through `workItemJson` will not show them. No tenant has overrides today.
 15. **`TaskReviewWorkflow` does not validate the review as a document.** Its calls set no document type, so the reply is read leniently by `ReadReview` and its subject has no `documentId`. It should go through the same reviewer path as the other document reviews.
 
+## Status of the code-side bugs (follow-up fix)
+
+| # | Status | What changed |
+|---|--------|--------------|
+| 1 | Fixed | Every document-review cell declares `workItemJson` and renders it in `[work_item]`. Document Lifecycle passes the producer's work item to the review; Document Review hands it to the reviewers. |
+| 2 | Fixed by a split | `review-docs` stays the runner PR docs review. The document-review arm is a new cell, `tech_writer/review-prose`, which replies with a Review document. The two callers need different inputs (a diff vs a stored document) and different reply shapes, so one shared shape would break one of them. |
+| 3 | Fixed | `applyFix` runs `developer/implement-fix` with tools on and the template's inputs. Nothing in the flow commits the fix yet (unchanged). |
+| 4 | Fixed | A new Fetch Diff step reads the branch's per-file patches (GitHub and GitLab now return them) and sends a unified diff, capped at 80,000 characters with a marker listing the files left out. |
+| 5 | Fixed (wired) | The three help calls run `senior_developer/mentor-feedback` with the diagnosis, skill level and a help style (`hint`, `guidance`, `example`); the reply text is recorded in the blocker feedback. Mentorship does not yet read that feedback. |
+| 6, 15 | Fixed | Each task review goes through Review Single Reviewer (validated against the stored task-list document, with repair), without tools; `previousReviews` carries the earlier validated reviews. No task document id → `needsHuman`. |
+| 7 | Fixed (truncate) | An input over 100,000 characters is cut there and ends with `[truncated: this input was N characters long; only the first 100000 are shown]`. |
+| 8 | Fixed | For a built-in action, a tenant's role system prompt override is used; else the shipped one. |
+| 9, 10 | Not fixed | Cells with no caller are kept as they are. |
+| 11 | Fixed | `BuildDiagnosisPrompt` sends only the signals. |
+| 12 | Fixed | On input the sanitizer removes only null bytes. HTML, injection markers and hidden characters are reported as warnings, so code reaches the model byte-exact. Output sanitizing is unchanged. |
+| 13 | Fixed | `write-regression-test` and `generate-test-data` runs get their own runner instructions: reproduce, do not fix, leave the test failing. |
+| 14 | Not fixed | No tenant has overrides. |
+
 ## Independent review
 
 A second model reviewed the pull request. Its findings led to these changes: square-bracket blocks in place of `<name>` tags (finding 12 above); the stricter task-review approval; `write-regression-test` telling the model its new test stays failing; the checkout-change cells telling the model to write a report file when the task asks for one, and `implement-fix` putting a one-line summary first because the testing flow uses it as the commit description; `verify-acceptance` covering the split-parent case, where there is no diff. Items 13 to 15 above came from the same review and were left open.

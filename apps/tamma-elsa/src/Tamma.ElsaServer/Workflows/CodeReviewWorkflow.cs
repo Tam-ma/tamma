@@ -80,6 +80,7 @@ public class CodeReviewWorkflow : WorkflowBase
         var mergeStrategyInput = builder.WithVariable<string>("MergeStrategyInput", "").Persisted();
         var reviewCommentsJson = builder.WithVariable<string>("ReviewCommentsJson", "[]").Persisted();
         var analysisText = builder.WithVariable<string>("AnalysisText", "").Persisted();
+        var branchDiff = builder.WithVariable<string>("BranchDiff", "").Persisted();
         var guidanceText = builder.WithVariable<string>("GuidanceText", "").Persisted();
         var validationError = builder.WithVariable<string>("ValidationError", "").Persisted();
         var escalationResolution = builder.WithVariable<string>("EscalationResolution", "").Persisted();
@@ -273,6 +274,19 @@ public class CodeReviewWorkflow : WorkflowBase
         // ============================================
         // 7. AC7 mediated LLM (#4): AnalyzeChanges (role=senior_developer / code-review)
         // ============================================
+        // The review is of the change, so read the branch diff first. A diff that cannot be
+        // read is empty and the template says the reviewer did not see it.
+        var fetchDiff = new FetchBranchDiffActivity
+        {
+            Id = "FetchDiff",
+            Name = "Fetch Branch Diff",
+            Repository = Expr<string?>(ctx => repositoryUrl.Get(ctx)),
+            Branch = Expr<string?>(ctx => branchName.Get(ctx)),
+            TenantId = Expr<string?>(ctx => tenantId.Get(ctx)),
+            Diff = new(branchDiff),
+        };
+        fetchDiff.SetDisplayText("Fetch Branch Diff");
+
         var analyzeChanges = new DispatchWorkflow
         {
             Id = "AnalyzeChanges",
@@ -286,11 +300,10 @@ public class CodeReviewWorkflow : WorkflowBase
                 // Only data placeholders — the seeded (senior_developer, code-review) template
                 // is the prompt (mediated prompt-store design). A hand-written variables["prompt"]
                 // would be INERT: LlmCallWorkflow reads the top-level prompt/taskPrompt, not
-                // variables. The template renders {{reviewCommentsJson}}.
-                ["variables"] = new Dictionary<string, object>
-                {
-                    ["reviewCommentsJson"] = reviewCommentsJson.Get(ctx) ?? "[]",
-                },
+                // variables. The template renders {{prDescription}}, {{reviewCommentsJson}}, {{diff}}.
+                ["variables"] = BuildAnalyzeVariables(
+                    prNumber.Get(ctx), prUrl.Get(ctx), branchName.Get(ctx), baseBranch.Get(ctx),
+                    reviewCommentsJson.Get(ctx), branchDiff.Get(ctx)),
                 ["enableTools"] = false,
             }),
             WaitForCompletion = new(true),
@@ -639,7 +652,7 @@ public class CodeReviewWorkflow : WorkflowBase
                 createPR, storePRResult, prCreatedCheck, emitPrCreated, emitPrFailed,
                 requestReview, monitorReview,
                 storeReviewComments, incrementIteration, emitIteration,
-                analyzeChanges, storeAnalysis, generateGuidance, storeGuidance,
+                fetchDiff, analyzeChanges, storeAnalysis, generateGuidance, storeGuidance,
                 deliverGuidance, emitGuidanceDelivered, emitGuidanceFailed,
                 waitForFixes, reRequestReview, maxIterationsCheck,
                 mergeAndComplete, storeMergeSha, emitMerged, emitMergeFailed,
@@ -682,7 +695,8 @@ public class CodeReviewWorkflow : WorkflowBase
                 // Changes requested -> store -> increment -> iteration event -> analyze (LLM)
                 new(storeReviewComments, incrementIteration),
                 new(incrementIteration, emitIteration),
-                new(emitIteration, analyzeChanges),
+                new(emitIteration, fetchDiff),
+                new(fetchDiff, analyzeChanges),
                 new(analyzeChanges, storeAnalysis),
                 new(storeAnalysis, generateGuidance),
                 new(generateGuidance, storeGuidance),
@@ -812,6 +826,28 @@ public class CodeReviewWorkflow : WorkflowBase
     // ================================================================
     // Helper: extract llmResponse from a DispatchWorkflow("llm-call") result dict
     // ================================================================
+    /// <summary>
+    /// The variables for the <c>senior_developer/code-review</c> call: the pull request, the
+    /// review comments other reviewers left, and the branch diff. An empty diff is sent as
+    /// empty; the template then says the reviewer did not see it. Pure.
+    /// </summary>
+    public static Dictionary<string, object> BuildAnalyzeVariables(
+        int prNumber, string? prUrl, string? headBranch, string? baseBranch,
+        string? reviewCommentsJson, string? diff)
+    {
+        var pr = new System.Text.StringBuilder();
+        pr.Append("PR #").Append(prNumber);
+        if (!string.IsNullOrWhiteSpace(prUrl)) pr.Append(' ').Append(prUrl);
+        if (!string.IsNullOrWhiteSpace(headBranch))
+            pr.Append("\nBranch ").Append(headBranch).Append(" into ").Append(string.IsNullOrWhiteSpace(baseBranch) ? "main" : baseBranch);
+        return new Dictionary<string, object>
+        {
+            ["prDescription"] = pr.ToString(),
+            ["reviewCommentsJson"] = string.IsNullOrWhiteSpace(reviewCommentsJson) ? "[]" : reviewCommentsJson,
+            ["diff"] = diff ?? string.Empty,
+        };
+    }
+
     private static string? ExtractLlmResponse(IDictionary<string, object>? result)
     {
         if (result == null) return null;

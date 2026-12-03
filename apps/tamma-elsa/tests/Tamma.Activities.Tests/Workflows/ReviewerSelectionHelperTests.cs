@@ -106,13 +106,14 @@ public class ReviewerSelectionHelperTests
     // ── Story 41-1a — the new document-review arms and the asserted non-panel throws ──
 
     [Test]
-    public void Resolve_TechWriterOnDocument_ReturnsReviewDocs()
+    public void Resolve_TechWriterOnDocument_ReturnsReviewProse()
     {
         // AC3's helper half: before 41-1a this threw REVIEW.PRODUCER.INVALID_REVIEWER
         // (GetReviewActionForRole had no TechWriter arm and the helper rethrows).
         var spec = ReviewerSelectionHelper.Resolve("tech_writer", null, "document", null);
         spec.Role.Should().Be(AgentRole.TechWriter);
-        spec.Action.Should().Be(AgentAction.ReviewDocs);
+        // review-prose replies with a Review document; review-docs is the runner PR docs review.
+        spec.Action.Should().Be(AgentAction.ReviewProse);
     }
 
     [Test]

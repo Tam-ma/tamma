@@ -16,9 +16,9 @@ Routes one review. It reads the reviewer selection from the acceptance rules and
 
 ## Steps
 
-1. **Init** (line 73). Reads the rules (defaults when empty). Builds the review subject from the document id and type, unless `subjectJson` is given. Takes the document payload as `contentJson`, and passes `planJson` (the payload) and `documentJson` as reviewer variables (line 256).
-2. **Panel?** (line 109). Reviewer mode `panel` → **Dispatch Panel** (line 114, [Review Panel](Workflow-Review-Panel)). Otherwise → **Dispatch Single** (line 135, [Review Single Reviewer](Workflow-Review-Single-Reviewer)) with the rules' reviewer role. Both wait.
-3. **Map Outputs** (line 156) and **Set Outputs** (line 174).
+1. **Init** (line 75). Reads the rules (defaults when empty). Builds the review subject from the document id and type, unless `subjectJson` is given. Takes the document payload as `contentJson`, and passes `planJson` (the payload), `documentJson` and `workItemJson` (the work item the document answers, from the input) as reviewer variables (`BuildReviewerVariables`, line 262). Every document-review prompt renders the work item in a `[work_item]` block.
+2. **Panel?** (line 110). Reviewer mode `panel` → **Dispatch Panel** (line 117, [Review Panel](Workflow-Review-Panel)). Otherwise → **Dispatch Single** (line 138, [Review Single Reviewer](Workflow-Review-Single-Reviewer)) with the rules' reviewer role. Both wait.
+3. **Map Outputs** (line 159) and **Set Outputs** (line 177).
 
 ## Inputs
 
@@ -30,6 +30,7 @@ Routes one review. It reads the reviewer selection from the acceptance rules and
 | `tenantId` | string | Tenant scope |
 | `acceptanceRulesJson` | string | Selects the reviewer mode and roles |
 | `subjectJson` | string | Optional review subject |
+| `workItemJson` | string | Optional; the work item the document answers |
 
 ## Outputs
 

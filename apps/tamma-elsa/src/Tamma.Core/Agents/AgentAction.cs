@@ -148,6 +148,10 @@ public enum AgentAction
     [Wire("write-runbook")] WriteRunbook,
     [Wire("update-changelog")] UpdateChangelog,
     [Wire("review-docs")] ReviewDocs,
+    // Prompt audit 2026-12: the tech writer's DOCUMENT review (a Review document over a
+    // prose document). review-docs stays the PR docs review on the runner verdict wire;
+    // one cell cannot answer both shapes.
+    [Wire("review-prose")] ReviewProse,
 
     // scrum_master (Story 41-1a)
     [Wire("plan-sprint")] PlanSprint,

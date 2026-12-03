@@ -131,7 +131,7 @@ public class InlineToolLoopRunnerTests
         var factory = FactoryFor(handler);
         var executor = ToolMock("file_read",
             (id, _) => Task.FromResult(new ToolExecutionResult(
-                id, "file_read", true, "<script>alert(1)</script>hello", 1)));
+                id, "file_read", true, "var xs = new List<string>();\0hello", 1)));
         var registry = new ToolExecutorRegistry(new[] { executor.Object }, NullLogger<ToolExecutorRegistry>.Instance);
 
         var runner = NewRunner(factory, registry, sanitizer: new ContentSanitizer());
@@ -142,8 +142,12 @@ public class InlineToolLoopRunnerTests
             tools, enableToolLoop: true, new ToolLoopConfig(), "corr-4", repair: null, trailContext: null, CancellationToken.None);
 
         handler.CapturedBodies.Should().HaveCount(2);
-        handler.CapturedBodies[1].Should().NotContain("<script>", "tool output is sanitized before feedback");
-        handler.CapturedBodies[1].Should().Contain("hello");
+        handler.CapturedBodies[1].Should().NotContain("\\u0000", "tool output is sanitized (null bytes removed) before feedback");
+        handler.CapturedBodies[1].Should().Contain(");hello");
+        // The file content itself reaches the model intact (JSON may escape the angle brackets).
+        (handler.CapturedBodies[1].Contains("List<string>")
+            || handler.CapturedBodies[1].Contains("List\\u003Cstring\\u003E"))
+            .Should().BeTrue("code read by a tool keeps its type arguments");
     }
 
     // =====================================================================

@@ -189,7 +189,8 @@ public static class RolePhaseMap
                 AgentAction.WriteReleaseNotes,
                 AgentAction.WriteRunbook,
                 AgentAction.UpdateChangelog,
-                AgentAction.ReviewDocs),
+                AgentAction.ReviewDocs,
+                AgentAction.ReviewProse),
 
             // scrum_master — agile facilitation: sprint cadence, ceremonies,
             // impediment tracking (Story 41-1a). Carries context-scan like every
@@ -458,10 +459,10 @@ public static class RolePhaseMap
         AgentRole.Tester => AgentAction.ReviewTestability,
         AgentRole.Devops => AgentAction.ReviewOperability,
         AgentRole.ProductOwner => AgentAction.ReviewScope,
-        // Story 41-1a (D1): the (tech_writer, review-docs) cell shipped since
-        // 27-15 but the selector could not reach it — 41-24/41-25/41-26's review
-        // stage requires the arm.
-        AgentRole.TechWriter => AgentAction.ReviewDocs,
+        // Story 41-1a (D1) gave the tech writer a document-review arm. Prompt audit
+        // 2026-12: it is review-prose (replies with a Review document); review-docs
+        // is the PR docs review on the runner verdict wire and failed validation here.
+        AgentRole.TechWriter => AgentAction.ReviewProse,
         // Story 41-1a (D2): ux_designer joins the document-review panel for 41-28.
         AgentRole.UxDesigner => AgentAction.ReviewDesign,
         _ => throw new ArgumentOutOfRangeException(

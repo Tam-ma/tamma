@@ -106,6 +106,8 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         var currentLevel = builder.WithVariable<string>("Hint").Persisted();
         var attempts = builder.WithVariable<int>(0).Persisted();
         var feedbackProvided = builder.WithVariable<List<string>>().Persisted();
+        // The reply of the current level's help call (mentor-feedback).
+        var helpResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var startTime = builder.WithVariable<DateTime>().Persisted();
         var isResolved = builder.WithVariable<bool>(false).Persisted();
         var progressDetected = builder.WithVariable<bool>(false).Persisted();
@@ -226,13 +228,8 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             {
                 ["role"] = AgentRole.SeniorDeveloper.ToWire(),
                 ["action"] = AgentAction.ResolveBlocker.ToWire(),
-                ["analysisType"] = "BlockerDiagnosis",
-                ["content"] = BuildDiagnosisPrompt(
-                    aggregatedSignals.Get(context),
-                    skillLevel.Get(context),
-                    blockerContext.Get(context)),
-                // llm-call drops "content" when an action is set, so the signals also
-                // go in the variable the resolve-blocker template renders.
+                // The signals go in the variable the resolve-blocker template renders; the
+                // template is the only place that states the task and the reply contract.
                 ["variables"] = new Dictionary<string, object>
                 {
                     ["blockerContext"] = BuildDiagnosisPrompt(
@@ -307,7 +304,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             {
                 BuildHintLevel(sessionId, storyId, juniorId, tenantId, skillLevel, diagnosisResult,
                     currentLevel, attempts, feedbackProvided, isResolved, progressDetected,
-                    progressTimedOut, progressResult)
+                    progressTimedOut, progressResult, helpResult)
             }
         };
         hintLevel.SetDisplayText("Level 1: Hint");
@@ -321,7 +318,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             {
                 BuildGuidanceLevel(sessionId, storyId, juniorId, tenantId, skillLevel, diagnosisResult,
                     currentLevel, attempts, feedbackProvided, isResolved, progressDetected,
-                    progressTimedOut, progressResult)
+                    progressTimedOut, progressResult, helpResult)
             }
         };
         guidanceLevel.SetDisplayText("Level 2: Guidance");
@@ -335,7 +332,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             {
                 BuildAssistanceLevel(sessionId, storyId, juniorId, tenantId, skillLevel, diagnosisResult,
                     currentLevel, attempts, feedbackProvided, isResolved, progressDetected,
-                    progressTimedOut, progressResult)
+                    progressTimedOut, progressResult, helpResult)
             }
         };
         assistanceLevel.SetDisplayText("Level 3: Assistance");
@@ -546,7 +543,8 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         Variable<bool> isResolved,
         Variable<bool> progressDetected,
         Variable<bool> progressTimedOut,
-        Variable<ProgressDetectionResult> progressResult)
+        Variable<ProgressDetectionResult> progressResult,
+        Variable<IDictionary<string, object>?> helpResult)
     {
         var hintBody = WithLabel(new Sequence
         {
@@ -554,25 +552,8 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             Name = "Hint Body",
             Activities =
             {
-                    WithLabel(new DispatchWorkflow
-                    {
-                        Id = "HintLlmCall",
-                        Name = "Hint LLM Call",
-                        WorkflowDefinitionId = new("llm-call"),
-                        Input = new(context => new Dictionary<string, object>
-                        {
-                            ["role"] = AgentRole.SeniorDeveloper.ToWire(),
-                            ["action"] = AgentAction.MentorFeedback.ToWire(),
-                            ["analysisType"] = "GuidanceGeneration",
-                            ["content"] = $"Provide Socratic hints for: {SecurityHelpers.SanitizeForPrompt(diagnosisResult.Get(context)?.RootCauseHypothesis ?? "unknown blocker")}. " +
-                                          $"Blocker type: {diagnosisResult.Get(context)?.BlockerType}. " +
-                                          "Use guiding questions, not direct answers. Employ the Socratic method.",
-                            ["sessionId"] = sessionId.Get(context),
-                            ["tenantId"] = tenantId.Get(context) ?? "",
-                            ["skillLevel"] = skillLevel.Get(context)
-                        }),
-                        WaitForCompletion = new(true)
-                    }, "Hint LLM Call"),
+                    WithLabel(BuildHelpCall("HintLlmCall", "Hint LLM Call", "hint",
+                        sessionId, tenantId, skillLevel, diagnosisResult, helpResult), "Hint LLM Call"),
 
                     WithLabel(new SetVariable
                     {
@@ -582,7 +563,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         Value = new(context =>
                         {
                             var existing = feedbackProvided.Get(context) ?? new List<string>();
-                            var newList = new List<string>(existing) { $"[Hint] Socratic hints provided for {diagnosisResult.Get(context)?.BlockerType}" };
+                            var newList = new List<string>(existing) { FormatHelpFeedback("Hint", helpResult.Get(context)) };
                             attempts.Set(context, attempts.Get(context) + 1);
                             return newList;
                         })
@@ -653,7 +634,8 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         Variable<bool> isResolved,
         Variable<bool> progressDetected,
         Variable<bool> progressTimedOut,
-        Variable<ProgressDetectionResult> progressResult)
+        Variable<ProgressDetectionResult> progressResult,
+        Variable<IDictionary<string, object>?> helpResult)
     {
         var guidanceBody = WithLabel(new Sequence
         {
@@ -669,25 +651,8 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         Value = new(context => "Guidance")
                     }, "Set Level: Guidance"),
 
-                    WithLabel(new DispatchWorkflow
-                    {
-                        Id = "GuidanceLlmCall",
-                        Name = "Guidance LLM Call",
-                        WorkflowDefinitionId = new("llm-call"),
-                        Input = new(context => new Dictionary<string, object>
-                        {
-                            ["role"] = AgentRole.SeniorDeveloper.ToWire(),
-                            ["action"] = AgentAction.MentorFeedback.ToWire(),
-                            ["analysisType"] = "GuidanceGeneration",
-                            ["content"] = $"Provide direct guidance for: {SecurityHelpers.SanitizeForPrompt(diagnosisResult.Get(context)?.RootCauseHypothesis ?? "unknown blocker")}. " +
-                                          $"Blocker type: {diagnosisResult.Get(context)?.BlockerType}. " +
-                                          "Give clear, step-by-step instructions. Be specific and actionable.",
-                            ["sessionId"] = sessionId.Get(context),
-                            ["tenantId"] = tenantId.Get(context) ?? "",
-                            ["skillLevel"] = skillLevel.Get(context)
-                        }),
-                        WaitForCompletion = new(true)
-                    }, "Guidance LLM Call"),
+                    WithLabel(BuildHelpCall("GuidanceLlmCall", "Guidance LLM Call", "guidance",
+                        sessionId, tenantId, skillLevel, diagnosisResult, helpResult), "Guidance LLM Call"),
 
                     WithLabel(new SetVariable
                     {
@@ -697,7 +662,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         Value = new(context =>
                         {
                             var existing = feedbackProvided.Get(context) ?? new List<string>();
-                            var newList = new List<string>(existing) { $"[Guidance] Direct guidance provided for {diagnosisResult.Get(context)?.BlockerType}" };
+                            var newList = new List<string>(existing) { FormatHelpFeedback("Guidance", helpResult.Get(context)) };
                             attempts.Set(context, attempts.Get(context) + 1);
                             return newList;
                         })
@@ -767,7 +732,8 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
         Variable<bool> isResolved,
         Variable<bool> progressDetected,
         Variable<bool> progressTimedOut,
-        Variable<ProgressDetectionResult> progressResult)
+        Variable<ProgressDetectionResult> progressResult,
+        Variable<IDictionary<string, object>?> helpResult)
     {
         var assistanceBody = WithLabel(new Sequence
         {
@@ -783,26 +749,8 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         Value = new(context => "Assistance")
                     }, "Set Level: Assistance"),
 
-                    WithLabel(new DispatchWorkflow
-                    {
-                        Id = "AssistanceLlmCall",
-                        Name = "Assistance LLM Call",
-                        WorkflowDefinitionId = new("llm-call"),
-                        Input = new(context => new Dictionary<string, object>
-                        {
-                            ["role"] = AgentRole.Developer.ToWire(),
-                            ["action"] = AgentAction.ImplementFix.ToWire(),
-                            ["analysisType"] = "GuidanceGeneration",
-                            ["content"] = $"Provide code example for: {SecurityHelpers.SanitizeForPrompt(diagnosisResult.Get(context)?.RootCauseHypothesis ?? "unknown blocker")}. " +
-                                          $"Blocker type: {diagnosisResult.Get(context)?.BlockerType}. " +
-                                          "Include a working code example with detailed explanation. " +
-                                          "Show the solution step by step.",
-                            ["sessionId"] = sessionId.Get(context),
-                            ["tenantId"] = tenantId.Get(context) ?? "",
-                            ["skillLevel"] = skillLevel.Get(context)
-                        }),
-                        WaitForCompletion = new(true)
-                    }, "Assistance LLM Call"),
+                    WithLabel(BuildHelpCall("AssistanceLlmCall", "Assistance LLM Call", "example",
+                        sessionId, tenantId, skillLevel, diagnosisResult, helpResult), "Assistance LLM Call"),
 
                     WithLabel(new SetVariable
                     {
@@ -812,7 +760,7 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                         Value = new(context =>
                         {
                             var existing = feedbackProvided.Get(context) ?? new List<string>();
-                            var newList = new List<string>(existing) { $"[Assistance] Code example provided for {diagnosisResult.Get(context)?.BlockerType}" };
+                            var newList = new List<string>(existing) { FormatHelpFeedback("Assistance", helpResult.Get(context)) };
                             attempts.Set(context, attempts.Get(context) + 1);
                             return newList;
                         })
@@ -984,17 +932,18 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
     }
 
     /// <summary>
-    /// Builds a diagnosis prompt from the aggregated signals for the LLM.
+    /// The signals about the blocked developer, as data for the resolve-blocker template.
+    /// It carries no instructions: the template states the task, the categories and the
+    /// reply shape (prompt audit 2026-12).
     /// </summary>
-    private static string BuildDiagnosisPrompt(
+    public static string BuildDiagnosisPrompt(
         AggregatedSignals? signals,
         int skillLevel,
         string? blockerContext)
     {
         var parts = new List<string>
         {
-            $"Diagnose what is blocking this junior developer (skill level {skillLevel}/5).",
-            ""
+            $"Skill level: {skillLevel}/5",
         };
 
         if (signals?.GitActivity?.CollectionSucceeded == true)
@@ -1036,12 +985,70 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
             parts.Add($"Additional Context: {SecurityHelpers.SanitizeForPrompt(blockerContext)}");
         }
 
-        parts.Add("");
-        parts.Add("Classify into one of: ConceptualMisunderstanding, TechnicalKnowledgeGap, EnvironmentIssue, " +
-                   "DesignDecisionParalysis, DebuggingStuck, IntegrationIssue, ExternalDependency, PersonalBlocker");
-        parts.Add("");
-        parts.Add("Return JSON with: blocker_type, confidence (0-1), root_cause, evidence[], recommended_approach");
-
         return string.Join("\n", parts);
+    }
+
+    /// <summary>
+    /// One help call at a ladder level: <c>senior_developer/mentor-feedback</c> with the
+    /// diagnosis as its analysis, the developer's skill level, and the help style
+    /// (<c>hint</c>, <c>guidance</c> or <c>example</c>). The reply text lands in
+    /// <paramref name="helpResult"/> and is recorded by <see cref="FormatHelpFeedback"/>.
+    /// </summary>
+    private static DispatchWorkflow BuildHelpCall(
+        string id, string name, string helpStyle,
+        Variable<Guid> sessionId, Variable<string> tenantId, Variable<int> skillLevel,
+        Variable<BlockerDiagnosisResult> diagnosisResult,
+        Variable<IDictionary<string, object>?> helpResult) => new()
+    {
+        Id = id,
+        Name = name,
+        WorkflowDefinitionId = new("llm-call"),
+        Input = new(context => new Dictionary<string, object>
+        {
+            ["role"] = AgentRole.SeniorDeveloper.ToWire(),
+            ["action"] = AgentAction.MentorFeedback.ToWire(),
+            ["variables"] = BuildHelpVariables(diagnosisResult.Get(context), skillLevel.Get(context), helpStyle),
+            ["enableTools"] = false,
+            ["sessionId"] = sessionId.Get(context),
+            ["tenantId"] = tenantId.Get(context) ?? "",
+        }),
+        WaitForCompletion = new(true),
+        Result = new(helpResult),
+    };
+
+    /// <summary>The mentor-feedback variables for one help call. Pure.</summary>
+    public static Dictionary<string, object> BuildHelpVariables(
+        BlockerDiagnosisResult? diagnosis, int skillLevel, string helpStyle)
+    {
+        var analysis = new List<string>
+        {
+            $"Blocker type: {diagnosis?.BlockerType.ToString() ?? "unknown"}",
+            $"What is blocking the developer: {(string.IsNullOrWhiteSpace(diagnosis?.RootCauseHypothesis) ? "unknown" : diagnosis!.RootCauseHypothesis)}",
+        };
+        if (diagnosis?.Evidence is { Count: > 0 })
+            analysis.Add("Evidence: " + string.Join("; ", diagnosis.Evidence));
+        if (!string.IsNullOrWhiteSpace(diagnosis?.RecommendedApproach))
+            analysis.Add("Recommended approach: " + diagnosis!.RecommendedApproach);
+
+        return new Dictionary<string, object>
+        {
+            ["analysis"] = string.Join("\n", analysis),
+            ["skillLevel"] = skillLevel,
+            ["helpStyle"] = helpStyle,
+        };
+    }
+
+    /// <summary>
+    /// The feedback entry for one help call: the level and the help text the developer is
+    /// given, or a note that the call gave none. Pure.
+    /// </summary>
+    public static string FormatHelpFeedback(string level, IDictionary<string, object>? helpResult)
+    {
+        var ok = helpResult != null && helpResult.TryGetValue("success", out var s)
+            && (s is true || (s is string str && bool.TryParse(str, out var b) && b));
+        var text = helpResult != null && helpResult.TryGetValue("llmResponse", out var r) ? r?.ToString() : null;
+        return ok && !string.IsNullOrWhiteSpace(text)
+            ? $"[{level}] {text!.Trim()}"
+            : $"[{level}] no help text: the help call failed";
     }
 }

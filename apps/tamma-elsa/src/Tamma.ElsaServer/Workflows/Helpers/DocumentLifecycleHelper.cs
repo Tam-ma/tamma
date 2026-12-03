@@ -638,6 +638,30 @@ public static class DocumentLifecycleHelper
         _ => raw.ToString(),
     };
 
+    /// <summary>
+    /// The work item a document answers, read from its producer's variables: the
+    /// <c>workItemJson</c> variable, else <c>itemJson</c> (the triage decision). Empty when
+    /// the producer sent neither (the review templates then judge the document on its own
+    /// text). Pure.
+    /// </summary>
+    public static string ReadWorkItem(string? producerVariablesJson)
+    {
+        if (string.IsNullOrWhiteSpace(producerVariablesJson)) return "";
+        try
+        {
+            using var doc = JsonDocument.Parse(producerVariablesJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return "";
+            foreach (var key in new[] { "workItemJson", "itemJson" })
+            {
+                if (!doc.RootElement.TryGetProperty(key, out var v)) continue;
+                var text = v.ValueKind == JsonValueKind.String ? v.GetString() : v.GetRawText();
+                if (!string.IsNullOrWhiteSpace(text)) return text!;
+            }
+        }
+        catch (JsonException) { /* no work item */ }
+        return "";
+    }
+
     /// <summary>Re-entry skips the produce+validate stage for any non-Produce position.</summary>
     public static bool ShouldSkipProduce(LifecycleResumePosition? position)
         => position is not null && position.ResumeAt

@@ -253,6 +253,8 @@ issue to a person.
 
 ## Coding roles and actions
 
+A reproduction run in the debug flows (`tester / write-regression-test` and `tester / generate-test-data`, dispatched as `task=implement`) gets its own instructions: reproduce the defect, change only tests and test data, and leave the new test failing. The generic "run the repo's tests and make them pass" step does not apply to it.
+
 Runner 1.8.0 adds `task=investigate`, a read-only run for the debug flows (`debug-by-environment`, `debug-without-data`). The checkout keeps no git token and nothing is committed or pushed; the agent's answer is `.tamma/report.json`. The API refuses to dispatch it to an older runner, which would push.
 
 Runner 1.7.0 can review the repository's default branch itself (`branch_name` equal to the base branch). There is no diff, so the agent reads the checkout. Final acceptance on a split parent uses this; the API allows it only when the platform confirms the ref is the default branch.

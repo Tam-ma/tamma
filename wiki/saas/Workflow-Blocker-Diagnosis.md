@@ -16,17 +16,17 @@ Works out why a junior developer is stuck and helps in steps: hint, then guidanc
 
 ## Steps
 
-1. **Capture Inputs** (line 124). Skill level is at least 1. Branch defaults to `feature/{storyId}`.
-2. **Collect signals** (line 147): Git activity, CI status, inactivity, communication.
-3. **Aggregate Signals** (line 189).
-4. **AI Diagnosis** (line 222). [LLM Call](Workflow-LLM-Call) as `senior_developer` / `resolve-blocker`.
-5. **Classify Blocker** (line 244) → **BLOCKER.DIAGNOSED.SUCCESS** (line 262).
-6. **Determine Start Level** (line 280). Skill level 1–2 starts at guidance; higher starts at hint.
+1. **Capture Inputs** (line 126). Skill level is at least 1. Branch defaults to `feature/{storyId}`.
+2. **Collect signals** (line 149): Git activity, CI status, inactivity, communication.
+3. **Aggregate Signals** (line 191).
+4. **AI Diagnosis** (line 224). [LLM Call](Workflow-LLM-Call) as `senior_developer` / `resolve-blocker`. The signals go in as data only (`BuildDiagnosisPrompt`); the template states the task and the reply shape.
+5. **Classify Blocker** (line 252) → **BLOCKER.DIAGNOSED.SUCCESS** (line 270).
+6. **Determine Start Level** (line 286). Skill level 1–2 starts at guidance; higher starts at hint.
 7. Each level runs only if it is the current level and the blocker is not resolved:
-   - **Hint** (`senior_developer` / `mentor-feedback`), **Guidance** (same), **Assistance** (`developer` / `implement-fix`). Each emits **BLOCKER.RESOLUTION_ATTEMPTED**, calls the model, checks progress, and emits **BLOCKER.PROGRESS_DETECTED** or **BLOCKER.PROGRESS_TIMED_OUT**. No progress moves to the next level.
-   - **Escalation** (line 884). **BLOCKER.ESCALATED**, then waits for the senior or the timeout.
-8. **Emit Terminal** (line 348): **BLOCKER.RESOLVED**, **BLOCKER.TIMED_OUT**, or escalated.
-9. **Set Blocker Output** (line 369).
+   - **Hint**, **Guidance** and **Assistance** each call [LLM Call](Workflow-LLM-Call) as `senior_developer` / `mentor-feedback` (`BuildHelpCall`, line 997) with the diagnosis as `analysis`, the skill level, and a help style: `hint`, `guidance` or `example`. The reply text is recorded in the feedback as `[Level] text`, or `[Level] no help text: the help call failed` (`FormatHelpFeedback`). Each level emits **BLOCKER.RESOLUTION_ATTEMPTED**, checks progress, and emits **BLOCKER.PROGRESS_DETECTED** or **BLOCKER.PROGRESS_TIMED_OUT**. No progress moves to the next level.
+   - **Escalation** (line 841). **BLOCKER.ESCALATED**, then waits for the senior or the timeout.
+8. **Emit Terminal** (line 356): **BLOCKER.RESOLVED**, **BLOCKER.TIMED_OUT**, or escalated.
+9. **Set Blocker Output** (line 375).
 
 ## Inputs
 
@@ -49,7 +49,7 @@ Works out why a junior developer is stuck and helps in steps: hint, then guidanc
 
 | Child | Role / action |
 |-------|---------------|
-| [LLM Call](Workflow-LLM-Call) | `senior_developer` / `resolve-blocker`, `senior_developer` / `mentor-feedback`, `developer` / `implement-fix` |
+| [LLM Call](Workflow-LLM-Call) | `senior_developer` / `resolve-blocker`, `senior_developer` / `mentor-feedback` (three help styles) |
 
 ## Events
 
@@ -58,7 +58,8 @@ Works out why a junior developer is stuck and helps in steps: hint, then guidanc
 ## Known gaps
 
 - Mentorship passes an empty `repository` and `branchName` (`MentorshipWorkflow.cs:524`), so the Git and CI signals have nothing to read.
-- Progress is checked with a wait of 0 minutes (line 594), so a level gives the junior no time before the next one starts.
+- The help text is recorded in `BlockerResolution` feedback, but [Mentorship](Workflow-Mentorship) does not read the blocker result, so the text does not reach the junior yet.
+- Progress is checked with a wait of 0 minutes (line 584), so a level gives the junior no time before the next one starts.
 
 ---
 

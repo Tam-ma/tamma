@@ -320,6 +320,8 @@ public class TemplateExampleConformanceTests
             [("tester", "review-testability")] = "review",
             [("devops", "review-operability")] = "review",
             [("product_owner", "review-scope")] = "review",
+            // The tech writer's document-review lens (review-docs stays the runner PR review).
+            [("tech_writer", "review-prose")] = "review",
             [("architect", "assess-technical-risk")] = "review",
             [("developer", "triage-defect")] = "review",
             [("tester", "triage-defect")] = "review",

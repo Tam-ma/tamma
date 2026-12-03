@@ -116,6 +116,7 @@ internal sealed class GitHubPrFileDto
     [JsonPropertyName("status")] public string? Status { get; set; }
     [JsonPropertyName("additions")] public int Additions { get; set; }
     [JsonPropertyName("deletions")] public int Deletions { get; set; }
+    [JsonPropertyName("patch")] public string? Patch { get; set; }
 }
 
 /// <summary>Shape of <c>GET /repos/{o}/{r}/compare/{base}...{head}</c>.</summary>

@@ -47,7 +47,7 @@ public class ProseLifecycleHelperTests
         // the TechWriter selector arm. It has — pin the whole reviewer producer
         // triple the workflow's BuildReviewEnvelope constructs.
         var action = RolePhaseMap.GetPanelActionForRole(AgentRole.TechWriter, "prose");
-        action.Should().Be(AgentAction.ReviewDocs);
+        action.Should().Be(AgentAction.ReviewProse);
         var producer = DocumentProducer.Create(
             AgentRole.TechWriter.ToWire(), action.ToWire(), "document-review");
         producer.Role.Should().Be("tech_writer");

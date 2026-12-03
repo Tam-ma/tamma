@@ -733,4 +733,20 @@ public class RunnerContractTests
         Verdict(answer).GetProperty("decision").GetString().Should().Be("approve");
         sw.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(20));
     }
+
+    [Test]
+    public void ReproductionRuns_GetTheirOwnInstructions_NotMakeTheTestsPass()
+    {
+        // Prompt audit 2026-12, open bug 13: the debug reproduction run's result is a
+        // failing test, so it must not get the generic "make them pass" step.
+        var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
+        var start = yaml.IndexOf("if [ \"$AGENT_ACTION\" = \"write-regression-test\" ] || [ \"$AGENT_ACTION\" = \"generate-test-data\" ]; then", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0, "the reproduction actions are matched in the instructions step");
+        var elseAt = yaml.IndexOf("\n                else\n", start, StringComparison.Ordinal);
+        var branch = yaml[start..elseAt];
+
+        branch.Should().Contain("Leave it failing").And.Contain("Do not make it pass").And.Contain("Do not fix it");
+        branch.Should().NotContain("make them pass");
+        yaml[elseAt..].Should().Contain("Run the repo's tests and make them pass.", "other write runs keep the generic step");
+    }
 }

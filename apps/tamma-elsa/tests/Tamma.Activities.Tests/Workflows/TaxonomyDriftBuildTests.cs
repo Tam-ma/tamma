@@ -133,7 +133,7 @@ public class TaxonomyDriftBuildTests
         "ClarifyingQuestionsWorkflow",  // Story 3.5: dispatches clarify-requirements (generate questions) + incorporate-answers
         "ContextGatheringWorkflow",
         "DebugDiagnosisWorkflow",        // Story 39-15: the (senior_developer, debug-rootcause) pair is dispatched via its document-lifecycle binding, discovered by the lifecycle-binding walk (D4)
-        "DebuggingWorkflow",             // still dispatches (developer, debug) via applyFix; AIDiagnosis migrated to the debug-diagnosis binding
+        "DebuggingWorkflow",             // dispatches (developer, implement-fix) via applyFix; AIDiagnosis migrated to the debug-diagnosis binding
         "DeploymentPipelineWorkflow",
         "IssueDecompositionWorkflow",   // Story 39-12: the pair is now dispatched via its document-lifecycle binding (producerRole/producerAction inputs), discovered by the lifecycle-binding walk (D5)
         // MentorshipWorkflow left this set: its plan now goes through plan-generation (the
@@ -144,7 +144,8 @@ public class TaxonomyDriftBuildTests
         "ResearchWorkflow",             // Story 3.4: dispatches the dedicated (product_owner, research) synthesis pair
         "PrReviewFeedbackWorkflow",     // dispatches (senior_developer, triage-pr) to sort review threads
         "TaskCreationWorkflow",
-        "TaskReviewWorkflow",
+        // TaskReviewWorkflow removed (prompt audit 2026-12): its 4 reviews go through
+        // review-single-reviewer (role-selected action), so it emits no llm-call pair.
         "TestCaseCreationWorkflow",
         "TriageContextGatheringWorkflow", // Story 39-15: the (developer, triage-context-scan) pair is now dispatched via its document-lifecycle Findings binding, discovered by the lifecycle-binding walk (D5)
         // TriagePanelReviewWorkflow removed (Story 39-15): DELETED — the 4-role panel is now the lifecycle REVIEW stage over a triage-decision draft (39-7 config), so it emits NO (role, action) dispatch pair.

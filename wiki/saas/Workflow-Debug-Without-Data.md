@@ -42,7 +42,7 @@ Any other end -> DEBUG.FINDING.FILED / .FAILED (when a finding is due) -> DEBUG.
 | Leak check | — | `RedactionCheck` on the evidence. Anything that looks like user data or a secret is a redaction bug: the evidence is dropped and a `tamma:observability` finding is filed. |
 | Rebuild | `developer` / `plan-debugging` | Read-only run (runner task `investigate`). Works out the request sequence, the code path and the data shape (types, nulls, sizes, counts) from the evidence and the schema in the repo. |
 | Fake data | `tester` / `generate-test-data` | Builds fixtures or a seed script from the shape only, seeds it and replays the requests on the runner. Redaction markers stay markers. Two tries. |
-| Regression test | `tester` / `write-regression-test` | Turns the reproduction into a test that fails now. |
+| Regression test | `tester` / `write-regression-test` | Turns the reproduction into a test that fails now. The runner tells this run not to fix the defect and to leave the test failing, instead of the usual "make the tests pass". |
 
 The fixtures and the test are commits on the branch, so they are reviewed with the fix.
 

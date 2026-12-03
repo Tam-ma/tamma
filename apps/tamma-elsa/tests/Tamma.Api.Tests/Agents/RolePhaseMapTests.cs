@@ -50,7 +50,7 @@ public class RolePhaseMapTests
     }
 
     [Test]
-    public void ValidActions_Should_Contain_Ninety_Six_Actions()
+    public void ValidActions_Should_Contain_The_Expected_Count()
     {
         // 72 original actions + 2 assessment actions added in assessment P0
         // (generate-assessment-questions, analyze-assessment-response under product_owner)
@@ -76,7 +76,8 @@ public class RolePhaseMapTests
         // db flow — 99 → 102: developer query-data and write-migration, senior_developer review-migration.
         // logging flows — 102 → 104: developer add-observability, devops plan-observability.
         // access flows — 104 → 106: devops access-server, developer access-user-data.
-        RolePhaseMap.ValidActions.Should().HaveCount(106);
+        // prompt audit 2026-12 — 106 → 107: tech_writer review-prose.
+        RolePhaseMap.ValidActions.Should().HaveCount(107);
     }
 
     [Test]
@@ -657,7 +658,8 @@ public class RolePhaseMapTests
     [TestCase(AgentRole.ProductOwner, AgentAction.ReviewScope)]
     // Story 41-1a — D1 (tech_writer joins the document-review selector; the arm
     // 41-24/41-25/41-26's review stage requires) and D2 (ux_designer joins for 41-28).
-    [TestCase(AgentRole.TechWriter, AgentAction.ReviewDocs)]
+    // Prompt audit 2026-12: the arm is review-prose (a Review document reply).
+    [TestCase(AgentRole.TechWriter, AgentAction.ReviewProse)]
     [TestCase(AgentRole.UxDesigner, AgentAction.ReviewDesign)]
     public void GetReviewActionForRole_Maps_Each_Panel_Role(AgentRole role, AgentAction expected)
     {
@@ -683,7 +685,7 @@ public class RolePhaseMapTests
 
     // Story 41-1a (AC4/D2) — the INVERTED TechWriter assertion: the old
     // GetReviewActionForRole_TechWriter_Throws pinned the selector gap this story
-    // closes (D1); TechWriter now RETURNS ReviewDocs (asserted above). The two
+    // closes (D1); TechWriter now RETURNS ReviewProse (asserted above). The two
     // roles deliberately kept OFF the document-review panel are asserted to throw
     // with the panel message, so neither reaches a selector by accident.
     [Test]

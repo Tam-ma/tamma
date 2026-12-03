@@ -1036,6 +1036,7 @@ public sealed class GitMediationService : IGitMediationService
                 ChangeType = FileStatusWire(f.Status),
                 Additions = f.Additions,
                 Deletions = f.Deletions,
+                Patch = f.Patch,
             })
             .ToList();
 

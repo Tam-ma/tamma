@@ -132,10 +132,32 @@ public class ReviewerPromptWiringTests
     }
 
     [Test]
-    public void TaskReviewSubject_IsADocumentSubject()
+    public void TaskReviewSubject_NamesTheStoredTaskDocument()
     {
-        using var doc = JsonDocument.Parse(TaskReviewWorkflow.TaskReviewSubjectJson);
+        var id = "0192a8b0-1111-7abc-8def-000000000002";
+        using var doc = JsonDocument.Parse(TaskReviewWorkflow.BuildTaskReviewSubjectJson(id));
         doc.RootElement.GetProperty("kind").GetString().Should().Be("document");
+        doc.RootElement.GetProperty("documentId").GetString().Should().Be(id);
         doc.RootElement.GetProperty("documentType").GetString().Should().Be(DocumentTypeKey.Plan.ToWire());
+    }
+
+    [Test]
+    public void EveryDocumentReviewCell_DeclaresTheWorkItem()
+    {
+        foreach (var (role, action) in DocumentReviewCells.Append(("tech_writer", "review-prose")))
+        {
+            var cell = SystemPrompts.GetRoleAction(role, action)!;
+            cell.Variables.Should().Contain("workItemJson", $"{role}/{action} reviews a document against its work item");
+            cell.Template.Should().Contain("{{workItemJson}}");
+        }
+    }
+
+    [Test]
+    public void TechWriterDocumentReview_UsesReviewProse_NotThePrDocsReview()
+    {
+        Tamma.Api.Services.Agents.RolePhaseMap.GetReviewActionForRole(Tamma.Api.Services.Agents.AgentRole.TechWriter)
+            .Should().Be(Tamma.Api.Services.Agents.AgentAction.ReviewProse);
+        var cell = SystemPrompts.GetRoleAction("tech_writer", "review-prose")!;
+        cell.Variables.Should().Contain(new[] { "subjectJson", "planJson", ReviewProducerHelper.DefaultFeedbackVariable });
     }
 }

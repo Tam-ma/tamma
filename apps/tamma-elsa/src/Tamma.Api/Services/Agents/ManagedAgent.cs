@@ -60,7 +60,7 @@ public sealed class ManagedAgent : IManagedAgent
     private readonly IEventRepository _events;
     // Finding I-3 — the SAME input sanitizer the legacy CallLlmInlineActivity ran
     // (Tamma.Activities.Security.IContentSanitizer.SanitizeInput): injection
-    // detection + HTML strip + null/zero-width removal on the rendered system
+    // detection + null-byte removal (text otherwise byte-exact) on the rendered system
     // prompt + the user prompt BEFORE the provider call. Optional (null ⇒ skip,
     // matching the legacy `if (_sanitizer == null) return raw;`).
     private readonly Tamma.Activities.Security.IContentSanitizer? _sanitizer;
@@ -298,10 +298,9 @@ public sealed class ManagedAgent : IManagedAgent
 
             // ── 5b. (Finding I-3) sanitize the input prompts SERVER-SIDE before the
             //     provider call — the same defence-in-depth the legacy activity ran
-            //     (SanitizePrompts → injection detection + HTML strip + null/
-            //     zero-width removal). The runner sanitizes tool OUTPUTS; the INPUT
-            //     system+user prompts are sanitized HERE so a poisoned rendered
-            //     prompt never reaches the provider. ──
+            //     (injection detection + null-byte removal; code, diffs and logs
+            //     in the prompt stay byte-exact). The runner sanitizes tool OUTPUTS;
+            //     the INPUT system+user prompts are sanitized HERE. ──
             var systemPrompt = SanitizeInputPrompt(resolved.SystemPrompt, "SystemPrompt", ctx);
             var userPrompt = SanitizeInputPrompt(request.Prompt, "UserPrompt", ctx);
 
@@ -875,7 +874,8 @@ public sealed class ManagedAgent : IManagedAgent
     /// <summary>
     /// Finding I-3 — sanitize one INPUT prompt before the provider call (the same
     /// <c>SanitizeInput</c> the legacy <c>CallLlmInlineActivity.SanitizePrompts</c>
-    /// ran: injection detection + HTML strip + null/zero-width removal). When the
+    /// ran: injection detection + null-byte removal; the text is otherwise kept
+    /// byte-exact because prompts carry code, diffs and logs). When the
     /// sanitizer is absent (null) the raw text passes through, matching the
     /// legacy `if (_sanitizer == null) return raw;`. Detected injection patterns
     /// are logged at WARN with a COUNT only (never the prompt body — it may carry

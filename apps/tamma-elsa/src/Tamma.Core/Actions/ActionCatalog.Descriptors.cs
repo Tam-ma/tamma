@@ -251,6 +251,7 @@ public static partial class ActionCatalog
         Agent(AgentAction.WriteRunbook, ActionGroup.Docs, ActionRisk.Mutating, "Write runbook", "Write an operational runbook.", min: 15),
         Agent(AgentAction.UpdateChangelog, ActionGroup.Docs, ActionRisk.Mutating, "Update changelog", "Update the changelog.", min: 15),
         Agent(AgentAction.ReviewDocs, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Docs review", "Review verdict on documentation.", min: 40),
+        Agent(AgentAction.ReviewProse, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Prose review", "Review of a prose document (decision record, report, runbook, release notes).", min: 40),
 
         // scrum_master (Story 41-1a)
         // plan-sprint → authoring: the SprintPlan is the commitment the team executes
