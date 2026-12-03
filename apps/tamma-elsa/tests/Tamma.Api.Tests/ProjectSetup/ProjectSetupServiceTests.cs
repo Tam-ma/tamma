@@ -265,6 +265,35 @@ public class ProjectSetupServiceTests
     }
 
     [Test]
+    public async Task Bootstrap_installs_the_shipped_runner_and_its_pinned_hashes_match_the_scripts()
+    {
+        var shipped = new EmbeddedRunnerTemplate();
+        var sut = new ProjectSetupService(_authorizer.Object, _resolver.Object, Mock.Of<IInstallationRepository>(), shipped,
+            NullLogger<ProjectSetupService>.Instance);
+
+        var result = await sut.BootstrapAsync(_tenant, "acme/widgets", Answer());
+
+        result.Outcome.Should().Be(ProjectBootstrapOutcomes.Opened);
+        var commit = _commits.Should().ContainSingle().Subject;
+        foreach (var file in shipped.Files)
+        {
+            var written = commit.Files.Single(f => f.Path == file.RepoPath);
+            written.Content.Should().Equal(file.Content, $"{file.RepoPath} is the shipped bytes");
+            if (!file.RepoPath.EndsWith(".json", StringComparison.Ordinal))
+                RunnerVersionMarker.Parse(written.Content).Should().Be(shipped.Version, file.RepoPath);
+        }
+
+        // The workflow verifies each script against the SHA-256 it pins; the committed set must pass that check.
+        var workflow = Encoding.UTF8.GetString(commit.Files.Single(f => f.Path.StartsWith(".github/workflows/", StringComparison.Ordinal)).Content);
+        var pins = System.Text.RegularExpressions.Regex.Matches(workflow, @"TAMMA_SHA256_\w+:\s*'([0-9a-f]{64})'")
+            .Select(m => m.Groups[1].Value).ToHashSet();
+        var scripts = commit.Files.Where(f => f.Path.StartsWith(".github/tamma/scripts/", StringComparison.Ordinal))
+            .Select(f => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(f.Content)).ToLowerInvariant())
+            .ToHashSet();
+        pins.Should().NotBeEmpty().And.BeEquivalentTo(scripts);
+    }
+
+    [Test]
     public async Task Bootstrap_never_deletes_a_setup_branch_without_an_open_pr()
     {
         _client.Setup(c => c.GetBranchAsync("acme", "widgets", Branch, It.IsAny<CancellationToken>()))
