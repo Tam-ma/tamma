@@ -88,6 +88,8 @@ public class ActionWirePinTests
             "db.migrate.dev", "db.migrate.qa", "db.migrate.staging", "db.migrate.prod",
             // prod-logging-setup: the setup deploy gate.
             "observability.setup",
+            // hosting — the hosting flow's start gate, declared after observability.setup.
+            "hosting.change",
             // 41-30 — the scheduled-trigger admin surface (tree-truth reconcile).
             "schedule.create", "schedule.update", "schedule.delete",
             // 44-2 — the NATIVE tracker's ten mutating routes. `tracker.` prefixed

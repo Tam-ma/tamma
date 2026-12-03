@@ -231,6 +231,8 @@ public static partial class ActionCatalog
         // prod-logging-setup — writes a plan document only; implementing and deploying it are
         // gated separately (implement-infrastructure, effect:observability.setup, deploy.prod).
         Agent(AgentAction.PlanObservability, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Observability plan", "Plan production logs, traces, metrics, redaction, retention, alerts and dashboards.", min: 5),
+        // hosting — read-only: secret names in the project's store, then DNS, TLS and health.
+        Agent(AgentAction.CheckHosting, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Check hosting", "Check a project's hosting: secrets by name, then DNS, TLS and health. Changes nothing.", min: 5),
         Agent(AgentAction.MonitorHealth, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Monitor health", "Observe system health signals.", min: 5),
         Agent(AgentAction.DiagnoseIncident, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Diagnose incident", "Diagnose a production incident; produces understanding.", min: 5),
         Agent(AgentAction.PlanIncidentResponse, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident response plan", "Order the incident response; analysis, not a binding artifact (43-3 D5.3).", min: 5),
@@ -644,6 +646,11 @@ public static partial class ActionCatalog
             "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, staging", reversible: false, min: 85),
         Effect(ExternalEffect.DbMigrateProd, ActionGroup.DeployControl, ActionRisk.Destructive, "Migrate prod", "Apply merged migrations to the prod database; needs a recent backup and normally a person.",
             "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, prod", reversible: false, min: 95),
+        // hosting — plan, write and apply a project's hosting and config. A person always
+        // approves (the hosting PR merge, then the pipeline's stage waits from the access
+        // table), so this key can only refuse. Level 90, like deploy.prod.
+        Effect(ExternalEffect.HostingChange, ActionGroup.DeployControl, ActionRisk.Command, "Change hosting", "Plan and apply a project's hosting or config change. A person always approves; this key can only turn the flow off.",
+            "Tamma.ElsaServer.Workflows.HostingWorkflow — start gate", reversible: false, min: 90),
         // Story 41-30 (D8) — the scheduled-trigger admin mutations. Grouped
         // platform-automation (43-3's grouping for the seam): the consequence
         // at completion is arming/changing/stopping platform automation, not a
