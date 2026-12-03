@@ -642,6 +642,12 @@ public class DebuggingWorkflow : WorkflowBase
                 ["agentRole"] = AgentRole.Developer.ToWire(),
                 ["action"] = AgentAction.Debug.ToWire(),
                 ["taskPrompt"] = $"Apply fix for hypothesis: {SecurityHelpers.SanitizeForPrompt(selectedHypothesisJson.Get(ctx) ?? "unknown")} (mode: {debugContextMode.Get(ctx)}, iteration: {currentIteration.Get(ctx)})",
+                // llm-call drops "taskPrompt" when an action is set, so the hypothesis also
+                // goes in a variable the debug template renders.
+                ["variables"] = new Dictionary<string, object>
+                {
+                    ["errorContext"] = $"Apply the fix for this hypothesis: {SecurityHelpers.SanitizeForPrompt(selectedHypothesisJson.Get(ctx) ?? "unknown")} (mode: {debugContextMode.Get(ctx)}, iteration: {currentIteration.Get(ctx)})",
+                },
                 ["sessionId"] = sessionId.Get(ctx).ToString(),
                 ["tenantId"] = tenantId.Get(ctx) ?? ""
             }),

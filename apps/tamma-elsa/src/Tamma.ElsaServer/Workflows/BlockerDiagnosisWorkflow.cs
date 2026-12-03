@@ -231,6 +231,15 @@ public class BlockerDiagnosisWorkflow : WorkflowBase
                     aggregatedSignals.Get(context),
                     skillLevel.Get(context),
                     blockerContext.Get(context)),
+                // llm-call drops "content" when an action is set, so the signals also
+                // go in the variable the resolve-blocker template renders.
+                ["variables"] = new Dictionary<string, object>
+                {
+                    ["blockerContext"] = BuildDiagnosisPrompt(
+                        aggregatedSignals.Get(context),
+                        skillLevel.Get(context),
+                        blockerContext.Get(context)),
+                },
                 ["sessionId"] = sessionId.Get(context),
                 ["tenantId"] = tenantId.Get(context) ?? "",
                 ["skillLevel"] = skillLevel.Get(context)
