@@ -107,8 +107,9 @@ Without `gh` the issue comment is skipped (never fatal).
 1. Checks out `branch_name` (Tamma created it, and usually the PR, beforehand).
 2. Verifies the install is a matched set.
 3. Writes `.tamma/plan.json` and `.tamma/INSTRUCTIONS.md` (plan slice + issue/branch
-   context + your `CLAUDE.md`, truncated). `.tamma/` is added to `.git/info/exclude`
-   so scratch files are never committed.
+   context + your `CLAUDE.md`, truncated). `.tamma/*` is added to `.git/info/exclude`
+   so scratch files are never committed; `.tamma/config.json` (the repo's own Tamma config) is not
+   excluded, so an agent that creates it commits it.
 4. Runs the agent for `agent_provider` — `claude-code` today, `mock` for smoke
    tests, and a documented `case` seam for adding others.
 5. Commits and pushes to `branch_name`. **It does not open a pull request**: in a
@@ -246,7 +247,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.9.0 to enable code review and security scan" with the upgrade
+runner to 1.9.1 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 

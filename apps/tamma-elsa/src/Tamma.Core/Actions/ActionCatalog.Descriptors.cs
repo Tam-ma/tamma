@@ -167,6 +167,9 @@ public static partial class ActionCatalog
         Agent(AgentAction.Refactor, ActionGroup.Authoring, ActionRisk.Mutating, "Refactor", "Restructure code without changing behaviour.", min: 25),
         Agent(AgentAction.Debug, ActionGroup.Authoring, ActionRisk.Mutating, "Debug", "Instrument, reproduce and fix through code changes.", min: 30),
         Agent(AgentAction.AddressReviewComments, ActionGroup.Authoring, ActionRisk.Mutating, "Address review comments", "Apply code changes answering review feedback.", min: 25),
+        // add-logging — writes logging code and a test on a Tamma branch (authoring zone);
+        // the data check and the human merge come before anything reaches production.
+        Agent(AgentAction.AddObservability, ActionGroup.Authoring, ActionRisk.Mutating, "Add observability", "Add structured logging, a trace span or a metric where debugging found a gap.", min: 25),
         Agent(AgentAction.ResolveConflicts, ActionGroup.Authoring, ActionRisk.Mutating, "Resolve merge conflicts", "Resolve conflicts after merging the base branch into a Tamma branch.", min: 25),
         // db flow — the agent work of a database step. The environment gate is on the
         // effect:db.* keys; these cells say who does the work.
@@ -223,6 +226,9 @@ public static partial class ActionCatalog
         // effect:deploy.rollback — not on these agent-action cells.
         Agent(AgentAction.Deploy, ActionGroup.DeployControl, ActionRisk.Destructive, "Deploy", "Deploy to an environment (the work phase; enforcement is on the per-environment effect:deploy.* keys — prod is effect:deploy.prod).", reversible: false, min: 90),
         Agent(AgentAction.Rollback, ActionGroup.DeployControl, ActionRisk.Destructive, "Rollback", "Roll an environment back (the work phase; the prod branch is effect:deploy.rollback).", reversible: false, min: 95),
+        // prod-logging-setup — writes a plan document only; implementing and deploying it are
+        // gated separately (implement-infrastructure, effect:observability.setup, deploy.prod).
+        Agent(AgentAction.PlanObservability, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Observability plan", "Plan production logs, traces, metrics, redaction, retention, alerts and dashboards.", min: 5),
         Agent(AgentAction.MonitorHealth, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Monitor health", "Observe system health signals.", min: 5),
         Agent(AgentAction.DiagnoseIncident, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Diagnose incident", "Diagnose a production incident; produces understanding.", min: 5),
         Agent(AgentAction.PlanIncidentResponse, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident response plan", "Order the incident response; analysis, not a binding artifact (43-3 D5.3).", min: 5),
@@ -589,6 +595,11 @@ public static partial class ActionCatalog
         // orchestrator, below waits for a human (mode no longer forces the wait).
         Effect(ExternalEffect.DeployProd, ActionGroup.DeployControl, ActionRisk.Destructive, "Promote to production", "Production promotion stage transition (the deploy itself runs inside the LLM tool loop — see the deploy-control group description).",
             "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — production stage transition", reversible: false, min: 90),
+        // prod-logging-setup — deploying a new production logging setup changes production
+        // hosting and cost, so it sits at the production zone level (90). Seam E gates it
+        // after a person has merged the setup pull request.
+        Effect(ExternalEffect.ObservabilitySetup, ActionGroup.DeployControl, ActionRisk.Destructive, "Set up production logging", "Deploy a new production logging setup (backend, retention, alerts, dashboards); it changes production hosting and cost.",
+            "Tamma.ElsaServer.Workflows.ProdLoggingSetupWorkflow — setup deploy gate", reversible: false, min: 90),
         Effect(ExternalEffect.DeployRollback, ActionGroup.DeployControl, ActionRisk.Destructive, "Roll back production", "Production rollback branch (same LLM-tool-loop limitation as promote).",
             "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — RollbackProduction branch", reversible: false, min: 95),
         // db flow — per-environment database keys, the db twins of deploy.*. Access table:

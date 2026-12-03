@@ -42,6 +42,8 @@ public class ActionGroupMembershipTests
             "agent-action:coordinate-release", "agent-action:audit-accessibility",
             // 37 → 38 (debug-by-environment): + collect-telemetry (read-only telemetry pull).
             "agent-action:collect-telemetry",
+            // 38 → 39 (prod-logging-setup): + plan-observability.
+            "agent-action:plan-observability",
         });
     }
 
@@ -67,6 +69,8 @@ public class ActionGroupMembershipTests
             "agent-action:generate-test-data",
             // 25 → 26 (db flow): + write-migration.
             "agent-action:write-migration",
+            // 26 → 27 (add-logging): + add-observability.
+            "agent-action:add-observability",
             "agent-action:write-regression-test", "agent-action:implement-infrastructure",
             "agent-action:design-system", "agent-action:plan-sprint",
             "agent-action:draft-user-flow", "agent-action:author-ui-spec",
@@ -238,7 +242,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void DeployControl_has_the_18_expected_members()
+    public void DeployControl_has_the_19_expected_members()
     {
         // implement-infrastructure is deliberately NOT here (43-3 D5.1).
         // 6 -> 10 (Story 43-12): the coarse effect:deploy.promote-prod is RETIRED and
@@ -255,6 +259,8 @@ public class ActionGroupMembershipTests
             "effect:db.read",
             "effect:db.write.dev", "effect:db.write.qa", "effect:db.write.staging", "effect:db.write.prod",
             "effect:db.migrate.dev", "effect:db.migrate.qa", "effect:db.migrate.staging", "effect:db.migrate.prod",
+            // 18 → 19 (prod-logging-setup): + effect:observability.setup.
+            "effect:observability.setup",
         });
     }
 
@@ -379,7 +385,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_278()
+    public void The_per_group_counts_sum_to_281()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -409,8 +415,10 @@ public class ActionGroupMembershipTests
         // above.
         var counts = new Dictionary<ActionGroup, int>
         {
-            [ActionGroup.PlanningAndAnalysis] = 38,
-            [ActionGroup.Authoring] = 26, // 25 → 26 (db flow: + write-migration)
+            // 37 → 38 (debug flows): + collect-telemetry; 38 → 39 (logging flows): + plan-observability.
+            [ActionGroup.PlanningAndAnalysis] = 39,
+            // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
+            [ActionGroup.Authoring] = 27,
             [ActionGroup.ReviewAndAcceptance] = 35, // 34 → 35 (db flow: + review-migration)
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 10,
@@ -421,7 +429,8 @@ public class ActionGroupMembershipTests
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
             [ActionGroup.SourceControlWrite] = 21,
             [ActionGroup.IssueTracking] = 25,
-            [ActionGroup.DeployControl] = 18, // 9 → 18 (db flow: + 9 db keys)
+            // 9 → 18 (db flow: + 9 db keys); 18 → 19 (prod-logging-setup: + effect:observability.setup).
+            [ActionGroup.DeployControl] = 19,
             [ActionGroup.ExternalComms] = 2,
             [ActionGroup.ModelInvocation] = 8,
             [ActionGroup.Secrets] = 5,
@@ -469,7 +478,9 @@ public class ActionGroupMembershipTests
         // 276 → 278 (debug flows): planning-and-analysis 37 → 38 (+collect-telemetry), authoring 24 → 25 (+generate-test-data).
         // 278 → 291 (db flow): authoring +1, review-and-acceptance +1, command-execution +1,
         // deploy-control +9, platform-automation +1.
-        counts.Values.Sum().Should().Be(292);
+        // 291 → 294 (logging flows): authoring +1 (add-observability), planning-and-analysis +1 (plan-observability), deploy-control +1 (observability.setup).
+        // 294 → 295: platform-automation +1 (workflow.tenant.start).
+        counts.Values.Sum().Should().Be(295);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }
