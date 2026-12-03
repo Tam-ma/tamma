@@ -25,6 +25,7 @@ public class DesktopCodingPolicyTests
     [TestCase(new[] { "docs" }, false)]
     [TestCase(new[] { "tamma:investigation" }, false)]
     [TestCase(new[] { "tamma:test" }, false)]
+    [TestCase(new[] { "docs", "tamma:backend-bug" }, true)]
     public void Code_tasks_are_everything_but_docs_chore_and_other_non_code_kinds(string[] labels, bool code)
         => P.IsCodeTask(labels).Should().Be(code);
 
@@ -156,7 +157,7 @@ public class DesktopCodingPolicyTests
     public void Red_keeps_trying_three_times_then_escalates()
     {
         var s = Walk(Start(), (Design, Ok(Design)));
-        for (var i = 0; i < 3; i++)
+        for (var i = 0; i < 2; i++)
         {
             s = P.Advance(s, W.OutcomeSucceeded, RedOk(written: 2, failed: 0));
             s.Stage.Should().Be(P.Red);
@@ -227,6 +228,85 @@ public class DesktopCodingPolicyTests
         s.Stage.Should().Be(P.Verify, "the refactor already ran");
     }
 
+    // ── review fixes ────────────────────────────────────────────────────
+
+    [Test]
+    public void A_commit_that_needs_approval_or_is_denied_stops_the_run()
+    {
+        var s = AtGreen(Start());
+        P.Advance(s, W.OutcomeNeedsApproval, GreenOk()).ReasonCode.Should().Be("action_needs_approval");
+        P.Advance(s, W.OutcomeDenied, GreenOk()).ReasonCode.Should().Be("action_denied");
+
+        var kept = P.ReceiptJsonFor(P.Green, new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.NeedsApproval })!;
+        W.OutcomeForReceipt(kept).Should().Be(W.OutcomeNeedsApproval, "the filter keeps the action outcome");
+    }
+
+    [Test]
+    public void Null_documents_are_refused_or_treated_as_none()
+    {
+        var withNull = JsonSerializer.Deserialize<StepReceipt>("""{"status":"succeeded","documents":[null]}""", BrainCellWire.Options)!;
+        P.ReceiptJsonFor(P.Green, withNull).Should().BeNull();
+        var none = JsonSerializer.Deserialize<StepReceipt>("""{"status":"succeeded","documents":null}""", BrainCellWire.Options)!;
+        P.ReceiptJsonFor(P.Green, none).Should().NotBeNull();
+    }
+
+    [Test]
+    public void An_empty_test_report_is_not_a_run()
+    {
+        var empty = P.ReceiptJsonFor(P.Red, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 0 } },
+            Coding = new CodingReceipt { Checks = AllDone(P.Red), TestsWritten = 1, TestsFailed = 1, FailReason = P.FailAssertion, RedTestsSha256 = RedSha },
+        });
+        P.JudgeRed(Parse(empty!)).Should().Be(P.RedVerdict.NoRunEvidence);
+    }
+
+    [Test]
+    public void The_reviewer_of_a_red_test_change_sees_the_reason_and_both_hashes()
+    {
+        var s = AtGreen(Start());
+        s = P.Advance(s, W.OutcomeSucceeded, GreenOk(sha: OtherSha, reason: "TC3 asserted the wrong currency"));
+        s.Stage.Should().Be(P.RedReview);
+        var brief = P.StepFor(s).Brief;
+        brief.Should().Contain("TC3 asserted the wrong currency").And.Contain(RedSha).And.Contain(OtherSha);
+    }
+
+    [Test]
+    public void A_revision_with_no_behaviour_change_may_add_no_tests()
+    {
+        var s = Walk(Start(labels: new[] { P.RevisionLabel }), (Design, Ok(Design)));
+        P.StepFor(s).Brief.Should().Contain("This is a revision");
+        s = P.Advance(s, W.OutcomeSucceeded, RedOk(written: 0));
+        s.Stage.Should().Be(P.Green);
+        s.RedTestsSha256.Should().Be(RedSha);
+
+        // Without the revision label, zero tests is not a red run.
+        var plain = Walk(Start(), (Design, Ok(Design)));
+        P.Advance(plain, W.OutcomeSucceeded, RedOk(written: 0)).Stage.Should().Be(P.Red);
+    }
+
+    [Test]
+    public void The_third_green_failure_hands_off_even_when_mixed_with_verify_failures()
+    {
+        var s = Walk(Start(protocol: "v1"), (Design, Ok(Design)), (Red, RedOk()), (Green, GreenOk()), (Refactor, RefactorOk()));
+        s = P.Advance(s, W.OutcomeNeedsRevision, Ok(P.Verify));   // 1: verify fails
+        s = P.Advance(s, W.OutcomeNeedsRevision, Ok(P.Green));    // 2: green fails
+        s.Stage.Should().Be(P.Green);
+        s = P.Advance(s, W.OutcomeNeedsRevision, Ok(P.Green));    // 3
+        s.ReasonCode.Should().Be("needs_debug");
+    }
+
+    [Test]
+    public void Retry_without_a_root_cause_asks_again()
+    {
+        var s = FailGreen(AtGreen(Start(protocol: "v2")), 3);
+        var again = P.ApplyHumanResponse(s, false, "retry", "  ");
+        again.PendingWait!.ReasonCode.Should().Be("needs_debug");
+        again.PendingWait.WaitId.Should().NotBe(s.PendingWait!.WaitId);
+        again.PendingWait.Question.Should().StartWith("A retry needs the root cause");
+    }
+
     // ── debug hand-off ──────────────────────────────────────────────────
 
     [Test]
@@ -293,11 +373,11 @@ public class DesktopCodingPolicyTests
     [Test]
     public void The_green_cap_is_policy_and_configurable()
     {
-        var s = AtGreen(Start(protocol: "v1", maxGreen: 1));
+        var s = AtGreen(Start(protocol: "v1", maxGreen: 2));
         s = P.Advance(s, W.OutcomeFailed, null);
         s.Stage.Should().Be(P.Green);
         s = P.Advance(s, W.OutcomeFailed, null);
-        s.ReasonCode.Should().Be("needs_debug");
+        s.ReasonCode.Should().Be("needs_debug", "the second failure spends a budget of 2");
     }
 
     [Test]
@@ -350,7 +430,7 @@ public class DesktopCodingPolicyTests
 
     private static DesktopCodingState FailGreen(DesktopCodingState s, int times)
     {
-        for (var i = 0; i < times + 1; i++) s = P.Advance(s, W.OutcomeNeedsRevision, Ok(P.Green));
+        for (var i = 0; i < times; i++) s = P.Advance(s, W.OutcomeNeedsRevision, Ok(P.Green));
         return s;
     }
 

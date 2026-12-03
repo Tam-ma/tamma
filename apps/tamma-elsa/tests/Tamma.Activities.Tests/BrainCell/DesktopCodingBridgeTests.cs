@@ -125,7 +125,7 @@ public class DesktopCodingBridgeTests
     {
         var r = await NextAsync(await StartAsync(), P.Design, Ok(P.Design));
         r = await NextAsync(r, P.Red, Red());
-        for (var i = 0; i < P.DefaultMaxGreenAttempts + 1; i++)
+        for (var i = 0; i < P.DefaultMaxGreenAttempts; i++)
             r = await NextAsync(r, P.Green, new StepReceipt { Status = ReceiptStatus.Succeeded, TestsPassed = false, Notes = "TC2 still fails" });
 
         var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
@@ -236,7 +236,7 @@ public class DesktopCodingBridgeTests
         var state = C.Initial(BrainCellWire.Serialize(new IssueContext { Title = "t", Labels = new() { "fanout:3" } }), isChild: false)
             with { Stage = C.Implement, FannedOut = true, IsRevision = true, LastNotes = "Handle empty orders" };
         var revision = System.Text.Json.JsonSerializer.Deserialize<List<DesktopChildRequest>>(C.FanOutJsonFor(state)!, DesktopStepMailbox.Json)!;
-        revision.Should().ContainSingle().Which.IssueJson.Should().Contain("Handle empty orders");
+        revision.Should().ContainSingle().Which.IssueJson.Should().Contain("Handle empty orders").And.Contain(P.RevisionLabel);
     }
 
     [Test]
@@ -260,7 +260,7 @@ public class DesktopCodingBridgeTests
         var c = Child(child);
         c = await NextAsync(c, P.Design, Ok(P.Design));
         c = await NextAsync(c, P.Red, Red());
-        for (var i = 0; i < P.DefaultMaxGreenAttempts + 1; i++)
+        for (var i = 0; i < P.DefaultMaxGreenAttempts; i++)
             c = await NextAsync(c, P.Green, new StepReceipt { Status = ReceiptStatus.Failed });
         c.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("needs_debug");
 

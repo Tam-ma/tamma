@@ -250,9 +250,13 @@ status, evidence over 1000 chars, an unknown `fail_reason`, or a malformed sha25
 | `coding.red_tests_sha256` | `red`, `green`, `refactor` | sha256 over the red test files, sorted by path, path then content |
 | `coding.red_change_reason` | `green` | Why the red tests had to change (≤ 500 chars). Without it, a changed hash is rejected; with it, a reviewer decides |
 
-`red` also needs a `test_report` document (the run output). At `red` the cell drops the
-top-level `tests_passed`. When green keeps failing, a v2 root pauses with `await_human` reason
-`needs_debug` (`retry` with the root cause as `answer`, or `abort`); a child or v1 run escalates
+`red` also needs a non-empty `test_report` document (the run output). Desktop should take the
+counts and the hash from the test process and the files on disk, not from the model's text. At
+`red` the cell drops the top-level `tests_passed`. A revision child (label `tamma:revision`) may
+report `tests_written: 0` when the findings change no behaviour. A `null` document entry is
+refused (`400`). The `action_outcome` of a commit is kept: `needs_approval` or `denied` escalates
+the run (`action_needs_approval`, `action_denied`). When green fails 3 times, a v2 root pauses with `await_human` reason
+`needs_debug` (`retry` with the root cause as `answer`, or `abort`; an empty answer is asked again); a child or v1 run escalates
 with `needs_debug`. When a `desktop-debug` child workflow is registered, a root starts it instead.
 
 ## Data retention (Desktop pool)

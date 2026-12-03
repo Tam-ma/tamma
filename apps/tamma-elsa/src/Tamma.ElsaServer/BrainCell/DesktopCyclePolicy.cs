@@ -279,12 +279,12 @@ public static class DesktopCyclePolicy
     private static List<DesktopChildRequest> CodingRequests(DesktopCycleState s, IssueContext issue)
     {
         var labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }) == 0).ToList();
-        DesktopChildRequest Request(string title, string summary)
+        DesktopChildRequest Request(string title, string summary, bool revision = false)
             => new(DesktopCodingPolicy.WorkflowId, "planner", BrainCellWire.Serialize(new IssueContext
             {
                 Title = Truncate(title, 256),
                 Summary = Truncate(summary, 4_000),
-                Labels = labels,
+                Labels = revision ? labels.Append(DesktopCodingPolicy.RevisionLabel).ToList() : labels,
                 Language = issue.Language,
             }));
 
@@ -294,7 +294,8 @@ public static class DesktopCyclePolicy
             return new List<DesktopChildRequest>
             {
                 Request($"Revise: {issue.Title}",
-                    "The previous change was not accepted. Fix every finding below, with tests, and change nothing else." + notes + "\n\n" + issue.Summary),
+                    "The previous change was not accepted. Fix every finding below, with tests where the finding changes behaviour, and change nothing else."
+                    + notes + "\n\n" + issue.Summary, revision: true),
             };
         }
         if (s.FanOutWidth == 0)

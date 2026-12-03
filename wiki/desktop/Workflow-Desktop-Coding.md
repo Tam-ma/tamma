@@ -39,10 +39,11 @@ Every receipt reports `coding.checks`: one entry per checklist item, each `{"id"
 
 The red receipt reports `coding.tests_written`, `coding.tests_failed` (counted from the run output), `coding.fail_reason` and `coding.red_tests_sha256`, plus the run output as a `test_report` document.
 
-- No test report, zero tests, or more failures than tests written: the step is sent back. The cell never counts generated tests as failures, which was the gap the audit found in the SaaS `tdd-cycle`.
+- No test report (or an empty one), zero tests, or more failures than tests written: the step is sent back. The cell never counts generated tests as failures, which was the gap the audit found in the SaaS `tdd-cycle`.
 - Some new tests already pass: flagged, and red is sent back to rewrite them. The count goes into `red_rewrites`.
 - `fail_reason` is `test_error` or `environment`: sent back. Only `assertion` and `missing_code` count.
 - Red gets 3 tries, then the run escalates (`retries_exhausted`).
+- A revision child (labelled `tamma:revision` by the issue cycle) may report `tests_written: 0` when the review findings change no behaviour (naming, comments, structure). Its `acceptance` evidence names the existing tests that cover the change, and it goes straight to green.
 
 At `red` the cell drops the top-level `tests_passed`, because failing red tests are not a failed step.
 
@@ -51,20 +52,21 @@ At `red` the cell drops the top-level `tests_passed`, because failing red tests 
 `green` and `refactor` report `coding.red_tests_sha256` again.
 
 - A different hash with no `red_change_reason`: sent back to restore the tests.
-- A different hash with a reason: goes to `red_review`. If the reviewer accepts, the new hash becomes the red tests and `red_tests_changed` is set. If the reviewer rejects, it goes back to green to restore them.
+- A different hash with a reason: goes to `red_review`. The reviewer's brief carries the reason and both hashes. If the reviewer accepts, the new hash becomes the red tests and `red_tests_changed` is set. If the reviewer rejects, it goes back to green to restore them.
 - `refactor` may never change them.
 
 ### Failures and the debug hand-off
 
 The Desktop version of `tdd-with-debug-retry`:
 
-- Green failures, verify failures (which go back to green) and rejected red-test changes share one green budget: `MaxGreenAttempts`, default 3, set on the Init Coding activity in Studio. After a verify failure, green goes straight back to verify, because the refactor already ran.
+- Green failures, verify failures (which go back to green) and rejected red-test changes share one green budget: `MaxGreenAttempts`, default 3 (the third failure ends it), set on the Init Coding activity in Studio. After a verify failure, green goes straight back to verify, because the refactor already ran.
 - When the green budget runs out:
   - **Root run, with `desktop-debug` registered as a child workflow in the cell:** a `desktop-debug` child runs. When it completes, green runs again with the root cause, and its budget resets.
-  - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. A `retry` answer carries the root cause, which goes into the next green brief.
+  - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. A `retry` answer carries the root cause, which goes into the next green brief. A `retry` with an empty answer asks again.
   - **A child run, or v1:** the run escalates with `needs_debug`.
 - At most 2 debug rounds per run. After that the run escalates (`retries_exhausted`).
-- `self_review` changes go back to green, on their own budget of 2.
+- `self_review` changes go back to green, on their own budget of 3. Every other stage also gets 3 tries.
+- If a step's commit comes back `needs_approval` or `denied`, the run escalates (`action_needs_approval`, `action_denied`) instead of moving on with uncommitted work.
 - More than 40 steps halts the run.
 
 ## Complete

@@ -40,6 +40,8 @@ public sealed record DesktopCodingState
 
     /// <summary>A green receipt changed the red tests and stated why; the reviewer decides at <c>red_review</c>.</summary>
     public string? ProposedRedTestsSha256 { get; init; }
+    public string? ProposedRedChangeReason { get; init; }
+    public bool IsRevisionRun { get; init; }
     public bool RedTestsChanged { get; init; }
 
     public bool RefactorDone { get; init; }
@@ -209,9 +211,15 @@ public static partial class DesktopCodingPolicy
         => KindOf(labels) is TriageKind.UiBug or TriageKind.BackendBug or TriageKind.SecurityBug
            || labels.Any(l => string.Equals(l.Trim(), "bug", StringComparison.OrdinalIgnoreCase));
 
+    /// <summary>The label the issue cycle puts on a revision child: the work answers review findings.</summary>
+    public const string RevisionLabel = "tamma:revision";
+
+    /// <summary>The task kind: a <c>tamma:&lt;kind&gt;</c> label wins over a bare kind label.</summary>
     private static TriageKind? KindOf(IEnumerable<string> labels)
     {
-        foreach (var label in labels)
+        var list = labels.ToList();
+        foreach (var label in list.Where(l => l.Trim().StartsWith("tamma:", StringComparison.OrdinalIgnoreCase))
+                     .Concat(list.Where(l => !l.Trim().StartsWith("tamma:", StringComparison.OrdinalIgnoreCase))))
             if (TriageVocabulary.TryParseKind(label, out var kind)) return kind;
         return null;
     }
@@ -234,6 +242,7 @@ public static partial class DesktopCodingPolicy
             IssueJson = BrainCellWire.Serialize(issue),
             ProtocolVersion = string.Equals(protocolVersion, "v2", StringComparison.OrdinalIgnoreCase) ? "v2" : BrainCellWire.ProtocolVersion,
             IsBug = IsBugTask(issue.Labels),
+            IsRevisionRun = issue.Labels.Any(l => string.Equals(l.Trim(), RevisionLabel, StringComparison.OrdinalIgnoreCase)),
             DebugAvailable = debugAvailable,
             MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),
             WaitTimeoutSeconds = waitTimeoutSeconds > 0
@@ -266,12 +275,14 @@ public static partial class DesktopCodingPolicy
             if (c.RedTestsSha256 is { } h && !IsSha256(h)) return null;
             if ((c.RedChangeReason?.Length ?? 0) > MaxReasonChars) return null;
         }
-        if (receipt.Documents.Any(d => !IsSha256(d.Sha256))) return null;
+        var documents = receipt.Documents ?? new();
+        if (documents.Any(d => d is null || !IsSha256(d.Sha256))) return null;
 
         return BrainCellWire.Serialize(new StepReceipt
         {
             Status = receipt.Status,
-            Documents = receipt.Documents
+            ActionOutcome = receipt.ActionOutcome,
+            Documents = documents
                 .Select(d => new DocumentSummary { Kind = d.Kind, Sha256 = d.Sha256.ToLowerInvariant(), ByteLen = d.ByteLen })
                 .ToList(),
             TestsPassed = stageId == Red ? null : receipt.TestsPassed,
@@ -324,7 +335,7 @@ public static partial class DesktopCodingPolicy
         var c = receipt?.Coding;
         if (c?.TestsWritten is not { } written || c.TestsFailed is not { } failed
             || written <= 0 || failed > written || c.RedTestsSha256 is null
-            || !receipt!.Documents.Any(d => d.Kind == DocumentKind.TestReport))
+            || !receipt!.Documents.Any(d => d.Kind == DocumentKind.TestReport && d.ByteLen > 0))
             return RedVerdict.NoRunEvidence;
         if (failed < written) return RedVerdict.AlreadyPassing;
         return c.FailReason is FailAssertion or FailMissingCode ? RedVerdict.Accepted : RedVerdict.WrongReason;
@@ -378,7 +389,11 @@ public static partial class DesktopCodingPolicy
                 + "Report coding.tests_written, coding.tests_failed (counted from the run output, never from what you wrote), "
                 + "coding.fail_reason (assertion | missing_code | test_error | environment), coding.red_tests_sha256 "
                 + "(sha256 over the red test files, sorted by path, path then content) and the run output as a test_report document. "
-                + "Do not report tests_passed.",
+                + "Do not report tests_passed."
+                + (s.IsRevisionRun
+                    ? " This is a revision: when the findings change no behaviour (naming, comments, structure), add no tests; report "
+                      + "coding.tests_written 0 and give the existing tests that cover the change as the acceptance evidence."
+                    : string.Empty),
                 new List<ExactCall>
                 {
                     new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, write, 40),
@@ -394,7 +409,7 @@ public static partial class DesktopCodingPolicy
                     new ExactCall.GitAction("commit"),
                 }),
             RedReview => (BrainRole.Reviewer, ModelTier.Frontier, "senior_developer", "code-review",
-                "The implementation changed the red tests and gave a reason (in the run folder). Review only that change: "
+                $"The implementation changed the red tests (sha256 {s.RedTestsSha256} → {s.ProposedRedTestsSha256}) and gave this reason: \"{s.ProposedRedChangeReason}\". Review only that change: "
                 + "accept it (review_approved: true) when the test was wrong and the change keeps testing the acceptance criteria; "
                 + "otherwise reject it (review_approved: false). Change no files.",
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 16) }),
@@ -439,7 +454,7 @@ public static partial class DesktopCodingPolicy
     {
         Green => s.MaxGreenAttempts,
         Red => 3,
-        _ => 2,
+        _ => 3,
     };
 
     /// <summary>verify failures and rejected red-test changes spend the green budget; self_review has its own.</summary>
@@ -475,6 +490,10 @@ public static partial class DesktopCodingPolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
             return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
+        if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
+            return Terminal(next, Escalate, "action_needs_approval", $"The {s.Stage} step's commit needs approval.");
+        if (outcome == WaitForDesktopStepActivity.OutcomeDenied)
+            return Terminal(next, Escalate, "action_denied", $"The {s.Stage} step's commit was denied.");
 
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
             return s.Stage switch
@@ -502,6 +521,8 @@ public static partial class DesktopCodingPolicy
                 return Go(next, Red);
 
             case Red:
+                if (s.IsRevisionRun && receipt?.Coding?.TestsWritten == 0)
+                    return Go(next with { RedTestsSha256 = receipt.Coding.RedTestsSha256 }, Green);
                 switch (JudgeRed(receipt))
                 {
                     case RedVerdict.Accepted:
@@ -531,6 +552,8 @@ public static partial class DesktopCodingPolicy
             {
                 if (receipt?.TestsPassed != true)
                     return Revise(next, Green, Green, "The red tests do not pass yet.");
+                if (s.RedTestsSha256 is null)
+                    return AfterGreen(next);
                 var sha = receipt.Coding?.RedTestsSha256;
                 if (sha is null)
                     return Revise(next, Green, Green, "Report coding.red_tests_sha256 so the cell can check the red tests were not edited.");
@@ -538,7 +561,12 @@ public static partial class DesktopCodingPolicy
                     return AfterGreen(next);
                 if (string.IsNullOrWhiteSpace(receipt.Coding?.RedChangeReason))
                     return Revise(next, Green, Green, RedTestsEditedNote);
-                return Go(next with { ProposedRedTestsSha256 = sha, IsRevision = false }, RedReview);
+                return Go(next with
+                {
+                    ProposedRedTestsSha256 = sha,
+                    ProposedRedChangeReason = Truncate(receipt.Coding!.RedChangeReason!.Trim(), MaxReasonChars),
+                    IsRevision = false,
+                }, RedReview);
             }
 
             case RedReview:
@@ -548,13 +576,15 @@ public static partial class DesktopCodingPolicy
                 {
                     RedTestsSha256 = s.ProposedRedTestsSha256,
                     ProposedRedTestsSha256 = null,
+                    ProposedRedChangeReason = null,
                     RedTestsChanged = true,
                 });
 
             case Refactor:
                 if (receipt?.TestsPassed != true)
                     return Revise(next, Refactor, Refactor, "Tests are not green after the refactor. Keep the behaviour and the tests green.");
-                if (!string.Equals(receipt.Coding?.RedTestsSha256, s.RedTestsSha256, StringComparison.Ordinal))
+                if (s.RedTestsSha256 is not null
+                    && !string.Equals(receipt.Coding?.RedTestsSha256, s.RedTestsSha256, StringComparison.Ordinal))
                     return Revise(next, Refactor, Refactor, "The refactor changed the red tests. Restore them; refactor the code only.");
                 return Go(next with { RefactorDone = true }, Verify);
 
@@ -584,8 +614,8 @@ public static partial class DesktopCodingPolicy
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
         return (choice ?? string.Empty).Trim().ToLowerInvariant() switch
         {
-            "retry" => RetryGreenWithRootCause(cleared,
-                string.IsNullOrWhiteSpace(answer) ? DebugNote : "Root cause: " + Truncate(answer.Trim(), 2_000)),
+            "retry" when string.IsNullOrWhiteSpace(answer) => NeedsDebugWait(cleared, "A retry needs the root cause as its answer. "),
+            "retry" => RetryGreenWithRootCause(cleared, "Root cause: " + Truncate(answer!.Trim(), 2_000)),
             _ => Terminal(cleared, Escalate, "needs_debug", "The implementation keeps failing; it needs debugging."),
         };
     }
@@ -693,8 +723,9 @@ public static partial class DesktopCodingPolicy
             Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
             LastNotes = note ?? s.LastNotes,
             ProposedRedTestsSha256 = keepProposal ? s.ProposedRedTestsSha256 : null,
+            ProposedRedChangeReason = keepProposal ? s.ProposedRedChangeReason : null,
         };
-        if (used > MaxRetriesFor(s, from))
+        if (used >= MaxRetriesFor(s, from))
             return key == Green
                 ? DebugHandoff(next)
                 : Terminal(next, Escalate, "retries_exhausted", $"The {from} stage did not succeed after {used} attempts.");
@@ -712,7 +743,12 @@ public static partial class DesktopCodingPolicy
         if (!s.IsV2 || s.IsChild)
             return Terminal(s, Escalate, "needs_debug",
                 $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times; it needs debugging.");
+        return NeedsDebugWait(s, string.Empty);
+    }
 
+    /// <summary>Pause for a person: retry green with the root cause they found, or stop.</summary>
+    private static DesktopCodingState NeedsDebugWait(DesktopCodingState s, string prefix)
+    {
         var seq = s.WaitSeq + 1;
         return s with
         {
@@ -723,7 +759,7 @@ public static partial class DesktopCodingPolicy
                 WaitId = $"wait-{Green}-{seq}",
                 Kind = "escalation",
                 ReasonCode = "needs_debug",
-                Question = $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. "
+                Question = prefix + $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. "
                            + "Debug it and retry with the root cause, or stop?",
                 Options = new[]
                 {
