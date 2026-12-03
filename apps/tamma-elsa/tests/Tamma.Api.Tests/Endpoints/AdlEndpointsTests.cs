@@ -415,10 +415,12 @@ public class AdlEndpointsTests
         StatusCodeOf(result).Should().Be(StatusCodes.Status404NotFound);
     }
 
-    [Test]
-    public async Task ResumeDeploymentApproval_ReleaseTagAndIssueBoth_Returns400_NoForward()
+    [TestCase(3, null)]
+    [TestCase(-1, null)]
+    [TestCase(0, "sha")]
+    public async Task ResumeDeploymentApproval_ReleaseTagWithIssueOrSha_Returns400_NoForward(int issue, string? sha)
     {
-        var req = new AdlEndpoints.DeployApprovalDecisionRequest(3, "octo/repo", "sha", "approve", null, ReleaseTag: "v1.0.0");
+        var req = new AdlEndpoints.DeployApprovalDecisionRequest(issue, "octo/repo", sha, "approve", null, ReleaseTag: "v1.0.0");
 
         var result = await AdlEndpoints.ResumeDeploymentApproval(
             req, _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.test"), _loggerFactory);

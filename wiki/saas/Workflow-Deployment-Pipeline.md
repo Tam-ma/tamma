@@ -40,9 +40,9 @@ A person answers a waiting gate with `POST /api/adl/deploy-approval/resume` (`ap
 | Deployment | Fields | Bookmark |
 |------------|--------|----------|
 | From an issue | `issueNumber` and `mergeSha` | `adl-deploy-{stage}-approval-{tenant}-{repo}-{issue}-{sha}` |
-| From a release (no issue) | `releaseTag`, for example `v1.4.0` | `adl-deploy-{stage}-approval-{tenant}-{repo}-release-{tag}` |
+| From a release (no issue) | `releaseTag`, for example `v1.4.0` | `adl-deploy-{stage}-approval-{tenant}-{repo}-release-{tag}-{hash}` |
 
-Give one or the other, not both. The gate uses the release key whenever the run has a `releaseTag` input. The tenant comes from the caller, and the approver is the signed-in user. A release gate's escalation event carries `releaseTag`, so the person knows what to answer with.
+Give one or the other, not both: a release request with `mergeSha` or a nonzero `issueNumber` is refused. The release key ends with a hash of the exact repository and tag, because the readable part folds characters (`acme/pay-api` and `acme/pay_api` would otherwise share a key). The gate uses the release key whenever the run has a `releaseTag` input. The tenant comes from the caller, and the approver is the signed-in user. A release gate's escalation event carries `releaseTag`, so the person knows what to answer with.
 
 ## Inputs
 

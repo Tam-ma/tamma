@@ -209,8 +209,8 @@ public static class AdlEndpoints
         {
             // A release deployment has no issue: the tag names it. Refuse a mixed request so
             // it is always clear which gate the decision answers.
-            if (req.IssueNumber > 0)
-                return Results.BadRequest(new { error = "give either issueNumber or releaseTag, not both" });
+            if (req.IssueNumber != 0 || !string.IsNullOrWhiteSpace(req.MergeSha))
+                return Results.BadRequest(new { error = "give either issueNumber + mergeSha or releaseTag, not both" });
         }
         else
         {

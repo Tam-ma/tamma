@@ -165,7 +165,7 @@ public class DeploymentApprovalResumeEndpointTests
     {
         var tenant = Guid.NewGuid().ToString();
         var expected = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(tenant, "octo/repo", "v1.4.0", "production");
-        expected.Should().EndWith("-octo_repo-release-v1.4.0");
+        expected.Should().Contain("-octo_repo-release-v1.4.0-");
         SetupFind(expected, Bookmark(expected, "wf-release"));
         var req = new DeploymentApprovalResumeEndpoint.ResumeRequest(
             0, "approve", Feedback: null, Approver: "a@b.test", TenantId: tenant, Repository: "octo/repo",
@@ -179,6 +179,26 @@ public class DeploymentApprovalResumeEndpointTests
             req, _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
         StatusCodeOf(resume).Should().Be(StatusCodes.Status200OK);
         _client.Verify(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task Resume_ReleaseTag_ForARepoThatOnlyLooksAlike_Returns404()
+    {
+        // acme/pay_api is waiting; an approval for acme/pay-api (same normalized segment) must miss it.
+        var tenant = Guid.NewGuid().ToString();
+        var waiting = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(tenant, "acme/pay_api", "v0.1.0", "production");
+        SetupFind(waiting, Bookmark(waiting, "wf-other-repo"));
+        _bookmarks
+            .Setup(b => b.FindManyAsync(It.Is<BookmarkFilter>(f => f.Name != waiting), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(Enumerable.Empty<StoredBookmark>());
+
+        var result = await DeploymentApprovalResumeEndpoint.Resume(
+            new DeploymentApprovalResumeEndpoint.ResumeRequest(
+                0, "approve", null, "a@b.test", tenant, "acme/pay-api", null, null, ReleaseTag: "v0.1.0"),
+            _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status404NotFound);
+        _client.Verify(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [TestCase("qa")]

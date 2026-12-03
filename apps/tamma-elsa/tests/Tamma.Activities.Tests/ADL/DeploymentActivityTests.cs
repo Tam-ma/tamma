@@ -86,7 +86,12 @@ public class DeploymentActivityTests
     public void ReleaseBookmarkName_IsKeyedOnTheTag_AndDistinctFromTheIssueKey()
     {
         var release = WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/app", "v1.2.3", "production");
-        release.Should().Be("adl-deploy-prod-approval-t-acme_app-release-v1.2.3");
+        release.Should().StartWith("adl-deploy-prod-approval-t-acme_app-release-v1.2.3-");
+        WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "ACME/App", "v1.2.3", "production")
+            .Should().Be(release, "repository names are case-insensitive on the platforms");
+        WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/pay-api", "v0.1.0", "production")
+            .Should().NotBe(WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/pay_api", "v0.1.0", "production"),
+                "two repos that normalize to the same segment must not share a release gate");
         WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/app", "v1.2.4", "production")
             .Should().NotBe(release, "each release has its own gate");
         WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/app", "v1.2.3", "staging")

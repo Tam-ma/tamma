@@ -251,7 +251,20 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
         var tenant = WaitForMergeApprovalActivity.NormalizeSegment(tenantId);
         var repo = WaitForMergeApprovalActivity.NormalizeSegment(repository);
         var tag = WaitForMergeApprovalActivity.NormalizeSegment(releaseTag);
-        return $"adl-deploy-{stageSeg}-approval-{tenant}-{repo}-release-{tag}";
+        return $"adl-deploy-{stageSeg}-approval-{tenant}-{repo}-release-{tag}-{ReleaseKeyHash(repository, releaseTag)}";
+    }
+
+    /// <summary>
+    /// Segment normalization folds characters (<c>acme/pay-api</c> and <c>acme/pay_api</c> both
+    /// become <c>acme_pay_api</c>), so the readable part alone could let one repo's approval reach
+    /// another repo's release gate. A hash of the exact repository (case-insensitive, as platforms
+    /// treat it) and the exact tag keeps release keys distinct.
+    /// </summary>
+    private static string ReleaseKeyHash(string? repository, string releaseTag)
+    {
+        var exact = $"{(repository ?? "").Trim().ToLowerInvariant()}\n{releaseTag.Trim()}";
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(exact));
+        return Convert.ToHexString(hash, 0, 8).ToLowerInvariant();
     }
 
     /// <summary>
