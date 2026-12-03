@@ -1,0 +1,825 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
+using Tamma.Activities.BrainCell;
+using Tamma.Core.Documents.Types;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>One checklist item a stage reported, kept without its evidence text.</summary>
+public sealed record DesktopCodingCheck(string StageId, string Id, string Status);
+
+/// <summary>
+/// The state a <c>desktop-coding</c> run carries in one persisted variable. Immutable.
+/// Holds stage names, counters, the red-test hash, check statuses and document hashes.
+/// </summary>
+public sealed record DesktopCodingState
+{
+    public required string Stage { get; init; }
+    public required bool IsChild { get; init; }
+    public required string IssueJson { get; init; }
+    public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
+
+    /// <summary>The task is a bug: green uses <c>developer/implement-fix</c>.</summary>
+    public bool IsBug { get; init; }
+
+    public int Steps { get; init; }
+    public IReadOnlyDictionary<string, int> Attempts { get; init; } = new Dictionary<string, int>();
+    public int MaxGreenAttempts { get; init; } = DesktopCodingPolicy.DefaultMaxGreenAttempts;
+
+    public string? LastNotes { get; init; }
+    public bool IsRevision { get; init; }
+
+    /// <summary>The hash of the red tests as accepted at <c>red</c> (or after a reviewer accepted a change).</summary>
+    public string? RedTestsSha256 { get; init; }
+    public int TestsWritten { get; init; }
+    public int RedTestsFailed { get; init; }
+    public int RedRewrites { get; init; }
+
+    /// <summary>A green receipt changed the red tests and stated why; the reviewer decides at <c>red_review</c>.</summary>
+    public string? ProposedRedTestsSha256 { get; init; }
+    public bool RedTestsChanged { get; init; }
+
+    public bool RefactorDone { get; init; }
+
+    public int DebugRounds { get; init; }
+
+    /// <summary>The <c>desktop-debug</c> child workflow is registered in this cell (root runs only use it).</summary>
+    public bool DebugAvailable { get; init; }
+
+    public IReadOnlyList<DesktopCodingCheck> Checks { get; init; } = Array.Empty<DesktopCodingCheck>();
+    public IReadOnlyList<DesktopDocumentRef> Documents { get; init; } = Array.Empty<DesktopDocumentRef>();
+
+    public PendingHumanWait? PendingWait { get; init; }
+    public int WaitSeq { get; init; }
+    public int WaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+
+    public string? LastStage { get; init; }
+    public string? ReasonCode { get; init; }
+    public string? Message { get; init; }
+
+    [JsonIgnore] public bool IsTerminal => DesktopCodingPolicy.IsTerminalStage(Stage);
+    [JsonIgnore] public bool IsV2 => string.Equals(ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase);
+}
+
+/// <summary>
+/// The rules of <c>desktop-coding</c>: one task in, one tested change out, done the way a
+/// senior engineer does it. Every stage runs on the computer with a role and action from the
+/// prompt store; the cell holds the graph, the counters and the checks. Flows define the steps,
+/// agents choose the tools: no stage names a test runner, logger or tracer — the agent uses the
+/// project's own, and the stage says what must be true.
+///
+/// <code>
+/// design      (developer/plan-implementation) conventions, error handling, logging, observability, data
+/// red         (tester/write-tests)            acceptance + edge + invalid + failure-path tests; they must FAIL,
+///                                             for the right reason, counted from the real run
+/// green       (developer/implement-feature | implement-fix) make red pass without editing the red tests
+///   red tests changed + reason → red_review (senior_developer/code-review) accept → go on | reject → green
+/// refactor    (developer/refactor)            keep everything green, red tests untouched
+/// verify      (project build/test/lint, then tester/verify-change) run the change: output, logs, traces, data
+/// self_review (developer/self-review)         the checklist: error handling, logging, traces, data, tests, docs, config
+/// → @complete with the tests, the checks and the documents
+///
+/// green, or a verify failure sent back to green, fails MaxGreenAttempts (default 3) times
+///   → root + desktop-debug registered: debug (child desktop-debug) → green with the root cause
+///   → root v2 otherwise:  await_human escalation reason needs_debug; retry carries the root cause → green
+///   → child / v1:         @escalate needs_debug
+///   at most MaxDebugRounds (2) debug rounds, then @escalate retries_exhausted.
+/// Every succeeded receipt needs evidence for each checklist item of its stage, or it is sent back.
+/// </code>
+/// </summary>
+public static partial class DesktopCodingPolicy
+{
+    public const string WorkflowId = "desktop-coding";
+
+    /// <summary>The debug child. Used only when the cell registers it as a child workflow.</summary>
+    public const string DebugWorkflowId = "desktop-debug";
+
+    public const string Design = "design";
+    public const string Red = "red";
+    public const string Green = "green";
+    public const string RedReview = "red_review";
+    public const string Refactor = "refactor";
+    public const string Verify = "verify";
+    public const string SelfReview = "self_review";
+    public const string Debug = "debug";
+
+    public const string Complete = DesktopCyclePolicy.Complete;
+    public const string Escalate = DesktopCyclePolicy.Escalate;
+    public const string Halt = DesktopCyclePolicy.Halt;
+
+    public const int MaxSteps = 40;
+    public const int DefaultMaxGreenAttempts = 3;
+    public const int MaxDebugRounds = 2;
+
+    public const string StatusDone = "done";
+    public const string StatusNotApplicable = "n/a";
+    public const string StatusFailed = "failed";
+
+    public const string FailAssertion = "assertion";
+    public const string FailMissingCode = "missing_code";
+    public const string FailTestError = "test_error";
+    public const string FailEnvironment = "environment";
+
+    public const int MaxChecks = 16;
+    public const int MinEvidenceChars = 8;
+    public const int MaxEvidenceChars = 1_000;
+    public const int MaxReasonChars = 500;
+    public const int MaxCount = 10_000;
+
+    public static readonly JsonSerializerOptions StateJson = new(JsonSerializerDefaults.Web);
+
+    public static bool IsTerminalStage(string stage) => stage is Complete or Escalate or Halt;
+
+    [GeneratedRegex("^[a-z][a-z_]{0,31}$")]
+    private static partial Regex CheckIdPattern();
+
+    // ── The checklist (enforced here, spelled out in each step brief) ────
+
+    /// <summary>The checklist items each stage's receipt must cover, with evidence.</summary>
+    public static IReadOnlyList<string> RequiredChecks(string stage) => stage switch
+    {
+        Design => new[] { "conventions", "error_handling", "logging", "observability", "data" },
+        Red => new[] { "acceptance", "edge_cases", "invalid_input", "failure_paths", "logs_traces" },
+        Green => new[] { "red_tests_pass", "design_followed" },
+        Refactor => new[] { "behaviour_kept" },
+        Verify => new[] { "build", "tests", "lint", "run", "logs", "traces", "data" },
+        SelfReview => new[] { "error_handling", "logging", "traces", "data", "tests", "docs", "config" },
+        _ => Array.Empty<string>(),
+    };
+
+    /// <summary>Items that must be <c>done</c>; every other item may be <c>n/a</c> with the reason as evidence.</summary>
+    public static bool MustBeDone(string stage, string id) => (stage, id) switch
+    {
+        (Red, "acceptance") => true,
+        (Green, "red_tests_pass") => true,
+        (Refactor, "behaviour_kept") => true,
+        (Verify, "tests") => true,
+        _ => false,
+    };
+
+    private static string CheckText(string stage, string id) => (stage, id) switch
+    {
+        (Design, "conventions") => "read the code around the change and the project's conventions; name the patterns this change follows",
+        (Design, "error_handling") => "error handling: which failures are expected, what is retried, what fails closed, what the user sees; no swallowed errors",
+        (Design, "logging") => "logging: what is logged at which level, with structured fields, no secrets or personal data, through the project's existing logger",
+        (Design, "observability") => "observability: the traces, spans or metrics the new path adds (or why none)",
+        (Design, "data") => "data: inputs, edge cases, invalid data, migrations or data-shape changes, backward compatibility",
+        (Red, "acceptance") => "a test for each acceptance criterion of the task",
+        (Red, "edge_cases") => "tests for the edge cases named in the design notes",
+        (Red, "invalid_input") => "tests for invalid input",
+        (Red, "failure_paths") => "tests that the error handling works: each expected failure gives the designed result",
+        (Red, "logs_traces") => "tests for the logs and traces emitted, where the project tests them (or why not)",
+        (Green, "red_tests_pass") => "the red tests pass, with the run that shows it",
+        (Green, "design_followed") => "the change follows the design notes: error handling, logging, observability, data",
+        (Refactor, "behaviour_kept") => "behaviour unchanged: the full test run is green after the refactor",
+        (Verify, "build") => "the project's build passes",
+        (Verify, "tests") => "the full test suite passes",
+        (Verify, "lint") => "the project's linter passes",
+        (Verify, "run") => "the change was run and its real output checked, not only the tests",
+        (Verify, "logs") => "the logs it produces were read: no noise, no secrets, errors logged once with context",
+        (Verify, "traces") => "the traces or metrics it adds show up",
+        (Verify, "data") => "the data it writes was read back; a migration was applied and reverted where there is one",
+        (SelfReview, "error_handling") => "error handling matches the design notes; no swallowed errors",
+        (SelfReview, "logging") => "logging matches the design notes; no secrets or personal data",
+        (SelfReview, "traces") => "traces and metrics match the design notes",
+        (SelfReview, "data") => "data handling, migrations and compatibility match the design notes",
+        (SelfReview, "tests") => "tests cover the acceptance criteria, edge cases, invalid input and failure paths",
+        (SelfReview, "docs") => "docs and comments are updated where behaviour or usage changed",
+        (SelfReview, "config") => "config and environment changes are documented and have safe defaults",
+        _ => id,
+    };
+
+    // ── Task kind ───────────────────────────────────────────────────────
+
+    /// <summary>
+    /// True when the task is code (the issue cycle delegates it to <c>desktop-coding</c>).
+    /// Read from the triage kind label (<c>tamma:&lt;kind&gt;</c>, the same kinds as the SaaS
+    /// cycle's <c>FlowSwitchByKind</c>): docs, chore, design, investigation, question and test are
+    /// not code. A task without a kind label is code.
+    /// </summary>
+    public static bool IsCodeTask(IEnumerable<string> labels)
+        => KindOf(labels) is not (TriageKind.Docs or TriageKind.Chore or TriageKind.Design
+            or TriageKind.Investigation or TriageKind.Question or TriageKind.Test);
+
+    /// <summary>A bug task (<c>*-bug</c> kind, or a plain <c>bug</c> label): green fixes instead of building.</summary>
+    public static bool IsBugTask(IEnumerable<string> labels)
+        => KindOf(labels) is TriageKind.UiBug or TriageKind.BackendBug or TriageKind.SecurityBug
+           || labels.Any(l => string.Equals(l.Trim(), "bug", StringComparison.OrdinalIgnoreCase));
+
+    private static TriageKind? KindOf(IEnumerable<string> labels)
+    {
+        foreach (var label in labels)
+            if (TriageVocabulary.TryParseKind(label, out var kind)) return kind;
+        return null;
+    }
+
+    // ── Start ───────────────────────────────────────────────────────────
+
+    public static DesktopCodingState Initial(
+        string issueJson,
+        bool isChild,
+        string? protocolVersion = null,
+        bool debugAvailable = false,
+        int maxGreenAttempts = DefaultMaxGreenAttempts,
+        int waitTimeoutSeconds = WaitForHumanResponseActivity.DefaultTimeoutSeconds)
+    {
+        var issue = DesktopCyclePolicy.ParseIssue(issueJson);
+        return new DesktopCodingState
+        {
+            Stage = Design,
+            IsChild = isChild,
+            IssueJson = BrainCellWire.Serialize(issue),
+            ProtocolVersion = string.Equals(protocolVersion, "v2", StringComparison.OrdinalIgnoreCase) ? "v2" : BrainCellWire.ProtocolVersion,
+            IsBug = IsBugTask(issue.Labels),
+            DebugAvailable = debugAvailable,
+            MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),
+            WaitTimeoutSeconds = waitTimeoutSeconds > 0
+                ? Math.Clamp(waitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
+                : WaitForHumanResponseActivity.DefaultTimeoutSeconds,
+        };
+    }
+
+    // ── Receipts ────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The receipt fields this flow reads. Null when the receipt breaks the limits: the bridge
+    /// refuses it (400). At <c>red</c> the top-level <c>tests_passed</c> is dropped: red tests are
+    /// meant to fail, and the red facts are in <c>coding</c>.
+    /// </summary>
+    public static string? ReceiptJsonFor(string stageId, StepReceipt receipt)
+    {
+        var c = receipt.Coding;
+        if (c is not null)
+        {
+            if ((c.Checks?.Count ?? 0) > MaxChecks) return null;
+            foreach (var check in c.Checks ?? new())
+            {
+                if (check is null || !CheckIdPattern().IsMatch(check.Id ?? string.Empty)) return null;
+                if (check.Status is not (StatusDone or StatusNotApplicable or StatusFailed)) return null;
+                if ((check.Evidence?.Length ?? 0) > MaxEvidenceChars) return null;
+            }
+            if (c.TestsWritten is < 0 or > MaxCount || c.TestsFailed is < 0 or > MaxCount) return null;
+            if (c.FailReason is { } r && r is not (FailAssertion or FailMissingCode or FailTestError or FailEnvironment)) return null;
+            if (c.RedTestsSha256 is { } h && !IsSha256(h)) return null;
+            if ((c.RedChangeReason?.Length ?? 0) > MaxReasonChars) return null;
+        }
+        if (receipt.Documents.Any(d => !IsSha256(d.Sha256))) return null;
+
+        return BrainCellWire.Serialize(new StepReceipt
+        {
+            Status = receipt.Status,
+            Documents = receipt.Documents
+                .Select(d => new DocumentSummary { Kind = d.Kind, Sha256 = d.Sha256.ToLowerInvariant(), ByteLen = d.ByteLen })
+                .ToList(),
+            TestsPassed = stageId == Red ? null : receipt.TestsPassed,
+            LintPassed = receipt.LintPassed,
+            ReviewApproved = receipt.ReviewApproved,
+            Notes = receipt.Notes is { } n ? Truncate(n, 2_000) : null,
+            Coding = c is null ? null : new CodingReceipt
+            {
+                Checks = c.Checks?.Select(x => new CodingCheck { Id = x.Id, Status = x.Status, Evidence = (x.Evidence ?? string.Empty).Trim() }).ToList(),
+                TestsWritten = c.TestsWritten,
+                TestsFailed = c.TestsFailed,
+                FailReason = c.FailReason,
+                RedTestsSha256 = c.RedTestsSha256?.ToLowerInvariant(),
+                RedChangeReason = c.RedChangeReason?.Trim(),
+            },
+        });
+    }
+
+    /// <summary>
+    /// The checklist items of <paramref name="stage"/> the receipt does not show as done with
+    /// evidence: missing, without evidence, <c>failed</c>, or <c>n/a</c> where it must be done.
+    /// </summary>
+    public static IReadOnlyList<string> EvidenceGaps(string stage, CodingReceipt? coding)
+    {
+        var gaps = new List<string>();
+        var reported = (coding?.Checks ?? new())
+            .GroupBy(x => x.Id, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Last(), StringComparer.Ordinal);
+        foreach (var id in RequiredChecks(stage))
+        {
+            if (!reported.TryGetValue(id, out var check)
+                || (check.Evidence ?? string.Empty).Trim().Length < MinEvidenceChars
+                || check.Status == StatusFailed
+                || (check.Status == StatusNotApplicable && MustBeDone(stage, id)))
+                gaps.Add(id);
+        }
+        return gaps;
+    }
+
+    /// <summary>The verdict on a red receipt.</summary>
+    public enum RedVerdict { Accepted, NoRunEvidence, AlreadyPassing, WrongReason }
+
+    /// <summary>
+    /// Red counts only when the tests were run and every new test failed for the right reason.
+    /// The failing count comes from the run's output (a test report document is required) and
+    /// must equal the count written — a generated-test count is never taken as failures.
+    /// </summary>
+    public static RedVerdict JudgeRed(StepReceipt? receipt)
+    {
+        var c = receipt?.Coding;
+        if (c?.TestsWritten is not { } written || c.TestsFailed is not { } failed
+            || written <= 0 || failed > written || c.RedTestsSha256 is null
+            || !receipt!.Documents.Any(d => d.Kind == DocumentKind.TestReport))
+            return RedVerdict.NoRunEvidence;
+        if (failed < written) return RedVerdict.AlreadyPassing;
+        return c.FailReason is FailAssertion or FailMissingCode ? RedVerdict.Accepted : RedVerdict.WrongReason;
+    }
+
+    // ── What the current stage hands out ────────────────────────────────
+
+    public static bool IsDebugFanOut(DesktopCodingState s) => s.Stage == Debug && s.PendingWait is null && !s.IsTerminal;
+
+    public static string? StepJsonFor(DesktopCodingState s)
+        => s.IsTerminal || s.PendingWait is not null || IsDebugFanOut(s) ? null : BrainCellWire.Serialize(StepFor(s));
+
+    /// <summary>The debug child request (<c>debug</c> stage only).</summary>
+    public static string? FanOutJsonFor(DesktopCodingState s)
+    {
+        if (!IsDebugFanOut(s)) return null;
+        var issue = DesktopCyclePolicy.ParseIssue(s.IssueJson);
+        var child = new IssueContext
+        {
+            Title = Truncate($"Debug: {issue.Title}", 256),
+            Summary = Truncate(
+                $"The implementation of this task failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its red tests. "
+                + "Find the root cause from the failing runs, write it to the run folder, and do not change the red tests.\n\n"
+                + (s.LastNotes is { Length: > 0 } notes ? "Last failure notes:\n" + notes + "\n\n" : string.Empty)
+                + issue.Summary, 4_000),
+            Labels = issue.Labels,
+            Language = issue.Language,
+        };
+        return JsonSerializer.Serialize(
+            new[] { new DesktopChildRequest(DebugWorkflowId, "repairer", BrainCellWire.Serialize(child)) },
+            DesktopStepMailbox.Json);
+    }
+
+    public static InternalStep StepFor(DesktopCodingState s)
+    {
+        var read = new[] { "read", "grep", "glob" };
+        var readRun = new[] { "read", "grep", "glob", "bash" };
+        var write = new[] { "read", "grep", "glob", "edit", "write", "bash" };
+        var (role, tier, promptRole, prompt, goal, calls) = s.Stage switch
+        {
+            Design => (BrainRole.Planner, ModelTier.Frontier, "developer", "plan-implementation",
+                "Write the design notes for this task before any code: read the surrounding code and the project's conventions, then decide "
+                + "the error handling, the logging, the observability and the data handling. Keep the notes in the run folder (design.md) "
+                + "and report them as a plan document with its sha256. Change no files.",
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read, 24) }),
+            Red => (BrainRole.Tester, ModelTier.Balanced, "tester", "write-tests",
+                "Write the failing tests for this task from the design notes: the acceptance tests, the edge cases, invalid input, "
+                + "the failure paths (the error handling actually works) and the logs and traces emitted where the project tests them. "
+                + "Run them with the project's own test command and read the output. Every new test must fail, and fail because the "
+                + "behaviour is missing (an assertion, or code that does not exist yet), not because the test is broken. "
+                + "Report coding.tests_written, coding.tests_failed (counted from the run output, never from what you wrote), "
+                + "coding.fail_reason (assertion | missing_code | test_error | environment), coding.red_tests_sha256 "
+                + "(sha256 over the red test files, sorted by path, path then content) and the run output as a test_report document. "
+                + "Do not report tests_passed.",
+                new List<ExactCall>
+                {
+                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, write, 40),
+                    new ExactCall.GitAction("commit"),
+                }),
+            Green => (BrainRole.Implementer, ModelTier.Balanced, "developer", s.IsBug ? "implement-fix" : "implement-feature",
+                "Make the red tests pass by implementing the task against the design notes. Do not edit the red tests: report "
+                + "coding.red_tests_sha256 computed the same way as at red. If a red test is wrong and must change, change it, and "
+                + "say why in coding.red_change_reason; a reviewer decides. Report tests_passed from the run.",
+                new List<ExactCall>
+                {
+                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, write, 60),
+                    new ExactCall.GitAction("commit"),
+                }),
+            RedReview => (BrainRole.Reviewer, ModelTier.Frontier, "senior_developer", "code-review",
+                "The implementation changed the red tests and gave a reason (in the run folder). Review only that change: "
+                + "accept it (review_approved: true) when the test was wrong and the change keeps testing the acceptance criteria; "
+                + "otherwise reject it (review_approved: false). Change no files.",
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Reviewer, ModelTier.Frontier, read, 16) }),
+            Refactor => (BrainRole.Implementer, ModelTier.Balanced, "developer", "refactor",
+                "Refactor the new code for clarity without changing behaviour. Keep every test green and leave the red tests "
+                + "unchanged (report coding.red_tests_sha256). Report tests_passed from the full run.",
+                new List<ExactCall>
+                {
+                    new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Balanced, write, 40),
+                    new ExactCall.GitAction("commit"),
+                }),
+            Verify => (BrainRole.Tester, ModelTier.Balanced, "tester", "verify-change",
+                "Run the project's own build, full test suite and linter, then run the change itself and check the real output: "
+                + "read the logs it produces, confirm its traces or metrics show up, and read back the data it writes (apply and revert "
+                + "a migration where there is one). Report tests_passed and lint_passed. Change no files.",
+                new List<ExactCall>
+                {
+                    new ExactCall.VerifyGate("verify", new[] { "build", "test", "lint" }),
+                    new ExactCall.ProviderTurn(BrainRole.Tester, ModelTier.Balanced, readRun, 24),
+                }),
+            SelfReview => (BrainRole.Implementer, ModelTier.Frontier, "developer", "self-review",
+                "Review the whole change (`git diff base...HEAD`) as its author against the design notes and the checklist. "
+                + "Write the diff summary and the test list to the run folder and report them as summary and test_report documents. "
+                + "Report review_approved: true when nothing is left to fix, false with the findings in notes otherwise.",
+                new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Implementer, ModelTier.Frontier, readRun, 24) }),
+            _ => throw new InvalidOperationException($"Stage '{s.Stage}' has no step."),
+        };
+
+        return new InternalStep
+        {
+            StageId = s.Stage,
+            Role = role,
+            RecommendedTier = tier,
+            Brief = Brief(s, promptRole, prompt, goal),
+            AcceptanceChecks = RequiredChecks(s.Stage).Select(id => $"{id}: {CheckText(s.Stage, id)}").ToList(),
+            ExactCalls = calls,
+            MaxRetries = (byte)Math.Min(byte.MaxValue, MaxRetriesFor(s, s.Stage)),
+        };
+    }
+
+    public static int MaxRetriesFor(DesktopCodingState s, string stage) => BudgetKey(stage) switch
+    {
+        Green => s.MaxGreenAttempts,
+        Red => 3,
+        _ => 2,
+    };
+
+    /// <summary>verify failures and rejected red-test changes spend the green budget; self_review has its own.</summary>
+    public static string BudgetKey(string stage) => stage switch
+    {
+        Verify or RedReview => Green,
+        _ => stage,
+    };
+
+    // ── Where a receipt leads ───────────────────────────────────────────
+
+    public static DesktopCodingState Advance(DesktopCodingState s, string outcome, string? receiptJson)
+    {
+        if (s.IsTerminal) return s;
+        var wasDebug = IsDebugFanOut(s);
+        var receipt = Read(receiptJson);
+        var next = s with
+        {
+            Steps = s.Steps + 1,
+            PendingWait = null,
+            LastNotes = receipt?.Notes is { Length: > 0 } n ? Truncate(n, 2_000) : s.LastNotes,
+        };
+
+        if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
+            return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired", "The step was not finished in time.");
+        if (next.Steps > MaxSteps)
+            return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
+
+        if (wasDebug)
+            return outcome == WaitForDesktopStepActivity.OutcomeSucceeded
+                ? RetryGreenWithRootCause(next, DebugNote)
+                : Terminal(next, Escalate, "debug_failed", "The debug run did not find the root cause.");
+
+        if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
+            return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
+
+        if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
+            return s.Stage switch
+            {
+                Green or Verify => Revise(next, s.Stage, Green, s.Stage == Verify ? VerifyFailedNote : null),
+                RedReview => Revise(next, RedReview, Green, RedChangeRejectedNote, keepProposal: false),
+                SelfReview => Revise(next, SelfReview, Green, null),
+                _ => Revise(next, s.Stage, s.Stage, null),
+            };
+
+        var gaps = EvidenceGaps(s.Stage, receipt?.Coding);
+        if (gaps.Count > 0)
+            return Revise(next, s.Stage, s.Stage,
+                $"The receipt is missing evidence for: {string.Join(", ", gaps)}. Report each checklist item with the commands run and a summary of their output.");
+
+        next = next with
+        {
+            Checks = MergeChecks(s.Checks, s.Stage, receipt?.Coding),
+            Documents = MergeDocuments(s.Documents, receipt),
+        };
+
+        switch (s.Stage)
+        {
+            case Design:
+                return Go(next, Red);
+
+            case Red:
+                switch (JudgeRed(receipt))
+                {
+                    case RedVerdict.Accepted:
+                        return Go(next with
+                        {
+                            RedTestsSha256 = receipt!.Coding!.RedTestsSha256,
+                            TestsWritten = receipt.Coding.TestsWritten!.Value,
+                            RedTestsFailed = receipt.Coding.TestsFailed!.Value,
+                        }, Green);
+                    case RedVerdict.AlreadyPassing:
+                        var c = receipt!.Coding!;
+                        var passing = c.TestsWritten!.Value - c.TestsFailed!.Value;
+                        return Revise(next with { RedRewrites = s.RedRewrites + 1 }, Red, Red,
+                            $"{passing.ToString(CultureInfo.InvariantCulture)} of the {c.TestsWritten.Value.ToString(CultureInfo.InvariantCulture)} new tests already pass, "
+                            + "so they do not test the missing behaviour. Rewrite them so each one fails until the task is done.");
+                    case RedVerdict.WrongReason:
+                        return Revise(next with { RedRewrites = s.RedRewrites + 1 }, Red, Red,
+                            $"The new tests fail for the wrong reason ({receipt!.Coding!.FailReason ?? "none reported"}). "
+                            + "Fix the tests so they fail on the missing behaviour (an assertion, or code that does not exist yet).");
+                    default:
+                        return Revise(next, Red, Red,
+                            "The receipt does not show a real test run. Run the tests and report tests_written, tests_failed from the run output, "
+                            + "fail_reason, red_tests_sha256 and the run output as a test_report document.");
+                }
+
+            case Green:
+            {
+                if (receipt?.TestsPassed != true)
+                    return Revise(next, Green, Green, "The red tests do not pass yet.");
+                var sha = receipt.Coding?.RedTestsSha256;
+                if (sha is null)
+                    return Revise(next, Green, Green, "Report coding.red_tests_sha256 so the cell can check the red tests were not edited.");
+                if (string.Equals(sha, s.RedTestsSha256, StringComparison.Ordinal))
+                    return AfterGreen(next);
+                if (string.IsNullOrWhiteSpace(receipt.Coding?.RedChangeReason))
+                    return Revise(next, Green, Green, RedTestsEditedNote);
+                return Go(next with { ProposedRedTestsSha256 = sha, IsRevision = false }, RedReview);
+            }
+
+            case RedReview:
+                if (receipt?.ReviewApproved != true)
+                    return Revise(next, RedReview, Green, RedChangeRejectedNote, keepProposal: false);
+                return AfterGreen(next with
+                {
+                    RedTestsSha256 = s.ProposedRedTestsSha256,
+                    ProposedRedTestsSha256 = null,
+                    RedTestsChanged = true,
+                });
+
+            case Refactor:
+                if (receipt?.TestsPassed != true)
+                    return Revise(next, Refactor, Refactor, "Tests are not green after the refactor. Keep the behaviour and the tests green.");
+                if (!string.Equals(receipt.Coding?.RedTestsSha256, s.RedTestsSha256, StringComparison.Ordinal))
+                    return Revise(next, Refactor, Refactor, "The refactor changed the red tests. Restore them; refactor the code only.");
+                return Go(next with { RefactorDone = true }, Verify);
+
+            case Verify:
+                if (receipt?.TestsPassed != true)
+                    return Revise(next, Verify, Green, VerifyFailedNote);
+                return Go(next, SelfReview);
+
+            case SelfReview:
+                if (receipt?.ReviewApproved != true)
+                    return Revise(next, SelfReview, Green, null);
+                return Terminal(next, Complete, "completed", "The change is tested and reviewed.");
+
+            default:
+                return Terminal(next, Escalate, "unknown_stage", $"Unknown coding stage '{s.Stage}'.");
+        }
+    }
+
+    /// <summary>The answer to a <c>needs_debug</c> wait: retry (with the root cause) or abort; or its expiry.</summary>
+    public static DesktopCodingState ApplyHumanResponse(DesktopCodingState s, bool timedOut, string? choice, string? answer)
+    {
+        if (s.IsTerminal) return s;
+        var cleared = s with { PendingWait = null };
+        if (timedOut)
+            return Terminal(cleared, Halt, "wait_expired", "Nobody answered the debug hand-off in time.");
+        if (s.PendingWait is null)
+            return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
+        return (choice ?? string.Empty).Trim().ToLowerInvariant() switch
+        {
+            "retry" => RetryGreenWithRootCause(cleared,
+                string.IsNullOrWhiteSpace(answer) ? DebugNote : "Root cause: " + Truncate(answer.Trim(), 2_000)),
+            _ => Terminal(cleared, Escalate, "needs_debug", "The implementation keeps failing; it needs debugging."),
+        };
+    }
+
+    // ── Terminal directive ──────────────────────────────────────────────
+
+    public static DesktopStepDirective TerminalDirective(DesktopCodingState s) => s.Stage switch
+    {
+        Complete => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Complete,
+            StageId = "complete",
+            CodingResultJson = BrainCellWire.Serialize(ResultOf(s)),
+        },
+        Halt => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Halt, StageId = s.LastStage ?? "done",
+            ReasonCode = s.ReasonCode ?? "halted", Message = s.Message ?? "halted",
+        },
+        _ => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Escalate, StageId = s.LastStage ?? "done",
+            ReasonCode = s.ReasonCode ?? "escalated", Message = s.Message ?? "escalated",
+        },
+    };
+
+    public static CodingResult ResultOf(DesktopCodingState s) => new()
+    {
+        TestsWritten = s.TestsWritten,
+        RedTestsFailed = s.RedTestsFailed,
+        RedRewrites = s.RedRewrites,
+        RedTestsChanged = s.RedTestsChanged,
+        DebugRounds = s.DebugRounds,
+        Checks = s.Checks.Select(c => new CodingCheckResult { StageId = c.StageId, Id = c.Id, Status = c.Status }).ToList(),
+        Documents = s.Documents.Select(d => new DocumentSummary
+        {
+            Kind = JsonSerializer.Deserialize<DocumentKind>($"\"{d.Kind}\"", BrainCellWire.Options),
+            Sha256 = d.Sha256,
+            ByteLen = d.ByteLen,
+        }).ToList(),
+    };
+
+    /// <summary>Wire <c>ChildOutcome</c>: a fan-in parent sees completed, escalated or halted.</summary>
+    public static string ChildOutcomeOf(DesktopCodingState s) => s.Stage switch
+    {
+        Complete => "completed",
+        Halt => "halted",
+        _ => "escalated",
+    };
+
+    public static string RunOutcomeOf(DesktopCodingState s) => ChildOutcomeOf(s);
+
+    /// <summary>A short label for the stage, for the client's thread view.</summary>
+    public static string StageLabel(string stageId, bool waitingForHuman) => stageId switch
+    {
+        _ when waitingForHuman => "Waiting for a root cause",
+        Design => "Writing the design notes",
+        Red => "Writing failing tests",
+        Green => "Making the tests pass",
+        RedReview => "Reviewing a test change",
+        Refactor => "Refactoring",
+        Verify => "Running and checking the change",
+        SelfReview => "Self-review",
+        Debug => "Debugging",
+        _ => stageId,
+    };
+
+    // ── Helpers ─────────────────────────────────────────────────────────
+
+    public static string Serialize(DesktopCodingState s) => JsonSerializer.Serialize(s, StateJson);
+
+    public static DesktopCodingState Deserialize(string json)
+        => JsonSerializer.Deserialize<DesktopCodingState>(json, StateJson)
+           ?? throw new InvalidOperationException("Empty desktop coding state.");
+
+    public const string DebugNote =
+        "Debugging found the root cause of the failing runs (see the debug report in the run folder). Fix that cause; do not edit the red tests.";
+
+    private const string VerifyFailedNote =
+        "Verification failed (build, full suite, lint, or the run checks). Fix the cause without editing the red tests.";
+
+    private const string RedTestsEditedNote =
+        "The red tests were edited without a stated reason. Restore them and make them pass by changing the code.";
+
+    private const string RedChangeRejectedNote =
+        "The reviewer did not accept the change to the red tests. Restore them and make them pass by changing the code.";
+
+    private static DesktopCodingState AfterGreen(DesktopCodingState s)
+        => Go(s, s.RefactorDone ? Verify : Refactor);
+
+    private static DesktopCodingState Go(DesktopCodingState s, string stage)
+        => s with { Stage = stage, IsRevision = false };
+
+    /// <summary>
+    /// Spends one attempt of <paramref name="from"/>'s budget and goes to <paramref name="to"/> as a
+    /// revision. When the green budget runs out the task goes to debugging.
+    /// </summary>
+    private static DesktopCodingState Revise(
+        DesktopCodingState s, string from, string to, string? note, bool keepProposal = true)
+    {
+        var key = BudgetKey(from);
+        var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
+        var next = s with
+        {
+            Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
+            LastNotes = note ?? s.LastNotes,
+            ProposedRedTestsSha256 = keepProposal ? s.ProposedRedTestsSha256 : null,
+        };
+        if (used > MaxRetriesFor(s, from))
+            return key == Green
+                ? DebugHandoff(next)
+                : Terminal(next, Escalate, "retries_exhausted", $"The {from} stage did not succeed after {used} attempts.");
+        return next with { Stage = to, IsRevision = true };
+    }
+
+    /// <summary>The green budget is spent: hand off to debugging, or report needs_debug.</summary>
+    private static DesktopCodingState DebugHandoff(DesktopCodingState s)
+    {
+        if (s.DebugRounds >= MaxDebugRounds)
+            return Terminal(s, Escalate, "retries_exhausted",
+                $"The implementation still fails after {s.DebugRounds.ToString(CultureInfo.InvariantCulture)} debug rounds.");
+        if (s.DebugAvailable && !s.IsChild)
+            return s with { Stage = Debug, IsRevision = false };
+        if (!s.IsV2 || s.IsChild)
+            return Terminal(s, Escalate, "needs_debug",
+                $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times; it needs debugging.");
+
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Stage = Green,
+            WaitSeq = seq,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{Green}-{seq}",
+                Kind = "escalation",
+                ReasonCode = "needs_debug",
+                Question = $"The implementation failed {s.MaxGreenAttempts.ToString(CultureInfo.InvariantCulture)} times against its tests. "
+                           + "Debug it and retry with the root cause, or stop?",
+                Options = new[]
+                {
+                    new DesktopWaitOption("retry", "Retry with the root cause"),
+                    new DesktopWaitOption("abort", "Stop the run"),
+                },
+                TimeoutSeconds = s.WaitTimeoutSeconds,
+                OriginalReasonCode = "needs_debug",
+            },
+        };
+    }
+
+    private static DesktopCodingState RetryGreenWithRootCause(DesktopCodingState s, string note)
+        => s with
+        {
+            Stage = Green,
+            IsRevision = true,
+            LastNotes = note,
+            DebugRounds = s.DebugRounds + 1,
+            Attempts = new Dictionary<string, int>(s.Attempts) { [Green] = 0 },
+        };
+
+    private static IReadOnlyList<DesktopCodingCheck> MergeChecks(
+        IReadOnlyList<DesktopCodingCheck> current, string stage, CodingReceipt? coding)
+    {
+        var reported = (coding?.Checks ?? new())
+            .Where(c => RequiredChecks(stage).Contains(c.Id))
+            .GroupBy(c => c.Id, StringComparer.Ordinal)
+            .Select(g => new DesktopCodingCheck(stage, g.Key, g.Last().Status))
+            .ToList();
+        return current.Where(c => c.StageId != stage).Concat(reported).ToList();
+    }
+
+    private static IReadOnlyList<DesktopDocumentRef> MergeDocuments(IReadOnlyList<DesktopDocumentRef> current, StepReceipt? receipt)
+    {
+        var docs = current.ToList();
+        foreach (var d in receipt?.Documents ?? new())
+        {
+            var kind = JsonSerializer.Serialize(d.Kind, BrainCellWire.Options).Trim('"');
+            docs.RemoveAll(x => x.Kind == kind);
+            docs.Add(new DesktopDocumentRef(kind, d.Sha256, d.ByteLen));
+        }
+        return docs;
+    }
+
+    private static DesktopCodingState Terminal(DesktopCodingState s, string stage, string reason, string message)
+        => s with { Stage = stage, ReasonCode = reason, Message = message, LastStage = s.Stage, PendingWait = null };
+
+    private static StepReceipt? Read(string? receiptJson)
+    {
+        if (string.IsNullOrWhiteSpace(receiptJson)) return null;
+        try { return BrainCellWire.Deserialize<StepReceipt>(receiptJson); }
+        catch (JsonException) { return null; }
+    }
+
+    private static bool IsSha256(string? s) => s is { Length: 64 } && s.All(Uri.IsHexDigit);
+
+    private static string Truncate(string s, int max) => s.Length <= max ? s : s[..max];
+
+    /// <summary>The step brief: the prompt to use, the goal, the checklist, the receipt, the task and any revision notes.</summary>
+    private static string Brief(DesktopCodingState s, string promptRole, string prompt, string goal)
+    {
+        var issue = DesktopCyclePolicy.ParseIssue(s.IssueJson);
+        var sb = new StringBuilder();
+        sb.Append("# Coding: ").Append(s.Stage).Append("\n\n");
+        sb.Append("Use the ").Append(promptRole).Append(" `").Append(prompt).Append("` prompt. ");
+        sb.Append(goal).Append("\n\n");
+        sb.Append("Use the project's own tools and commands (its test runner, logger, tracer, build and linter); this step says what must be true, not which tool to use.\n\n");
+
+        var checks = RequiredChecks(s.Stage);
+        if (checks.Count > 0)
+        {
+            sb.Append("## Checklist\n\nReport each item in coding.checks as {\"id\", \"status\": \"done\" | \"n/a\" | \"failed\", \"evidence\"}. ");
+            sb.Append("Evidence is the commands you ran and a short summary of their output; for n/a it is the reason. A receipt without evidence is sent back.\n\n");
+            foreach (var id in checks)
+            {
+                sb.Append("- `").Append(id).Append("`: ").Append(CheckText(s.Stage, id));
+                if (MustBeDone(s.Stage, id)) sb.Append(" (must be done)");
+                sb.Append('\n');
+            }
+            sb.Append('\n');
+        }
+
+        sb.Append("## Task\n\n**").Append(Truncate(issue.Title, 256)).Append("**\n\n");
+        if (!string.IsNullOrWhiteSpace(issue.Summary)) sb.Append(Truncate(issue.Summary, 4_000)).Append("\n\n");
+        if (issue.Labels.Count > 0) sb.Append("Labels: ").Append(string.Join(", ", issue.Labels.Take(16))).Append('\n');
+        if (!string.IsNullOrWhiteSpace(issue.Language)) sb.Append("Language: ").Append(issue.Language).Append('\n');
+
+        if (s.IsRevision)
+        {
+            var attempt = s.Attempts.TryGetValue(BudgetKey(s.Stage), out var a) ? a : 0;
+            sb.Append("\n## Revision ").Append(Math.Max(1, attempt).ToString(CultureInfo.InvariantCulture)).Append("\n\n");
+            sb.Append("The previous attempt was not accepted. Address this before anything else.\n");
+            if (!string.IsNullOrWhiteSpace(s.LastNotes))
+                sb.Append("\n> ").Append(s.LastNotes.Replace("\n", "\n> ")).Append('\n');
+        }
+        return sb.ToString();
+    }
+}

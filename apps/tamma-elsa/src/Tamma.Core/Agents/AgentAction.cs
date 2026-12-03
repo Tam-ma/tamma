@@ -99,6 +99,8 @@ public enum AgentAction
     [Wire("write-regression-test")] WriteRegressionTest,
     [Wire("exploratory-test")] ExploratoryTest,
     [Wire("verify-acceptance")] VerifyAcceptance,
+    // desktop-coding verify — run the change and check its real output, logs, traces and data.
+    [Wire("verify-change")] VerifyChange,
     [Wire("code-review-coverage")] CodeReviewCoverage,
     [Wire("triage-defect")] TriageDefect,
     [Wire("review-testability")] ReviewTestability,

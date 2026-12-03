@@ -156,7 +156,7 @@ public class BrainCellTimerLockRegressionTests
             {
                 Title = "Verify real DelayFor timer acquires distributed lock",
                 Summary = string.Empty,
-                Labels = new() { "plan-approval", "wait-timeout:1" },
+                Labels = new() { "plan-approval", "wait-timeout:1", "tamma:chore" },
                 Language = "csharp",
             },
             ProtocolVersion = "v2",

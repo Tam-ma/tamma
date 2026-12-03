@@ -128,6 +128,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         [DesktopCyclePolicy.RootWorkflowId] = DesktopIssueCycleWorkflow.WorkflowDefinitionId,
         [DesktopTriagePolicy.WorkflowId] = DesktopTriageWorkflow.WorkflowDefinitionId,
         [DesktopRequirementsPolicy.WorkflowId] = DesktopRequirementsWorkflow.WorkflowDefinitionId,
+        [DesktopCodingPolicy.WorkflowId] = DesktopCodingWorkflow.WorkflowDefinitionId,
         [RepoGitPolicy.GitCommitPushId] = GitCommitPushWorkflow.WorkflowDefinitionId,
         [RepoGitPolicy.RepoHygieneId] = RepoHygieneWorkflow.WorkflowDefinitionId,
     };
@@ -136,12 +137,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public static readonly IReadOnlySet<string> DesktopOnlyRoots = new HashSet<string>(StringComparer.Ordinal)
     {
         DesktopRequirementsPolicy.WorkflowId,
+        DesktopCodingPolicy.WorkflowId,
     };
 
     /// <summary>Brain workflow id → Elsa definition id, for workflows only a fan-out may start.</summary>
     public static readonly IReadOnlyDictionary<string, string> ChildWorkflows = new Dictionary<string, string>(StringComparer.Ordinal)
     {
         [DesktopCyclePolicy.ChildWorkflowId] = DesktopSubtaskWorkflow.WorkflowDefinitionId,
+        [DesktopCodingPolicy.WorkflowId] = DesktopCodingWorkflow.WorkflowDefinitionId,
     };
 
     private readonly IWorkflowRuntime _runtime;
@@ -208,10 +211,11 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
         if (request.RunContext is not null && !RunContextRules.IsValid(request.RunContext))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, RunContextRules.InvalidCode);
-        var isRequirements = request.WorkflowId == DesktopRequirementsPolicy.WorkflowId;
-        if (isRequirements && request.RunContext is null)
+        // Desktop-only roots belong to a Desktop thread: they need its run context and the v2 protocol.
+        var isDesktopOnly = DesktopOnlyRoots.Contains(request.WorkflowId);
+        if (isDesktopOnly && request.RunContext is null)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, RunContextRules.InvalidCode);
-        if (isRequirements && !string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase))
+        if (isDesktopOnly && !string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "protocol_v2_required");
         if (RepoGitPolicy.IsRepoWorkflow(request.WorkflowId)
             && !string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase))
@@ -330,6 +334,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var receiptJson = workflowId switch
             {
                 DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(request.Receipt),
+                DesktopCodingPolicy.WorkflowId => DesktopCodingPolicy.ReceiptJsonFor(directive.StageId, request.Receipt),
                 _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt),
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt),
                 var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
@@ -686,6 +691,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         if (workflowId == DesktopRequirementsPolicy.WorkflowId)
             return DesktopRequirementsPolicy.StageLabel(stageId, waitingForHuman);
+        if (workflowId == DesktopCodingPolicy.WorkflowId)
+            return DesktopCodingPolicy.StageLabel(stageId, waitingForHuman);
         if (waitingForHuman) return "Waiting for you";
         return stageId switch
         {
@@ -889,9 +896,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 : null,
         });
 
-    /// <summary>Only a run that finished with a document (desktop-requirements) gets a complete body.</summary>
+    /// <summary>
+    /// Only a run that finished with a document (desktop-requirements) or a coding result
+    /// (desktop-coding) gets a complete body.
+    /// </summary>
     private static CompleteBody? CompleteBodyOf(DesktopStepDirective directive)
-        => directive.Document is not { } doc
+        => directive.CodingResultJson is { } coding
+            ? new CompleteBody { StageId = directive.StageId, Coding = BrainCellWire.Deserialize<CodingResult>(coding) }
+            : directive.Document is not { } doc
             ? null
             : new CompleteBody
             {

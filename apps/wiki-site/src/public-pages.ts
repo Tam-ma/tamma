@@ -81,6 +81,7 @@ const desktopWorkflowPages = [
   'Desktop-Subtask',
   'Desktop-Triage',
   'Desktop-Requirements',
+  'Desktop-Coding',
   'Repo-Hygiene',
 ].map((name) => `desktop/Workflow-${name}`);
 

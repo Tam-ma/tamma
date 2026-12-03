@@ -1,0 +1,180 @@
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Elsa.Extensions;
+using Elsa.Workflows;
+using Elsa.Workflows.Activities.Flowchart.Attributes;
+using Elsa.Workflows.Attributes;
+using Elsa.Workflows.Models;
+using Tamma.Activities.BrainCell;
+using Tamma.ElsaServer.Workflows;
+
+namespace Tamma.ElsaServer.BrainCell;
+
+/// <summary>Initializes <see cref="DesktopCodingState"/> and records run.started (and run.context_bound).</summary>
+[Activity("Tamma.BrainCell", "Init Desktop Coding", "Initialize the Desktop coding state from the task and record run.started")]
+public class DesktopCodingInitActivity : CodeActivity
+{
+    [Input(Description = "Green attempts (verify failures count too) before the task goes to debugging (default 3)")]
+    public Input<int> MaxGreenAttempts { get; set; } = new(DesktopCodingPolicy.DefaultMaxGreenAttempts);
+
+    [Input(Description = "True when the desktop-debug child workflow is registered in this cell")]
+    public Input<bool> DebugWorkflowAvailable { get; set; } = new(false);
+
+    [Input(Description = "Seconds the needs_debug wait stays open before the run halts with wait_expired")]
+    public Input<int> WaitTimeoutSeconds { get; set; } = new(WaitForHumanResponseActivity.DefaultTimeoutSeconds);
+
+    [Output(Description = "Serialized DesktopCodingState JSON")]
+    public Output<string> CodingStateJson { get; set; } = default!;
+
+    [JsonConstructor]
+    public DesktopCodingInitActivity() { }
+
+    protected override void Execute(ActivityExecutionContext context)
+    {
+        var issueJson = context.GetWorkflowInput<string>(DesktopCycleWorkflowBase.InputIssueJson);
+        var protocolVersion = context.TryGetWorkflowInput<string>(DesktopCycleWorkflowBase.InputProtocolVersion, out var pv)
+            ? pv
+            : BrainCellWire.ProtocolVersion;
+        var isChild = !string.IsNullOrEmpty(context.WorkflowExecutionContext.ParentWorkflowInstanceId);
+
+        var initial = DesktopCodingPolicy.Initial(
+            issueJson, isChild, protocolVersion,
+            DebugWorkflowAvailable.GetOrDefault(context),
+            MaxGreenAttempts.GetOrDefault(context),
+            WaitTimeoutSeconds.GetOrDefault(context));
+        CodingStateJson.Set(context, DesktopCodingPolicy.Serialize(initial));
+        RunContextRules.RecordStart(context, initial.Stage);
+        DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);
+    }
+}
+
+/// <summary>Branches the coding Flowchart: hand out a step (or the debug child), pause on needs_debug, or finish.</summary>
+[Activity("Tamma.BrainCell", "Prepare Desktop Coding Step", "Resolve the next coding step, debug hand-off, pending wait, or terminal state")]
+[FlowNode(OutcomeExecuteStep, OutcomeAwaitHuman, OutcomeTerminal)]
+public class DesktopCodingPrepareStepActivity : Activity
+{
+    public const string OutcomeExecuteStep = DesktopCyclePrepareStepActivity.OutcomeExecuteStep;
+    public const string OutcomeAwaitHuman = DesktopCyclePrepareStepActivity.OutcomeAwaitHuman;
+    public const string OutcomeTerminal = DesktopCyclePrepareStepActivity.OutcomeTerminal;
+
+    [Input(Description = "Serialized DesktopCodingState JSON")]
+    public Input<string> CodingStateJson { get; set; } = new(string.Empty);
+
+    [Output] public Output<string> StageId { get; set; } = default!;
+    [Output] public Output<string?> StepJson { get; set; } = default!;
+    [Output] public Output<string?> FanOutJson { get; set; } = default!;
+    [Output] public Output<string?> WaitId { get; set; } = default!;
+    [Output] public Output<string?> WaitKind { get; set; } = default!;
+    [Output] public Output<string?> WaitReasonCode { get; set; } = default!;
+    [Output] public Output<string?> WaitQuestion { get; set; } = default!;
+    [Output] public Output<string?> WaitOptionsJson { get; set; } = default!;
+    [Output] public Output<int> WaitTimeoutSeconds { get; set; } = default!;
+
+    [JsonConstructor]
+    public DesktopCodingPrepareStepActivity() { }
+
+    protected override async ValueTask ExecuteAsync(ActivityExecutionContext context)
+    {
+        var state = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
+        StageId.Set(context, state.Stage);
+
+        if (state.IsTerminal)
+        {
+            StepJson.Set(context, (string?)null);
+            FanOutJson.Set(context, (string?)null);
+            await context.CompleteActivityWithOutcomesAsync(OutcomeTerminal);
+            return;
+        }
+
+        if (state.PendingWait is { } wait)
+        {
+            StepJson.Set(context, (string?)null);
+            FanOutJson.Set(context, (string?)null);
+            WaitId.Set(context, wait.WaitId);
+            WaitKind.Set(context, wait.Kind);
+            WaitReasonCode.Set(context, wait.ReasonCode);
+            WaitQuestion.Set(context, wait.Question);
+            WaitOptionsJson.Set(context, JsonSerializer.Serialize(wait.Options, DesktopStepMailbox.Json));
+            WaitTimeoutSeconds.Set(context, wait.TimeoutSeconds);
+            await context.CompleteActivityWithOutcomesAsync(OutcomeAwaitHuman);
+            return;
+        }
+
+        StepJson.Set(context, DesktopCodingPolicy.StepJsonFor(state));
+        FanOutJson.Set(context, DesktopCodingPolicy.FanOutJsonFor(state));
+        await context.CompleteActivityWithOutcomesAsync(OutcomeExecuteStep);
+    }
+}
+
+/// <summary>Applies a step receipt (or the debug child's outcome) to <see cref="DesktopCodingState"/>.</summary>
+[Activity("Tamma.BrainCell", "Advance Desktop Coding", "Apply a step receipt to the Desktop coding state")]
+public class DesktopCodingAdvanceActivity : CodeActivity
+{
+    [Input] public Input<string> CodingStateJson { get; set; } = new(string.Empty);
+    [Input] public Input<string> Outcome { get; set; } = new(string.Empty);
+    [Input] public Input<string?> ReceiptJson { get; set; } = new((string?)null);
+    [Output] public Output<string> NextCodingStateJson { get; set; } = default!;
+
+    [JsonConstructor]
+    public DesktopCodingAdvanceActivity() { }
+
+    protected override void Execute(ActivityExecutionContext context)
+    {
+        var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
+        var next = DesktopCodingPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
+        NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
+        StageChanged(context, current.Stage, next);
+    }
+
+    internal static void StageChanged(ActivityExecutionContext context, string from, DesktopCodingState next)
+    {
+        if (!next.IsTerminal && !string.Equals(next.Stage, from, StringComparison.Ordinal))
+            DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: next.Stage, fromStage: from, toStage: next.Stage);
+    }
+}
+
+/// <summary>Applies the answer to the needs_debug wait (retry with the root cause, or abort) or its expiry.</summary>
+[Activity("Tamma.BrainCell", "Apply Coding Answer", "Apply the answer to a needs_debug wait to the Desktop coding state")]
+public class DesktopCodingApplyHumanResponseActivity : CodeActivity
+{
+    [Input] public Input<string> CodingStateJson { get; set; } = new(string.Empty);
+    [Input] public Input<bool> TimedOut { get; set; } = new(false);
+    [Input] public Input<string?> Choice { get; set; } = new((string?)null);
+    [Input] public Input<string?> Answer { get; set; } = new((string?)null);
+    [Output] public Output<string> NextCodingStateJson { get; set; } = default!;
+
+    [JsonConstructor]
+    public DesktopCodingApplyHumanResponseActivity() { }
+
+    protected override void Execute(ActivityExecutionContext context)
+    {
+        var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
+        var next = DesktopCodingPolicy.ApplyHumanResponse(
+            current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
+        NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
+        DesktopCodingAdvanceActivity.StageChanged(context, current.Stage, next);
+    }
+}
+
+/// <summary>Writes the terminal directive (with the coding result on complete) and records run.finished.</summary>
+[Activity("Tamma.BrainCell", "Finish Desktop Coding", "Write the terminal mailbox directive and record run.finished")]
+public class DesktopCodingFinishActivity : CodeActivity
+{
+    [Input] public Input<string> CodingStateJson { get; set; } = new(string.Empty);
+
+    [JsonConstructor]
+    public DesktopCodingFinishActivity() { }
+
+    protected override void Execute(ActivityExecutionContext context)
+    {
+        var final = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
+        var directive = DesktopCodingPolicy.TerminalDirective(final);
+        var outcome = DesktopCodingPolicy.RunOutcomeOf(final);
+
+        context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] = DesktopStepMailbox.Serialize(directive);
+        context.WorkflowExecutionContext.Output[DesktopStepMailbox.OutcomeOutput] = DesktopCodingPolicy.ChildOutcomeOf(final);
+
+        DesktopEventLedger.Append(context, DesktopRunEventKinds.RunFinished,
+            stageId: directive.StageId, outcome: outcome, reasonCode: directive.ReasonCode);
+    }
+}

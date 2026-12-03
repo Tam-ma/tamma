@@ -1098,9 +1098,20 @@ public class BrainCellBridgeExecutionTests
         RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
         Caller = Caller(),
         WorkflowId = workflowId,
-        Issue = new IssueContext { Title = title, Summary = summary ?? string.Empty, Labels = labels ?? new(), Language = "csharp" },
+        Issue = new IssueContext { Title = title, Summary = summary ?? string.Empty, Labels = ChoreUnlessKind(labels), Language = "csharp" },
         ProtocolVersion = protocolVersion,
     };
+
+    /// <summary>
+    /// These tests cover the general cycle with its single implement step, so the task is a chore
+    /// unless a test names a kind. Code tasks delegate to desktop-coding (DesktopCodingBridgeTests).
+    /// </summary>
+    private static List<string> ChoreUnlessKind(List<string>? labels)
+    {
+        var list = labels?.ToList() ?? new();
+        if (!list.Any(l => l.StartsWith("tamma:", StringComparison.Ordinal))) list.Add("tamma:chore");
+        return list;
+    }
 
     private static InternalCellNextStepRequest NextRequest(
         InternalCellDirectiveResponse current, string stage, StepReceipt receipt,

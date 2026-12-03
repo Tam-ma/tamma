@@ -76,9 +76,13 @@ is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate
 | `desktop-subtask` | `DesktopSubtaskWorkflow` | Child only. `implement → verify ⇄ repair → complete` |
 | `desktop-triage` | `DesktopTriageWorkflow` | Labels or splits an issue. Never starts work. |
 | `desktop-requirements` | `DesktopRequirementsWorkflow` | Desktop pool only. `assess → ask ⇄ incorporate → write → approve → complete`. Needs v2 and a `run_context`. |
+| `desktop-coding` | `DesktopCodingWorkflow` | One task, one tested change: `design → red → green (→ red_review) → refactor → verify → self_review → complete`. A child of `desktop-issue-cycle` for each code task (any pool). As a root: Desktop pool only, needs v2 and a `run_context`. |
 
+A code task's implement stage (kind label `tamma:feature`, `tamma:*-bug`, or none) runs
+`desktop-coding` children: one, or one per part when fanned out. A non-code task (`docs`,
+`chore`, `design`, `investigation`, `question`, `test`) keeps the single implement step.
 Label an issue `fanout`, `epic` or `fanout:N` (2–8) to fan the implement stage out to N
-`desktop-subtask` children. Each stage retries while its budget lasts, then escalates.
+children (`desktop-coding` for code, `desktop-subtask` otherwise). Each stage retries while its budget lasts, then escalates.
 `Blocked` escalates at once; more than 40 steps halts. The rules live in
 `DesktopCyclePolicy`.
 
@@ -87,7 +91,7 @@ Label an issue `fanout`, `epic` or `fanout:N` (2–8) to fan the implement stage
 ### `run_context` on `start`
 
 `POST /workflows/start` takes an optional `run_context`. It is **required** for
-`desktop-requirements` and optional for every other root. The cell stores it on the instance,
+`desktop-requirements` and for a root `desktop-coding`, and optional for every other root. The cell stores it on the instance,
 copies it to fan-out children, and returns it on every directive (`run_context` next to
 `decision`) and on `/workflows/events`.
 
@@ -223,6 +227,33 @@ unit form `{"kind":"complete"}`:
 
 The document stays on the computer; the cell keeps its hash. The client hands it to planning by
 starting `next_workflow_id` itself with the same `run_context`.
+
+`desktop-coding` also finishes with a body: `body.coding` carries `tests_written`,
+`red_tests_failed`, `red_rewrites`, `red_tests_changed`, `debug_rounds`, every checklist item's
+final `{stage_id, id, status}`, and the reported documents (hashes only). The evidence text stays
+on the computer.
+
+### `desktop-coding` receipts
+
+Every `desktop-coding` receipt carries `coding.checks`, one entry per checklist item of the
+stage: `{"id", "status": "done" | "n/a" | "failed", "evidence"}`. Evidence is the commands that ran
+and a short summary of their output (8–1000 chars). A succeeded receipt that lacks evidence for any
+item is sent back (it spends the stage's retry budget). The cell refuses a receipt with `400
+invalid_receipt` when it has more than 16 checks, an id outside `[a-z][a-z_]{0,31}`, an unknown
+status, evidence over 1000 chars, an unknown `fail_reason`, or a malformed sha256.
+
+| Field | Stage | Meaning |
+|---|---|---|
+| `coding.tests_written` | `red` | New or changed test cases for the task |
+| `coding.tests_failed` | `red` | How many of them failed, from the run output (never the count written) |
+| `coding.fail_reason` | `red` | `assertion` or `missing_code` (accepted); `test_error` or `environment` (sent back) |
+| `coding.red_tests_sha256` | `red`, `green`, `refactor` | sha256 over the red test files, sorted by path, path then content |
+| `coding.red_change_reason` | `green` | Why the red tests had to change (≤ 500 chars). Without it, a changed hash is rejected; with it, a reviewer decides |
+
+`red` also needs a `test_report` document (the run output). At `red` the cell drops the
+top-level `tests_passed`. When green keeps failing, a v2 root pauses with `await_human` reason
+`needs_debug` (`retry` with the root cause as `answer`, or `abort`); a child or v1 run escalates
+with `needs_debug`. When a `desktop-debug` child workflow is registered, a root starts it instead.
 
 ## Data retention (Desktop pool)
 

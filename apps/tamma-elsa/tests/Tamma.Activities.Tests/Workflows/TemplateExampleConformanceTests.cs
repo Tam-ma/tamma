@@ -463,6 +463,7 @@ public class TemplateExampleConformanceTests
 
             // ---- bespoke cell-local shapes --------------------------------------------
             [("ux_designer", "draft-user-flow")] = "cell-local {summary, flows[screens…]} shape; the UxSpec producer is (ux_designer, author-ui-spec)",
+            [("tester", "verify-change")] = "plain-text run report (commands, output, logs, traces, data read back); desktop-coding's verify receipt carries the checks, no document type claims it",
             [("tester", "write-test-cases")] = "file-format test code (no JSON fence); the TestSpec producer is the bound (tester, write-tests) cell",
         };
 

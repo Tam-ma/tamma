@@ -24,7 +24,7 @@ The push, pull-request and merge stages run with protocol v2. A v1 run completes
 | Stage | Role | Model tier | Retries | What the computer is asked to do |
 |-------|------|-----------|---------|------------------|
 | `plan` | planner | frontier | 2 | Read the code and write an implementation plan (read-only tools, up to 24 turns) |
-| `implement` | implementer | balanced | 3 | Implement the plan with tests, then commit (up to 60 turns) |
+| `implement` | — (code task) or implementer | balanced | 3 | A code task runs [Desktop Coding](Workflow-Desktop-Coding) as a child (see below). A non-code task (docs, chore) implements the plan with tests, then commits (up to 60 turns). |
 | `verify` | tester | balanced | 3 | Run build, tests and lint, and report each |
 | `repair` | repairer | balanced | 3 (shared with `verify`) | Fix the reported failures without weakening tests, then commit (up to 40 turns) |
 | `sync` | implementer | balanced | 3 (shared with `verify`) | Merge the base into the branch. Escalate conflicts in migrations or CI configuration. |
@@ -34,9 +34,18 @@ The push, pull-request and merge stages run with protocol v2. A v1 run completes
 
 The step text, checks and tool lists are in `DesktopCyclePolicy.StepFor` (`DesktopCyclePolicy.cs:255`).
 
+### Implement delegates coding
+
+The issue cycle is the general flow; coding happens in [Desktop Coding](Workflow-Desktop-Coding). The task kind comes from the triage label `tamma:<kind>`, the same kinds as the SaaS cycle's `FlowSwitchByKind`:
+
+- **Code** (`feature`, `ui-bug`, `backend-bug`, `security-bug`, or no kind label): every `implement` pass fans out to `desktop-coding` children. The first pass starts one child, or one per part when the issue is fanned out. After `review` or `accept` sends the work back, one child runs, with the findings in its task. The kind labels go to the child, so a bug task uses `implement-fix`.
+- **Not code** (`docs`, `chore`, `design`, `investigation`, `question`, `test`): the single `implement` step, unchanged.
+
+When every child is `completed`, the parent moves to `verify` to check the integrated change. If a child escalates (for example `needs_debug`), the parent escalates with `child_not_completed`. The child's own escalation tells the client why.
+
 ### Fan-out
 
-An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement` into 2 [Desktop Subtask](Workflow-Desktop-Subtask) children. `fanout:N` asks for N children (2 to 8) (`DesktopCyclePolicy.cs:178`). Each child gets the issue as "Part k/N" with the fan-out labels removed. When all children are back and every one `completed`, the parent moves to `verify`. Fan-out happens once; a later review revision re-implements in the parent.
+An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement` into 2 children: [Desktop Coding](Workflow-Desktop-Coding) for a code task, [Desktop Subtask](Workflow-Desktop-Subtask) otherwise. `fanout:N` asks for N children (2 to 8) (`DesktopCyclePolicy.cs:178`). Each child gets the issue as "Part k/N" with the fan-out labels removed. When all children are back and every one `completed`, the parent moves to `verify`. Fan-out happens once; a later review revision re-implements in the parent.
 
 ## How a receipt moves the cycle
 
