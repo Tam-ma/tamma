@@ -19,7 +19,7 @@ public class ActionGroupMembershipTests
         ActionCatalog.ByGroup[group].Select(k => k.ToWire()).OrderBy(w => w, StringComparer.Ordinal).ToArray();
 
     [Test]
-    public void PlanningAndAnalysis_has_the_38_expected_members()
+    public void PlanningAndAnalysis_has_the_40_expected_members()
     {
         // 29 → 37 (Story 41-1a): + triage-tech-debt, triage-pr, manage-regression,
         // incident-rootcause, facilitate-retro, track-impediments, coordinate-release,
@@ -44,6 +44,8 @@ public class ActionGroupMembershipTests
             "agent-action:collect-telemetry",
             // 38 → 39 (prod-logging-setup): + plan-observability.
             "agent-action:plan-observability",
+            // 39 → 40 (hosting): + check-hosting.
+            "agent-action:check-hosting",
         });
     }
 
@@ -386,7 +388,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_295()
+    public void The_per_group_counts_sum_to_296()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -417,7 +419,8 @@ public class ActionGroupMembershipTests
         var counts = new Dictionary<ActionGroup, int>
         {
             // 37 → 38 (debug flows): + collect-telemetry; 38 → 39 (logging flows): + plan-observability.
-            [ActionGroup.PlanningAndAnalysis] = 39,
+            // 39 → 40 (hosting): + check-hosting.
+            [ActionGroup.PlanningAndAnalysis] = 40,
             // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
             [ActionGroup.Authoring] = 27,
             [ActionGroup.ReviewAndAcceptance] = 35, // 34 → 35 (db flow: + review-migration)
@@ -480,8 +483,8 @@ public class ActionGroupMembershipTests
         // 278 → 291 (db flow): authoring +1, review-and-acceptance +1, command-execution +1,
         // deploy-control +9, platform-automation +1.
         // 291 → 294 (logging flows): authoring +1 (add-observability), planning-and-analysis +1 (plan-observability), deploy-control +1 (observability.setup).
-        // 294 → 295 (hosting): deploy-control 19 → 20 (+effect:hosting.change).
-        counts.Values.Sum().Should().Be(295);
+        // 294 → 296 (hosting): deploy-control 19 → 20 (+effect:hosting.change), planning-and-analysis 39 → 40 (+check-hosting).
+        counts.Values.Sum().Should().Be(296);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

@@ -45,7 +45,7 @@ namespace Tamma.ElsaServer.Workflows;
 ///     <c>tamma/hosting-…</c> branch.</item>
 ///   <item><b>Approve</b>: a pull request with the host, cost, environments and the secret
 ///     names to add; CI once. A person merging it approves the plan. Tamma never merges it.</item>
-///   <item><b>Secrets</b>: a read-only run, devops / <c>monitor-health</c>, checks every named
+///   <item><b>Secrets</b>: a read-only run, devops / <c>check-hosting</c>, checks every named
 ///     secret exists in the project's store, by name only. Missing → an issue asking for
 ///     them, needs a person; nothing is deployed.</item>
 ///   <item><b>Apply</b>: <c>deployment-pipeline</c> on the merged commit. Each stage waits
@@ -367,8 +367,8 @@ public class HostingWorkflow : WorkflowBase
         var emitRejected = Event("EmitHostingRejected", HostingEvents.PlanRejected, ctx => new() { ["prNumber"] = prNumber.Get(ctx) });
 
         // ── Secrets: by name only, on the merged record ──
-        var secretsRun = Run("CheckHostingSecrets", "Check Secrets By Name (devops/monitor-health, read-only)", HostingFlows.ReadTask,
-            AgentAction.MonitorHealth, ctx => baseBranch.Get(ctx), _ => HostingFlows.SecretsCheckJson(), "secrets");
+        var secretsRun = Run("CheckHostingSecrets", "Check Secrets By Name (devops/check-hosting, read-only)", HostingFlows.ReadTask,
+            AgentAction.CheckHosting, ctx => baseBranch.Get(ctx), _ => HostingFlows.SecretsCheckJson(), "secrets");
         var readSecrets = new SetVariable
         {
             Id = "ReadHostingSecrets", Name = "Read Secret Check", Variable = secretsStep,
@@ -471,8 +471,8 @@ public class HostingWorkflow : WorkflowBase
         });
 
         // ── Verify: DNS, TLS and health of each deployed environment ──
-        var verifyRun = Run("VerifyHosting", "Verify DNS, TLS And Health (devops/monitor-health, read-only)", HostingFlows.ReadTask,
-            AgentAction.MonitorHealth, ctx => baseBranch.Get(ctx), _ => HostingFlows.VerifyJson(HostingFlows.PipelineEnvironments), "verify");
+        var verifyRun = Run("VerifyHosting", "Verify DNS, TLS And Health (devops/check-hosting, read-only)", HostingFlows.ReadTask,
+            AgentAction.CheckHosting, ctx => baseBranch.Get(ctx), _ => HostingFlows.VerifyJson(HostingFlows.PipelineEnvironments), "verify");
         var readVerify = new SetVariable
         {
             Id = "ReadHostingVerify", Name = "Read Verify", Variable = verifyStep,

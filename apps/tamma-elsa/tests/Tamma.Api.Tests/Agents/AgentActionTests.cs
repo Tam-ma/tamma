@@ -43,7 +43,8 @@ public class AgentActionTests
         // debug flows — 97 → 99: devops collect-telemetry, tester generate-test-data.
         // db flow — 99 → 102: query-data, write-migration, review-migration.
         // logging flows — 102 → 104: developer add-observability, devops plan-observability.
-        Enum.GetValues<AgentAction>().Length.Should().Be(104);
+        // hosting — 104 → 105: devops check-hosting.
+        Enum.GetValues<AgentAction>().Length.Should().Be(105);
     }
 
     [TestCase("context-scan", AgentAction.ContextScan)]

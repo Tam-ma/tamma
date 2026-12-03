@@ -174,7 +174,9 @@ public static class RolePhaseMap
                 // debug-by-environment — read logs, metrics and traces.
                 AgentAction.CollectTelemetry,
                 // prod-logging-setup — plan production observability.
-                AgentAction.PlanObservability),
+                AgentAction.PlanObservability,
+                // hosting — read-only secret-name and DNS/TLS/health checks.
+                AgentAction.CheckHosting),
 
             // tech_writer — documentation
             [AgentRole.TechWriter] = FreezeSet(

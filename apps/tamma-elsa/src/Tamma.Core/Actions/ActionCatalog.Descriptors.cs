@@ -229,6 +229,8 @@ public static partial class ActionCatalog
         // prod-logging-setup — writes a plan document only; implementing and deploying it are
         // gated separately (implement-infrastructure, effect:observability.setup, deploy.prod).
         Agent(AgentAction.PlanObservability, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Observability plan", "Plan production logs, traces, metrics, redaction, retention, alerts and dashboards.", min: 5),
+        // hosting — read-only: secret names in the project's store, then DNS, TLS and health.
+        Agent(AgentAction.CheckHosting, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Check hosting", "Check a project's hosting: secrets by name, then DNS, TLS and health. Changes nothing.", min: 5),
         Agent(AgentAction.MonitorHealth, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Monitor health", "Observe system health signals.", min: 5),
         Agent(AgentAction.DiagnoseIncident, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Diagnose incident", "Diagnose a production incident; produces understanding.", min: 5),
         Agent(AgentAction.PlanIncidentResponse, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident response plan", "Order the incident response; analysis, not a binding artifact (43-3 D5.3).", min: 5),

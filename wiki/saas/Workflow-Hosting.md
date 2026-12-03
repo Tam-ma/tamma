@@ -45,7 +45,7 @@ Start -> inputs usable? (repository, issue number, mode) else failed
          |-- not merged -> HOSTING.PLAN.REJECTED -> rejected
          '-- merged -> HOSTING.PLAN.ACCEPTED
   -> mode apply starts here
-  -> secret check (devops / monitor-health, read-only run), by name only
+  -> secret check (devops / check-hosting, read-only run), by name only
        |-- missing -> HOSTING.SECRET.MISSING -> issue listing the names -> needs-human
        |-- no usable report -> failed
        '-- HOSTING.SECRET.CHECKED
@@ -53,7 +53,7 @@ Start -> inputs usable? (repository, issue number, mode) else failed
   -> Deployment Pipeline (a person at every stage)
        |-- failed -> HOSTING.ENV.FAILED -> needs-human
        '-- HOSTING.ENV.PROVISIONED
-  -> verify DNS, TLS and the health URL (devops / monitor-health, read-only run)
+  -> verify DNS, TLS and the health URL (devops / check-hosting, read-only run)
        |-- a check failed -> HOSTING.DOMAIN.FAILED -> issue -> needs-human
        '-- completed
   -> issues: the run's own issue, plus one per missing practice once the plan merged
@@ -69,9 +69,9 @@ Start -> inputs usable? (repository, issue number, mode) else failed
 | Plan | `devops` / `plan-deployment` | Read-only runner run (task `investigate`). The agent reads the repo, picks the host and the environments (usually dev, staging, prod), and gives each environment's domain and secret names, the monthly cost, and the missing practices (backups, logging, CI). It writes `.tamma/report.json`. A secret-looking value, a bad secret name or domain, or a repeated environment makes the plan unusable. |
 | Write | `devops` / `implement-infrastructure` | Runner run (task `implement`) on `tamma/hosting-…`, given the plan and the request. Commits the infrastructure code and the `hosting` record in `.tamma/config.json`. It applies nothing and adds no deploy-on-merge for staging or prod. |
 | Approve | — | The pull request lists the host, the cost, each environment with its domain, the secret names to add and who approves it. CI runs once. A person merges it. |
-| Secrets | `devops` / `monitor-health` | Read-only run on the base branch. Checks that every secret the record names exists in the project's secret store, by name only. Every environment must report its list; one without it fails the check. The commit the runner checked out is the commit that gets deployed. |
+| Secrets | `devops` / `check-hosting` | Read-only run on the base branch. Checks that every secret the record names exists in the project's secret store, by name only. Every environment must report its list; one without it fails the check. The commit the runner checked out is the commit that gets deployed. |
 | Apply | child [Deployment Pipeline](Workflow-Deployment-Pipeline) | The first deploy of the checked commit, with a person at each stage. It cuts no release. |
-| Verify | `devops` / `monitor-health` | Read-only run. DNS, TLS and the health URL of dev, staging and prod. |
+| Verify | `devops` / `check-hosting` | Read-only run. DNS, TLS and the health URL of dev, staging and prod. |
 | Issues | — | `create-issues`: missing secrets or a failed DNS/TLS/health check (`tamma:hosting`), and one per missing practice (`tamma:observability` for logging, `tamma:hosting` otherwise). |
 
 ## The hosting record

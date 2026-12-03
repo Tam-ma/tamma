@@ -167,7 +167,7 @@ public static class HostingFlows
                 "deploy that runs on merge for staging or prod; those deploys wait for a person in Tamma's pipeline.",
         }.ToJsonString();
 
-    /// <summary>The plan of the secret check (devops / monitor-health, read-only), run on the
+    /// <summary>The plan of the secret check (devops / check-hosting, read-only), run on the
     /// merged record before anything is applied.</summary>
     public static string SecretsCheckJson()
         => new JsonObject
@@ -180,7 +180,7 @@ public static class HostingFlows
                 "with every environment in the record, in order. No hosting record: write {\"environments\":[]}.",
         }.ToJsonString();
 
-    /// <summary>The plan of the check after the first deploy (devops / monitor-health,
+    /// <summary>The plan of the check after the first deploy (devops / check-hosting,
     /// read-only): DNS, TLS and the health URL of each deployed environment.</summary>
     public static string VerifyJson(IEnumerable<string> environments)
         => new JsonObject
