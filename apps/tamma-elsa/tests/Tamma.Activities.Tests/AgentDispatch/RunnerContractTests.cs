@@ -22,6 +22,13 @@ namespace Tamma.Activities.Tests.AgentDispatch;
 [TestFixture]
 public class RunnerContractTests
 {
+    // The read-only task lists in tamma-agent.yml (debug flows: investigate; db flow:
+    // review-migration and the db-* steps).
+    private const string PersistCredentials =
+        "persist-credentials: ${{ !contains(fromJSON('[\"review\",\"security-scan\",\"resolve-conflicts\",\"deps-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task) }}";
+    private const string PushSkip =
+        "if: always() && steps.agent.outcome == 'success' && !contains(fromJSON('[\"review\",\"security-scan\",\"deps-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task)";
+
     /// <summary>The runner's home, relative to the apps/tamma-elsa root.</summary>
     private const string RunnerDir = "runner/github-actions";
 
@@ -400,7 +407,7 @@ public class RunnerContractTests
     {
         var yaml = ReadRunnerFile("tamma-agent.yml");
         // db flow: the read-only task list grows by review-migration and the db-* steps.
-        yaml.Should().Contain("if: always() && steps.agent.outcome == 'success' && !contains(fromJSON('[\"review\",\"security-scan\",\"deps-scan\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task)",
+        yaml.Should().Contain(PushSkip,
             "the commit-and-push step must never run for a review, a scan or a database step");
         yaml.Should().Contain("This is a READ-ONLY review",
             "a review gets review instructions, not \"implement the plan slice\"");
@@ -429,16 +436,27 @@ public class RunnerContractTests
     {
         var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
         var review = yaml[yaml.IndexOf("\n  tamma-review:\n", StringComparison.Ordinal)..];
-        const string readOnly = "fromJSON('[\"review\",\"security-scan\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]')";
+        const string readOnly = "fromJSON('[\"review\",\"security-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]')";
         review.Should().Contain($"if: ${{{{ contains({readOnly}, inputs.task) }}}}");
         review.Should().Contain("      contents: read\n");
         review.Should().NotContain("contents: write");
         review.Should().NotContain(": write", "a review or a scan holds no write permission at all; Tamma posts their results");
         review.Should().Contain("steps: *tamma-steps", "the review job runs the same steps, not a drifting copy");
         yaml.Should().Contain($"if: ${{{{ !contains({readOnly}, inputs.task) }}}}",
-            "the write job never runs a review, a scan or a database step");
-        yaml.Should().Contain("persist-credentials: ${{ !contains(fromJSON('[\"review\",\"security-scan\",\"resolve-conflicts\",\"deps-scan\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task) }}",
-            "a review, scan or database checkout keeps no git token");
+            "the write job never runs a review, a scan, an investigation or a database step");
+        yaml.Should().Contain(PersistCredentials, "a review, scan, investigation or database checkout keeps no git token");
+    }
+
+    [Test]
+    public void Investigate_IsReadOnly_NoTokenAndNoPush()
+    {
+        // The debug flows' read-only runs (runner 1.8.0): the answer is .tamma/report.json.
+        var yaml = ReadRunnerFile("tamma-agent.yml");
+        yaml.Should().Contain(PersistCredentials, "an investigation keeps no git token");
+        yaml.Should().Contain(PushSkip, "an investigation never commits or pushes");
+        yaml.Should().Contain("Read only: change no file in the repository.");
+        yaml.Should().Contain("if: always() && !contains(fromJSON('[\"review\",\"security-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task)",
+            "an investigation or a database step posts no issue comment");
     }
 
     [Test]

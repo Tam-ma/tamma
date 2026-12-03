@@ -24,14 +24,15 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void AgentAction_plane_has_100_members()
+    public void AgentAction_plane_has_102_members()
     {
         // Derivation: grep -c '\[Wire(' src/Tamma.Core/Agents/AgentAction.cs → 96.
         // 80 → 96 (Story 41-1a): the 16 Epic 41 tokens (incl. the 41-8 Phase B
         // write-retro-narrative lockstep cell).
         // 96 → 97 (branch-sync): + resolve-conflicts.
-        // 97 → 100 (db flow: + query-data, write-migration, review-migration).
-        Enum.GetValues<AgentAction>().Should().HaveCount(100);
+        // 97 → 99 (debug flows): + devops collect-telemetry, + tester generate-test-data.
+        // 99 → 102 (db flow: + query-data, write-migration, review-migration).
+        Enum.GetValues<AgentAction>().Should().HaveCount(102);
     }
 
     [Test]
@@ -181,7 +182,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_289()
+    public void TotalCatalogMembers_is_291()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -235,8 +236,9 @@ public class ActionVocabularyCountTests
         // 275 → 276 — effect 96 → 97 (pr-review-feedback, 2026-12-02: + effect:git.pull-request.review-reply).
         // 276 → 275: effect:deploy.uat retired.
         // 275 → 276 — effect 96 → 97 (release: + effect:release.run.start).
-        // 276 → 289 — agent-action 97 → 100, effect 97 → 107 (db flow).
-        ActionCatalog.All.Should().HaveCount(289);
-        ActionCatalog.ByKey.Should().HaveCount(289);
+        // 276 → 278 — agent actions 97 → 99 (debug flows: + collect-telemetry, + generate-test-data).
+        // 278 → 291 — agent-action 99 → 102, effect 97 → 107 (db flow).
+        ActionCatalog.All.Should().HaveCount(291);
+        ActionCatalog.ByKey.Should().HaveCount(291);
     }
 }

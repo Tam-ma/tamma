@@ -442,7 +442,7 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.8.0");
+        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.9.0");
         _actions.DispatchCalls.Should().BeEmpty();
     }
 
@@ -458,6 +458,47 @@ public class AgentDispatchMediationServiceTests
         _actions.DispatchCalls.Should().ContainSingle();
     }
 
+    // The debug flows' read-only investigation needs runner 1.8.0: older runners push.
+    private static DispatchAgentRunRequest InvestigateBody() => DispatchBody() with
+    {
+        Ref = BaseBranch,
+        Inputs = new Dictionary<string, string> { ["task"] = "investigate", ["branch_name"] = BaseBranch },
+    };
+
+    [TestCase("# tamma-runner-version: 1.7.0\nname: Tamma Agent\n")]
+    [TestCase("name: Tamma Agent\n")]
+    public async Task Trigger_Investigate_OnAnOlderRunner_IsRefused(string installed)
+    {
+        Allow();
+        InstalledWorkflow(installed);
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, InvestigateBody());
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
+        result.FailureReason.Should().Contain("1.8.0");
+        _actions.DispatchCalls.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Trigger_Investigate_With_A_1_8_Runner_Dispatches()
+    {
+        Allow();
+        InstalledWorkflow("# tamma-runner-version: 1.8.0\nname: Tamma Agent\n");
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, InvestigateBody());
+
+        result.Success.Should().BeTrue();
+        _actions.DispatchCalls.Should().ContainSingle();
+    }
+
+    [Test]
+    public void TheShippedRunner_SupportsInvestigate()
+    {
+        var shipped = new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version;
+        AgentDispatchMediationService.RunnerSupports(shipped, AgentDispatchMediationService.InvestigateRunnerVersion).Should().BeTrue();
+    }
+
     [Test]
     public void TheShippedRunner_SupportsResolveConflicts()
     {
@@ -465,7 +506,7 @@ public class AgentDispatchMediationServiceTests
         AgentDispatchMediationService.RunnerSupports(shipped, AgentDispatchMediationService.ResolveConflictsRunnerVersion).Should().BeTrue();
     }
 
-    // db flow: database and migration-review tasks need runner 1.8.0; an older one would
+    // db flow: database and migration-review tasks need runner 1.9.0; an older one would
     // run them as "implement the plan" with write access.
     private static DispatchAgentRunRequest DbBody(string task) => DispatchBody() with
     {
@@ -480,21 +521,21 @@ public class AgentDispatchMediationServiceTests
     public async Task Trigger_DbFlowTask_OnAnOlderRunner_IsRefused(string task)
     {
         Allow();
-        InstalledWorkflow("# tamma-runner-version: 1.7.0\nname: Tamma Agent\n");
+        InstalledWorkflow("# tamma-runner-version: 1.8.0\nname: Tamma Agent\n");
 
         var result = await _sut.TriggerRunAsync(_tenant, Repo, DbBody(task));
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.8.0");
+        result.FailureReason.Should().Contain("1.9.0");
         _actions.DispatchCalls.Should().BeEmpty();
     }
 
     [Test]
-    public async Task Trigger_DbFlowTask_On_A_1_8_Runner_Dispatches()
+    public async Task Trigger_DbFlowTask_On_A_1_9_Runner_Dispatches()
     {
         Allow();
-        InstalledWorkflow("# tamma-runner-version: 1.8.0\nname: Tamma Agent\n");
+        InstalledWorkflow("# tamma-runner-version: 1.9.0\nname: Tamma Agent\n");
 
         var result = await _sut.TriggerRunAsync(_tenant, Repo, DbBody("db-dry-run"));
 

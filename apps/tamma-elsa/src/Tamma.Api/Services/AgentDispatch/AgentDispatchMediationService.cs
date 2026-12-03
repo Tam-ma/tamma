@@ -296,7 +296,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         .ConfigureAwait(false);
             }
 
-            // db flow: a runner older than 1.8.0 treats a db-* or review-migration task as
+            // db flow: a runner older than 1.9.0 treats a db-* or review-migration task as
             // "implement the plan" with write access and no database credential. Fail closed.
             if (IsDbFlowTask(body.Inputs))
             {
@@ -329,8 +329,26 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         null, ct)
                         .ConfigureAwait(false);
             }
+
+            // debug flows: a runner older than 1.8.0 treats task=investigate as "implement the
+            // plan slice" with a stored git token and pushes. The task is read-only, so an old,
+            // unmarked or unreadable runner refuses here. Fail closed.
+            if (IsInvestigateTask(body.Inputs))
+            {
+                var installed = probe is PlatformResult<byte[]>.Ok read
+                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
+                    : null;
+                if (!RunnerSupports(installed, InvestigateRunnerVersion))
+                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                        AgentDispatchFailureCodes.RunnerOutdated,
+                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
+                        $"a read-only investigation needs {InvestigateRunnerVersion} or later, so it was not dispatched. " +
+                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
+                        null, ct)
+                        .ConfigureAwait(false);
+            }
         }
-        else if (RequiredRunnerVersion(body.Inputs) is not null)
+        else if (RequiredRunnerVersion(body.Inputs) is not null || IsInvestigateTask(body.Inputs))
         {
             // Not RUNNER_OUTDATED: there is no runner to upgrade on this platform, and the
             // engine tells people to upgrade when it sees that code.
@@ -469,10 +487,10 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
-    internal const string ShippedRunnerVersion = "1.8.0";
+    internal const string ShippedRunnerVersion = "1.9.0";
 
     /// <summary>The first runner version with the db flow tasks (db-*, write-migration, review-migration).</summary>
-    internal const string DbFlowRunnerVersion = "1.8.0";
+    internal const string DbFlowRunnerVersion = "1.9.0";
 
     /// <summary>The db flow's runner tasks.</summary>
     internal static bool IsDbFlowTask(IReadOnlyDictionary<string, string>? inputs) =>
@@ -543,6 +561,14 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
 
     internal const string ResolveConflictsTask = "resolve-conflicts";
 
+    /// <summary>The first runner version with the read-only task=investigate (debug flows).</summary>
+    internal const string InvestigateRunnerVersion = "1.8.0";
+
+    internal const string InvestigateTask = "investigate";
+
+    internal static bool IsInvestigateTask(IReadOnlyDictionary<string, string>? inputs) =>
+        string.Equals(TaskOf(inputs), InvestigateTask, StringComparison.OrdinalIgnoreCase);
+
     internal static bool IsResolveConflictsTask(IReadOnlyDictionary<string, string>? inputs) =>
         string.Equals(TaskOf(inputs), ResolveConflictsTask, StringComparison.OrdinalIgnoreCase);
 
@@ -591,7 +617,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     }
 
     private static string ReadOnlyTaskName(IReadOnlyDictionary<string, string>? inputs) =>
-        IsSecurityScanTask(inputs) ? "security scan" : "review";
+        IsSecurityScanTask(inputs) ? "security scan" : IsInvestigateTask(inputs) ? "investigation" : "review";
 
     /// <summary>True only for a parseable marker at or above <paramref name="requiredVersion"/>.
     /// A missing or malformed marker supports nothing.</summary>

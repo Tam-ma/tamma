@@ -133,7 +133,7 @@ A missing `dataLoss` counts as data loss. An approval that lists concerns is not
 
 ## Runner
 
-Runner **1.8.0** or later is needed on GitHub; other platforms are refused (`capability_unsupported`). An older runner is refused with `RUNNER_OUTDATED`.
+Runner **1.9.0** or later is needed on GitHub; other platforms are refused (`capability_unsupported`). An older runner is refused with `RUNNER_OUTDATED`.
 
 - `db-read`, `db-dry-run`, `db-write`, `db-apply` and `review-migration` run in the read-only `tamma-review` job. Their checkout keeps no git token, nothing is pushed and no issue comment is posted by the runner.
 - `TAMMA_DB_CREDENTIAL` is set only for `db-*` tasks, and only from a secret whose name starts with `TAMMA_DB_`.

@@ -167,13 +167,12 @@ public class ActionPerformerCoverageSweepTests
             // by ApplyRefactoringActivity.cs:95; review-feasibility and
             // review-testability are performed by TaskReviewWorkflow.DevReview
             // and TaskReviewWorkflow.TesterReview; review-acceptance by
-            // FinalAcceptanceWorkflow.ReviewAcceptance — leaving 18 unowned rows.)
+            // FinalAcceptanceWorkflow.ReviewAcceptance; plan-debugging by DebugWithoutDataWorkflow — leaving 17 unowned rows.)
             ["agent-action:configure-cicd"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-api-contract"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-data-model"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-integration"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:implement-infrastructure"] = new("No dispatcher; 41-29 routes infra tasks to the coding path rather than this cell.", "none"),
-            ["agent-action:plan-debugging"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-deployment"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-fix"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-implementation"] = new("No dispatcher and no owning story.", "none"),
@@ -500,6 +499,23 @@ public class ActionPerformerCoverageSweepTests
                 PlaneDispatch,
                 $"agent-action:{wire}",
                 "DependencyUpdatesWorkflow -> runner task deps-scan (dependency-updates)"));
+        }
+
+        //        - the debug flows' runner runs (debug-by-environment / debug-without-data):
+        //          devops collect-telemetry (task investigate), developer plan-debugging
+        //          (task investigate), tester generate-test-data (task implement).
+        var debugFlowSources =
+            File.ReadAllText(Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DebugByEnvironmentWorkflow.cs"))
+            + File.ReadAllText(Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DebugWithoutDataWorkflow.cs"));
+        foreach (var action in new[] { AgentAction.CollectTelemetry, AgentAction.PlanDebugging, AgentAction.GenerateTestData })
+        {
+            if (!debugFlowSources.Contains($"AgentAction.{action}.ToWire()", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "Debug flow runner run (debug-by-environment / debug-without-data)"));
         }
 
         //        - agent-action:{query-data,write-migration,review-migration} -> db flow runs
@@ -838,7 +854,7 @@ public class ActionPerformerCoverageSweepTests
         }
 
         // Exact pin of the unowned list so product-owner retirement or assignment is
-        // always a visible, reviewed diff (18 rows — review-acceptance graduated via
+        // always a visible, reviewed diff (17 rows — plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
         // FinalAcceptanceWorkflow.ReviewAcceptance; refactor graduated via
         // ApplyRefactoringActivity.cs:95; review-feasibility and review-testability
         // graduated via TaskReviewWorkflow.DevReview / TesterReview).
@@ -848,7 +864,6 @@ public class ActionPerformerCoverageSweepTests
             "agent-action:design-data-model",
             "agent-action:design-integration",
             "agent-action:implement-infrastructure",
-            "agent-action:plan-debugging",
             "agent-action:plan-deployment",
             "agent-action:plan-fix",
             "agent-action:plan-implementation",
