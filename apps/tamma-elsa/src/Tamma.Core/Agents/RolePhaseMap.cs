@@ -116,7 +116,9 @@ public static class RolePhaseMap
                 // Story 39-15 (D5) — the split Findings-producing triage-context cell.
                 AgentAction.TriageContextScan,
                 // branch-sync — resolve merge conflicts with the base branch.
-                AgentAction.ResolveConflicts),
+                AgentAction.ResolveConflicts,
+                // user-data-access — approved, scoped access to real user data.
+                AgentAction.AccessUserData),
 
             // tester — QA, test engineering
             [AgentRole.Tester] = FreezeSet(
@@ -165,7 +167,9 @@ public static class RolePhaseMap
                 // the triage-panel review lens).
                 AgentAction.IncidentRootcause,
                 // debug-by-environment — read logs, metrics and traces.
-                AgentAction.CollectTelemetry),
+                AgentAction.CollectTelemetry,
+                // server-access — a short shell session on a server.
+                AgentAction.AccessServer),
 
             // tech_writer — documentation
             [AgentRole.TechWriter] = FreezeSet(

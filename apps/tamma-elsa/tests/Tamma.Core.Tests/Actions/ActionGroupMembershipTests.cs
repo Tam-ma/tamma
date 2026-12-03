@@ -131,11 +131,14 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CommandExecution_has_the_2_expected_members()
+    public void CommandExecution_has_the_6_expected_members()
     {
         WiresIn(ActionGroup.CommandExecution).Should().BeEquivalentTo(new[]
         {
             "tool:shell_execute", "effect:process.spawn",
+            // 2 → 6 (access flows): the server shell gate and run, the user-data gate and run.
+            "effect:shell.open", "agent-action:access-server",
+            "effect:user-data.access", "agent-action:access-user-data",
         });
     }
 
@@ -294,7 +297,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void PlatformAutomation_has_the_51_expected_members()
+    public void PlatformAutomation_has_the_80_expected_members()
     {
         var expected = new List<string>
         {
@@ -327,6 +330,7 @@ public class ActionGroupMembershipTests
             "effect:orchestrator.config.delete",
             "effect:pricing.backfill.run",
             "effect:release.run.start",
+            "effect:access.request.decide",
             "effect:billing.webhook.receive",
             "effect:billing.webhook.replay",
             "effect:billing.subscription.checkout",
@@ -360,12 +364,13 @@ public class ActionGroupMembershipTests
         // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
         // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
         // 78 → 79 (release: + effect:release.run.start).
-        expected.Should().HaveCount(79, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 6 billing effects + 35 automation + 11 platform tasks");
+        // 79 → 80 (access flows: + effect:access.request.decide).
+        expected.Should().HaveCount(80, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 access-decide effect + 6 billing effects + 35 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_278()
+    public void The_per_group_counts_sum_to_283()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -401,7 +406,8 @@ public class ActionGroupMembershipTests
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 10,
             [ActionGroup.CodeWrite] = 1,
-            [ActionGroup.CommandExecution] = 2,
+            // 2 → 6 (access flows): + shell.open, access-server, user-data.access, access-user-data.
+            [ActionGroup.CommandExecution] = 6,
             [ActionGroup.CiAndTest] = 4,
             [ActionGroup.SourceControlRead] = 2,
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
@@ -422,7 +428,8 @@ public class ActionGroupMembershipTests
             // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
             // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
             // 78 → 79 (release: + effect:release.run.start).
-            [ActionGroup.PlatformAutomation] = 79,
+            // 79 → 80 (access flows: + effect:access.request.decide).
+            [ActionGroup.PlatformAutomation] = 80,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -452,7 +459,8 @@ public class ActionGroupMembershipTests
         // 276 → 275: deploy-control 10 → 9 (effect:deploy.uat retired).
         // 275 → 276 (release): platform-automation 78 → 79 (+effect:release.run.start).
         // 276 → 278 (debug flows): planning-and-analysis 37 → 38 (+collect-telemetry), authoring 24 → 25 (+generate-test-data).
-        counts.Values.Sum().Should().Be(278);
+        // 278 → 283 (access flows): command-execution 2 → 6, platform-automation 79 → 80.
+        counts.Values.Sum().Should().Be(283);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

@@ -73,6 +73,8 @@ public class ActionWirePinTests
             // 42-10 — secret.read (level 90) is declared adjacent to secret.reveal;
             // this list is enum-order-sensitive, so it sits between reveal and spawn.
             "mcp.tool.invoke", "secret.reveal", "secret.read", "process.spawn",
+            // access flows: the server-shell and user-data gates.
+            "shell.open", "user-data.access",
             // 43-12 — the coarse deploy.promote-prod is RETIRED; deploy splits by
             // target env (dev 70 / qa 75 / staging 85 / prod 90). qa is RESERVED
             // (no pipeline stage exists — dev->staging->prod only).
@@ -118,6 +120,8 @@ public class ActionWirePinTests
             "pricing.backfill.run",
             // release: start the release workflow on command (machinery).
             "release.run.start",
+            // access flows: answer an access request (machinery).
+            "access.request.decide",
             "billing.webhook.receive",
             "billing.webhook.replay",
             "billing.subscription.checkout",

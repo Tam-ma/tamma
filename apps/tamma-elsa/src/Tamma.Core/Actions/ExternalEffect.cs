@@ -228,6 +228,15 @@ public enum ExternalEffect
     /// catalogued as tools).</summary>
     [Wire("process.spawn")] ProcessSpawn,
 
+    // ── server-access / user-data-access — the access flows' gates ──
+    /// <summary>Open a shell session on a server (<c>ServerAccessWorkflow</c>'s gate). The
+    /// environment access table decides first; prod is never automatic.</summary>
+    [Wire("shell.open")] ShellOpen,
+
+    /// <summary>Use real user data in staging or prod (<c>UserDataAccessWorkflow</c>'s gate).
+    /// A person always approves; the gate can only refuse.</summary>
+    [Wire("user-data.access")] UserDataAccess,
+
     // ── Story 43-12 — the coarse effect:deploy.promote-prod is RETIRED and split
     //    per target environment. The environments are local / dev / qa / staging /
     //    prod (local never deploys). The shipped pipeline is dev -> staging -> prod,
@@ -559,6 +568,10 @@ public enum ExternalEffect
     // ── release — start the release workflow on command (machinery) ──
     /// <summary><c>POST /api/releases/start</c> — <c>ReleaseEndpoints.Start</c>.</summary>
     [Wire("release.run.start")] ReleaseRunStart,
+
+    // ── access flows — a person answers an access request (machinery) ──
+    /// <summary><c>POST /api/access/requests/{requestId}/decision</c> — <c>AccessEndpoints.Decide</c>.</summary>
+    [Wire("access.request.decide")] AccessRequestDecide,
 
     [Wire("billing.webhook.receive")] BillingWebhookReceive,
     [Wire("billing.webhook.replay")] BillingWebhookReplay,

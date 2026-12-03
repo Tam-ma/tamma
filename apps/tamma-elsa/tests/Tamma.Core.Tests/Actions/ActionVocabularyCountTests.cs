@@ -24,14 +24,15 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void AgentAction_plane_has_99_members()
+    public void AgentAction_plane_has_101_members()
     {
         // Derivation: grep -c '\[Wire(' src/Tamma.Core/Agents/AgentAction.cs → 96.
         // 80 → 96 (Story 41-1a): the 16 Epic 41 tokens (incl. the 41-8 Phase B
         // write-retro-narrative lockstep cell).
         // 96 → 97 (branch-sync): + resolve-conflicts.
         // 97 → 99 (debug flows): + devops collect-telemetry, + tester generate-test-data.
-        Enum.GetValues<AgentAction>().Should().HaveCount(99);
+        // 99 → 101 (access flows): + devops access-server, + developer access-user-data.
+        Enum.GetValues<AgentAction>().Should().HaveCount(101);
     }
 
     [Test]
@@ -53,7 +54,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_97_members()
+    public void ExternalEffect_has_100_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -116,7 +117,8 @@ public class ActionVocabularyCountTests
         // 96 -> 97 (pr-review-feedback, 2026-12-02: + effect:git.pull-request.review-reply, the review-thread reply route).
         // 97 → 96: effect:deploy.uat retired.
         // 96 → 97 (release: + effect:release.run.start, the release start route — machinery).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(97);
+        // 97 → 100 (access flows: + effect:shell.open, + effect:user-data.access — the two flow gates; + effect:access.request.decide — the decision route, machinery).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(100);
     }
 
     [Test]
@@ -180,7 +182,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_278()
+    public void TotalCatalogMembers_is_283()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -235,7 +237,8 @@ public class ActionVocabularyCountTests
         // 276 → 275: effect:deploy.uat retired.
         // 275 → 276 — effect 96 → 97 (release: + effect:release.run.start).
         // 276 → 278 — agent actions 97 → 99 (debug flows: + collect-telemetry, + generate-test-data).
-        ActionCatalog.All.Should().HaveCount(278);
-        ActionCatalog.ByKey.Should().HaveCount(278);
+        // 278 → 283 — agent actions 99 → 101 (+ access-server, + access-user-data), effect 97 → 100 (+ shell.open, + user-data.access, + access.request.decide) (access flows).
+        ActionCatalog.All.Should().HaveCount(283);
+        ActionCatalog.ByKey.Should().HaveCount(283);
     }
 }

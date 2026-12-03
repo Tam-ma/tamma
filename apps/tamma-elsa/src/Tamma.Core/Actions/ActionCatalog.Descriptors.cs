@@ -168,6 +168,8 @@ public static partial class ActionCatalog
         Agent(AgentAction.Debug, ActionGroup.Authoring, ActionRisk.Mutating, "Debug", "Instrument, reproduce and fix through code changes.", min: 30),
         Agent(AgentAction.AddressReviewComments, ActionGroup.Authoring, ActionRisk.Mutating, "Address review comments", "Apply code changes answering review feedback.", min: 25),
         Agent(AgentAction.ResolveConflicts, ActionGroup.Authoring, ActionRisk.Mutating, "Resolve merge conflicts", "Resolve conflicts after merging the base branch into a Tamma branch.", min: 25),
+        // user-data-access — real user data in staging/prod, after a person approves (effect:user-data.access). Level 90: top zone; the flow waits for a person whatever the dial.
+        Agent(AgentAction.AccessUserData, ActionGroup.CommandExecution, ActionRisk.Mutating, "Access user data", "Use approved, scoped, short-lived access to real user data through the project's own access path; reports counts only.", reversible: false, min: 90),
         Agent(AgentAction.SelfReview, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Self review", "The author's own pre-submission review verdict.", min: 40),
         Agent(AgentAction.ReviewFeasibility, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Feasibility review", "Verdict on whether a plan is feasible as written.", min: 40),
         Agent(AgentAction.TriageContextScan, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Triage context scan", "The Findings-producing triage context scan (document contract; Story 39-15 D5).", min: 5),
@@ -228,6 +230,8 @@ public static partial class ActionCatalog
         Agent(AgentAction.IncidentRootcause, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident root cause", "Analyze an operational incident to its root cause (produces a Diagnosis; diagnose-incident stays the triage-panel lens).", min: 5),
         // debug-by-environment — reads logs, metrics and traces (redacted in prod); a read-only runner task. Level 5: read-only analysis.
         Agent(AgentAction.CollectTelemetry, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Collect telemetry", "Read an environment's logs, metrics and traces around a symptom (redacted in prod); changes nothing.", min: 5),
+        // server-access — a shell session on a server through the project's own access path (gate: effect:shell.open). Level 80: unbounded execution zone, like tool:shell_execute unsandboxed.
+        Agent(AgentAction.AccessServer, ActionGroup.CommandExecution, ActionRisk.Command, "Access a server", "Use a short shell session on a server through the project's own access path; read-only on staging and prod.", reversible: false, min: 80),
 
         Agent(AgentAction.SummarizeChanges, ActionGroup.Docs, ActionRisk.Mutating, "Summarize changes", "Write a change summary for an audience.", min: 15),
         Agent(AgentAction.WriteUserDocs, ActionGroup.Docs, ActionRisk.Mutating, "Write user docs", "Write end-user documentation.", min: 15),
@@ -561,6 +565,16 @@ public static partial class ActionCatalog
         // profile-dependent shipped level (80 unsandboxed / 40 sandboxed).
         Effect(ExternalEffect.ProcessSpawn, ActionGroup.CommandExecution, ActionRisk.Command, "Spawn process", "Spawn an OS process inside the tool loop.",
             "Tamma.Activities.LlmCall.Tools.ShellExecuteTool → ProcessStartInfo", reversible: false, min: shellShippedLevel),
+        // server-access — opening a shell session on a server. The environment access table
+        // decides first (local/dev auto, qa ask, staging/prod human); this key automates only
+        // where the table says auto. Level 80: unbounded execution zone.
+        Effect(ExternalEffect.ShellOpen, ActionGroup.CommandExecution, ActionRisk.Command, "Open a server shell", "Open a shell session on a server through the project's own access path (local/dev may run alone; qa, staging and prod wait for a person).",
+            "Tamma.ElsaServer.Workflows.ServerAccessWorkflow — session gate", reversible: false, min: 80),
+        // user-data-access — real user data (staging/prod only). Always a person: the flow
+        // waits for an approval whatever this key resolves to; the key can only refuse.
+        // Level 100: the top of the dial.
+        Effect(ExternalEffect.UserDataAccess, ActionGroup.CommandExecution, ActionRisk.Destructive, "Access real user data", "Use real user data in staging or prod. A person always approves; prod needs someone other than the requester when the org has more than one person.",
+            "Tamma.ElsaServer.Workflows.UserDataAccessWorkflow — access gate", reversible: false, min: 100),
         // Story 43-12 — the coarse effect:deploy.promote-prod is RETIRED; deploy
         // splits by target environment (dev 70 / qa 75 / staging 85 / prod 90; the
         // environments are local / dev / qa / staging / prod and local never
@@ -783,6 +797,11 @@ public static partial class ActionCatalog
         // publishing the release is gated separately by git.release.create.
         Effect(ExternalEffect.ReleaseRunStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start a release", "Start the release workflow for one repository.",
             "POST /api/releases/start — ReleaseEndpoints.Start", machinery: true),
+
+        // access flows — a tenant owner/admin answers an access request. Machinery: the
+        // person IS the gate here; the access itself is gated by shell.open / user-data.access.
+        Effect(ExternalEffect.AccessRequestDecide, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Answer an access request", "Approve or reject a server or user-data access request.",
+            "POST /api/access/requests/{requestId}/decision — AccessEndpoints.Decide", machinery: true),
 
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),

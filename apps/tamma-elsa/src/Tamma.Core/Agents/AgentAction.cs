@@ -82,6 +82,8 @@ public enum AgentAction
     [Wire("triage-context-scan")] TriageContextScan,
     // branch-sync — resolve merge conflicts after the base branch is merged into a Tamma branch.
     [Wire("resolve-conflicts")] ResolveConflicts,
+    // user-data-access — scoped, short-lived, approved access to real user data (counts only back).
+    [Wire("access-user-data")] AccessUserData,
 
     // tester
     [Wire("plan-test-strategy")] PlanTestStrategy,
@@ -124,6 +126,8 @@ public enum AgentAction
     [Wire("incident-rootcause")] IncidentRootcause,
     // debug-by-environment — read an environment's logs, metrics and traces (redacted in prod).
     [Wire("collect-telemetry")] CollectTelemetry,
+    // server-access — a short shell session on a server through the project's own access path.
+    [Wire("access-server")] AccessServer,
 
     // tech_writer
     [Wire("summarize-changes")] SummarizeChanges,
