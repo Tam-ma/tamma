@@ -246,11 +246,13 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.7.0 to enable code review and security scan" with the upgrade
+runner to 1.8.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
 ## Coding roles and actions
+
+Runner 1.8.0 adds `task=investigate`, a read-only run for the debug flows (`debug-by-environment`, `debug-without-data`). The checkout keeps no git token and nothing is committed or pushed; the agent's answer is `.tamma/report.json`. The API refuses to dispatch it to an older runner, which would push.
 
 Runner 1.7.0 can review the repository's default branch itself (`branch_name` equal to the base branch). There is no diff, so the agent reads the checkout. Final acceptance on a split parent uses this; the API allows it only when the platform confirms the ref is the default branch.
 

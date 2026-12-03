@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.7.0
+# tamma-runner-version: 1.8.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -37,7 +37,7 @@ on:
         required: true
         type: string
       task:
-        description: 'Task type: implement, fix, debug, review, review-fix, test, security-scan, resolve-conflicts, release'
+        description: 'Task type: implement, fix, debug, review, review-fix, test, security-scan, resolve-conflicts, release, deps-scan, investigate'
         required: true
         type: string
       plan_json:
@@ -73,17 +73,17 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.7.0'
+  TAMMA_RUNNER_VERSION: '1.8.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '2a7ed238cab80379a14df406581aeafc1924c9d6c4df2a873db3fa8694dfb56f'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '94e1a819b9025139cf941f0ada3aa2625b726c30e453db038dc58c58b25b2992'
-  TAMMA_SHA256_COLLECT_RESULTS: '24df006ef174be2b2801bc1e3e231a9c9866e8336d60db0cd5a6d712d212dcec'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '1978d0304ca8f3c848c4c4b8cae6af8d6e9919a810c970a9c8c71132c5e025d0'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '7eb55538c3e1e5707b394f25299b7ec1c9a54a238dca940b4a7455badb4264af'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: 'a189637a626cb27c81da5e26b06aeb9b26bb59711d5a95e2827699445a1f2ec4'
+  TAMMA_SHA256_COLLECT_RESULTS: '2ff8880420489465dce8bf6deb995a5a95efa67e0091a8a45b30e6822a94d8d4'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '8be2621ac05b0e8696e4d8c3ba53a47e5ef8644f3ffa5c717179da6198924c89'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
 jobs:
@@ -91,7 +91,7 @@ jobs:
   # permissions per job, and a review or a security scan must never hold write
   # access.
   tamma-agent:
-    if: inputs.task != 'review' && inputs.task != 'security-scan'
+    if: inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'investigate'
     # Self-hosted runners: set the repo/org variable TAMMA_RUNNER_LABEL to your
     # label (e.g. `self-hosted`). Unset → GitHub-hosted ubuntu-latest.
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
@@ -114,7 +114,7 @@ jobs:
         with:
           ref: ${{ inputs.branch_name }}
           fetch-depth: 0
-          persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' && inputs.task != 'deps-scan' }}
+          persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' && inputs.task != 'deps-scan' && inputs.task != 'investigate' }}
 
       # ── 2. Verify and copy the runner files outside the working tree. ──
       # Reviews and scans dispatch on the base branch. Committing runs also use
@@ -403,21 +403,33 @@ jobs:
             echo
             echo "## What to do"
             echo
-            if [ "$TASK" = "review-fix" ]; then
+            if [ "$TASK" = "investigate" ]; then
+              # Read-only (debug flows): the answer is .tamma/report.json; nothing is committed.
+              echo "1. Do exactly what the plan slice above asks. Read only: change no file in the repository."
+              echo "2. Write your answer to .tamma/report.json in the shape the plan slice gives."
+              echo "3. Never copy user data, secrets or tokens into the report."
+              echo "4. Do NOT commit, push, or open a pull request."
+              echo "5. Do NOT print secrets or environment variables."
+            elif [ "$TASK" = "review-fix" ]; then
               echo "1. The plan slice lists review threads on this pull request. Make the change each thread asks for — nothing outside them."
             elif [ "$TASK" = "release" ]; then
               echo "1. Prepare the release the plan slice describes: set the version and add the changelog entry. Change nothing else."
             else
               echo "1. Implement exactly the plan slice above — nothing outside it."
             fi
-            if [ "$TASK" = "release" ]; then
+            if [ "$TASK" = "investigate" ]; then
+              :
+            elif [ "$TASK" = "release" ]; then
               echo "2. Use the tools and files this project already uses for versions and changelogs."
+              echo "3. Run the repo's tests and make them pass."
+              echo "4. Do NOT commit, push, or open a pull request — the runner does that."
+              echo "5. Do NOT print secrets or environment variables."
             else
               echo "2. Write or update tests first where the repo has a test suite (TDD)."
+              echo "3. Run the repo's tests and make them pass."
+              echo "4. Do NOT commit, push, or open a pull request — the runner does that."
+              echo "5. Do NOT print secrets or environment variables."
             fi
-            echo "3. Run the repo's tests and make them pass."
-            echo "4. Do NOT commit, push, or open a pull request — the runner does that."
-            echo "5. Do NOT print secrets or environment variables."
           } > "$TAMMA_DIR/INSTRUCTIONS.md"
 
           # Repo conventions, when the repo publishes them. Capped so a huge
@@ -532,7 +544,8 @@ jobs:
         # A review never commits or pushes (run-claude-code.sh also fails a review
         # run that left the working tree dirty).
         # deps-scan only reads: a lock file an audit rewrote is never pushed.
-        if: always() && steps.agent.outcome == 'success' && inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'deps-scan'
+        # investigate (1.8.0, the debug flows) only reads too: it returns a report, never a commit.
+        if: always() && steps.agent.outcome == 'success' && inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'deps-scan' && inputs.task != 'investigate'
         env:
           BRANCH_NAME: ${{ inputs.branch_name }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
@@ -649,7 +662,7 @@ jobs:
       # Not for a review or a scan: Tamma posts their results on the pull request
       # itself, and a panel review would add one issue comment per reviewer.
       - name: Post issue comment
-        if: always() && inputs.task != 'review' && inputs.task != 'security-scan'
+        if: always() && inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'investigate'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -691,12 +704,13 @@ jobs:
             exit 1
           fi
 
-  # task=review and task=security-scan: the same steps with a read-only token
-  # and no stored git credentials. Neither can push or comment. For a review,
+  # task=review, task=security-scan and task=investigate (the debug flows): the
+  # same steps with a read-only token and no stored git credentials. None can
+  # push or comment. For a review,
   # run-claude-code.sh and collect-results.sh also fail the run if HEAD, the
   # working tree or the remote branch moved.
   tamma-review:
-    if: inputs.task == 'review' || inputs.task == 'security-scan'
+    if: inputs.task == 'review' || inputs.task == 'security-scan' || inputs.task == 'investigate'
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
     timeout-minutes: ${{ fromJSON(vars.TAMMA_RUNNER_TIMEOUT_MINUTES || '30') }}
     permissions:

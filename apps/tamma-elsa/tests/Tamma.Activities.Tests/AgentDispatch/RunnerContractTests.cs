@@ -428,15 +428,28 @@ public class RunnerContractTests
     {
         var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
         var review = yaml[yaml.IndexOf("\n  tamma-review:\n", StringComparison.Ordinal)..];
-        review.Should().Contain("if: inputs.task == 'review' || inputs.task == 'security-scan'");
+        review.Should().Contain("if: inputs.task == 'review' || inputs.task == 'security-scan' || inputs.task == 'investigate'");
         review.Should().Contain("      contents: read\n");
         review.Should().NotContain("contents: write");
         review.Should().NotContain(": write", "a review or a scan holds no write permission at all; Tamma posts their results");
         review.Should().Contain("steps: *tamma-steps", "the review job runs the same steps, not a drifting copy");
-        yaml.Should().Contain("if: inputs.task != 'review' && inputs.task != 'security-scan'",
-            "the write job never runs a review or a scan");
-        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' && inputs.task != 'deps-scan' }}",
+        yaml.Should().Contain("if: inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'investigate'\n",
+            "the write job never runs a review, a scan or an investigation");
+        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' && inputs.task != 'deps-scan' && inputs.task != 'investigate' }}",
             "a review or scan checkout keeps no git token");
+    }
+
+    [Test]
+    public void Investigate_IsReadOnly_NoTokenAndNoPush()
+    {
+        // The debug flows' read-only runs (runner 1.8.0): the answer is .tamma/report.json.
+        var yaml = ReadRunnerFile("tamma-agent.yml");
+        yaml.Should().Contain("inputs.task != 'deps-scan' && inputs.task != 'investigate' }}", "an investigation keeps no git token");
+        yaml.Should().Contain("inputs.task != 'security-scan' && inputs.task != 'deps-scan' && inputs.task != 'investigate'\n",
+            "an investigation never commits or pushes");
+        yaml.Should().Contain("Read only: change no file in the repository.");
+        yaml.Should().Contain("if: always() && inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'investigate'",
+            "an investigation posts no issue comment");
     }
 
     [Test]
