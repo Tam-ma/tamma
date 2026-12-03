@@ -207,8 +207,6 @@ public class EvaluateResultsActivity : Activity
     private static double? EvaluateLinting(CIResultsPayload ciResults, QualityThresholds thresholds, List<QualityIssue> issues)
     {
         if (ciResults.LintErrors is null && ciResults.LintWarnings is null) return null;
-        var lintErrors = ciResults.LintErrors ?? 0;
-        var lintWarnings = ciResults.LintWarnings ?? 0;
 
         if (ciResults.LintErrors > thresholds.MaxLintErrors)
         {
@@ -232,17 +230,8 @@ public class EvaluateResultsActivity : Activity
             });
         }
 
-        // Score based on total lint issues vs threshold
-        var totalLintIssues = lintErrors + lintWarnings;
-        var maxAllowed = (ciResults.LintErrors is null ? 0 : thresholds.MaxLintErrors)
-                         + (ciResults.LintWarnings is null ? 0 : thresholds.MaxLintWarnings);
-
-        if (totalLintIssues == 0) return 100;
-        if (maxAllowed == 0) return totalLintIssues == 0 ? 100 : Math.Max(0, 100 - totalLintIssues * 10);
-
-        return totalLintIssues <= maxAllowed
-            ? 100
-            : Math.Max(0, 100 - ((totalLintIssues - maxAllowed) * 10));
+        return QualityScore.Lint(ciResults.LintErrors, ciResults.LintWarnings,
+            thresholds.MaxLintErrors, thresholds.MaxLintWarnings);
     }
 
     /// <summary>The security score, or null when CI reported no security scan (no issue is raised).</summary>

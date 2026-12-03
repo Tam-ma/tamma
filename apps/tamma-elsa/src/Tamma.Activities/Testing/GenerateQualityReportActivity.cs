@@ -87,7 +87,7 @@ public class GenerateQualityReportActivity : CodeActivity<QualityReport>
                 ? 100.0
                 : Math.Max(0, ((coverageResult.ActualCoverage ?? 0) / coverageResult.RequiredCoverage) * 100);
 
-        double? lintScore = lintResult.Reported ? CalculateLintScore(lintResult) : null;
+        double? lintScore = QualityScore.Lint(ciResults.LintErrors, ciResults.LintWarnings, lintResult.MaxErrors, lintResult.MaxWarnings);
         double? securityScore = securityResult.Reported ? CalculateSecurityScore(securityResult) : null;
         var buildScore = ciResults.BuildPassed ? 100.0 : 0.0;
 
@@ -206,22 +206,6 @@ public class GenerateQualityReportActivity : CodeActivity<QualityReport>
 
         context.SetResult(report);
         return ValueTask.CompletedTask;
-    }
-
-    private static double CalculateLintScore(LintCheckResult lintResult)
-    {
-        if (lintResult.ErrorCount == 0 && lintResult.WarningCount == 0)
-            return 100;
-
-        var totalIssues = lintResult.ErrorCount + lintResult.WarningCount;
-        var maxAllowed = lintResult.MaxErrors + lintResult.MaxWarnings;
-
-        if (maxAllowed == 0)
-            return totalIssues == 0 ? 100 : Math.Max(0, 100 - totalIssues * 10);
-
-        return totalIssues <= maxAllowed
-            ? 100
-            : Math.Max(0, 100 - ((totalIssues - maxAllowed) * 10));
     }
 
     private static double CalculateSecurityScore(SecurityCheckResult securityResult)

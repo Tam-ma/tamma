@@ -78,6 +78,9 @@ public static class TestingEvents
     /// <summary>CI passed, but a coverage, lint or security number it reported is below the bar.</summary>
     public const string ReasonQualityGateFailed = "quality-gate-failed";
 
+    /// <summary>The auto-fix run needs a tenant to dispatch under, and none was given.</summary>
+    public const string ReasonNoTenant = "no-tenant";
+
     /// <summary>
     /// Parse a tenant id from the loose string form threaded through the workflow inputs.
     /// Returns <c>null</c> for empty / single-user / unparseable values (testing events in

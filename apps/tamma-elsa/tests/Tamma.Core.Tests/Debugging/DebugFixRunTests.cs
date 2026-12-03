@@ -314,6 +314,16 @@ public class DebugFixRunTests
     }
 
     [Test]
+    public void AQualityFixThatReportsThePreFixHead_PushedNothing()
+    {
+        var v = DebugFixRun.EvaluateQualityFix(true, "BASE123", Files, QualityReceipt(), previousHeadSha: "base123");
+
+        v.Accepted.Should().BeFalse();
+        v.Reason.Should().Be(DebugFixRun.Reason.NoCommit);
+        DebugFixRun.EvaluateQualityFix(true, FixSha, Files, QualityReceipt(), previousHeadSha: "base123").Accepted.Should().BeTrue();
+    }
+
+    [Test]
     public void AQualityFixReceipt_IsRequired_AndMustSayFixed()
     {
         DebugFixRun.EvaluateQualityFix(true, FixSha, Files, null).Reason.Should().Be(DebugFixRun.Reason.ReceiptMissing);

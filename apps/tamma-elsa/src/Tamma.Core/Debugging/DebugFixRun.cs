@@ -226,8 +226,14 @@ public static class DebugFixRun
     /// nothing), then every <see cref="DebugChecklist.QualityFixReport"/> check is reported, the
     /// must-run ones ran with a command, and none failed. No regression test is required. Pure.
     /// </summary>
-    public static FixVerdict EvaluateQualityFix(bool runOk, string? commitSha, string? filesChangedJson, string? reportJson)
+    /// <param name="previousHeadSha">The branch head CI ran on before the fix. A run that reports
+    /// this same commit pushed nothing new (e.g. it only dirtied a submodule), so it is NoCommit.</param>
+    public static FixVerdict EvaluateQualityFix(bool runOk, string? commitSha, string? filesChangedJson, string? reportJson,
+        string? previousHeadSha = null)
     {
+        if (runOk && CiRanOn(commitSha, previousHeadSha))
+            return new FixVerdict(false, Reason.NoCommit, Array.Empty<string>(), commitSha!.Trim(),
+                ParseFiles(filesChangedJson), "", "");
         var (rejected, report, sha, files, summary) = ReadCommittedFix(runOk, commitSha, filesChangedJson, reportJson);
         if (rejected is not null) return rejected;
 

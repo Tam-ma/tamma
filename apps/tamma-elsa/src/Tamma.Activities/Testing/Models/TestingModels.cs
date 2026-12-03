@@ -251,6 +251,19 @@ public static class QualityScore
         return sum / weight;
     }
 
+    /// <summary>
+    /// The lint score (0-100) over the counts CI reported, or null when it reported neither. A
+    /// count CI did not report adds nothing and lends no allowance to the other.
+    /// </summary>
+    public static double? Lint(int? errors, int? warnings, int maxErrors, int maxWarnings)
+    {
+        if (errors is null && warnings is null) return null;
+        var total = (errors ?? 0) + (warnings ?? 0);
+        var allowed = (errors is null ? 0 : maxErrors) + (warnings is null ? 0 : maxWarnings);
+        if (total == 0) return 100;
+        return total <= allowed ? 100 : Math.Max(0, 100 - (total - allowed) * 10);
+    }
+
     /// <summary>The names of the quality numbers CI did not report (coverage, lint, security).</summary>
     public static IReadOnlyList<string> NotReported(CIResultsPayload ci)
     {

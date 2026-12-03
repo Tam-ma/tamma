@@ -15,6 +15,7 @@ using Tamma.Activities.Testing;
 using Tamma.Activities.Testing.Models;
 using Tamma.Api.Services.Agents;
 using Tamma.Core.Debugging;
+using Tamma.Core.Documents.Resume;
 
 namespace Tamma.ElsaServer.Workflows;
 
@@ -80,6 +81,7 @@ namespace Tamma.ElsaServer.Workflows;
 ///          (the commit the last CI run ran on; empty when the platform did not report it),
 ///          fixCommitSha (the accepted auto-fix commit, when a pass came after one)
 /// </summary>
+[ResumeBehavior(ResumeMode.BookmarkSuspend, SuspendActivities = new[] { typeof(WaitForAgentRunActivity) })]
 public class TestingWorkflow : WorkflowBase
 {
     protected override void Build(IWorkflowBuilder builder)
@@ -330,6 +332,15 @@ public class TestingWorkflow : WorkflowBase
         { Id = "HasRepoBranch", Name = "Repository And Branch Given?" };
         hasRepoBranch.SetDisplayText("Repository And Branch Given?");
 
+        // The fix run dispatches under the tenant; without one it cannot run: escalate.
+        var hasTenant = new FlowDecision(ctx => Guid.TryParse(tenantIdVar.Get(ctx), out var t) && t != Guid.Empty)
+        { Id = "HasTenant", Name = "Tenant Given?" };
+        hasTenant.SetDisplayText("Tenant Given?");
+
+        var setReasonNoTenant = SetReason("SetReasonNoTenant", "Set Reason: No Tenant",
+            escalationReasonVar, escalationDetailVar,
+            _ => TestingEvents.ReasonNoTenant, _ => "no tenant was given, so the auto-fix run could not be dispatched");
+
         var setReasonNoBranch = SetReason("SetReasonNoBranch", "Set Reason: No Branch",
             escalationReasonVar, escalationDetailVar,
             _ => DebugFixRun.Reason.NoBranch, _ => DebugFixRun.DetailFor(DebugFixRun.Reason.NoBranch));
@@ -340,7 +351,8 @@ public class TestingWorkflow : WorkflowBase
         {
             Id = "ApplyFix",
             Name = "Apply Auto-Fix (agent run)",
-            Repository = new Input<string>(ctx => repositoryVar.Get(ctx) ?? ""),
+            // owner/repo, the shape the dispatcher takes (the CI trigger normalizes the same way).
+            Repository = new Input<string>(ctx => TriggerCIActivity.NormalizeRepository(repositoryVar.Get(ctx) ?? "")),
             BranchName = new Input<string>(ctx => branchVar.Get(ctx) ?? ""),
             IssueNumber = new Input<int>(ctx => issueNumberVar.Get(ctx)),
             Task = new Input<string>(DebugFixRun.FixTask),
@@ -366,8 +378,10 @@ public class TestingWorkflow : WorkflowBase
         // from the persisted state once read.
         var readFix = new SetVariable<string>(fixCommitVar, ctx =>
         {
+            // The commit CI ran on before this fix: a run reporting it again pushed nothing new.
             var v = DebugFixRun.EvaluateQualityFix(
-                fixRunOkVar.Get(ctx), fixRunCommitVar.Get(ctx), fixRunFilesVar.Get(ctx), fixRunReportVar.Get(ctx));
+                fixRunOkVar.Get(ctx), fixRunCommitVar.Get(ctx), fixRunFilesVar.Get(ctx), fixRunReportVar.Get(ctx),
+                ciResultsVar.Get(ctx)?.HeadSha);
             fixRunReportVar.Set(ctx, null);
             fixFilesCountVar.Set(ctx, v.FilesChanged.Count);
             if (v.Accepted) return v.CommitSha;
@@ -761,7 +775,7 @@ public class TestingWorkflow : WorkflowBase
             checkCoverageCritical, checkLintCritical, checkSecurityCritical, generateReportCritical,
             setReasonCritical, setDetailCritical,
             // MajorIssues auto-fix loop
-            maxAttemptGuard, hasRepoBranch, setReasonNoBranch, applyFix, readFix, fixAccepted,
+            maxAttemptGuard, hasRepoBranch, setReasonNoBranch, hasTenant, setReasonNoTenant, applyFix, readFix, fixAccepted,
             emitAutofixCommitted, emitAutofixRejected,
             updateCodeIndex, incrementAttempt, reTriggerCI, reTriggerSucceeded, emitReCiTriggered,
             waitForCIRetry, storeRetryResults, setOutputRetryHeadSha, setOutputRetryCiConclusion, emitRetryResultsReceived,
@@ -859,7 +873,10 @@ public class TestingWorkflow : WorkflowBase
 
         // Guard True (budget left) -> repo+branch? -> fix run on the branch -> judge it
         Connect(flowchart, maxAttemptGuard, hasRepoBranch, "True");
-        Connect(flowchart, hasRepoBranch, applyFix, "True");
+        Connect(flowchart, hasRepoBranch, hasTenant, "True");
+        Connect(flowchart, hasTenant, applyFix, "True");
+        Connect(flowchart, hasTenant, setReasonNoTenant, "False");
+        Connect(flowchart, setReasonNoTenant, emitAutofixRejected);
         Connect(flowchart, hasRepoBranch, setReasonNoBranch, "False");
         Connect(flowchart, setReasonNoBranch, emitAutofixRejected);
         Connect(flowchart, applyFix, readFix, WaitForAgentRunActivity.OutcomeReceived);
@@ -943,6 +960,8 @@ public class TestingWorkflow : WorkflowBase
         // Every convergence point joins mutually exclusive branches (escalation reasons, the two
         // CI waits' timeouts, the two gate-failed paths), so each proceeds on the first branch.
         // Without this Elsa's implicit WaitAll join would never run them (see FlowJoins).
+        // FlowGraph tells forward from backward edges from the start node, so it must be set first.
+        flowchart.Start = initInputs;
         var graph = new FlowGraph(flowchart.Connections, flowchart.Start);
         FlowJoins.WaitAny(flowchart, flowchart.Activities
             .Where(a => graph.GetForwardInboundConnections(a).Count >= 2).ToArray());

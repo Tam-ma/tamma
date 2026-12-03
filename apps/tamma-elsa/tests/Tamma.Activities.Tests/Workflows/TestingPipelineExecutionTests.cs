@@ -40,6 +40,7 @@ public class TestingPipelineExecutionTests
     private const int Issue = 42;
     private const string BaseSha = "1111111111111111111111111111111111111111";
     private const string FixSha = "2222222222222222222222222222222222222222";
+    private const string FixSha2 = "3333333333333333333333333333333333333333";
 
     private const string GoodReceipt =
         """{"fixed":true,"summary":"fixed the lint errors","masking":[],"checks":[""" +
@@ -211,6 +212,69 @@ public class TestingPipelineExecutionTests
         _world.Fixes.Should().BeEmpty();
     }
 
+    [Test]
+    public async Task Two_fixes_that_leave_major_issues_end_at_the_escalation_terminal_with_retry_exhausted()
+    {
+        _world.FixCommits.Enqueue(FixSha);
+        _world.FixCommits.Enqueue(FixSha2);
+        await using var host = await HostAsync();
+        var id = await StartAsync(host);
+        await DeliverCiAsync(host, id, ciIndex: 0, headSha: BaseSha, extra: new() { ["LintErrors"] = 3 });
+        await DeliverFixAsync(host, fixIndex: 0);
+        await DeliverCiAsync(host, id, ciIndex: 1, headSha: FixSha, extra: new() { ["LintErrors"] = 2 });
+        await DeliverFixAsync(host, fixIndex: 1);
+        await DeliverCiAsync(host, id, ciIndex: 2, headSha: FixSha2, extra: new() { ["LintErrors"] = 1 });
+        var output = await OutputAsync(host, id);
+
+        output["passed"].Should().Be(false);
+        output["escalated"].Should().Be(true, "the escalation terminal runs after the loop, behind its first-branch join");
+        output["escalationReason"].Should().Be(TestingEvents.ReasonRetryExhausted);
+        _world.Fixes.Should().HaveCount(2);
+        _world.EventTypes().Should().Contain(TestingEvents.GateEscalated);
+    }
+
+    [Test]
+    public async Task A_fix_run_that_reports_the_pre_fix_head_pushed_nothing_and_escalates()
+    {
+        _world.FixCommits.Enqueue(BaseSha); // e.g. it only dirtied a submodule, so the runner made no commit
+        await using var host = await HostAsync();
+        var id = await StartAsync(host);
+        await DeliverCiAsync(host, id, ciIndex: 0, headSha: BaseSha, extra: new() { ["LintErrors"] = 3 });
+        await DeliverFixAsync(host);
+        var output = await OutputAsync(host, id);
+
+        output["passed"].Should().Be(false);
+        output["escalationReason"].Should().Be("fix-no-commit");
+        _world.Triggers.Should().Be(1);
+    }
+
+    [Test]
+    public async Task No_tenant_means_no_fix_run_and_an_escalation()
+    {
+        await using var host = await HostAsync();
+        var id = await StartAsync(host, tenant: "");
+        await DeliverCiAsync(host, id, ciIndex: 0, headSha: BaseSha, extra: new() { ["LintErrors"] = 3 });
+        var output = await OutputAsync(host, id);
+
+        output["passed"].Should().Be(false);
+        output["escalationReason"].Should().Be(TestingEvents.ReasonNoTenant);
+        _world.Fixes.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task A_repository_url_is_dispatched_as_owner_and_repo()
+    {
+        await using var host = await HostAsync();
+        var id = await StartAsync(host, repository: "https://github.com/acme/widgets.git");
+        await DeliverCiAsync(host, id, ciIndex: 0, headSha: BaseSha, extra: new() { ["LintErrors"] = 3 });
+        await DeliverFixAsync(host);
+        await DeliverCiAsync(host, id, ciIndex: 1, headSha: FixSha, extra: new() { ["LintErrors"] = 0 });
+        var output = await OutputAsync(host, id);
+
+        _world.Fixes.Single().Repository.Should().Be(Repo);
+        output["passed"].Should().Be(true);
+    }
+
     // ── CI_TRIGGERED.SUCCESS only after the trigger succeeded ─────────────────
 
     [Test]
@@ -238,6 +302,8 @@ public class TestingPipelineExecutionTests
         public bool TriggerFails { get; set; }
         public bool FixRunOk { get; set; } = true;
         public string FixCommit { get; set; } = FixSha;
+        /// <summary>Per-attempt commits; when empty every attempt reports <see cref="FixCommit"/>.</summary>
+        public ConcurrentQueue<string> FixCommits { get; } = new();
         public string FixReceipt { get; set; } = GoodReceipt;
         public string EventBodies() => string.Join("\n", Events);
         public List<string?> EventTypes() => ElsaRuntimeHarness.EventsIn(Events)
@@ -277,7 +343,8 @@ public class TestingPipelineExecutionTests
         return provider;
     }
 
-    private static async Task<string> StartAsync(IServiceProvider provider, string branch = Branch)
+    private static async Task<string> StartAsync(IServiceProvider provider, string branch = Branch,
+        string? tenant = null, string repository = Repo)
     {
         var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync();
         var response = await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
@@ -286,10 +353,10 @@ public class TestingPipelineExecutionTests
             Input = new Dictionary<string, object>
             {
                 ["SessionId"] = Guid.NewGuid(),
-                ["Repository"] = Repo,
+                ["Repository"] = repository,
                 ["Branch"] = branch,
                 ["SkillLevel"] = 3,
-                ["tenantId"] = Tenant.ToString(),
+                ["tenantId"] = tenant ?? Tenant.ToString(),
                 ["issueNumber"] = Issue,
             },
         });
@@ -335,10 +402,14 @@ public class TestingPipelineExecutionTests
         await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = bookmark!.Id, Input = input });
     }
 
-    private async Task DeliverFixAsync(IServiceProvider provider)
+    private async Task DeliverFixAsync(IServiceProvider provider, int fixIndex = 0)
     {
         AgentExecutionRequest? run = null;
-        await ElsaRuntimeHarness.UntilAsync(() => _world.Fixes.TryPeek(out run), "the auto-fix run");
+        await ElsaRuntimeHarness.UntilAsync(() =>
+        {
+            run = _world.Fixes.Skip(fixIndex).FirstOrDefault();
+            return run is not null;
+        }, $"auto-fix run #{fixIndex + 1}");
         var store = provider.GetRequiredService<IBookmarkStore>();
         var name = LifecycleBookmarks.ForAgentRun(Tenant.ToString(), Repo, run!.RunRef, run.SessionId);
         await ElsaRuntimeHarness.UntilAsync(async () =>
@@ -370,8 +441,9 @@ public class TestingPipelineExecutionTests
             if (!world.FixRunOk)
                 return Task.FromResult(new AgentExecutionResult(false, null, null, "", Array.Empty<string>(), 0, null, 0, 60,
                     "the agent step failed", null, request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions));
-            var files = string.IsNullOrEmpty(world.FixCommit) ? Array.Empty<string>() : new[] { "src/a.js" };
-            return Task.FromResult(new AgentExecutionResult(true, 7, null, world.FixCommit, files, files.Length, null, 10, 60,
+            var commit = world.FixCommits.TryDequeue(out var next) ? next : world.FixCommit;
+            var files = string.IsNullOrEmpty(commit) ? Array.Empty<string>() : new[] { "src/a.js" };
+            return Task.FromResult(new AgentExecutionResult(true, 7, null, commit, files, files.Length, null, 10, 60,
                 null, "fix", request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions, ReportJson: world.FixReceipt));
         }
     }

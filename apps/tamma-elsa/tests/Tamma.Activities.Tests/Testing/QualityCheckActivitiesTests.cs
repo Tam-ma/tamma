@@ -281,6 +281,27 @@ public class QualityCheckActivitiesTests
         result.Message.Should().Contain("not reported error(s)");
     }
 
+    [TestCase(3, null, 0, 5, 70.0)]   // 3 errors, warnings not reported: no warning allowance is lent
+    [TestCase(null, 4, 0, 5, 100.0)]  // only warnings, within their allowance
+    [TestCase(0, 0, 0, 5, 100.0)]
+    public void LintScore_UsesOnlyTheCountsCiReported(int? errors, int? warnings, int maxErrors, int maxWarnings, double expected)
+    {
+        QualityScore.Lint(errors, warnings, maxErrors, maxWarnings).Should().Be(expected);
+        QualityScore.Lint(null, null, maxErrors, maxWarnings).Should().BeNull();
+    }
+
+    [Test]
+    public async Task Report_AndEvaluation_ScorePartialLintTheSameWay()
+    {
+        var ci = ConclusionOnly(build: false);
+        ci.LintErrors = 3;
+
+        var report = await RunReportAsync(ci, skillLevel: 3, consecutivePasses: 0);
+
+        report.OverallScore.Should().BeApproximately((70 * 0.25) / 0.35, 0.01,
+            "lint (70) and build (0) are the reported parts; the warning allowance is not borrowed");
+    }
+
     // ── Harness ─────────────────────────────────────────────────────────────
 
     private static Task<CoverageCheckResult> RunCoverageAsync(CIResultsPayload ci, int level, double? overrideMin = null) =>

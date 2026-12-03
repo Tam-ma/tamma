@@ -623,7 +623,31 @@ public class TaxonomyDriftBuildTests
     /// members handles every container (Flowchart, Sequence, If, FlowDecision,
     /// labelled wrappers, …) without enumerating each type by hand.
     /// </summary>
-    private static IEnumerable<DispatchWorkflow> CollectDispatchWorkflows(IActivity root)
+    /// <summary>
+    /// Every runner run (<see cref="Tamma.Activities.AgentDispatch.WaitForAgentRunActivity"/>) whose
+    /// role and action are literals: the run performs that (role, action) in the customer's runner.
+    /// </summary>
+    internal static IReadOnlyList<DispatchPair> ScanRunnerRunActions()
+    {
+        var pairs = new List<DispatchPair>();
+        foreach (var workflow in DiscoverWorkflows())
+        {
+            var root = WorkflowTestHelper.BuildWorkflow(workflow).Object.Root;
+            if (root == null) continue;
+            foreach (var run in Collect<Tamma.Activities.AgentDispatch.WaitForAgentRunActivity>(root))
+            {
+                var role = run.Role?.Expression?.Value as string;
+                var action = run.Action?.Expression?.Value as string;
+                if (!string.IsNullOrEmpty(role) && !string.IsNullOrEmpty(action))
+                    pairs.Add(new DispatchPair(workflow.GetType().Name, run.Id ?? "<no-id>", role!, action!));
+            }
+        }
+        return pairs;
+    }
+
+    private static IEnumerable<DispatchWorkflow> CollectDispatchWorkflows(IActivity root) => Collect<DispatchWorkflow>(root);
+
+    private static IEnumerable<T> Collect<T>(IActivity root) where T : class, IActivity
     {
         var seen = new HashSet<object>(ReferenceEqualityComparer.Instance);
         var stack = new Stack<IActivity>();
@@ -635,8 +659,8 @@ public class TaxonomyDriftBuildTests
             if (activity == null || !seen.Add(activity))
                 continue;
 
-            if (activity is DispatchWorkflow dispatch)
-                yield return dispatch;
+            if (activity is T match)
+                yield return match;
 
             foreach (var child in ChildActivities(activity))
                 stack.Push(child);

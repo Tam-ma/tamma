@@ -64,8 +64,26 @@ public class TestingWorkflowTests
             "nothing is generated or committed in the API's workspace any more");
 
         HasEdge("MaxAttemptGuard", "True", "HasRepoBranch").Should().BeTrue();
-        HasEdge("HasRepoBranch", "True", "ApplyFix").Should().BeTrue();
+        HasEdge("HasTenant", "True", "ApplyFix").Should().BeTrue();
         HasEdge("HasRepoBranch", "False", "SetReasonNoBranch").Should().BeTrue();
+    }
+
+    [Test]
+    public void EveryConvergencePoint_IsAFirstBranchJoin()
+    {
+        // Without a start node FlowGraph sees no forward edges and no join would be inserted.
+        _flowchart.Start!.Id.Should().Be("InitTestingInputs");
+        var joins = _flowchart.Activities.OfType<FlowJoin>().Select(j => j.Id).ToList();
+        joins.Should().Contain(new[] { "EmitGateEscalatedJoin", "SetReasonTriggerFailedJoin", "SetReasonTimeoutJoin", "SetReasonGateFailedJoin", "EmitAutofixRejectedJoin" });
+    }
+
+    [Test]
+    public void AFixRunNeedsATenant()
+    {
+        HasEdge("HasRepoBranch", "True", "HasTenant").Should().BeTrue();
+        HasEdge("HasTenant", "True", "ApplyFix").Should().BeTrue();
+        HasEdge("HasTenant", "False", "SetReasonNoTenant").Should().BeTrue();
+        ReachableFrom("SetReasonNoTenant").Should().Contain("EmitAutofixRejected").And.NotContain("ApplyFix");
     }
 
     [Test]

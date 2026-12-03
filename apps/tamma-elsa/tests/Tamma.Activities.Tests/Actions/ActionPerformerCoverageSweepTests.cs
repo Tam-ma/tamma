@@ -154,7 +154,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:threat-model"] = new("Awaiting threat modeling workflow.", "41-19"),
             ["agent-action:track-impediments"] = new("Awaiting sprint impediment tracking workflow.", "41-6"),
             ["agent-action:triage-tech-debt"] = new("Awaiting tech-debt triage workflow.", "41-11"),
-            ["agent-action:update-changelog"] = new("Awaiting release changelog workflow.", "41-24"),
             ["agent-action:verify-acceptance"] = new("Awaiting acceptance verification workflow.", "41-15"),
             ["agent-action:write-api-docs"] = new("Awaiting API docs authoring workflow.", "41-25"),
             ["agent-action:write-postmortem"] = new("Awaiting postmortem authoring workflow.", "41-22"),
@@ -422,6 +421,19 @@ public class ActionPerformerCoverageSweepTests
                     $"agent-action:{normalized}",
                     $"MediatedLlmText.CompleteAsync in {rel}"));
             }
+        }
+
+        // 4b-i. Runner runs (WaitForAgentRunActivity with a literal role and action): the
+        //       customer's runner performs the action, e.g. debugging's and testing-pipeline's
+        //       developer/implement-fix and debugging's tester/write-regression-test.
+        foreach (var pair in TaxonomyDriftBuildTests.ScanRunnerRunActions())
+        {
+            var normalized = RolePhaseMap.NormalizePhase(pair.Action);
+            dispatchedActionWires.Add(normalized);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{normalized}",
+                $"runner run {pair.Workflow}.{pair.DispatchId} (role={pair.Role})"));
         }
 
         // 4b-ii. Diff-review panel lens dispatches resolved at runtime by
