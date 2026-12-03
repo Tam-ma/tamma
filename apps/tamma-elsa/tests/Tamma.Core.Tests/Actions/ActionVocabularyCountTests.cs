@@ -118,7 +118,7 @@ public class ActionVocabularyCountTests
         // 97 → 96: effect:deploy.uat retired.
         // 96 → 97 (release: + effect:release.run.start, the release start route — machinery).
         // 97 → 107 (db flow: + effect:db.read, db.write.{dev,qa,staging,prod}, db.migrate.{dev,qa,staging,prod}, db.approval.resume — the last is machinery).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(107);
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(108);
     }
 
     [Test]
@@ -182,7 +182,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_291()
+    public void TotalCatalogMembers_is_292()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -238,7 +238,7 @@ public class ActionVocabularyCountTests
         // 275 → 276 — effect 96 → 97 (release: + effect:release.run.start).
         // 276 → 278 — agent actions 97 → 99 (debug flows: + collect-telemetry, + generate-test-data).
         // 278 → 291 — agent-action 99 → 102, effect 97 → 107 (db flow).
-        ActionCatalog.All.Should().HaveCount(291);
-        ActionCatalog.ByKey.Should().HaveCount(291);
+        ActionCatalog.All.Should().HaveCount(292);
+        ActionCatalog.ByKey.Should().HaveCount(292);
     }
 }

@@ -362,7 +362,7 @@ public class ActionCatalogLevelTests
         // 76 → 77 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
         // 77 → 78 (release: + effect:release.run.start — machinery).
         // 78 → 79 (db flow: + effect:db.approval.resume — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(79);
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(80);
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));
     }

@@ -361,6 +361,8 @@ public class MediationClientEffectSweepTests
                 "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/cancel — Cancel the subscription for the member tenant."),
             [ExternalEffect.BillingSubscriptionChangeSeats] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/seats — Update the subscription seat count for the member tenant."),
+            [ExternalEffect.WorkflowTenantStart] = new(SiteKind.RouteOnly, null,
+                "POST /api/workflows/definitions/{definitionId}/start — Start an allowlisted workflow for the caller's tenant."),
 
             // ── In-process: no HTTP hop, so no route sweep can ever see them ──
             [ExternalEffect.ProcessSpawn] = new(SiteKind.InProcess, null,

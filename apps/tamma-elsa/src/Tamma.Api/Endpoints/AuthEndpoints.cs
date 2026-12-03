@@ -1631,6 +1631,11 @@ public static class AuthEndpoints
         ["admin"] = "admin:access",
     };
 
+    private static readonly HashSet<string> PlatformOnlyServices = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "elsa",
+    };
+
     public static Task<IResult> RoleCheck(
         [FromQuery] string? service,
         ClaimsPrincipal principal)
@@ -1644,6 +1649,18 @@ public static class AuthEndpoints
         if (!ServicePermissionMap.TryGetValue(service, out var permission))
             return Task.FromResult(Results.BadRequest(
                 new { error = $"Unknown service: {service}" }));
+
+        // elsa.tamma.dev forwards to the engine with its admin API key, so it
+        // can start any workflow for any tenant. Only platform admins pass;
+        // tenants start workflows through POST
+        // /api/workflows/definitions/{definitionId}/start.
+        if (PlatformOnlyServices.Contains(service))
+        {
+            var platformRole = principal.FindFirst("platformRole")?.Value;
+            return Task.FromResult(string.Equals(platformRole, "platform_admin", StringComparison.Ordinal)
+                ? Results.Ok(new RoleCheckResponse(true, "platform_admin"))
+                : Results.Json(new { error = "Insufficient role" }, statusCode: 403));
+        }
 
         var role = principal.FindFirst("role")?.Value
             ?? principal.FindFirst(ClaimTypes.Role)?.Value

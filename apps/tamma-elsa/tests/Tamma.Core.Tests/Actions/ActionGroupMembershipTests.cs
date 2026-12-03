@@ -345,6 +345,7 @@ public class ActionGroupMembershipTests
             "effect:billing.subscription.change",
             "effect:billing.subscription.cancel",
             "effect:billing.subscription.seats",
+            "effect:workflow.tenant.start",
         };
         // The 29 automation members outside the secrets group (Epic 31 P2 added
         // the driver-cache invalidator + the installation-bridge backfill; 41-30 added
@@ -373,7 +374,7 @@ public class ActionGroupMembershipTests
         // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
         // 78 → 79 (release: + effect:release.run.start).
         // 79 → 80 (db flow: + effect:db.approval.resume).
-        expected.Should().HaveCount(80, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 6 billing effects + 35 automation + 11 platform tasks");
+        expected.Should().HaveCount(81, "1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 6 billing effects + 35 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
@@ -436,7 +437,7 @@ public class ActionGroupMembershipTests
             // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
             // 78 → 79 (release: + effect:release.run.start).
             // 79 → 80 (db flow: + effect:db.approval.resume).
-            [ActionGroup.PlatformAutomation] = 80,
+            [ActionGroup.PlatformAutomation] = 81,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -468,7 +469,7 @@ public class ActionGroupMembershipTests
         // 276 → 278 (debug flows): planning-and-analysis 37 → 38 (+collect-telemetry), authoring 24 → 25 (+generate-test-data).
         // 278 → 291 (db flow): authoring +1, review-and-acceptance +1, command-execution +1,
         // deploy-control +9, platform-automation +1.
-        counts.Values.Sum().Should().Be(291);
+        counts.Values.Sum().Should().Be(292);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }
