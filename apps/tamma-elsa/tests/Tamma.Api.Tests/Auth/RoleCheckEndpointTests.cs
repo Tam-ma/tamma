@@ -50,28 +50,44 @@ public class RoleCheckEndpointTests
         return ctx.Response.StatusCode;
     }
 
-    // ─── Service: elsa (admin/owner) ────────────────────────────────────────
+    // ─── Service: elsa (platform admins only) ───────────────────────────────
+    // The Elsa proxy injects the engine's admin API key, so a tenant
+    // admin/owner must not pass; only platformRole=platform_admin does.
+
+    private static ClaimsPrincipal PlatformAdmin(string role = "member") =>
+        new(new ClaimsIdentity(new[]
+        {
+            new Claim("role", role),
+            new Claim("platformRole", "platform_admin"),
+        }, "Test"));
+
+    [TestCase("admin")]
+    [TestCase("owner")]
+    [TestCase("member")]
+    public async Task Elsa_TenantRoleWithoutPlatformAdmin_Returns403(string role)
+    {
+        var result = await AuthEndpoints.RoleCheck("elsa", PrincipalWithRole(role));
+        var status = await ExecuteAsync(result);
+        status.Should().Be((int)HttpStatusCode.Forbidden);
+    }
 
     [Test]
-    public async Task Elsa_AdminRole_Returns200()
+    public async Task Elsa_PlatformAdmin_Returns200()
     {
-        var result = await AuthEndpoints.RoleCheck("elsa", PrincipalWithRole("admin"));
+        var result = await AuthEndpoints.RoleCheck("elsa", PlatformAdmin());
         var status = await ExecuteAsync(result);
         status.Should().Be((int)HttpStatusCode.OK);
     }
 
     [Test]
-    public async Task Elsa_OwnerRole_Returns200()
+    public async Task Elsa_PlatformRoleUser_Returns403()
     {
-        var result = await AuthEndpoints.RoleCheck("elsa", PrincipalWithRole("owner"));
-        var status = await ExecuteAsync(result);
-        status.Should().Be((int)HttpStatusCode.OK);
-    }
-
-    [Test]
-    public async Task Elsa_MemberRole_Returns403()
-    {
-        var result = await AuthEndpoints.RoleCheck("elsa", PrincipalWithRole("member"));
+        var principal = new ClaimsPrincipal(new ClaimsIdentity(new[]
+        {
+            new Claim("role", "owner"),
+            new Claim("platformRole", "user"),
+        }, "Test"));
+        var result = await AuthEndpoints.RoleCheck("elsa", principal);
         var status = await ExecuteAsync(result);
         status.Should().Be((int)HttpStatusCode.Forbidden);
     }
@@ -153,7 +169,7 @@ public class RoleCheckEndpointTests
     [Test]
     public async Task ServiceName_IsCaseInsensitive()
     {
-        var result = await AuthEndpoints.RoleCheck("ELSA", PrincipalWithRole("admin"));
+        var result = await AuthEndpoints.RoleCheck("LOGS", PrincipalWithRole("admin"));
         var status = await ExecuteAsync(result);
         status.Should().Be((int)HttpStatusCode.OK);
     }

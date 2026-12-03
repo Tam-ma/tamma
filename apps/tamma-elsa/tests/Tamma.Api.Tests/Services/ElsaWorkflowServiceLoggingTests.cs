@@ -12,8 +12,9 @@ namespace Tamma.Api.Tests.Services;
 /// must NEVER log the dispatch input's values. The rotate-secret dispatch puts
 /// the operator's NEW secret plaintext under the <c>newPlaintext</c> key; the
 /// previous code destructured the entire dict (<c>{@Input}</c>) at Information
-/// level, leaking the plaintext in cleartext. The fix logs the workflow name +
-/// the input KEY SET only (sensitive keys shown as <c>name=[redacted]</c>).
+/// level, leaking the plaintext in cleartext. The service now logs the workflow
+/// name and the input key COUNT only: keys can be caller-chosen text (the
+/// tenant start route), so they are not logged either.
 ///
 /// <para>The log line runs BEFORE the ELSA health-check / HTTP call, so we can
 /// capture it then let the (no-network) dispatch fail — the assertion is on the
@@ -46,54 +47,38 @@ public sealed class ElsaWorkflowServiceLoggingTests
     }
 
     [Test]
-    public void StartWorkflow_NeverLogsPlaintext_LogsRedactedKeySet()
+    public void StartWorkflow_NeverLogsInputValues()
     {
         var (svc, logs) = Build();
 
         var input = new Dictionary<string, object>
         {
             ["secretId"] = Guid.NewGuid().ToString(),
-            ["rotationCorrelationId"] = "rot_abc",
-            ["operatorUserId"] = Guid.NewGuid().ToString(),
             ["graceWindowSeconds"] = 900L,
             ["newPlaintext"] = Plaintext, // <- must never reach a log
         };
 
-        // The "Starting workflow ... with input keys" log line is the FIRST
-        // statement in StartWorkflowAsync and is emitted synchronously before
-        // any await (the health check / HTTP call). Kick the call off and
-        // observe the log without waiting out the (no-server) health-check
-        // retry loop. The background task's eventual failure is irrelevant —
-        // observe it so it doesn't surface as an unobserved task exception.
+        // The log line is emitted synchronously before the first await (the
+        // health check), so it is captured without waiting out the retries.
         var pending = svc.StartWorkflowAsync("rotate-secret", input);
         pending.ContinueWith(static t => _ = t.Exception, TaskScheduler.Default);
 
         var all = string.Join("\n", logs.Messages);
 
-        // CRITICAL: the plaintext must NOT appear in ANY captured log message.
         all.Should().NotContain(Plaintext);
-        // The sensitive key's PRESENCE is auditable, redacted.
-        all.Should().Contain("newPlaintext=[redacted]");
-        // Non-sensitive keys are listed by name (no values) so the dispatch is
-        // still observable.
-        all.Should().Contain("secretId");
-        all.Should().Contain("rotationCorrelationId");
-        // The workflow name is logged.
         all.Should().Contain("rotate-secret");
+        all.Should().Contain("3 input keys");
     }
 
     [Test]
-    public void StartWorkflow_RedactsAnySensitiveKeyPattern()
+    public void StartWorkflow_NeverLogsInputKeyNames()
     {
         var (svc, logs) = Build();
 
         var input = new Dictionary<string, object>
         {
+            ["acme-customer-42"] = "x",
             ["apiKey"] = "sk-should-not-appear",
-            ["userPassword"] = "pw-should-not-appear",
-            ["authToken"] = "tok-should-not-appear",
-            ["dbSecret"] = "secret-should-not-appear",
-            ["plainField"] = "ok-to-list-name-only",
         };
 
         var pending = svc.StartWorkflowAsync("some-workflow", input);
@@ -101,15 +86,10 @@ public sealed class ElsaWorkflowServiceLoggingTests
 
         var all = string.Join("\n", logs.Messages);
 
+        all.Should().NotContain("acme-customer-42");
+        all.Should().NotContain("apiKey");
         all.Should().NotContain("sk-should-not-appear");
-        all.Should().NotContain("pw-should-not-appear");
-        all.Should().NotContain("tok-should-not-appear");
-        all.Should().NotContain("secret-should-not-appear");
-        // Value of the plain field is also never logged (keys only), but its
-        // name is.
-        all.Should().NotContain("ok-to-list-name-only");
-        all.Should().Contain("plainField");
-        all.Should().Contain("apiKey=[redacted]");
+        all.Should().Contain("2 input keys");
     }
 
     /// <summary>

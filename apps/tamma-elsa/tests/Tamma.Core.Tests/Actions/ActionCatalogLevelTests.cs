@@ -376,7 +376,8 @@ public class ActionCatalogLevelTests
         // 77 → 78 (release: + effect:release.run.start — machinery).
         // 78 → 79 (db flow: + effect:db.approval.resume — machinery).
         // 79 → 80 (access flows: + effect:access.request.decide — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(80);
+        // 80 → 81 (+ effect:workflow.tenant.start — machinery).
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(81);
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));
     }

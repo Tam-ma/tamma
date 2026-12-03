@@ -3508,6 +3508,12 @@ workflows.MapPost("/instances/{id}/cancel", WorkflowEndpoints.CancelInstance).Re
 // (workflows:delete -> ["owner"]). Cancel stays admin/owner via WorkflowsManage.
 workflows.MapDelete("/instances/{id}", WorkflowEndpoints.DeleteInstance).RequireAuthorization("WorkflowsDelete");
 workflows.MapGet("/instances/{id}/events", WorkflowEndpoints.GetInstanceEvents);
+// Tenant-scoped Elsa workflow start: closed allowlist, caller's tenant forced
+// into the input. Tenants start workflows here; the raw Elsa proxy
+// (elsa.tamma.dev) is platform-admin only.
+workflows.MapPost("/definitions/{definitionId}/start", TenantWorkflowStartEndpoints.Start)
+    .RequireAuthorization("WorkflowsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.WorkflowTenantStart.ToWire()));
 
 // ── ADL human gates (IMPORTANT-2) ──
 // Lets a human DRIVE the merge-approval gate of the autonomous loop. Resumes the

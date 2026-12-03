@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.9.0
+# tamma-runner-version: 1.9.1
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
