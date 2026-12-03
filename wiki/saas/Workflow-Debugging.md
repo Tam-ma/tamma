@@ -5,7 +5,7 @@
 | **Definition ID** | `debugging` |
 | **Class** | `DebuggingWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DebuggingWorkflow.cs` |
-| **Started by** | [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry) (`TddWithDebugRetryWorkflow.cs:290`, mode `TddFailure`), [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:199`, mode `RuntimeError`) and [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:553`, mode `BugInvestigation`). All wait for completion. |
+| **Started by** | [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry) (`TddWithDebugRetryWorkflow.cs:290`, mode `TddFailure`), [CI With Debug Retry](Workflow-CI-With-Debug-Retry) (`CiWithDebugRetryWorkflow.cs:199`, mode `RuntimeError`) [Mentorship](Workflow-Mentorship) (`MentorshipWorkflow.cs:553`, mode `BugInvestigation`) and [Debug By Environment](Workflow-Debug-By-Environment) (mode `BugInvestigation`, with the redacted evidence and the reproduction in `errorOutput`). All wait for completion. |
 | **Waits** | On its children, and up to 15 seconds for context collection |
 
 Line references without a path point into the source file above.

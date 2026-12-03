@@ -40,7 +40,8 @@ public class AgentActionTests
         // 4 ux_designer + triage-tech-debt/design-system (architect) + triage-pr
         // (senior_developer) + manage-regression (tester) + incident-rootcause (devops)).
         // branch-sync — 96 → 97: developer resolve-conflicts.
-        Enum.GetValues<AgentAction>().Length.Should().Be(97);
+        // debug flows — 97 → 99: devops collect-telemetry, tester generate-test-data.
+        Enum.GetValues<AgentAction>().Length.Should().Be(99);
     }
 
     [TestCase("context-scan", AgentAction.ContextScan)]

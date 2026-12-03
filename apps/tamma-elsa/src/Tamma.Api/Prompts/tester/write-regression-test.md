@@ -1,10 +1,18 @@
 ---
-variables: testTarget, sourceCode, conventions
+variables: workItemJson, currentTask, testTarget, sourceCode, conventions
 enableTools: true
 maxTokens: 8192
 version: 2
 ---
-Write a regression test that reproduces the defect described in the test target below.
+Write a regression test that reproduces the defect described below. Do not fix the defect.
+
+<work_item>
+{{workItemJson}}
+</work_item>
+
+<current_task>
+{{currentTask}}
+</current_task>
 
 <test_target>
 {{testTarget}}
@@ -18,12 +26,17 @@ Write a regression test that reproduces the defect described in the test target 
 {{conventions}}
 </conventions>
 
-The test fails against the current broken behaviour and passes only once the fix is in. Assert the correct behaviour, so the test keeps guarding it. Use the test framework and file layout the repository already uses; read existing tests with your tools to match them.
+The defect is described by whichever of these inputs is supplied. `<current_task>` may carry the symptom, redacted evidence, an earlier reproduction, and notes from a `previousAttempt`; when it has a `previousAttempt`, that attempt did not reproduce the defect, so try a different approach.
 
-Write the tests with your file-editing tools and run them. If you have no file-editing tool, output each test file in full as a fenced block whose info string is the file path:
+The test fails against the current behaviour and passes only once the defect is fixed. Assert the correct behaviour, so the test keeps guarding it. Use the test framework and file layout the repository already uses; read existing tests with your tools to match them. Copy no user data, secret or token from the evidence into the test.
 
-```path/to/test/file
-(complete file contents)
+Write the test with your file-editing tools and run it. When you work in a checkout, also write `.tamma/report.json` as JSON and nothing else:
+```json
+{
+  "reproduced": true,
+  "how": "the test you added and the command that runs it"
+}
 ```
+`reproduced` is a boolean, and it is `true` only when you ran the test and it failed for the reason the defect describes. When it is `false`, say in `how` what you tried and what happened.
 
-End with a short plain-text report: the test files, the command you ran, and its result. If you could not run the tests, say so instead of reporting a result. If `<test_target>` does not say what to test, write no tests and say what is missing.
+If the inputs do not describe a defect, write no test and say what is missing.

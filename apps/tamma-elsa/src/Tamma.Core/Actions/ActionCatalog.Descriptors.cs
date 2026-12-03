@@ -175,6 +175,8 @@ public static partial class ActionCatalog
         Agent(AgentAction.PlanTestStrategy, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Test strategy", "Decide the testing approach; ordering/analysis, not a binding artifact (43-3 D5.3).", min: 5),
         Agent(AgentAction.WriteTestCases, ActionGroup.Authoring, ActionRisk.Mutating, "Write test cases", "Author test-case code/specs (authoring — 43-3 D5.2).", min: 25),
         Agent(AgentAction.WriteRegressionTest, ActionGroup.Authoring, ActionRisk.Mutating, "Write regression test", "Author a regression test pinning a fixed defect (authoring — 43-3 D5.2).", min: 25),
+        // debug-without-data — commits fake fixtures built from a data shape (never prod values). Level 25: write code on a branch.
+        Agent(AgentAction.GenerateTestData, ActionGroup.Authoring, ActionRisk.Mutating, "Generate test data", "Build fake fixtures from a data shape and replay a failure locally; never copies prod values.", min: 25),
         Agent(AgentAction.ExploratoryTest, ActionGroup.CiAndTest, ActionRisk.Command, "Exploratory test", "Execute exploratory testing against the system (executing, not writing tests).", min: 30),
         Agent(AgentAction.VerifyAcceptance, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Verify acceptance", "Verify delivered work against its acceptance criteria.", min: 40),
         Agent(AgentAction.CodeReviewCoverage, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Coverage review", "Coverage-focused review verdict on a change.", min: 40),
@@ -224,6 +226,8 @@ public static partial class ActionCatalog
         Agent(AgentAction.ReviewOperability, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Operability review", "Verdict on operational readiness.", min: 40),
         // Story 41-1a — 41-22: root-cause an incident to a Diagnosis; produces understanding, like debug-rootcause.
         Agent(AgentAction.IncidentRootcause, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident root cause", "Analyze an operational incident to its root cause (produces a Diagnosis; diagnose-incident stays the triage-panel lens).", min: 5),
+        // debug-by-environment — reads logs, metrics and traces (redacted in prod); a read-only runner task. Level 5: read-only analysis.
+        Agent(AgentAction.CollectTelemetry, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Collect telemetry", "Read an environment's logs, metrics and traces around a symptom (redacted in prod); changes nothing.", min: 5),
 
         Agent(AgentAction.SummarizeChanges, ActionGroup.Docs, ActionRisk.Mutating, "Summarize changes", "Write a change summary for an audience.", min: 15),
         Agent(AgentAction.WriteUserDocs, ActionGroup.Docs, ActionRisk.Mutating, "Write user docs", "Write end-user documentation.", min: 15),

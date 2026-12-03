@@ -94,6 +94,8 @@ public enum AgentAction
     [Wire("review-testability")] ReviewTestability,
     // Story 41-1a — 41-16's regression/flaky-test management cell.
     [Wire("manage-regression")] ManageRegression,
+    // debug-without-data — fake data built from a data shape, never from prod values.
+    [Wire("generate-test-data")] GenerateTestData,
 
     // security
     [Wire("threat-model")] ThreatModel,
@@ -120,6 +122,8 @@ public enum AgentAction
     // Story 41-1a — 41-22's Diagnosis producer. Distinct from diagnose-incident,
     // which is the triage-panel review lens (RolePhaseMap.GetTriageActionForRole).
     [Wire("incident-rootcause")] IncidentRootcause,
+    // debug-by-environment — read an environment's logs, metrics and traces (redacted in prod).
+    [Wire("collect-telemetry")] CollectTelemetry,
 
     // tech_writer
     [Wire("summarize-changes")] SummarizeChanges,
