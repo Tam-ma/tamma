@@ -349,6 +349,10 @@ public class TemplateExampleConformanceTests
             [("architect", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
             // ---- branch-sync: the agent edits files on the runner; its report is a runner file ----
             [("developer", "resolve-conflicts")] = "file edits on the runner plus a .tamma/conflicts.json report the runner itself checks; no document type",
+            // ---- db flow: runner work whose result is a .tamma/report.json the flow parses ----
+            [("developer", "query-data")] = "database steps on the runner; a .tamma/report.json read by DbWork.Parse* (counts only, no rows); no document type",
+            [("developer", "write-migration")] = "migration files on the runner plus a .tamma/report.json read by DbWork.ParseMigration; no document type",
+            [("senior_developer", "review-migration")] = "a {decision, concerns} .tamma/report.json read by DbWork.ParseReview; no document type",
             // ---- logging flows: the agent edits files on the runner; the plan run's report is a runner file ----
             [("developer", "add-observability")] = "file edits on the runner (logging code and its test); add-logging reads only the run's success flag",
             [("devops", "plan-observability")] = "a plan document in the repo plus a .tamma/report.json {backend, summary, cost, planPath} read by ObservabilityPlan.Parse; no document type",

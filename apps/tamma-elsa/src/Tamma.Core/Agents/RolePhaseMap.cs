@@ -95,7 +95,9 @@ public static class RolePhaseMap
                 AgentAction.MentorFeedback,
                 AgentAction.DecomposeIssue,
                 // Story 41-1a — 41-17's PR-triage queue cell.
-                AgentAction.TriagePr),
+                AgentAction.TriagePr,
+                // db flow — the data-loss review of a migration.
+                AgentAction.ReviewMigration),
 
             // developer — implementation
             [AgentRole.Developer] = FreezeSet(
@@ -117,6 +119,9 @@ public static class RolePhaseMap
                 AgentAction.TriageContextScan,
                 // branch-sync — resolve merge conflicts with the base branch.
                 AgentAction.ResolveConflicts,
+                // db flow — database steps and migrations.
+                AgentAction.QueryData,
+                AgentAction.WriteMigration,
                 // add-logging — add the missing log, span or metric.
                 AgentAction.AddObservability),
 

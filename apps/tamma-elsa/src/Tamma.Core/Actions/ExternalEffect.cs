@@ -261,6 +261,37 @@ public enum ExternalEffect
     /// LLM-tool-loop limitation as <see cref="DeployPromoteProd"/>.</summary>
     [Wire("deploy.rollback")] DeployRollback,
 
+    // ── db flow — work on a project's database, gated per target environment like
+    //    deploy.*. The work runs in the project's own runner (DbWorkflow); these keys
+    //    gate it. local is never gated; an unlabelled environment counts as prod. ──
+
+    /// <summary>Read a project's database (any environment) — <c>Tamma.ElsaServer/Workflows/DbWorkflow</c>.</summary>
+    [Wire("db.read")] DbRead,
+
+    /// <summary>Change rows (update / delete) in the <c>dev</c> database — DbWorkflow.</summary>
+    [Wire("db.write.dev")] DbWriteDev,
+
+    /// <summary>Change rows in the <c>qa</c> database — DbWorkflow.</summary>
+    [Wire("db.write.qa")] DbWriteQa,
+
+    /// <summary>Change rows in the <c>staging</c> database — DbWorkflow.</summary>
+    [Wire("db.write.staging")] DbWriteStaging,
+
+    /// <summary>Change rows in the <c>prod</c> database — DbWorkflow.</summary>
+    [Wire("db.write.prod")] DbWriteProd,
+
+    /// <summary>Apply migrations to the <c>dev</c> database — DbWorkflow.</summary>
+    [Wire("db.migrate.dev")] DbMigrateDev,
+
+    /// <summary>Apply migrations to the <c>qa</c> database — DbWorkflow.</summary>
+    [Wire("db.migrate.qa")] DbMigrateQa,
+
+    /// <summary>Apply migrations to the <c>staging</c> database — DbWorkflow.</summary>
+    [Wire("db.migrate.staging")] DbMigrateStaging,
+
+    /// <summary>Apply migrations to the <c>prod</c> database — DbWorkflow.</summary>
+    [Wire("db.migrate.prod")] DbMigrateProd,
+
     /// <summary>prod-logging-setup — deploy a new production logging setup (zone level 90).
     /// Seam E gates it in <c>Tamma.ElsaServer/Workflows/ProdLoggingSetupWorkflow</c> after a
     /// person merges the setup pull request; the deploy itself is deployment-pipeline's.</summary>
@@ -564,6 +595,10 @@ public enum ExternalEffect
     // ── release — start the release workflow on command (machinery) ──
     /// <summary><c>POST /api/releases/start</c> — <c>ReleaseEndpoints.Start</c>.</summary>
     [Wire("release.run.start")] ReleaseRunStart,
+
+    // ── db flow — a person answers a database step's approval wait (machinery) ──
+    /// <summary><c>POST /api/adl/db-approval/resume</c> — <c>AdlEndpoints.ResumeDbApproval</c>.</summary>
+    [Wire("db.approval.resume")] DbApprovalResume,
 
     [Wire("billing.webhook.receive")] BillingWebhookReceive,
     [Wire("billing.webhook.replay")] BillingWebhookReplay,

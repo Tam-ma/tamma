@@ -104,8 +104,9 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 59 | **Docs Task** | `docs-task` | tech_writer writes and reviews docs for a docs task or a code change; never blocks the merge, undone docs file an issue | [Details](Workflow-Docs-Task) |
 | 60 | **Debug By Environment** | `debug-by-environment` | Picks how to debug from where the bug lives; prod only from redacted telemetry, then reproduced locally; no telemetry files a finding | [Details](Workflow-Debug-By-Environment) |
 | 61 | **Debug Without Data** | `debug-without-data` | Reproduces a prod failure locally with fake data built from the shape of redacted telemetry; never copies prod data | [Details](Workflow-Debug-Without-Data) |
-| 62 | **Add Logging** | `add-logging` | Add a missing log, span or metric where debugging found a blind spot; a data check keeps secrets and user data out of logs; a person merges | [Details](Workflow-Add-Logging) |
-| 63 | **Production Logging Setup** | `prod-logging-setup` | Once per project: plan, implement and data-check logging as code, a person merges, the governance gate decides the deploy; then a scheduled check | [Details](Workflow-Prod-Logging-Setup) |
+| 62 | **Database** | `db` | Read, update, delete, schema change and migration apply on a project's database from its runner: access table per environment, dry run, recent-backup check, human approval for prod | [Details](Workflow-Database) |
+| 63 | **Add Logging** | `add-logging` | Add a missing log, span or metric where debugging found a blind spot; a data check keeps secrets and user data out of logs; a person merges | [Details](Workflow-Add-Logging) |
+| 64 | **Production Logging Setup** | `prod-logging-setup` | Once per project: plan, implement and data-check logging as code, a person merges, the governance gate decides the deploy; then a scheduled check | [Details](Workflow-Prod-Logging-Setup) |
 
 ## Who starts what
 
@@ -147,6 +148,7 @@ Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
 Started by a tenant schedule: Branch Cleanup, Dependency Updates, Release, Production Logging Setup (check)
 Started on command or by a tenant schedule: Release → CI With Debug Retry, Deployment Pipeline
+Database (no in-repo starter yet) → Branch Creation, Create Issues, Pull Request, CI With Debug Retry, Merge Approval
 Started on command: Add Logging → Pull Request, CI With Debug Retry, Deployment Pipeline;
   Production Logging Setup → Pull Request, CI With Debug Retry, Deployment Pipeline
 Create Tenant has no in-repo starter.

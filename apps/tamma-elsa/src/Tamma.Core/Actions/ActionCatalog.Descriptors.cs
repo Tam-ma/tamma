@@ -171,6 +171,11 @@ public static partial class ActionCatalog
         // the data check and the human merge come before anything reaches production.
         Agent(AgentAction.AddObservability, ActionGroup.Authoring, ActionRisk.Mutating, "Add observability", "Add structured logging, a trace span or a metric where debugging found a gap.", min: 25),
         Agent(AgentAction.ResolveConflicts, ActionGroup.Authoring, ActionRisk.Mutating, "Resolve merge conflicts", "Resolve conflicts after merging the base branch into a Tamma branch.", min: 25),
+        // db flow — the agent work of a database step. The environment gate is on the
+        // effect:db.* keys; these cells say who does the work.
+        Agent(AgentAction.QueryData, ActionGroup.CommandExecution, ActionRisk.Command, "Run a database step", "Read, dry-run, run a checked write or apply migrations on a project's database from its runner (the environment gate is effect:db.*).", min: 40),
+        Agent(AgentAction.WriteMigration, ActionGroup.Authoring, ActionRisk.Mutating, "Write a migration", "Write a migration with its down step in the project's migration tool and test it on a throwaway database.", min: 25),
+        Agent(AgentAction.ReviewMigration, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Migration data-loss review", "Verdict on whether a migration can lose data or break a running app.", min: 40),
         Agent(AgentAction.SelfReview, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Self review", "The author's own pre-submission review verdict.", min: 40),
         Agent(AgentAction.ReviewFeasibility, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Feasibility review", "Verdict on whether a plan is feasible as written.", min: 40),
         Agent(AgentAction.TriageContextScan, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Triage context scan", "The Findings-producing triage context scan (document contract; Story 39-15 D5).", min: 5),
@@ -597,6 +602,29 @@ public static partial class ActionCatalog
             "Tamma.ElsaServer.Workflows.ProdLoggingSetupWorkflow — setup deploy gate", reversible: false, min: 90),
         Effect(ExternalEffect.DeployRollback, ActionGroup.DeployControl, ActionRisk.Destructive, "Roll back production", "Production rollback branch (same LLM-tool-loop limitation as promote).",
             "Tamma.ElsaServer.Workflows.DeploymentPipelineWorkflow — RollbackProduction branch", reversible: false, min: 95),
+        // db flow — per-environment database keys, the db twins of deploy.*. Access table:
+        // read is automatic everywhere (prod reads use a read-only role and no user-data
+        // columns); writes and migrations are automatic in dev / qa, "ask" in staging (85, the
+        // dial decides), and a person in prod (95). local is never gated; an unlabelled
+        // environment counts as prod. A missing recent backup stops staging / prod work.
+        Effect(ExternalEffect.DbRead, ActionGroup.DeployControl, ActionRisk.ReadOnly, "Read a database", "Read a project's database from its runner (prod: read-only role, no user-data columns).",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — read", min: 10),
+        Effect(ExternalEffect.DbWriteDev, ActionGroup.DeployControl, ActionRisk.Command, "Change rows in dev", "Checked update / delete in the dev database (dry run, then a count-checked write).",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — write, dev", min: 60),
+        Effect(ExternalEffect.DbWriteQa, ActionGroup.DeployControl, ActionRisk.Command, "Change rows in qa", "Checked update / delete in the qa database.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — write, qa", min: 65),
+        Effect(ExternalEffect.DbWriteStaging, ActionGroup.DeployControl, ActionRisk.Destructive, "Change rows in staging", "Checked update / delete in the staging database; needs a recent backup.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — write, staging", reversible: false, min: 85),
+        Effect(ExternalEffect.DbWriteProd, ActionGroup.DeployControl, ActionRisk.Destructive, "Change rows in prod", "Checked update / delete in the prod database; needs a recent backup and normally a person.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — write, prod", reversible: false, min: 95),
+        Effect(ExternalEffect.DbMigrateDev, ActionGroup.DeployControl, ActionRisk.Command, "Migrate dev", "Apply merged migrations to the dev database and check the schema.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, dev", min: 60),
+        Effect(ExternalEffect.DbMigrateQa, ActionGroup.DeployControl, ActionRisk.Command, "Migrate qa", "Apply merged migrations to the qa database and check the schema.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, qa", min: 65),
+        Effect(ExternalEffect.DbMigrateStaging, ActionGroup.DeployControl, ActionRisk.Destructive, "Migrate staging", "Apply merged migrations to the staging database; needs a recent backup.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, staging", reversible: false, min: 85),
+        Effect(ExternalEffect.DbMigrateProd, ActionGroup.DeployControl, ActionRisk.Destructive, "Migrate prod", "Apply merged migrations to the prod database; needs a recent backup and normally a person.",
+            "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, prod", reversible: false, min: 95),
         // Story 41-30 (D8) — the scheduled-trigger admin mutations. Grouped
         // platform-automation (43-3's grouping for the seam): the consequence
         // at completion is arming/changing/stopping platform automation, not a
@@ -794,6 +822,11 @@ public static partial class ActionCatalog
         // publishing the release is gated separately by git.release.create.
         Effect(ExternalEffect.ReleaseRunStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start a release", "Start the release workflow for one repository.",
             "POST /api/releases/start — ReleaseEndpoints.Start", machinery: true),
+
+        // db flow — a tenant owner/admin approves or rejects a database step. Machinery: a
+        // person's answer; the database work itself is gated by the effect:db.* keys.
+        Effect(ExternalEffect.DbApprovalResume, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Answer a database approval", "Approve or reject a database step that the access table sent to a person.",
+            "POST /api/adl/db-approval/resume — AdlEndpoints.ResumeDbApproval", machinery: true),
 
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),

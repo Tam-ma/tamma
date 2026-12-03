@@ -88,6 +88,14 @@ public interface IElsaWorkflowService
         string? stage = null, string? releaseTag = null);
 
     /// <summary>
+    /// db flow — resume a database step waiting for a person. The engine looks up the
+    /// tenant + repository + issue bookmark (<c>db-approval-…</c>), so a caller only reaches a
+    /// wait in its own tenant. A 404 (nothing waiting) is <see cref="MergeApprovalResumeResult.GateNotFound"/>.
+    /// </summary>
+    Task<MergeApprovalResumeResult> ResumeDbApprovalAsync(
+        int issueNumber, string? tenantId, string repository, string approvalId, string decision, string? feedback, string? approver);
+
+    /// <summary>
     /// Follow-up #15 — resume the <c>blocker-diagnosis</c> progressive resolution ladder
     /// suspended on a session-scoped bookmark, injecting the payload the suspend-side
     /// activity callback reads:

@@ -78,6 +78,10 @@ public class ActionWirePinTests
             // (no pipeline stage exists — dev->staging->prod only).
             "deploy.dev", "deploy.qa", "deploy.staging", "deploy.prod",
             "deploy.rollback",
+            // db flow — database work gated per environment, like deploy.*.
+            "db.read",
+            "db.write.dev", "db.write.qa", "db.write.staging", "db.write.prod",
+            "db.migrate.dev", "db.migrate.qa", "db.migrate.staging", "db.migrate.prod",
             // prod-logging-setup: the setup deploy gate.
             "observability.setup",
             // 41-30 — the scheduled-trigger admin surface (tree-truth reconcile).
@@ -120,6 +124,8 @@ public class ActionWirePinTests
             "pricing.backfill.run",
             // release: start the release workflow on command (machinery).
             "release.run.start",
+            // db flow: resume a database step's human approval (machinery).
+            "db.approval.resume",
             "billing.webhook.receive",
             "billing.webhook.replay",
             "billing.subscription.checkout",

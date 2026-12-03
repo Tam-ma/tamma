@@ -345,6 +345,10 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.ReleaseRunStart] = new(SiteKind.RouteOnly, null,
                 "POST /api/releases/start — a tenant member starts the release workflow (machinery member), no TammaApiClient method"),
 
+            // db flow: a person answers a database step's approval wait (machinery member).
+            [ExternalEffect.DbApprovalResume] = new(SiteKind.RouteOnly, null,
+                "POST /api/adl/db-approval/resume — a tenant owner/admin approves or rejects a database step (machinery member), no TammaApiClient method"),
+
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
             [ExternalEffect.BillingWebhookReplay] = new(SiteKind.RouteOnly, null,
@@ -373,6 +377,17 @@ public class MediationClientEffectSweepTests
                 + "itself runs inside the LLM tool loop, so this gates the TRANSITION only"),
             [ExternalEffect.DeployRollback] = new(SiteKind.InProcess, null,
                 "DeploymentPipelineWorkflow's RollbackProduction branch; same tool-loop limitation as promote"),
+            // db flow — DbWorkflow's access gate (CheckActionGateActivity); the database step itself
+            // runs in the project's runner (agent task db-*).
+            [ExternalEffect.DbRead] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a read (runner task db-read)"),
+            [ExternalEffect.DbWriteDev] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a dev write (runner task db-write)"),
+            [ExternalEffect.DbWriteQa] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a qa write (runner task db-write)"),
+            [ExternalEffect.DbWriteStaging] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a staging write (runner task db-write)"),
+            [ExternalEffect.DbWriteProd] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a prod write (runner task db-write)"),
+            [ExternalEffect.DbMigrateDev] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a dev migration apply (runner task db-apply)"),
+            [ExternalEffect.DbMigrateQa] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a qa migration apply (runner task db-apply)"),
+            [ExternalEffect.DbMigrateStaging] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a staging migration apply (runner task db-apply)"),
+            [ExternalEffect.DbMigrateProd] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a prod migration apply (runner task db-apply)"),
             // prod-logging-setup — Seam E gates the setup's deploy after a person merges the
             // setup pull request; the deploy itself is deployment-pipeline's (deploy.prod).
             [ExternalEffect.ObservabilitySetup] = new(SiteKind.InProcess, null,
