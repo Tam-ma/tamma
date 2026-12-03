@@ -211,7 +211,7 @@ public class DebugFixRunTests
     [Test]
     public void CiThatPassedOnTheFixCommit_Verifies()
     {
-        DebugFixRun.Verify(new Dictionary<string, object> { ["passed"] = true, ["headSha"] = FixSha.ToUpperInvariant() }, FixSha)
+        DebugFixRun.Verify(new Dictionary<string, object> { ["ciConclusion"] = "success", ["headSha"] = FixSha.ToUpperInvariant() }, FixSha)
             .Should().Be(DebugFixRun.Verification.Verified);
     }
 
@@ -219,20 +219,32 @@ public class DebugFixRunTests
     [TestCase("")]
     public void CiThatPassedOnAnotherOrAnUnknownCommit_IsAMismatch(string headSha)
     {
-        DebugFixRun.Verify(new Dictionary<string, object> { ["passed"] = true, ["headSha"] = headSha }, FixSha)
+        DebugFixRun.Verify(new Dictionary<string, object> { ["ciConclusion"] = "success", ["headSha"] = headSha }, FixSha)
             .Should().Be(DebugFixRun.Verification.ShaMismatch);
-        DebugFixRun.Verify(new Dictionary<string, object> { ["passed"] = true }, FixSha)
+        DebugFixRun.Verify(new Dictionary<string, object> { ["ciConclusion"] = "success" }, FixSha)
             .Should().Be(DebugFixRun.Verification.ShaMismatch, "CI that reported no commit verifies nothing");
     }
 
     [Test]
     public void CiThatFailedOrCannotRun_IsNotVerified()
     {
-        DebugFixRun.Verify(new Dictionary<string, object> { ["passed"] = false, ["headSha"] = FixSha }, FixSha)
+        DebugFixRun.Verify(new Dictionary<string, object> { ["ciConclusion"] = "failure", ["headSha"] = FixSha }, FixSha)
+            .Should().Be(DebugFixRun.Verification.TestsFailed);
+        DebugFixRun.Verify(new Dictionary<string, object> { ["ciConclusion"] = "cancelled", ["headSha"] = FixSha }, FixSha)
             .Should().Be(DebugFixRun.Verification.TestsFailed);
         DebugFixRun.Verify(null, FixSha).Should().Be(DebugFixRun.Verification.TestsFailed);
         DebugFixRun.Verify(new Dictionary<string, object> { ["passed"] = false, ["ciUnsupported"] = true }, FixSha)
             .Should().Be(DebugFixRun.Verification.Unsupported);
+    }
+
+    [Test]
+    public void TheCiConclusion_DecidesAPass_NotTheQualityGate()
+    {
+        // The CI wait carries no coverage, so the quality gate's "passed" can be false on a green run.
+        DebugFixRun.Verify(new Dictionary<string, object> { ["passed"] = false, ["ciConclusion"] = "success", ["headSha"] = FixSha }, FixSha)
+            .Should().Be(DebugFixRun.Verification.Verified);
+        DebugFixRun.Verify(new Dictionary<string, object> { ["passed"] = true, ["headSha"] = FixSha }, FixSha)
+            .Should().Be(DebugFixRun.Verification.TestsFailed, "no CI conclusion, no pass");
     }
 
     [Test]

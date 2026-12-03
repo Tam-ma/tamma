@@ -210,13 +210,20 @@ public class DebuggingWorkflowTests
     [Test]
     public void RegressionGate_CountsOnlyAFailureOnTheRegressionCommit()
     {
-        var failedThere = new Dictionary<string, object> { ["passed"] = false, ["headSha"] = "r1" };
+        var failedThere = new Dictionary<string, object> { ["passed"] = false, ["ciConclusion"] = "failure", ["headSha"] = "r1" };
         DebuggingWorkflow.RegressionReproducedOn(failedThere, "r1").Should().BeTrue();
         DebuggingWorkflow.RegressionReproducedOn(failedThere, "other").Should().BeFalse("CI failed on another commit");
-        DebuggingWorkflow.RegressionReproducedOn(new Dictionary<string, object> { ["passed"] = false }, "r1")
+        DebuggingWorkflow.RegressionReproducedOn(
+                new Dictionary<string, object> { ["passed"] = false, ["ciConclusion"] = "failed", ["headSha"] = "r1" }, "r1")
+            .Should().BeTrue("GitLab says failed");
+        DebuggingWorkflow.RegressionReproducedOn(new Dictionary<string, object> { ["passed"] = false, ["ciConclusion"] = "failure" }, "r1")
             .Should().BeFalse("CI did not say which commit it ran on");
-        DebuggingWorkflow.RegressionReproducedOn(new Dictionary<string, object> { ["passed"] = true, ["headSha"] = "r1" }, "r1")
+        DebuggingWorkflow.RegressionReproducedOn(
+                new Dictionary<string, object> { ["passed"] = true, ["ciConclusion"] = "success", ["headSha"] = "r1" }, "r1")
             .Should().BeFalse("the test passed, so it does not reproduce the bug");
+        DebuggingWorkflow.RegressionReproducedOn(
+                new Dictionary<string, object> { ["passed"] = false, ["ciConclusion"] = "cancelled", ["headSha"] = "r1" }, "r1")
+            .Should().BeFalse("a cancelled run may never have run the tests");
     }
 
     // ── The caller sees the real result ──

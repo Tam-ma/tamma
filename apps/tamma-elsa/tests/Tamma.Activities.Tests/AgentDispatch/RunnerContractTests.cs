@@ -765,4 +765,16 @@ public class RunnerContractTests
             .And.Contain(".tamma/report.json").And.Contain("regression test").And.Contain("the runner does that");
         Tamma.Core.Debugging.DebugFixRun.FixPlanKind.Should().Be("debug-fix");
     }
+
+    [Test]
+    public void ADebugFixThatDeletesTheRegressionTest_FailsTheRunAndPushesNothing()
+    {
+        // A fix that removed the regression test would turn CI green without fixing anything.
+        var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
+        var agentStep = yaml[yaml.IndexOf("- name: Run coding agent", StringComparison.Ordinal)..yaml.IndexOf("- name: Commit and push", StringComparison.Ordinal)];
+        agentStep.Should().Contain("= \"debug-fix\" ]; then")
+            .And.Contain(".regressionTestFiles // [] | .[] | strings")
+            .And.Contain("regression-test-removed:")
+            .And.Contain("exit 1");
+    }
 }

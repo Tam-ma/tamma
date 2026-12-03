@@ -80,8 +80,11 @@ public class DebugFixCallersTests
         var f = Build(new TestingWorkflow());
 
         Target(f, "StoreCIResults").Should().Be("SetOutputHeadSha");
-        Target(f, "SetOutputHeadSha").Should().Be("EmitResultsReceived");
+        Target(f, "SetOutputHeadSha").Should().Be("SetOutputCiConclusion");
+        Target(f, "SetOutputCiConclusion").Should().Be("EmitResultsReceived");
         Target(f, "StoreRetryResults").Should().Be("SetOutputRetryHeadSha");
+        Target(f, "SetOutputRetryHeadSha").Should().Be("SetOutputRetryCiConclusion");
+        Target(f, "SetOutputRetryCiConclusion").Should().Be("EmitRetryResultsReceived");
     }
 
     [Test]

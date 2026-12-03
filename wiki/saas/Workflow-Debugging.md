@@ -27,20 +27,20 @@ Code changes go the same way as every other code change in the SaaS: an agent ru
 7. **Bug mode only** (line 619): a failing regression test must be committed on the branch.
    - If the caller already committed one (`regressionTestFilesJson` + `regressionCommitSha`, line 625), it is used.
    - Otherwise **Write Regression Test** (line 632): an agent run as `tester` / `write-regression-test` (task `implement`) that commits the test. It counts only when the run reported `reproduced: true` and committed changed files (line 659). Else → escalate `regression-test-not-committed`.
-   - **Run Regression Test** (line 682): [Testing Pipeline](Workflow-Testing-Pipeline) with no auto-fix. It must fail on exactly the regression commit (line 703). A pass, a failure on another commit, no result, or a platform that cannot run CI → `DEBUG.REGRESSION_TEST.INVALID` → escalate `regression-test-did-not-reproduce-bug`.
+   - **Run Regression Test** (line 682): [Testing Pipeline](Workflow-Testing-Pipeline) with no auto-fix. CI's own conclusion must be a failure (`failure`, or GitLab's `failed`) on exactly the regression commit (line 703). A pass, a cancelled or timed-out run, a failure on another commit, no result, or a platform that cannot run CI → `DEBUG.REGRESSION_TEST.INVALID` → escalate `regression-test-did-not-reproduce-bug`.
 8. **Apply Fix** (line 742): an agent run as `developer` / `implement-fix`, task `fix`, on the branch. The plan (`DebugFixRun.FixPlanJson`, kind `debug-fix`) carries the defect, the root cause, the suggested fix, the failures, the regression test already on the branch, and the senior-engineer checklist shared with Desktop (`DebugChecklist`, the same as `desktop-debug`'s fix and verify stages):
    - **checks**: `error_handling` (loud, handled failure at the cause), `logging` (the log line that would have shown the bug), `tracing` (a trace or metric if the path needed one), `regression_test`, `failure_path_tests`;
    - **verify** (after the fix): `repro` (passes now), `logs` (error gone, no new noise, no secrets), `data` (no corrupted records), `traces`.
 
    Each step is reported in `.tamma/report.json` with a status (`done`, `failed`, `unavailable`, `not_applicable`), the commands run and what they showed. `error_handling`, `logging`, `regression_test`, `failure_path_tests`, `repro` and `logs` must have run.
 9. **Read Fix Run** (line 777, `DebugFixRun.EvaluateFix`), then `DEBUG.FIX.ATTEMPTED`, then **Fix Committed?** (line 820):
-   - the run did not finish → a failed attempt (step 12);
+   - the run did not finish → a failed attempt (step 12). The runner also fails the run, and pushes nothing, when the fix deleted a file of the regression test the plan names (`regression-test-removed`);
    - no commit (`fix-no-commit`), no changed files (`fix-no-changed-files`), no readable receipt (`fix-receipt-missing`), `fixed: false` (`fix-not-fixed`), a masking change such as a skipped or weakened test (`fix-masks-symptom`), no regression test on the branch (`regression-test-missing`), or a missing, command-less or failed check (`fix-evidence-missing`, with the codes) → escalate with that reason. Not resolved;
    - else accepted.
 10. **Run Tests** (line 837): Testing Pipeline on the branch, no auto-fix (`maxRetries` 1), so CI runs on the fix commit itself.
 11. **Read CI On Fix Commit** (line 855, `DebugFixRun.Verify`) → **Tests Pass On The Fix Commit?** (line 876):
-    - passed on exactly the fix commit → `DEBUG.TESTS.PASSED` → **Record Resolution** (line 917) → update code index → `DEBUG.RESOLVED.SUCCESS` → resolved outputs;
-    - passed on another commit, or CI did not report its commit → escalate `ci-sha-mismatch`;
+    - CI's own conclusion is `success` on exactly the fix commit → `DEBUG.TESTS.PASSED`. The quality gate (coverage, lint) is not used here: the CI wait carries no coverage numbers; → **Record Resolution** (line 917) → update code index → `DEBUG.RESOLVED.SUCCESS` → resolved outputs;
+    - success on another commit, or CI did not report its commit → escalate `ci-sha-mismatch`;
     - the platform cannot run CI → escalate `ci-unsupported`;
     - failed → step 12.
 12. Failed attempt → `DEBUG.TESTS.FAILED` → record the attempt → **Refine Hypothesis** (line 1014) → iteration + 1. Over the limit → escalate `max-iterations-reached`; else back to step 6. The next fix run builds on the branch as it is, including the earlier commits.

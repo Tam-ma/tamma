@@ -1401,7 +1401,7 @@ public class DebuggingWorkflow : WorkflowBase
     /// it ran on exactly that commit. A failure on some other commit proves nothing. Pure.
     /// </summary>
     public static bool RegressionReproducedOn(IDictionary<string, object>? output, string? regressionCommit)
-        => RegressionRunReproduced(output) && DebugFixRun.CiRanOn(ReadOutput(output, "headSha"), regressionCommit);
+        => DebugFixRun.CiFailed(output) && DebugFixRun.CiRanOn(ReadOutput(output, "headSha"), regressionCommit);
 
     private static string ReadOutput(IDictionary<string, object>? output, string key)
         => output is not null && output.TryGetValue(key, out var v) ? v?.ToString() ?? "" : "";

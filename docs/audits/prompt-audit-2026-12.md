@@ -246,8 +246,9 @@ After the fix to item 3, `debugging` still ran `implement-fix` in the API's work
 
 - The regression test (`tester/write-regression-test`) and the fix (`developer/implement-fix`) are runner runs (`WaitForAgentRunActivity`, task `fix`) that commit and push to the PR branch. The API workspace is not used.
 - The fix run gets the senior-engineer checklist (`DebugChecklist`, shared with `desktop-debug`) and must write a receipt with evidence for each check. No commit, no changed files, no receipt, a masking fix or a missing must-run check → not resolved, with a reason code (`DebugFixRun`).
-- CI reports the commit it ran on (`headSha`, from GitHub, Gitea and GitLab). The session is resolved only when CI passed on the fix commit; any other commit escalates `ci-sha-mismatch`.
+- CI reports the commit it ran on (`headSha`, from GitHub, Gitea and GitLab, through the poller and the CI webhook) and its own conclusion. The session is resolved only when CI concluded `success` on the fix commit; any other commit escalates `ci-sha-mismatch`. The regression test counts only when CI concluded as a failure on its commit (a cancelled run does not count).
+- The runner fails a fix run that deleted the regression test, and pushes nothing.
 - `ci-with-debug-retry` and `tdd-with-debug-retry` read the real result: an escalated session stops the retry with the debugger's reason.
 - `debug-by-environment` hands the failing test its reproduction already committed (and `debug-without-data`'s) to `debugging`, which reuses it.
 
-Still open: `testing-pipeline`'s own auto-fix (an llm-call plus `CommitFixActivity`) has the same gap. `debugging` turns it off (`maxRetries` 1).
+Still open: `testing-pipeline`'s own auto-fix (an llm-call plus `CommitFixActivity`) has the same gap. `debugging` turns it off (`maxRetries` 1). Also open: the CI wait carries no coverage numbers, so `testing-pipeline`'s quality gate reads 0% coverage and fails a green run for every caller; `debugging` now reads CI's own conclusion instead.

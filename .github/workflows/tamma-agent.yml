@@ -560,6 +560,20 @@ jobs:
             fi
           fi
 
+          # A debugging fix (plan kind debug-fix) must keep the regression test the plan
+          # names. A fix that deleted it would turn CI green without fixing anything, so the
+          # run fails and nothing is pushed.
+          if [ "$(jq -r '.kind // ""' "$TAMMA_DIR/plan.json" 2>/dev/null)" = "debug-fix" ]; then
+            removed=""
+            while IFS= read -r f; do
+              if [ -n "$f" ] && [ ! -e "$f" ]; then removed="${removed}${removed:+, }${f}"; fi
+            done < <(jq -r '.regressionTestFiles // [] | .[] | strings' "$TAMMA_DIR/plan.json" 2>/dev/null)
+            if [ -n "$removed" ]; then
+              printf 'regression-test-removed: %s\n' "$removed" | tee "$TAMMA_DIR/agent-error.txt"
+              exit 1
+            fi
+          fi
+
       # ── 5b. task=security-scan: the deterministic scan, in place of the agent. ──
       # No agent key is in this step's environment: the scan runs no model. The
       # token here can only read; the scan script withholds even that from

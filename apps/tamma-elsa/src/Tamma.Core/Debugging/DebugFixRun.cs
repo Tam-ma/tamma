@@ -216,16 +216,35 @@ public static class DebugFixRun
     }
 
     /// <summary>
-    /// Read the <c>testing-pipeline</c> result for the fix commit: verified only when it passed on
-    /// exactly that commit. A pass on another commit is a mismatch (not resolved); a platform
-    /// without CI cannot verify; anything else is a failed attempt.
+    /// Read the <c>testing-pipeline</c> result for the fix commit: verified only when the CI run's
+    /// own conclusion is a success on exactly that commit. The quality gate (coverage, lint) is
+    /// not used here: the CI wait carries no coverage numbers. A pass on another commit is a
+    /// mismatch (not resolved); a platform without CI cannot verify; anything else is a failed
+    /// attempt.
     /// </summary>
     public static string Verify(IDictionary<string, object>? ciOutput, string? fixCommitSha)
     {
         if (ciOutput is null) return Verification.TestsFailed;
         if (Flag(ciOutput, "ciUnsupported")) return Verification.Unsupported;
-        if (!Flag(ciOutput, "passed")) return Verification.TestsFailed;
+        if (!CiSucceeded(ciOutput)) return Verification.TestsFailed;
         return CiRanOn(ReadString(ciOutput, "headSha"), fixCommitSha) ? Verification.Verified : Verification.ShaMismatch;
+    }
+
+    /// <summary>The CI run concluded <c>success</c>.</summary>
+    public static bool CiSucceeded(IDictionary<string, object>? ciOutput)
+        => ciOutput is not null
+           && string.Equals(ReadString(ciOutput, "ciConclusion"), "success", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The CI run concluded as a failure (GitHub/Gitea <c>failure</c>, GitLab <c>failed</c>).
+    /// A cancelled, timed-out or skipped run is not a failure: the tests may never have run.
+    /// </summary>
+    public static bool CiFailed(IDictionary<string, object>? ciOutput)
+    {
+        if (ciOutput is null || Flag(ciOutput, "ciUnsupported")) return false;
+        var c = ReadString(ciOutput, "ciConclusion");
+        return string.Equals(c, "failure", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(c, "failed", StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

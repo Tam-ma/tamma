@@ -63,7 +63,7 @@ namespace Tamma.ElsaServer.Workflows;
 ///
 /// Inputs:  SessionId (Guid), Repository (string), Branch (string), SkillLevel (int),
 ///          ConsecutivePassCount (int), tenantId (string, optional), maxRetries (int, optional)
-/// Outputs: qualityReport, passed, teachingFeedback, escalated, escalationReason, headSha
+/// Outputs: qualityReport, passed, teachingFeedback, escalated, escalationReason, headSha, ciConclusion
 ///          (the commit the last CI run ran on; empty when the platform did not report it)
 /// </summary>
 public class TestingWorkflow : WorkflowBase
@@ -452,6 +452,12 @@ public class TestingWorkflow : WorkflowBase
             ctx => (object)(ciResultsVar.Get(ctx)?.HeadSha ?? ""));
         var setOutputRetryHeadSha = MakeOutput("SetOutputRetryHeadSha", "headSha",
             ctx => (object)(ciResultsVar.Get(ctx)?.HeadSha ?? ""));
+        // The platform's own verdict for the run (success, failure, cancelled, ...). Debugging
+        // judges a fix by it, not by the quality gate: the CI wait carries no coverage numbers.
+        var setOutputCiConclusion = MakeOutput("SetOutputCiConclusion", "ciConclusion",
+            ctx => (object)(ciResultsVar.Get(ctx)?.Status ?? ""));
+        var setOutputRetryCiConclusion = MakeOutput("SetOutputRetryCiConclusion", "ciConclusion",
+            ctx => (object)(ciResultsVar.Get(ctx)?.Status ?? ""));
 
         var emitRetryResultsReceived = EmitEvent("EmitRetryResultsReceived", TestingEvents.ResultsReceived,
             sessionIdVar, repositoryVar, branchVar, tenantIdVar,
@@ -662,7 +668,7 @@ public class TestingWorkflow : WorkflowBase
         {
             initInputs,
             triggerCI, emitCiTriggered, triggerSucceeded,
-            waitForCI, storeCIResults, setOutputHeadSha, emitResultsReceived, evaluateResults, emitGateEvaluated, emitGateEvaluatedMajor,
+            waitForCI, storeCIResults, setOutputHeadSha, setOutputCiConclusion, emitResultsReceived, evaluateResults, emitGateEvaluated, emitGateEvaluatedMajor,
             // AllPass/MinorIssues pass path
             checkCoverage, checkLinting, checkSecurity, generateReport, emitGatePassed,
             setOutputPassReport, setOutputPassPassed, setOutputPassFeedback, setOutputPassEscalated, setOutputPassReason, finishPass,
@@ -673,7 +679,7 @@ public class TestingWorkflow : WorkflowBase
             maxAttemptGuard, generateFix, commitFix, commitMadeChanges, emitAutofixCommitted, emitAutofixNoop,
             setReasonNoop, setDetailNoop,
             updateCodeIndex, incrementAttempt, reTriggerCI, emitReCiTriggered, reTriggerSucceeded,
-            waitForCIRetry, storeRetryResults, setOutputRetryHeadSha, emitRetryResultsReceived, evaluateRetryResults, emitRetryGateEvaluated, emitRetryGateEvaluatedMajor,
+            waitForCIRetry, storeRetryResults, setOutputRetryHeadSha, setOutputRetryCiConclusion, emitRetryResultsReceived, evaluateRetryResults, emitRetryGateEvaluated, emitRetryGateEvaluatedMajor,
             // Retry pass path
             checkCoverageRetry, checkLintRetry, checkSecurityRetry, generateRetryReport, emitRetryGatePassed,
             setOutputRetryPassReport, setOutputRetryPassPassed, setOutputRetryPassFeedback, setOutputRetryPassEscalated, setOutputRetryPassReason, finishRetryPass,
@@ -716,7 +722,8 @@ public class TestingWorkflow : WorkflowBase
         // Wait Received -> store -> emit -> evaluate -> emit gate
         Connect(flowchart, waitForCI, storeCIResults, "Received");
         Connect(flowchart, storeCIResults, setOutputHeadSha);
-        Connect(flowchart, setOutputHeadSha, emitResultsReceived);
+        Connect(flowchart, setOutputHeadSha, setOutputCiConclusion);
+        Connect(flowchart, setOutputCiConclusion, emitResultsReceived);
         Connect(flowchart, emitResultsReceived, evaluateResults);
         Connect(flowchart, evaluateResults, emitGateEvaluated, "AllPass");
         Connect(flowchart, evaluateResults, emitGateEvaluated, "MinorIssues");
@@ -784,7 +791,8 @@ public class TestingWorkflow : WorkflowBase
         // Retry wait Received -> store -> emit -> evaluate -> emit gate
         Connect(flowchart, waitForCIRetry, storeRetryResults, "Received");
         Connect(flowchart, storeRetryResults, setOutputRetryHeadSha);
-        Connect(flowchart, setOutputRetryHeadSha, emitRetryResultsReceived);
+        Connect(flowchart, setOutputRetryHeadSha, setOutputRetryCiConclusion);
+        Connect(flowchart, setOutputRetryCiConclusion, emitRetryResultsReceived);
         Connect(flowchart, emitRetryResultsReceived, evaluateRetryResults);
         Connect(flowchart, evaluateRetryResults, emitRetryGateEvaluated, "AllPass");
         Connect(flowchart, evaluateRetryResults, emitRetryGateEvaluated, "MinorIssues");
