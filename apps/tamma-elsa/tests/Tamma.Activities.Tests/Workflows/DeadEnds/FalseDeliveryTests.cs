@@ -242,31 +242,15 @@ public class FalseDeliveryTests
         g.Reachable("CloseIssueOk", "False").Should().NotContain("EmitCycleCompleted");
     }
 
-    // ── Deferred docs are accounted for ──────────────────────────────
+    // ── Docs never block the merge ──────────────────────────────────
 
     [Test]
-    public void DeferredDocsTask_IsRecorded_AndBlocksAPlainSuccess()
+    public void DocsTask_RunsDocsTask_AndAlwaysAdvancesTheLoop()
     {
         var g = Cycle();
-        g.HasEdge("EmitTaskDeferredDocs", "RecordDeferredDocs").Should().BeTrue();
-        g.HasEdge("RecordDeferredDocs", "IncrementTask").Should().BeTrue();
-
-        g.HasEdge("DeployOk", "HasDeferredWork", "True").Should().BeTrue();
-        g.HasEdge("HasDeferredWork", "CloseIssue", "False").Should().BeTrue();
-        var deferred = g.Reachable("HasDeferredWork", "True");
-        deferred.Should().Contain("ReportDeliveredWithDeferredWork");
-        deferred.Should().NotContain("ReportSuccess");
-        deferred.Should().NotContain("CloseIssue");
-        g.Activity<ReportCycleResultActivity>("ReportDeliveredWithDeferredWork").Reason.Expression!.Value
-            .Should().Be("partial", "\"deferred\" keeps its one meaning: the plan was deferred to new issues");
-    }
-
-    [Test]
-    public void AppendDeferredTask_KeepsEachIdOnce()
-    {
-        var once = SingleIssueCycleWorkflow.AppendDeferredTask("", "T-1");
-        SingleIssueCycleWorkflow.AppendDeferredTask(once, "T-1").Should().Be("T-1");
-        SingleIssueCycleWorkflow.AppendDeferredTask(once, "T-2").Should().Be("T-1, T-2");
+        g.HasEdge("EmitTaskDispatchedDocs", "DispatchDocsTask").Should().BeTrue();
+        g.HasEdge("DispatchDocsTask", "IncrementTask").Should().BeTrue();
+        g.HasEdge("DeployOk", "CloseIssue", "True").Should().BeTrue();
     }
 
     // ── Design delivery result is honoured ───────────────────────────

@@ -1213,31 +1213,25 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             failedStepId, failedDetail, "design-proposal",
             ctx => $"design task '{currentTaskId.Get(ctx)}' failed in design-proposal");
 
-        // Unbuilt Epic 41 target (docs: 41-24/41-25/41-26) → human-assigned deferral, never mis-routed to TDD.
-        var emitTaskDeferredDocs = new EmitRouteEventActivity
+        // Docs task → docs-task (tech_writer writes and reviews the docs). Docs never block:
+        // whatever docs-task reports, the loop moves on. Undone docs file an issue inside docs-task.
+        var emitTaskDispatchedDocs = new EmitRouteEventActivity
         {
-            Id = "EmitTaskDeferredDocs",
-            Name = "Emit ROUTE.TASK.DEFERRED_TO_HUMAN (docs)",
-            EventType = new Input<string>(_ => RouteEvents.TaskDeferredToHuman),
+            Id = "EmitTaskDispatchedDocs",
+            Name = "Emit ROUTE.TASK.DISPATCHED (docs)",
+            EventType = new Input<string>(_ => RouteEvents.TaskDispatched),
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             TaskId = new Input<string?>(ctx => currentTaskId.Get(ctx)),
             Kind = new Input<string?>(_ => "docs"),
-            MissingTarget = new Input<string?>(_ => "epic-41-docs-workflow (41-24/41-25/41-26)"),
+            TargetWorkflow = new Input<string?>(_ => DocsTaskWorkflow.DefinitionId),
         };
-        emitTaskDeferredDocs.SetDisplayText("Emit ROUTE.TASK.DEFERRED_TO_HUMAN (docs)");
+        emitTaskDispatchedDocs.SetDisplayText("Emit ROUTE.TASK.DISPATCHED (docs)");
 
-        // Deferred work is carried to the end of the cycle: a cycle that deferred a task
-        // does not close the issue or report a plain success.
-        var deferredTaskIds = builder.WithVariable<string>("DeferredTaskIds", "").Persisted();
-        var recordDeferredDocs = Assign(deferredTaskIds, ctx =>
-            (object)AppendDeferredTask(deferredTaskIds.Get(ctx), currentTaskId.Get(ctx)),
-            "RecordDeferredDocs", "Record Deferred Task");
-
-        var notifyDocsDeferred = NotifyIssue("NotifyDocsDeferred", repository, issueNumber,
-            "📝 Documentation task deferred to human assignee (docs workflow pending Epic 41-24/25/26).",
-            new[] { "needs-human" });
+        var dispatchDocsTask = DocsTask("DispatchDocsTask", "Dispatch Docs Task (docs-task)", Tamma.Core.Docs.DocsWork.ModeTask,
+            ctx => currentTaskJson.Get(ctx) ?? "", ctx => currentTaskIndex.Get(ctx), repository, branchName, baseBranch, issueNumber, prNumber, prUrl,
+            workItemJson, conventions, tenantId, subResult);
 
         // Out-of-vocabulary task kind → loud escalation through shared sink (never TDD, never silent skip).
         var emitTaskUnknownKind = new EmitRouteEventActivity
@@ -1924,44 +1918,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             ctx => "update-issue-status did not confirm the issue was closed: "
                    + DescribeIssueUpdateFailure(subResult.Get(ctx)));
 
-        var hasDeferredWork = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(deferredTaskIds.Get(ctx)))
-        {
-            Id = "HasDeferredWork",
-            Name = "Deferred Work Remains?",
-        };
-        hasDeferredWork.SetDisplayText("Deferred Work Remains?");
-
-        // Merged and deployed, but at least one task was deferred to a human: the issue
-        // stays open, labelled for a human, and the cycle reports "partial" ("deferred"
-        // keeps its one meaning: the plan was deferred to new issues).
-        var notifyPartialDelivery = new DispatchWorkflow
-        {
-            Id = "NotifyPartialDelivery",
-            Name = "Report Partial Delivery On Issue",
-            WorkflowDefinitionId = new("update-issue-status"),
-            Input = new(ctx => new Dictionary<string, object>
-            {
-                ["repository"] = repository.Get(ctx),
-                ["issueNumber"] = issueNumber.Get(ctx),
-                ["message"] = "🚧 PR merged and deployed, but these tasks were deferred to a human and are "
-                              + $"not done: {deferredTaskIds.Get(ctx)}. The issue stays open.",
-                ["addLabels"] = new[] { "needs-human", "tamma-partial" },
-                ["removeLabels"] = new[] { "tamma-processing" },
-                ["prNumber"] = prNumber.Get(ctx),
-                ["prUrl"] = prUrl.Get(ctx),
-                ["tenantId"] = tenantId.Get(ctx),
-            }),
-            WaitForCompletion = new(true),
-            Result = new(subResult),
-        };
-        notifyPartialDelivery.SetDisplayText("Report Partial Delivery On Issue");
-
-        var partialDeliveryNoticeOk = StepGate("PartialDeliveryNoticeOk", "Partial Delivery Posted?",
-            ctx => IsIssueUpdateConfirmed(subResult.Get(ctx)),
-            failedStepId, failedDetail, "partial-delivery-notice",
-            ctx => "update-issue-status did not confirm the partial-delivery notice: "
-                   + DescribeIssueUpdateFailure(subResult.Get(ctx)));
-
         // ================================================================
         // 15. Deployment Pipeline (sub-workflow — dev → staging → production)
         // ================================================================
@@ -1994,13 +1950,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Reason = new("success"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
         };
         reportSuccess.SetDisplayText("Report Success");
-
-        var reportDeliveredWithDeferredWork = new ReportCycleResultActivity
-        {
-            Id = "ReportDeliveredWithDeferredWork", Name = "Report Delivered With Deferred Work",
-            Reason = new("partial"), IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
-        };
-        reportDeliveredWithDeferredWork.SetDisplayText("Report Delivered With Deferred Work");
 
         var reportDeferred = new ReportCycleResultActivity
         {
@@ -2149,7 +2098,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         }
         var ackAnswerDelivered = DeliveryAck("AckAnswerDelivered", "answer");
         var ackResolvedDelivered = DeliveryAck("AckResolvedDelivered", "resolved");
-        var ackPartialDelivered = DeliveryAck("AckPartialDelivered", "partial");
 
         var emitCycleCompleted = new EmitCycleEventActivity
         {
@@ -2273,6 +2221,15 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             _ => false,
             failedStepId, failedDetail, "tdd-agent-run",
             ctx => tddAgentError.Get(ctx) ?? "the agent run timed out or could not be dispatched");
+
+        // ================================================================
+        // 10z. Docs impact check (docs-task, mode impact). tech_writer/review-docs reads the
+        // branch diff: approve → no docs needed; changes → tech_writer writes them (one
+        // revision). Docs never block the merge: undone docs file an issue inside docs-task.
+        // ================================================================
+        var docsImpactCheck = DocsTask("DocsImpactCheck", "Docs Impact Check (docs-task)", Tamma.Core.Docs.DocsWork.ModeImpact,
+            _ => "", _ => -1, repository, branchName, baseBranch, issueNumber, prNumber, prUrl,
+            workItemJson, conventions, tenantId, subResult);
 
         // ================================================================
         // branch-sync — right before the CI gate, bring the branch up to date with
@@ -2458,7 +2415,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 emitTaskDispatchedTest, dispatchTestTask, testTaskOk,
                 emitTaskDispatchedInvestigation, dispatchInvestigationTask, investigationTaskOk,
                 emitTaskDispatchedDesign, dispatchDesignTask, designTaskOk,
-                emitTaskDeferredDocs, recordDeferredDocs, notifyDocsDeferred,
+                emitTaskDispatchedDocs, dispatchDocsTask, docsImpactCheck,
                 emitTaskUnknownKind, unknownTaskKindEscalate,
                 tddForTask, incrementTask,
                 tddResultOk, tddWaitEscalate,
@@ -2480,8 +2437,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 extractGateOutcome, gateOutcomeSwitch,
                 notifyMergeRejected, notifyMergeEscalated, notifyMergeTimeout,
                 waitForMerged, closeIssue, closeIssueOk, postResolved, postResolvedOk, deploymentPipeline, deployOk,
-                hasDeferredWork, notifyPartialDelivery, partialDeliveryNoticeOk,
-                emitCycleCompleted, ackResolvedDelivered, ackPartialDelivered,
+                emitCycleCompleted, ackResolvedDelivered,
                 // Notifications (fire-and-forget)
                 notifyProcessing, notifyInvalid, notifyContextDone,
                 notifyPlanDone, notifyPlanApproved,
@@ -2494,7 +2450,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // Shared fail-the-cycle sink
                 emitStepFailed,
                 // Exit paths
-                reportSuccess, reportDeliveredWithDeferredWork, reportDeferred, reportSplit,
+                reportSuccess, reportDeferred, reportSplit,
                 reportNeedsHuman, reportError, finish,
                 reportMergeRejected, reportMergeEscalated, reportMergeTimeout,
             },
@@ -2717,10 +2673,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(designTaskOk, "False", emitStepFailed),
 
                 // Docs (unbuilt Epic 41 target) → human-assigned deferral → advance loop
-                ConnectOutcome(flowSwitchByKind, "Docs", emitTaskDeferredDocs),
-                Connect(emitTaskDeferredDocs, notifyDocsDeferred),
-                Connect(emitTaskDeferredDocs, recordDeferredDocs),
-                Connect(recordDeferredDocs, incrementTask),
+                ConnectOutcome(flowSwitchByKind, "Docs", emitTaskDispatchedDocs),
+                Connect(emitTaskDispatchedDocs, dispatchDocsTask),
+                Connect(dispatchDocsTask, incrementTask),
 
                 // Unknown / out-of-vocab kind → loud escalation through shared sink (never TDD)
                 ConnectOutcome(flowSwitchByKind, "Unknown", emitTaskUnknownKind),
@@ -2755,7 +2710,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // alternative step (skip-with-audit → code review + the HUMAN
                 // merge gate; never an auto-merge without CI).
                 // branch-sync first: the CI gate and everything after see the synced code.
-                ConnectOutcome(hasMoreTasks, "False", branchSync),
+                // The docs impact check (docs-task, mode impact) runs once after the tasks.
+                // It never blocks: whatever it reports, branch-sync runs next.
+                ConnectOutcome(hasMoreTasks, "False", docsImpactCheck),
+                Connect(docsImpactCheck, branchSync),
                 Connect(branchSync, branchSyncRoute),
                 ConnectOutcome(branchSyncRoute, "Synced", checkCiSupported),
                 ConnectOutcome(branchSyncRoute, "NeedsHuman", notifyBranchSyncNeedsHuman),
@@ -2910,12 +2868,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 //     report success → finish.
                 Connect(deploymentPipeline, deployOk),
                 ConnectOutcome(deployOk, "False", emitStepFailed),
-                // Deployed → was any task deferred to a human?
-                //   no  → close the issue (awaited, confirmed) → CYCLE.COMPLETED → success
-                //   yes → post the partial-delivery notice (awaited), leave the issue
-                //         open, report "partial". Never a plain success.
-                ConnectOutcome(deployOk, "True", hasDeferredWork),
-                ConnectOutcome(hasDeferredWork, "False", closeIssue),
+                // Deployed → close the issue (awaited, confirmed) → CYCLE.COMPLETED → success.
+                ConnectOutcome(deployOk, "True", closeIssue),
                 Connect(closeIssue, closeIssueOk),
                 ConnectOutcome(closeIssueOk, "True", postResolved),
                 Connect(postResolved, postResolvedOk),
@@ -2925,12 +2879,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ConnectOutcome(closeIssueOk, "False", emitStepFailed),
                 Connect(emitCycleCompleted, reportSuccess),
                 Connect(reportSuccess, finish),
-                ConnectOutcome(hasDeferredWork, "True", notifyPartialDelivery),
-                Connect(notifyPartialDelivery, partialDeliveryNoticeOk),
-                ConnectOutcome(partialDeliveryNoticeOk, "True", ackPartialDelivered),
-                Connect(ackPartialDelivered, reportDeliveredWithDeferredWork),
-                ConnectOutcome(partialDeliveryNoticeOk, "False", emitStepFailed),
-                Connect(reportDeliveredWithDeferredWork, finish),
 
                 // Shared LOUD fail-the-cycle sink — every result gate's False edge +
                 // the not-converged TDD path converge here: audit CYCLE.STEP_FAILED,
@@ -3185,15 +3133,6 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         return $"the code review panel returned an unknown decision '{decision}'";
     }
 
-    /// <summary>Adds a task id to the comma-separated deferred list, once.</summary>
-    internal static string AppendDeferredTask(string? current, string? taskId)
-    {
-        var id = string.IsNullOrWhiteSpace(taskId) ? "unnamed-task" : taskId.Trim();
-        var ids = (current ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList();
-        if (!ids.Contains(id, StringComparer.Ordinal)) ids.Add(id);
-        return string.Join(", ", ids);
-    }
-
     /// <summary>
     /// True only when an awaited update-issue-status child explicitly reported
     /// <c>success=true</c>. A missing result or missing flag is not a confirmation.
@@ -3246,6 +3185,41 @@ public class SingleIssueCycleWorkflow : WorkflowBase
     /// <summary>
     /// Dispatch to update-issue-status. A handoff can wait for the notice before reporting completion.
     /// </summary>
+    /// <summary>An awaited docs-task child. Its result never gates the cycle: docs never block a merge.</summary>
+    private static DispatchWorkflow DocsTask(
+        string id, string name, string mode, Func<Elsa.Expressions.Models.ExpressionExecutionContext, string> taskJson,
+        Func<Elsa.Expressions.Models.ExpressionExecutionContext, int> taskIndex,
+        Variable<string> repository, Variable<string> branchName, Variable<string> baseBranch, Variable<int> issueNumber,
+        Variable<int> prNumber, Variable<string> prUrl, Variable<string> workItemJson, Variable<string> conventions,
+        Variable<string> tenantId, Variable<IDictionary<string, object>?> result)
+    {
+        var dispatch = new DispatchWorkflow
+        {
+            Id = id,
+            Name = name,
+            WorkflowDefinitionId = new(DocsTaskWorkflow.DefinitionId),
+            Input = new(ctx => new Dictionary<string, object>
+            {
+                ["mode"] = mode,
+                ["taskJson"] = taskJson(ctx),
+                ["taskIndex"] = taskIndex(ctx),
+                ["repository"] = repository.Get(ctx) ?? "",
+                ["branchName"] = branchName.Get(ctx) ?? "",
+                ["baseBranch"] = baseBranch.Get(ctx) ?? "",
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["prNumber"] = prNumber.Get(ctx),
+                ["prUrl"] = prUrl.Get(ctx) ?? "",
+                ["workItemJson"] = workItemJson.Get(ctx) ?? "",
+                ["conventions"] = conventions.Get(ctx) ?? "",
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+            }),
+            WaitForCompletion = new(true),
+            Result = new(result),
+        };
+        dispatch.SetDisplayText(name);
+        return dispatch;
+    }
+
     private static DispatchWorkflow NotifyIssue(
         string id,
         Variable<string> repository,

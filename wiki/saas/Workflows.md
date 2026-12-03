@@ -101,6 +101,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 56 | **CI Health** | `ci-health` | Broken or flaky main: rerun once, record flakes, hold Tamma's merges while main is red, diagnose, then a revert PR, a quarantine PR or a ready issue | [Details](Workflow-CI-Health) |
 | 57 | **Dependency Updates** | `dependency-updates` | Scheduled or from Dependabot alerts: scan, security review of majors, grouped and tested updates in one PR (a critical CVE gets its own), human merge gate | [Details](Workflow-Dependency-Updates) |
 | 58 | **Release** | `release` | On command or schedule: plan the version, write notes and changelog, open a release PR, then tag, publish and deploy after a person merges it | [Details](Workflow-Release) |
+| 59 | **Docs Task** | `docs-task` | tech_writer writes and reviews docs for a docs task or a code change; never blocks the merge, undone docs file an issue | [Details](Workflow-Docs-Task) |
 
 ## Who starts what
 

@@ -111,11 +111,9 @@ public class CycleOutcomeTests
         g.Sources("AckResolvedDelivered").Should().Equal("PostResolvedOk");
         g.HasEdge("PostResolvedOk", "AckResolvedDelivered", "True").Should().BeTrue();
         g.Reachable("CloseIssueOk", "False").Should().NotContain("AckResolvedDelivered");
-        g.Sources("AckPartialDelivered").Should().Equal("PartialDeliveryNoticeOk");
-        g.HasEdge("PartialDeliveryNoticeOk", "AckPartialDelivered", "True").Should().BeTrue();
 
         foreach (var failing in new[] { "EmitStepFailed", "ReportMergeRejected", "ReportNeedsHuman", "ReportDeferred" })
-            g.Reachable(failing).Should().NotContain(new[] { "AckAnswerDelivered", "AckResolvedDelivered", "AckPartialDelivered" });
+            g.Reachable(failing).Should().NotContain(new[] { "AckAnswerDelivered", "AckResolvedDelivered" });
     }
 
     // ── harness: real Elsa runner + the real handler + a fake engine-events API ──

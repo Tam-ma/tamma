@@ -1,33 +1,24 @@
 ---
-variables: role, workItemJson, findings, audience
-enableTools: false
-maxTokens: 2048
-version: 1
+variables: role, workItemJson, currentTask, conventions
+enableTools: true
+maxTokens: 16384
+version: 2
 ---
-You are a {{role}} drafting an operational runbook for the work item below.
+You are a {{role}} writing an operational runbook for the change on this branch.
 
 ## Work Item
 {{workItemJson}}
 
-## Findings
-{{findings}}
+## Docs Task
+{{currentTask}}
 
-## Target Audience
-{{audience}}
+## Conventions
+{{conventions}}
 
-Write a concise runbook suitable for posting as an issue comment, pitched at the target audience — phrase Action Items as the operator's ordered procedure, including verification and rollback steps where relevant.
+Read the change on this branch and the docs that already exist. Write the operator's ordered steps, with how to verify each one and how to roll back where that applies.
 
-Format:
-## Summary
-Brief 1-2 sentence overview.
-
-### Key Findings
-- Bullet points of important findings
-
-### Action Items
-- [ ] Actionable tasks (if any)
-
-### Details
-Only include if there are important technical details the audience needs.
-
-Keep the summary under 500 words. Prefer clarity over completeness.
+- Put the docs where this project already keeps them (for example `docs/`, the README, or the wiki folder in the repo). Follow the style of the docs around them. Do not create a new docs location when one exists.
+- Change docs files only. Do not change code.
+- If the task carries `reviewNotes`, a reviewer asked for those changes: make them.
+- If the project has a docs build or link check, run it and fix what it reports.
+- Keep it short and correct. Do not document behaviour the change does not have.
