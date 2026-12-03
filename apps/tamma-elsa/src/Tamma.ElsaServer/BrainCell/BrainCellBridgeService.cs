@@ -727,9 +727,16 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     // ── cancel (owning seat) ────────────────────────────────────────────
 
     /// <summary>
-    /// Ends a root run for the owning seat: cancels the Elsa instance (and any fan-out children),
-    /// removes its bookmarks, and records <c>run.cancelled</c> + <c>run.finished</c>. Anyone else
-    /// gets 404. Repeating a cancel answers the same halt.
+    /// Ends a run for the owning seat: a root or a fan-out child (a <c>desktop-coding</c> child of
+    /// <c>desktop-issue-cycle</c>, say). Cancels the Elsa instance and every child it started,
+    /// removes their bookmarks, and records <c>run.cancelled</c> + <c>run.finished</c>. Anyone
+    /// else gets 404. Idempotent: a cancelled run answers the same halt, and a run that already
+    /// finished another way answers its own terminal directive.
+    ///
+    /// <para>A cancelled child ends with outcome <c>halted</c>, so its parent's fan-in accepts it
+    /// as a child that did not complete (the parent escalates <c>child_not_completed</c>) instead
+    /// of waiting on it. Only the child's lock is taken, never its parent's: a parent cancel holds
+    /// the parent lock and then takes each child's, so the order stays parent → child.</para>
     /// </summary>
     public async Task<BrainCellResult<InternalCellDirectiveResponse>> CancelAsync(
         InternalCellCancelRequest request, CancellationToken ct)
@@ -739,31 +746,49 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var (client, state, error) = await LoadOwnedAsync(
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                 .ConfigureAwait(false);
-            if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
-            // Cancel is for the owning seat only: no legacy unseated fallback here.
-            if (!string.Equals(PropString(state!, PropSeat), request.Caller.SeatId, StringComparison.Ordinal))
+            if (error is not null)
+            {
+                _logger.LogInformation("Brain cell cancel refused: {Code}", error.Value.Code);
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
+            }
+            // Cancel is for the owning seat only: no legacy unseated fallback here (an empty
+            // recorded seat matches nobody, not even an empty caller seat).
+            var ownerSeat = PropString(state!, PropSeat);
+            if (string.IsNullOrEmpty(ownerSeat) || !string.Equals(ownerSeat, request.Caller.SeatId, StringComparison.Ordinal))
+            {
+                _logger.LogInformation("Brain cell cancel refused: {Code}", "unknown_instance");
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
-            if (!string.IsNullOrEmpty(PropString(state!, PropParentInstance)))
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_a_root");
-            if (IsCancelledRun(state!)) return CancelledEnvelope(state!);
+            }
+            var isChild = !string.IsNullOrEmpty(PropString(state!, PropParentInstance));
+            if (IsCancelledRun(state!))
+            {
+                _logger.LogDebug("Brain cell cancel replay for instance {InstanceId}", state!.Id);
+                return CancelledEnvelope(state!);
+            }
             // An earlier cancel that stopped after Elsa cancelled the instance is finished here.
             var halfCancelled = state!.Status == WorkflowStatus.Finished && state.SubStatus == WorkflowSubStatus.Cancelled;
             if (state.Status == WorkflowStatus.Finished && !halfCancelled)
-                return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
+            {
+                // Finished another way (complete, escalate, halt): nothing to end. Answer how it ended.
+                _logger.LogInformation("Brain cell cancel of finished instance {InstanceId} answered its final state", state.Id);
+                return await RespondAsync(client!, state, ct).ConfigureAwait(false);
+            }
 
             var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
             var stageId = directive?.StageId ?? "done";
-            // Every child this root started, not only the ones a fan-in recorded.
-            var children = await _instances.FindManyAsync(new WorkflowInstanceFilter
+            // Every child this run started, not only the ones a fan-in recorded.
+            var children = (await _instances.FindManyAsync(new WorkflowInstanceFilter
             {
                 ParentWorkflowInstanceIds = new List<string> { state.Id },
-            }, ct).ConfigureAwait(false);
+            }, ct).ConfigureAwait(false)).ToList();
             foreach (var child in children)
                 await CancelChildAsync(state, child.Id, ct).ConfigureAwait(false);
 
-            await CancelAndMarkAsync(client!, stageId, alreadyCancelled: halfCancelled, ct).ConfigureAwait(false);
+            await CancelAndMarkAsync(client!, stageId, alreadyCancelled: halfCancelled, CancelledCode, ct).ConfigureAwait(false);
             var cancelled = await client!.ExportStateAsync(ct).ConfigureAwait(false);
-            _logger.LogInformation("Brain cell run {InstanceId} cancelled by its seat at stage {Stage}", cancelled.Id, stageId);
+            _logger.LogInformation(
+                "Brain cell {Kind} run {InstanceId} cancelled by its seat at stage {Stage} ({Children} children)",
+                isChild ? "child" : "root", cancelled.Id, stageId, children.Count);
             return CancelledEnvelope(cancelled);
         }).ConfigureAwait(false);
     }
@@ -773,19 +798,33 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         if (string.IsNullOrWhiteSpace(childId)) return;
         await WithInstanceLockAsync(childId, ct, async () =>
         {
-            var (childClient, childState, childError) = await LoadOwnedAsync(
-                    childId, PropString(parent, PropTenant) ?? string.Empty, PropString(parent, PropSeat) ?? string.Empty, ct)
-                .ConfigureAwait(false);
-            if (childError is not null || childState is null || childState.Status == WorkflowStatus.Finished
-                || !string.Equals(PropString(childState, PropParentInstance), parent.Id, StringComparison.Ordinal))
+            // The child came from the parent's own child list, so a read failure is a storage
+            // error, not "someone else's": let it fail the parent cancel (the parent is marked
+            // last, so a retry walks the children again) instead of skipping a live child.
+            var childClient = await _runtime.CreateClientAsync(childId, ct).ConfigureAwait(false);
+            var childState = await childClient.ExportStateAsync(ct).ConfigureAwait(false);
+            if (!string.Equals(PropString(childState, PropParentInstance), parent.Id, StringComparison.Ordinal)
+                || !string.Equals(PropString(childState, PropTenant), PropString(parent, PropTenant), StringComparison.Ordinal)
+                || !string.Equals(PropString(childState, PropPool), PropString(parent, PropPool), StringComparison.Ordinal))
                 return;
+            if (IsCancelledRun(childState)) return;
+            // An earlier cancel that stopped after Elsa cancelled the child is finished here.
+            var halfCancelled = childState.Status == WorkflowStatus.Finished && childState.SubStatus == WorkflowSubStatus.Cancelled;
+            if (childState.Status == WorkflowStatus.Finished && !halfCancelled) return;
             var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
-            await CancelAndMarkAsync(childClient!, childDirective?.StageId ?? "done", alreadyCancelled: false, ct).ConfigureAwait(false);
+            await CancelAndMarkAsync(childClient, childDirective?.StageId ?? "done", halfCancelled, ParentCancelledCode, ct)
+                .ConfigureAwait(false);
+            _logger.LogInformation("Brain cell child run {InstanceId} cancelled with its parent {ParentId}", childId, parent.Id);
         }).ConfigureAwait(false);
     }
 
-    /// <summary>Cancels the instance, drops its bookmarks (and timers), and writes the cancelled terminal.</summary>
-    private async Task CancelAndMarkAsync(IWorkflowClient client, string stageId, bool alreadyCancelled, CancellationToken ct)
+    /// <summary>
+    /// Cancels the instance, drops its bookmarks (and timers), and writes the cancelled terminal.
+    /// <paramref name="reasonCode"/> on <c>run.cancelled</c> says who ended it: <c>cancelled</c>
+    /// (the seat) or <c>parent_cancelled</c> (its parent run was cancelled).
+    /// </summary>
+    private async Task CancelAndMarkAsync(
+        IWorkflowClient client, string stageId, bool alreadyCancelled, string reasonCode, CancellationToken ct)
     {
         if (!alreadyCancelled) await client.CancelAsync(ct).ConfigureAwait(false);
         var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
@@ -801,7 +840,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         });
         DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
         {
-            AtMs = atMs, Kind = DesktopRunEventKinds.Cancelled, StageId = stageId, ReasonCode = CancelledCode,
+            AtMs = atMs, Kind = DesktopRunEventKinds.Cancelled, StageId = stageId, ReasonCode = reasonCode,
         });
         DesktopEventLedger.AppendTo(state.Properties, new DesktopRunEvent
         {
@@ -812,6 +851,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     }
 
     private const string CancelledCode = "cancelled";
+    private const string ParentCancelledCode = "parent_cancelled";
 
     private static bool IsCancelledRun(WorkflowState state)
         => state.Status == WorkflowStatus.Finished
@@ -1049,9 +1089,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         var results = new List<DesktopChildResult>();
         foreach (var child in reported)
         {
-            var (_, childState, error) = await LoadOwnedAsync(
-                    child.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
-                .ConfigureAwait(false);
+            // Read under the child's lock (order parent → child, as a parent cancel does), so a
+            // child cancel in progress is seen before it starts or after it has written `halted`.
+            var (childState, error) = await WithInstanceLockAsync(child.ElsaInstanceId, ct, async () =>
+            {
+                var (_, s, e) = await LoadOwnedAsync(
+                        child.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
+                    .ConfigureAwait(false);
+                return (s, e);
+            }).ConfigureAwait(false);
             if (error is not null
                 || !string.Equals(PropString(childState!, PropParentInstance), parent.Id, StringComparison.Ordinal))
                 return (new(), (409, "fan_in_mismatch"));
@@ -1059,6 +1105,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 return (new(), (409, "child_not_finished"));
 
             var actual = childState.Output.TryGetValue(DesktopStepMailbox.OutcomeOutput, out var o) ? o?.ToString() : null;
+            // A cancel that stopped after Elsa cancelled the child, before the bridge wrote its
+            // outcome: the child is still cancelled, so it counts as halted.
+            if (actual is null && childState.SubStatus == WorkflowSubStatus.Cancelled) actual = "halted";
             var claimed = JsonSerializer.Serialize(child.Outcome, BrainCellWire.Options).Trim('"');
             if (!string.Equals(actual, claimed, StringComparison.Ordinal))
                 return (new(), (409, "child_outcome_mismatch"));

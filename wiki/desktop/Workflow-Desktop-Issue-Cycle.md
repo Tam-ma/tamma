@@ -43,6 +43,8 @@ The issue cycle is the general flow; coding happens in [Desktop Coding](Workflow
 
 When every child is `completed`, the parent moves to `verify` to check the integrated change. If a child escalates (for example `needs_debug`), the parent escalates with `child_not_completed`. The child's own escalation tells the client why.
 
+The owning seat can cancel a child on its own (`POST /workflows/cancel`). The child ends as `halted`, and the parent's fan-in takes it as not completed, so the parent escalates instead of waiting. Cancelling the parent ends the parent and every unfinished child.
+
 ### Fan-out
 
 An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement` into 2 children: [Desktop Coding](Workflow-Desktop-Coding) for a code task, [Desktop Subtask](Workflow-Desktop-Subtask) otherwise. `fanout:N` asks for N children (2 to 8) (`DesktopCyclePolicy.cs:178`). Each child gets the issue as "Part k/N" with the fan-out labels removed. When all children are back and every one `completed`, the parent moves to `verify`. Fan-out happens once; a later review revision re-implements in the parent.

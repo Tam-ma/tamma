@@ -669,7 +669,7 @@ public sealed class ActiveRunsResponse
     [JsonPropertyName("runs")] public List<ActiveRunDto> Runs { get; init; } = new();
 }
 
-/// <summary><c>POST /workflows/cancel</c>: the owning seat ends a root run.</summary>
+/// <summary><c>POST /workflows/cancel</c>: the owning seat ends a run, root or fan-out child.</summary>
 public sealed class InternalCellCancelRequest
 {
     [JsonPropertyName("run_id")] public required string RunId { get; init; }

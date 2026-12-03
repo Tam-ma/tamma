@@ -38,7 +38,7 @@ All under `/internal/brain/v1` (`apps/tamma-elsa/src/Tamma.ElsaServer/Endpoints/
 | `POST /workflows/respond` | Submit a decision for an open v2 wait |
 | `POST /workflows/events` | Read the run event ledger |
 | `POST /workflows/active` | List the seat's unfinished runs and what each waits for, so a restarted app can pick them up. Filter by device, thread or project. |
-| `POST /workflows/cancel` | End a run (owning seat only) |
+| `POST /workflows/cancel` | End a run, root or fan-out child (owning seat only; anyone else gets 404). Cancelling a parent also ends its unfinished children. Repeating a cancel, or cancelling a run that already finished, answers how the run ended. |
 | `POST /workflows/evaluate` | Score ambiguity, a plan or a gate from the issue and a receipt. Deterministic, no model calls. |
 | `POST /orc/decide` | Pick a provider and tier for the waiting step from the offered providers and budget. A review step avoids the provider that did the work when another is healthy. |
 
