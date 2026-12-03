@@ -133,7 +133,9 @@ public class RatchetDisciplineTests
             // the review-thread check step, same circularity argument.
             // RE-SEEDED 6 → 7 (release, 2026-12-02): GetReleaseChangesAsync,
             // the release flow's check step, same circularity argument.
-            7),
+            // RE-SEEDED 7 → 8 (project-setup, 2026-12-03): ScanProjectSetupAsync,
+            // project-setup's scan, same circularity argument.
+            8),
     ];
 
     /// <summary>
@@ -347,7 +349,8 @@ public class RatchetDisciplineTests
                 // 4 → 5 (branch-cleanup, 2026-12-02): ScanBranchesForCleanupAsync admitted.
                 // 5 → 6 (pr-review-feedback, 2026-12-02): GetReviewThreadsAsync admitted.
                 // 6 → 7 (release, 2026-12-02): GetReleaseChangesAsync admitted.
-                ["KnownNonEffectClientMethods.ReviewedExceptions"] = 7,
+                // 7 → 8 (project-setup, 2026-12-03): ScanProjectSetupAsync admitted.
+                ["KnownNonEffectClientMethods.ReviewedExceptions"] = 8,
             },
             "these are the values the four pins were SEEDED at. Changing one is a re-seed and must "
             + "be argued for in the diff, never a silent literal edit.");

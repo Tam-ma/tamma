@@ -631,14 +631,14 @@ public class DeploymentPipelineGateTests
                 "the gate checks are not suspend activities and only the three live stages are gated");
     }
 
-    [TestCase("DevApprovalNeeded", "DevGateOutcome", "DevGateEnforced")]
-    [TestCase("StagingApprovalNeeded", "StagingGateOutcome", "StagingGateEnforced")]
+    [TestCase("DevApprovalNeeded", "DevGateOutcome", "DevGateEnforced", "RequireDevApproval")]
+    [TestCase("StagingApprovalNeeded", "StagingGateOutcome", "StagingGateEnforced", "RequireStagingApproval")]
     public void StageApprovalDecisions_FollowTheSameAutonomyRuleAsProd(
-        string decisionId, string outcomeVarName, string enforcedVarName)
+        string decisionId, string outcomeVarName, string enforcedVarName, string requireVarName)
     {
         // Story 43-19 AC1: Dev and Staging FlowDecision delegates route on the gate answer
         // with the exact same fail-closed / observe-only / monotone semantics as Prod.
-        bool Eval(string outcome, bool enforced = true)
+        bool Eval(string outcome, bool enforced = true, bool require = false)
         {
             var builder = WorkflowTestHelper.BuildWorkflow(new DeploymentPipelineWorkflow());
             var flowchart = WorkflowTestHelper.GetFlowchart(builder);
@@ -647,13 +647,15 @@ public class DeploymentPipelineGateTests
 
             var outcomeVar = (Variable<string>)builder.Object.Variables.Single(v => v.Name == outcomeVarName);
             var enforcedVar = (Variable<bool>)builder.Object.Variables.Single(v => v.Name == enforcedVarName);
+            var requireVar = (Variable<bool>)builder.Object.Variables.Single(v => v.Name == requireVarName);
 
             var register = new MemoryRegister();
-            register.Declare(new MemoryBlockReference[] { outcomeVar, enforcedVar });
+            register.Declare(new MemoryBlockReference[] { outcomeVar, enforcedVar, requireVar });
             using var services = new ServiceCollection().BuildServiceProvider();
             var ctx = new ExpressionExecutionContext(services, register);
             outcomeVar.Set(ctx, outcome);
             enforcedVar.Set(ctx, enforced);
+            requireVar.Set(ctx, require);
 
             var cond = decision.Condition.Expression?.Value
                 as Func<ExpressionExecutionContext, ValueTask<object>>;
@@ -667,6 +669,9 @@ public class DeploymentPipelineGateTests
         Eval(GovernanceEvaluateResponse.OutcomeRequiresHuman, enforced: false).Should().BeFalse("observe-only passes through");
         Eval(CheckActionGateActivity.OutcomeUnavailable, enforced: false).Should().BeTrue("unreadable gate fails closed");
         Eval("").Should().BeTrue("unwritten outcome fails closed");
+        // hosting: the caller's flag can only ADD a wait.
+        Eval(GovernanceEvaluateResponse.OutcomeAutomated, require: true).Should().BeTrue("a required approval waits even when the dial automates");
+        Eval(GovernanceEvaluateResponse.OutcomeRequiresHuman, enforced: false, require: true).Should().BeTrue("and even under observe-only");
     }
 
     [TestCase("CheckDevDeployGate", "SetDevGateDenied", "EmitDevRejected", "WaitDevApproval", "DevDeploy", "SetDevFailed")]

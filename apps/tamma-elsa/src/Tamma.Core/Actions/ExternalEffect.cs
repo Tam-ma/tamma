@@ -153,6 +153,11 @@ public enum ExternalEffect
     /// default branch).</summary>
     [Wire("git.runner.install")] GitRunnerInstall,
 
+    /// <summary><c>POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap</c> —
+    /// <c>ProjectSetupEndpoints.Bootstrap</c>: the project-setup flow opens one pull request with
+    /// <c>.tamma/config.json</c> and the agent runner set (never the default branch).</summary>
+    [Wire("git.project-setup.bootstrap")] GitProjectSetupBootstrap,
+
     /// <summary><c>PATCH /api/v1/git/{owner}/{repo}/issues/{n}</c> — <c>GitEndpoints.UpdateIssue</c>.</summary>
     [Wire("git.issue.patch")] GitIssuePatch,
 
@@ -305,6 +310,10 @@ public enum ExternalEffect
     /// Seam E gates it in <c>Tamma.ElsaServer/Workflows/ProdLoggingSetupWorkflow</c> after a
     /// person merges the setup pull request; the deploy itself is deployment-pipeline's.</summary>
     [Wire("observability.setup")] ObservabilitySetup,
+    /// <summary>Change a project's hosting or config (<c>HostingWorkflow</c>'s gate). A person
+    /// always approves the change (the hosting PR merge and the pipeline's stage waits), so
+    /// this key can only refuse.</summary>
+    [Wire("hosting.change")] HostingChange,
 
     // ── Story 41-30 — scheduled-trigger admin mutations (the seam's
     //    effect:schedule.* trio; the background actor itself is
@@ -611,6 +620,13 @@ public enum ExternalEffect
     // ── db flow — a person answers a database step's approval wait (machinery) ──
     /// <summary><c>POST /api/adl/db-approval/resume</c> — <c>AdlEndpoints.ResumeDbApproval</c>.</summary>
     [Wire("db.approval.resume")] DbApprovalResume,
+
+    // ── project-setup flow — a person starts setup and answers its conventions wait (machinery) ──
+    /// <summary><c>POST /api/project-setup/start</c> — <c>ProjectSetupEndpoints.Start</c>.</summary>
+    [Wire("project.setup.start")] ProjectSetupStart,
+
+    /// <summary><c>POST /api/project-setup/conventions</c> — <c>ProjectSetupEndpoints.AnswerConventions</c>.</summary>
+    [Wire("project.setup.conventions")] ProjectSetupConventions,
 
     [Wire("billing.webhook.receive")] BillingWebhookReceive,
     [Wire("billing.webhook.replay")] BillingWebhookReplay,

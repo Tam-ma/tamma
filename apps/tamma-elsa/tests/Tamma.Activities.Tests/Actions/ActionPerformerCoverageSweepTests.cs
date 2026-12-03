@@ -170,13 +170,12 @@ public class ActionPerformerCoverageSweepTests
             // review-testability are performed through review-single-reviewer by
             // TaskReviewWorkflow (reserved above, owner task-review); review-acceptance by
             // FinalAcceptanceWorkflow.ReviewAcceptance; plan-debugging by DebugWithoutDataWorkflow — leaving 17 unowned rows;
-            // implement-infrastructure is now performed by prod-logging-setup — 16.)
+            // implement-infrastructure is now performed by prod-logging-setup — 16; plan-deployment by HostingWorkflow — 15.)
             ["agent-action:configure-cicd"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:debug"] = new("No dispatcher: DebuggingWorkflow applies fixes with implement-fix and diagnoses through debug-diagnosis (prompt audit 2026-12).", "none"),
             ["agent-action:design-api-contract"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-data-model"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-integration"] = new("No dispatcher and no owning story.", "none"),
-            ["agent-action:plan-deployment"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-fix"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-implementation"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-review-security"] = new("No dispatcher and no owning story.", "none"),
@@ -576,6 +575,16 @@ public class ActionPerformerCoverageSweepTests
                 $"{flow} agent run (WaitForAgentRunActivity / ResolveReviewPromptActivity)"));
         }
 
+        //        - project-setup's read-only check run: devops/check-project-setup (task investigate).
+        var projectSetupCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "ProjectSetupWorkflow.cs"));
+        if (projectSetupCs.Contains($"AgentAction.{AgentAction.CheckProjectSetup}.ToWire()", StringComparison.Ordinal))
+        {
+            var wire = AgentAction.CheckProjectSetup.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(PlaneDispatch, $"agent-action:{wire}", "project-setup check run (WaitForAgentRunActivity)"));
+        }
+
         //        - the access flows' runner runs (server-access / user-data-access): devops
         //          access-server and developer access-user-data (task investigate), each behind
         //          its own in-process effect gate (effect:shell.open / effect:user-data.access).
@@ -599,6 +608,20 @@ public class ActionPerformerCoverageSweepTests
                 PlaneDispatch,
                 key,
                 $"in-process access flow gate ({key})"));
+        }
+
+        //        - the hosting flow's runner runs: devops plan-deployment and check-hosting
+        //          (task investigate), implement-infrastructure (task implement).
+        var hostingSource = File.ReadAllText(Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "HostingWorkflow.cs"));
+        foreach (var action in new[] { AgentAction.PlanDeployment, AgentAction.ImplementInfrastructure, AgentAction.CheckHosting })
+        {
+            if (!hostingSource.Contains($"AgentAction.{action},", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "Hosting flow runner run (hosting)"));
         }
 
         // 4d. In-process non-HTTP effects verified directly against live code.
@@ -644,6 +667,18 @@ public class ActionPerformerCoverageSweepTests
                 PlaneDispatch,
                 new ActionKey(ActionNamespace.Effect, ExternalEffect.ObservabilitySetup.ToWire()).ToWire(),
                 "in-process ProdLoggingSetupWorkflow (setup deploy gate)"));
+        }
+
+        //     - effect:hosting.change -> HostingWorkflow's start gate (CheckActionGateActivity)
+        var hostingWorkflowCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "HostingWorkflow.cs"));
+        if (hostingWorkflowCs.Contains("ExternalEffect.HostingChange", StringComparison.Ordinal)
+            && hostingWorkflowCs.Contains("new CheckActionGateActivity", StringComparison.Ordinal))
+        {
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                new ActionKey(ActionNamespace.Effect, ExternalEffect.HostingChange.ToWire()).ToWire(),
+                "in-process HostingWorkflow start gate (CheckActionGateActivity)"));
         }
 
         return performers;
@@ -918,7 +953,7 @@ public class ActionPerformerCoverageSweepTests
         }
 
         // Exact pin of the unowned list so product-owner retirement or assignment is
-        // always a visible, reviewed diff (17 rows — debug lost its only dispatcher, 16 → 17; plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
+        // always a visible, reviewed diff (16 rows — debug lost its only dispatcher, 15 → 16; plan-deployment graduated via HostingWorkflow; plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
         // FinalAcceptanceWorkflow.ReviewAcceptance; refactor graduated via
         // ApplyRefactoringActivity.cs:95; review-feasibility and review-testability
         // graduated via TaskReviewWorkflow.DevReview / TesterReview; 17 → 16:
@@ -929,7 +964,6 @@ public class ActionPerformerCoverageSweepTests
             "agent-action:design-api-contract",
             "agent-action:design-data-model",
             "agent-action:design-integration",
-            "agent-action:plan-deployment",
             "agent-action:plan-fix",
             "agent-action:plan-implementation",
             "agent-action:plan-review-security",

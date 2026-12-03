@@ -252,6 +252,8 @@ public class MediationClientEffectSweepTests
                 "engine-mediated git write (branch-sync)"),
             [ExternalEffect.GitPullRequestReviewReply] = new(SiteKind.MediationClient, "ReplyToReviewThreadAsync",
                 "engine-mediated git write (pr-review-feedback thread reply)"),
+            [ExternalEffect.GitProjectSetupBootstrap] = new(SiteKind.MediationClient, "BootstrapProjectSetupAsync",
+                "engine-mediated git write (project-setup bootstrap pull request)"),
 
             // ── Story 31-13 — the formerly-ungoverned issue callbacks. RouteOnly:
             // called by IssueCallbackClient / HttpTriageApplyClient, NOT the engine's
@@ -342,6 +344,11 @@ public class MediationClientEffectSweepTests
                 "POST /api/admin/pricing/backfill — platform-owner pricing backfill re-run trigger (machinery member), no TammaApiClient method"),
 
             // release: start the release workflow on command (machinery member).
+            // project-setup: a tenant owner/admin starts setup and answers its conventions wait (machinery).
+            [ExternalEffect.ProjectSetupStart] = new(SiteKind.RouteOnly, null,
+                "POST /api/project-setup/start — a tenant owner/admin starts the project-setup workflow (machinery member), no TammaApiClient method"),
+            [ExternalEffect.ProjectSetupConventions] = new(SiteKind.RouteOnly, null,
+                "POST /api/project-setup/conventions — a tenant owner/admin answers the conventions wait (machinery member), no TammaApiClient method"),
             [ExternalEffect.ReleaseRunStart] = new(SiteKind.RouteOnly, null,
                 "POST /api/releases/start — a tenant member starts the release workflow (machinery member), no TammaApiClient method"),
 
@@ -401,6 +408,9 @@ public class MediationClientEffectSweepTests
             // setup pull request; the deploy itself is deployment-pipeline's (deploy.prod).
             [ExternalEffect.ObservabilitySetup] = new(SiteKind.InProcess, null,
                 "ProdLoggingSetupWorkflow's setup deploy gate (Seam E, CheckActionGateActivity) before deployment-pipeline"),
+            // hosting: the start gate runs in-process; a person approves every change later.
+            [ExternalEffect.HostingChange] = new(SiteKind.InProcess, null,
+                "HostingWorkflow's start gate; the plan and checks run in the customer's runner and the apply goes through DeploymentPipelineWorkflow"),
             // Story 43-12 — RESERVED keys: real catalog rows at their zone levels with
             // no performer in the tree yet. deploy.qa has no pipeline stage
             // (dev -> staging -> prod); git.checks.bypass has nothing that bypasses
@@ -736,15 +746,25 @@ public class MediationClientEffectSweepTests
             + "ExternalEffect would be circular in the GetClarificationAnswersAsync direction: gating the "
             + "check on the release's governance would require clearing the release gate to learn whether "
             + "a release is needed, so a denial would stop the run before it could say nothing is new."),
+
+        new("ScanProjectSetupAsync", "2026-12-03", "project-setup",
+            "read-only: project-setup's CHECK STEP (GET /api/v1/git/{owner}/{repo}/project-setup/scan). "
+            + "It ASKS for the default branch, the root file names, the existing .tamma/config.json "
+            + "choices and the runner state, so the workflow can suggest a template and a person can "
+            + "decide BEFORE any write runs, and it changes nothing outside Tamma; the action it decides "
+            + "about (effect:git.project-setup.bootstrap) is separately catalogued and bound. Mapping the "
+            + "read to an ExternalEffect would be circular in the GetClarificationAnswersAsync direction: "
+            + "gating the scan on the bootstrap's governance would require clearing the bootstrap gate to "
+            + "learn whether anything needs writing."),
     ];
 
     /// <summary>The exception set's own count pin — RE-SEEDED 2026-11-26 (Story 35-6)
     /// at 3 when GetTokenQuotaAsync was admitted, and 2026-12-01 (PR #591) at 4 when
     /// GetClarificationAnswersAsync was admitted, and 2026-12-02 (branch-cleanup) at 5 when
-    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6, and GetReleaseChangesAsync (release) at 7; a re-seed is a two-file edit (this
+    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6, GetReleaseChangesAsync (release) at 7, and ScanProjectSetupAsync (project-setup) at 8; a re-seed is a two-file edit (this
     /// seed + the RatchetDisciplineTests registry) made deliberately visible in the
     /// diff, per the D17 admission rule.</summary>
-    internal static readonly int[] NonEffectExceptionPinHistory = [7];
+    internal static readonly int[] NonEffectExceptionPinHistory = [8];
 
     /// <summary>
     /// The value <see cref="NonEffectExceptionPinHistory"/> was SEEDED at, and the
@@ -753,7 +773,7 @@ public class MediationClientEffectSweepTests
     /// named seed rather than an invisible edit to the array's first element
     /// (review F3).
     /// </summary>
-    internal const int NonEffectExceptionPinSeed = 7;
+    internal const int NonEffectExceptionPinSeed = 8;
 
     /// <summary>See <see cref="NonEffectExceptionPinSeed"/>.</summary>
     internal const int NonEffectPinSeed = 19;
@@ -970,9 +990,11 @@ public class MediationClientEffectSweepTests
         // git.pull-request.review-reply) and GetReviewThreadsAsync (a sixth D17 reviewed exception).
         // 51 → 52 (release, 2026-12-02): + GetReleaseChangesAsync, the release flow's check
         // step's read. Accounted for by a seventh D17 reviewed exception.
-        discovered.Should().HaveCount(52,
-            "the mediation surface is pinned exactly: 26 effect-performing + 19 baselined "
-            + "non-effect + 7 reviewed-exception methods. A change here is a new (or removed) "
+        // 52 → 54 (project-setup, 2026-12-03): + BootstrapProjectSetupAsync (governed effect
+        // git.project-setup.bootstrap) and ScanProjectSetupAsync (an eighth D17 reviewed exception).
+        discovered.Should().HaveCount(54,
+            "the mediation surface is pinned exactly: 27 effect-performing + 19 baselined "
+            + "non-effect + 8 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
     }
@@ -1027,9 +1049,9 @@ public class MediationClientEffectSweepTests
             .Where(m => m.GetCustomAttributes<PerformsEffectAttribute>(inherit: false).Any())
             .ToList();
 
-        attributed.Should().HaveCount(26,
-            "all 26 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
-            + "PR-lifecycle verbs + branch-sync's sync-branch + pr-review-feedback's thread reply; the merge method carries three since Story 43-12's per-target "
+        attributed.Should().HaveCount(27,
+            "all 27 mutating TammaApiClient methods carry [PerformsEffect] (17 + Story 31-13's 7 "
+            + "PR-lifecycle verbs + branch-sync's sync-branch + pr-review-feedback's thread reply + project-setup's bootstrap; the merge method carries three since Story 43-12's per-target "
             + "split, but it is still ONE method). If this is 0 the attributes were stripped and the "
             + "agreement check below is vacuous; if it is higher, a method was attributed without a "
             + "corresponding EffectPerformingSites entry — decide which effect it performs, in the "
@@ -1065,12 +1087,13 @@ public class MediationClientEffectSweepTests
     public void MediationClientSites_countIsPinned()
     {
         EffectPerformingSites.Values.Count(s => s.Kind == SiteKind.MediationClient)
-            .Should().Be(28,
+            .Should().Be(29,
                 "17 -> 19 (Story 43-12): the coarse git.pull-request.merge (1 MediationClient entry) is "
                 + "retired and replaced by the per-target trio git.merge.{dev,qa,main} (3 entries, all "
                 + "sharing MergePullRequestAsync). 19 -> 26 (Story 31-13, step 8): the 7 PR-lifecycle "
                 + "verbs flip from RouteOnly to MediationClient as their TammaApiClient methods land. 26 -> 28: "
-                + "git.pull-request.sync-branch and git.pull-request.review-reply. A "
+                + "git.pull-request.sync-branch and git.pull-request.review-reply. 28 -> 29 (project-setup): "
+                + "git.project-setup.bootstrap (BootstrapProjectSetupAsync). A "
                 + "change here means a mediation method became (or stopped being) a governed effect — "
                 + "that is a governance decision, not a refactor.");
     }
@@ -1160,12 +1183,12 @@ public class MediationClientEffectSweepTests
         // the MEMBERSHIP makes admitting a method a sentence a reviewer reads.
         ReviewedNonEffectExceptions.Select(e => e.Method)
             .Should().BeEquivalentTo(
-                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync", "GetReleaseChangesAsync" },
+                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync", "GetReleaseChangesAsync", "ScanProjectSetupAsync" },
                 "these methods, and only these methods, are D17 reviewed exceptions "
                 + "(EvaluateGovernanceAsync: Story 43-9; GetGitPlatformCapabilitiesAsync: Epic 31 "
                 + "P2's §4 capability probe; GetTokenQuotaAsync: Story 35-6's pre-flight plan "
                 + "token-quota probe; GetClarificationAnswersAsync: PR #591's clarification re-entry "
-                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step; GetReleaseChangesAsync: the release flow's check step). Admitting another is a governance decision: name it "
+                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step; GetReleaseChangesAsync: the release flow's check step; ScanProjectSetupAsync: project-setup's scan). Admitting another is a governance decision: name it "
                 + "here, argue the circularity in its justification, and do NOT pay for it by "
                 + "dropping the baseline pin.");
     }

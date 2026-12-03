@@ -101,6 +101,8 @@ namespace Tamma.ElsaServer.Workflows;
 ///   (each SetXxxFailed → PIPELINE.FAILED → Output → Finish)
 ///
 /// Inputs: repository, mergeSha, issueNumber, branchName, tenantId, requireProdApproval,
+///         requireDevApproval / requireStagingApproval (optional: force a person at that
+///         stage too; the hosting flow sets them from its access table),
 ///         releaseTag (optional: the release flow already cut this release, so the pipeline
 ///         does not cut one), skipRelease (optional: the repo uses the release flow, so a
 ///         per-issue deploy cuts no release)
@@ -136,6 +138,10 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         var branchName = builder.WithVariable<string>("BranchName", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         var requireProdApproval = builder.WithVariable<bool>("RequireProdApproval", false).Persisted();
+        // hosting — a caller whose access table sends dev or staging to a person forces those
+        // waits too. Like requireProdApproval, these can only ADD a wait, never remove one.
+        var requireDevApproval = builder.WithVariable<bool>("RequireDevApproval", false).Persisted();
+        var requireStagingApproval = builder.WithVariable<bool>("RequireStagingApproval", false).Persisted();
 
         // Fail-closed default — overwritten only by an explicit terminal.
         var deploymentStatus = builder.WithVariable<string>("DeploymentStatus", "failed").Persisted();
@@ -186,6 +192,8 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 branchName.Set(ctx, ctx.GetInput<string>("branchName") ?? "");
                 tenantId.Set(ctx, Tamma.Activities.Core.TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
                 requireProdApproval.Set(ctx, ctx.GetInput<bool>("requireProdApproval"));
+                requireDevApproval.Set(ctx, ctx.GetInput<bool>("requireDevApproval"));
+                requireStagingApproval.Set(ctx, ctx.GetInput<bool>("requireStagingApproval"));
                 givenReleaseTag.Set(ctx, (ctx.GetInput<string>("releaseTag") ?? "").Trim());
                 skipRelease.Set(ctx, ctx.GetInput<bool>("skipRelease"));
                 completedStages.Set(ctx, "[]");
@@ -216,7 +224,8 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         checkDevGate.SetDisplayText("Check Dev Deploy Gate");
 
         var devApprovalNeeded = new FlowDecision(ctx =>
-            !StageGateAutomates(devGateEnforced.Get(ctx), devGateOutcome.Get(ctx)))
+            requireDevApproval.Get(ctx)
+            || !StageGateAutomates(devGateEnforced.Get(ctx), devGateOutcome.Get(ctx)))
         { Id = "DevApprovalNeeded", Name = "Dev Approval Needed?" };
         devApprovalNeeded.SetDisplayText("Dev Approval Needed?");
 
@@ -304,7 +313,8 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         checkStagingGate.SetDisplayText("Check Staging Deploy Gate");
 
         var stagingApprovalNeeded = new FlowDecision(ctx =>
-            !StageGateAutomates(stagingGateEnforced.Get(ctx), stagingGateOutcome.Get(ctx)))
+            requireStagingApproval.Get(ctx)
+            || !StageGateAutomates(stagingGateEnforced.Get(ctx), stagingGateOutcome.Get(ctx)))
         { Id = "StagingApprovalNeeded", Name = "Staging Approval Needed?" };
         stagingApprovalNeeded.SetDisplayText("Staging Approval Needed?");
 

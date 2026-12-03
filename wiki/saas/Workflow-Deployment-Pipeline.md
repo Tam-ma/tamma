@@ -18,10 +18,10 @@ Promotes a merged change through dev, staging and production, then cuts a releas
 
 1. **Initialize** (line 172). The run needs a valid `tenantId` GUID; without one it faults (`apps/tamma-elsa/src/Tamma.Activities/Core/TenantRunScope.cs:5`).
 2. **Dev stage.**
-   - **Check Dev Deploy Gate** (line 198, `effect:deploy.dev`). `Denied` → fail. Not automated → **Wait Dev Approval** (line 229); `Reject` or `Invalid` → fail.
+   - **Check Dev Deploy Gate** (line 198, `effect:deploy.dev`). `Denied` → fail. Not automated, or `requireDevApproval` set → **Wait Dev Approval** (line 229); `Reject` or `Invalid` → fail.
    - `DEPLOY.STAGE.STARTED` → **Dev Deploy** (line 255) → read the result (line 258). Only an explicit `status: "success"` counts.
    - Success → `DEPLOY.STAGE.SUCCESS`. Failure → retry while under 3, then `DEPLOY.STAGE.FAILED` → fail.
-3. **Staging stage** (lines 284-357). Same shape, with `effect:deploy.staging`.
+3. **Staging stage** (lines 284-357). Same shape, with `effect:deploy.staging` and `requireStagingApproval`.
 4. **Production.**
    - **Check Prod Deploy Gate** (line 434, `effect:deploy.prod`). `Denied` → `DEPLOY.PRODUCTION.REJECTED` → fail.
    - Approval needed when `requireProdApproval` is set or the gate does not automate (line 463). Then `DEPLOY.PRODUCTION.APPROVAL_REQUESTED` → **Wait Prod Approval** (line 485) → `APPROVED` or `REJECTED`.
@@ -54,6 +54,7 @@ Give one or the other, not both: a release request with `mergeSha` or a nonzero 
 | `branchName` | string | Source branch |
 | `tenantId` | string | Required tenant GUID |
 | `requireProdApproval` | bool | Force a human production approval |
+| `requireDevApproval` / `requireStagingApproval` | bool | Force a human approval at dev / staging too. The [Hosting](Workflow-Hosting) flow sets them from its access table. |
 | `releaseTag` | string | Set by the [Release](Workflow-Release) flow: the release is already cut, so this pipeline cuts none. Approval gates are then keyed on this tag. |
 | `skipRelease` | bool | The repo uses the Release flow: deploy without cutting a release |
 

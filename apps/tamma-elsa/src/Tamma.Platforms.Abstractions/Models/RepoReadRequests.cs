@@ -27,3 +27,9 @@ public sealed record ListBranchFileChangesRequest(
     string RepoName,
     string Branch,
     string? BaseRef = null);
+
+/// <summary>One entry of <see cref="IGitPlatformClient.ListDirectoryAsync"/>.</summary>
+/// <param name="Name">The file or directory name.</param>
+/// <param name="Path">The path from the repository root.</param>
+/// <param name="Type"><c>file</c>, <c>dir</c>, or the platform's other kinds (symlink, submodule).</param>
+public sealed record RepoEntry(string Name, string Path, string Type);

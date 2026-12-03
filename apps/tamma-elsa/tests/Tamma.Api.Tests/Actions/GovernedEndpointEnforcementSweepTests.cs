@@ -129,6 +129,9 @@ public class GovernedEndpointEnforcementSweepTests
             // enforcing (git.runner.install, 35 < 70). A person's own JWT is never
             // dial-gated; only an LLM/engine caller could be.
             "POST /api/v1/repos/{owner}/{repo}/runner/install",
+            // project-setup — the bootstrap pull request (config + runner files), born
+            // bound + enforcing (git.project-setup.bootstrap, 35 < 70). Engine-only route.
+            "POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap",
         };
 
     /// <summary>Endpoints carrying the D15 enforcement opt-in, off the booted host.</summary>
@@ -173,12 +176,13 @@ public class GovernedEndpointEnforcementSweepTests
             + "binding is still there — which is exactly why this set is pinned in both "
             + "directions:" + Environment.NewLine + string.Join(Environment.NewLine, missing));
 
-        live.Should().HaveCount(33,
+        live.Should().HaveCount(34,
             "16 mediation routes (Story 43-9) + the branch-sync and review-reply routes + the reveal route (Story 42-10, secret.read) "
             + "+ the 11 PR/issue verbs (Story 31-13: 7 PR-lifecycle routes + 4 issue callbacks) "
             + "+ the 2 formerly-unowned engine callbacks (43-17 follow-up: trigger-ci, execute-task) "
             + "+ the runner scaffold install (Story 40-1 AC7) "
             + "+ the review-thread reply (pr-review-feedback) "
+            + "+ the bootstrap pull request (project-setup) "
             + "opt into enforcement.");
     }
 

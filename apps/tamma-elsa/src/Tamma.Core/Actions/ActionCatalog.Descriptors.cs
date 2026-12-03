@@ -231,6 +231,8 @@ public static partial class ActionCatalog
         // prod-logging-setup — writes a plan document only; implementing and deploying it are
         // gated separately (implement-infrastructure, effect:observability.setup, deploy.prod).
         Agent(AgentAction.PlanObservability, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Observability plan", "Plan production logs, traces, metrics, redaction, retention, alerts and dashboards.", min: 5),
+        // hosting — read-only: secret names in the project's store, then DNS, TLS and health.
+        Agent(AgentAction.CheckHosting, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Check hosting", "Check a project's hosting: secrets by name, then DNS, TLS and health. Changes nothing.", min: 5),
         Agent(AgentAction.MonitorHealth, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Monitor health", "Observe system health signals.", min: 5),
         Agent(AgentAction.DiagnoseIncident, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Diagnose incident", "Diagnose a production incident; produces understanding.", min: 5),
         Agent(AgentAction.PlanIncidentResponse, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident response plan", "Order the incident response; analysis, not a binding artifact (43-3 D5.3).", min: 5),
@@ -241,6 +243,7 @@ public static partial class ActionCatalog
         Agent(AgentAction.IncidentRootcause, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident root cause", "Analyze an operational incident to its root cause (produces a Diagnosis; diagnose-incident stays the triage-panel lens).", min: 5),
         // debug-by-environment — reads logs, metrics and traces (redacted in prod); a read-only runner task. Level 5: read-only analysis.
         Agent(AgentAction.CollectTelemetry, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Collect telemetry", "Read an environment's logs, metrics and traces around a symptom (redacted in prod); changes nothing.", min: 5),
+        Agent(AgentAction.CheckProjectSetup, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Check project setup", "Report whether the project runs CI on pull requests and whether its .gitignore covers its stack; changes nothing.", min: 5),
         // server-access — a shell session on a server through the project's own access path (gate: effect:shell.open). Level 80: unbounded execution zone, like tool:shell_execute unsandboxed.
         Agent(AgentAction.AccessServer, ActionGroup.CommandExecution, ActionRisk.Command, "Access a server", "Use a short shell session on a server through the project's own access path; read-only on staging and prod.", reversible: false, min: 80),
 
@@ -483,6 +486,10 @@ public static partial class ActionCatalog
         // delete the branch).
         Effect(ExternalEffect.GitRunnerInstall, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Install agent runner", "Commit the canonical Tamma agent runner set (workflow + scripts) to a branch of the repo and open a pull request for it.",
             "POST /api/v1/repos/{owner}/{repo}/runner/install — RunnerScaffoldEndpoints.Install", min: 35),
+        // project-setup flow — the bootstrap pull request (config + runner set) at the runner
+        // install's level: a reviewable PR a person merges, never the default branch.
+        Effect(ExternalEffect.GitProjectSetupBootstrap, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Open the project setup pull request", "Commit .tamma/config.json and the Tamma agent runner set to tamma/project-setup and open a pull request for it.",
+            "POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap — ProjectSetupEndpoints.Bootstrap", min: 35),
         // SiteKey carries `{n:int}` (corrected 2026-07-30, 43-8 AC1 step 3) — the
         // live pattern is MapPatch("/api/v1/git/{owner}/{repo}/issues/{n:int}").
         Effect(ExternalEffect.GitIssuePatch, ActionGroup.IssueTracking, ActionRisk.Mutating, "Update issue", "Update an issue on the git platform.",
@@ -640,6 +647,11 @@ public static partial class ActionCatalog
             "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, staging", reversible: false, min: 85),
         Effect(ExternalEffect.DbMigrateProd, ActionGroup.DeployControl, ActionRisk.Destructive, "Migrate prod", "Apply merged migrations to the prod database; needs a recent backup and normally a person.",
             "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, prod", reversible: false, min: 95),
+        // hosting — plan, write and apply a project's hosting and config. A person always
+        // approves (the hosting PR merge, then the pipeline's stage waits from the access
+        // table), so this key can only refuse. Level 90, like deploy.prod.
+        Effect(ExternalEffect.HostingChange, ActionGroup.DeployControl, ActionRisk.Command, "Change hosting", "Plan and apply a project's hosting or config change. A person always approves; this key can only turn the flow off.",
+            "Tamma.ElsaServer.Workflows.HostingWorkflow — start gate", reversible: false, min: 90),
         // Story 41-30 (D8) — the scheduled-trigger admin mutations. Grouped
         // platform-automation (43-3's grouping for the seam): the consequence
         // at completion is arming/changing/stopping platform automation, not a
@@ -846,6 +858,14 @@ public static partial class ActionCatalog
         // person's answer; the database work itself is gated by the effect:db.* keys.
         Effect(ExternalEffect.DbApprovalResume, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Answer a database approval", "Approve or reject a database step that the access table sent to a person.",
             "POST /api/adl/db-approval/resume — AdlEndpoints.ResumeDbApproval", machinery: true),
+
+        // project-setup flow — a tenant owner/admin starts setup and answers its conventions
+        // wait. Machinery: a person's own command; the repository write is gated on
+        // effect:git.project-setup.bootstrap.
+        Effect(ExternalEffect.ProjectSetupStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start project setup", "Start the project-setup workflow for one repository.",
+            "POST /api/project-setup/start — ProjectSetupEndpoints.Start", machinery: true),
+        Effect(ExternalEffect.ProjectSetupConventions, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Pick project conventions", "Answer project setup's conventions wait: template, edited text and environments, or cancel.",
+            "POST /api/project-setup/conventions — ProjectSetupEndpoints.AnswerConventions", machinery: true),
 
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),

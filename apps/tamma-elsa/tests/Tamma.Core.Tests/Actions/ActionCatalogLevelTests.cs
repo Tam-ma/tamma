@@ -55,8 +55,11 @@ public class ActionCatalogLevelTests
         ["agent-action:generate-assessment-questions"] = 5,
         ["agent-action:incident-rootcause"] = 5,
         ["agent-action:collect-telemetry"] = 5,
+        // project-setup — read-only CI and .gitignore check, same level as collect-telemetry.
+        ["agent-action:check-project-setup"] = 5,
         // prod-logging-setup: the plan run writes a plan document only.
         ["agent-action:plan-observability"] = 5,
+        ["agent-action:check-hosting"] = 5,
         ["agent-action:manage-regression"] = 5,
         ["agent-action:monitor-health"] = 5,
         ["agent-action:plan-debugging"] = 5,
@@ -190,6 +193,8 @@ public class ActionCatalogLevelTests
         ["effect:git.issue.labels.remove"] = 35,
         // 40-1 AC7 — runner scaffold install (branch + commit + PR, never a direct push).
         ["effect:git.runner.install"] = 35,
+        // project-setup — the bootstrap PR (config + runner set), at the runner install's level.
+        ["effect:git.project-setup.bootstrap"] = 35,
         // pr-review-feedback — reply in (and resolve) a review thread on Tamma's own PR.
         ["effect:git.pull-request.review-reply"] = 35,
         // ── Level 40 — approve PRs / routine docs (28) ──
@@ -267,6 +272,9 @@ public class ActionCatalogLevelTests
         //    plus manage-secrets read (1) — 42-10 ──
         ["agent-action:deploy"] = 90,
         ["effect:deploy.prod"] = 90,
+        // hosting (2026-12-02): the hosting flow's start gate — 90, like deploy.prod. A person
+        // always approves the change; the key can only refuse.
+        ["effect:hosting.change"] = 90,
         // 42-10 — an LLM reading a secret VALUE into model context (43-11 Amendment 4:
         // "secret read is ONE action at 90", manage-secrets zone).
         ["effect:secret.read"] = 90,
@@ -347,7 +355,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(220, "220 = 219 + agent-action:review-prose (40) (prompt audit 2026-12); 219 = 215 + effect:shell.open (80) + agent-action:access-server (80) + agent-action:access-user-data (90) + effect:user-data.access (100) (access flows); 215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(224, "224 = 223 + agent-action:review-prose (40) (prompt audit 2026-12); 223 = 221 + effect:git.project-setup.bootstrap (35) + agent-action:check-project-setup (5) (project-setup); 221 = 219 + effect:hosting.change (90) + agent-action:check-hosting (5) (hosting); 219 = 215 + effect:shell.open (80) + agent-action:access-server (80) + agent-action:access-user-data (90) + effect:user-data.access (100) (access flows); 215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]
@@ -378,7 +386,8 @@ public class ActionCatalogLevelTests
         // 78 → 79 (db flow: + effect:db.approval.resume — machinery).
         // 79 → 80 (access flows: + effect:access.request.decide — machinery).
         // 80 → 81 (+ effect:workflow.tenant.start — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(81);
+        // 81 → 83 (project-setup: + effect:project.setup.{start,conventions} — machinery).
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(83);
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));
     }
@@ -467,6 +476,7 @@ public class ActionCatalogLevelTests
             ["agent-action:rollback"] = (MoveDecision.Accept, "production rollback — 95"),
             ["effect:deploy.rollback"] = (MoveDecision.Accept, "production rollback branch — 95"),
             ["effect:observability.setup"] = (MoveDecision.Accept, "prod-logging-setup's deploy gate — 90, the production zone: it changes production hosting and cost"),
+            ["effect:hosting.change"] = (MoveDecision.Accept, "hosting and config changes — 90, like deploy.prod; the flow still waits for a person whatever the dial"),
             ["effect:git.branch.delete"] = (MoveDecision.Accept, "destroys something outside the deployment — 95"),
             ["effect:tracker.project.delete"] = (MoveDecision.Accept, "irreversible destroy of user work — 95"),
             ["effect:tracker.work-item.delete"] = (MoveDecision.Accept, "irreversible destroy of user work — 95"),

@@ -178,7 +178,11 @@ public static class RolePhaseMap
                 // server-access — a short shell session on a server.
                 AgentAction.AccessServer,
                 // prod-logging-setup — plan production observability.
-                AgentAction.PlanObservability),
+                AgentAction.PlanObservability,
+                // hosting — read-only secret-name and DNS/TLS/health checks.
+                AgentAction.CheckHosting,
+                // project-setup — read-only CI and .gitignore check.
+                AgentAction.CheckProjectSetup),
 
             // tech_writer — documentation
             [AgentRole.TechWriter] = FreezeSet(

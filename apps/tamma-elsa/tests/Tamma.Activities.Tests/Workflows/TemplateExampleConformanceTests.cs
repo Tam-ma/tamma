@@ -378,11 +378,16 @@ public class TemplateExampleConformanceTests
             // ---- release: the plan reply is a small {bump, blockers, summary} object the release flow reads ----
             [("project_manager", "coordinate-release")] = "release plan {bump, blockers, summary} read by ReleasePlan.ParsePlan; no document type",
             // ---- debug flows: runner runs whose answer is a .tamma/report.json the flow reads ----
+            // ---- project-setup: a read-only runner run whose answer is a .tamma/report.json ----
+            [("devops", "check-project-setup")] = "CI and .gitignore report {ci, ciFiles, gitignore, notes} read by ProjectSetupWork.ParseCheck; no document type",
             [("devops", "collect-telemetry")] = "telemetry report {telemetry, evidence, missingSignal, attached} read by DebugFlows.ParseTelemetry; no document type",
             [("developer", "plan-debugging")] = "rebuild report {enoughSignal, path, requestSequence, dataShape, missingSignal} read by DebugFlows.ParseRebuild; no document type",
             [("devops", "access-server")] = "session report {opened, closed, mode, commands, failedCommands, missing, summary} read by AccessFlows.ParseReport; no document type",
             [("developer", "access-user-data")] = "session report {opened, closed, mode, rows, missing, summary} read by AccessFlows.ParseReport; no document type",
             [("tester", "generate-test-data")] = "fixtures committed on the runner plus a {reproduced, how} report read by DebugFlows.ParseReproduce; no document type",
+            // ---- hosting: runner runs whose answer is a .tamma/report.json the flow reads ----
+            [("devops", "plan-deployment")] = "hosting plan {host, secretStore, environments, monthlyCost, missing, summary} read by HostingFlows.ParsePlan; no document type",
+            [("devops", "check-hosting")] = "secret-name check or DNS/TLS/health check read by HostingFlows.ParseSecretsCheck / ParseVerify; no document type",
             [("developer", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
             [("devops", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",
             [("product_owner", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",
@@ -408,7 +413,6 @@ public class TemplateExampleConformanceTests
             [("developer", "plan-fix")] = "fix-planning notes on the legacy plan wire; no story declares it a Plan producer",
             [("senior_developer", "plan-implementation")] = "implementation notes on the legacy plan wire; the bound Plan producer is (senior_developer, create-tasks)",
             [("senior_developer", "plan-refactor")] = "refactor notes on the legacy plan wire; no story declares it a Plan producer",
-            [("devops", "plan-deployment")] = "deployment notes on the legacy plan wire; no story declares it a Plan producer",
 
             // ---- reviews that are not on the Review wire --------------------------------
             // (The plan-review and triage-panel lenses moved to ConformingUnboundCells in the
@@ -451,7 +455,7 @@ public class TemplateExampleConformanceTests
             [("developer", "address-review-comments")] = "file edits in the checkout plus a plain-text report; no compiled dispatch site (pr-review-feedback fixes through the coding-agent run)",
             [("senior_developer", "triage-pr")] = "cell-local {threads:[{threadId, decision, reply}]} shape; ReviewFeedbackPlan.ParseTriage fails each unclear thread closed to needs-human",
             [("developer", "write-tests")] = "file-format test code; the TestSpec producer is the SEPARATE bound (tester, write-tests) cell",
-            [("devops", "implement-infrastructure")] = "file edits in the checkout plus a plain-text report; callers read only the success flag",
+            [("devops", "implement-infrastructure")] = "file edits in the checkout plus a plain-text report; callers read only the success flag (the hosting flow also reads the run's commit)",
             [("devops", "configure-cicd")] = "file edits in the checkout plus a plain-text report; callers read only the success flag",
 
             // ---- free-text summaries --------------------------------------------------

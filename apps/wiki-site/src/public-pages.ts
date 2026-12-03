@@ -72,6 +72,8 @@ const saasWorkflowPages = [
   'Prod-Logging-Setup',
   'Server-Access',
   'User-Data-Access',
+  'Hosting',
+  'Project-Setup',
 ].map((name) => `saas/Workflow-${name}`);
 
 const desktopWorkflowPages = [

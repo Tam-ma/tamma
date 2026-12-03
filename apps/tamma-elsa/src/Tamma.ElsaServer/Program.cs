@@ -810,6 +810,15 @@ app.MapPost("/elsa/api/adl/release/start",
 app.MapPost("/elsa/api/adl/access-approval/resume",
     Tamma.ElsaServer.Endpoints.AccessApprovalResumeEndpoint.Resume)
     .RequireAuthorization();
+// project-setup: a tenant owner/admin starts setup for a repository and answers its
+// conventions wait. Tamma.Api's POST /api/project-setup/{start,conventions} forward here with
+// the caller's tenant. Same auth model and engine-internal ungoverned-route accounting as above.
+app.MapPost("/elsa/api/adl/project-setup/start",
+    Tamma.ElsaServer.Endpoints.ProjectSetupEndpoints.Start)
+    .RequireAuthorization();
+app.MapPost("/elsa/api/adl/project-setup/conventions",
+    Tamma.ElsaServer.Endpoints.ProjectSetupEndpoints.AnswerConventions)
+    .RequireAuthorization();
 
 // Epic 31 P3 (DG-5) — the engine-side half of the CI completion poller.
 // Tamma.Api's CiCompletionPollerService enumerates suspended CI-result waits
