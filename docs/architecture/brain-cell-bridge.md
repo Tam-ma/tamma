@@ -227,7 +227,7 @@ sends one only to name `desktop-debug`. Every other workflow still sends the uni
 `next_workflow_id` is `desktop-debug` when the last `assess` receipt reported
 `requirements.cause_unknown: true` (a bug report whose cause is not known), otherwise
 `desktop-issue-cycle`. `desktop-triage` reports `triage.cause_unknown` on `decision.draft`; when it is
-true, its `complete` is `{"kind":"complete","body":{"stage_id":"done","assumed":false,"next_workflow_id":"desktop-debug"}}`.
+true and the kind is a bug kind, its v2 `complete` is `{"kind":"complete","body":{"stage_id":"done","assumed":false,"next_workflow_id":"desktop-debug"}}`.
 
 The document stays on the computer; the cell keeps its hash. The client starts
 `next_workflow_id` itself with the same `run_context`.
@@ -288,14 +288,17 @@ unknown value is `400 invalid_receipt`.
 | `checks` | `gather`, `instrument`, `reproduce`, `fix`, `verify` | `check`: `logs`, `data`, `config`, `changes`, `traces`, `instrumentation`, `request_ids`, `repro`, `error_handling`, `logging`, `tracing`, `regression_test`, `failure_path_tests`; `status`: `done` \| `failed` \| `unavailable` \| `not_applicable`; `commands` ≥ 1 when it ran |
 | `instrumentation_added` | `instrument`, `experiment` | bool |
 | `reproduced` | `reproduce` | bool |
-| `hypotheses` | `hypothesize` | up to 5, unique `id` (`^[A-Za-z0-9_-]{1,32}$`) and `rank` (1–5) |
+| `hypotheses` | `hypothesize` | up to 5, unique opaque `id` (`^h[0-9]{1,2}$`) and `rank` (1–5) |
 | `results` | `experiment` | `confirmed` \| `ruled_out` \| `inconclusive`; `predicted` must be true and `variables` 1 |
 | `sections` | `root_cause` | all six codes above |
 | `instrumentation` | `fix` | `removed` \| `kept` (required when the hunt added instrumentation) |
 | `repro_passed`, `masking`, `matches_root_cause` | `fix`, `verify` | `masking`: `catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed` |
 
-The investigation, fix and verify stages must also carry at least one document (the commands and
-their summarized output). Which checks each stage must report, and which must have run, is in
+The investigation, fix and verify stages must also carry at least one non-empty document (the
+commands and their summarized output); `reproduce` needs a `test_report`, `fix` a `patch` plus a
+separate evidence document. `tests_passed`, `lint_passed` and `review_approved` are kept. A
+`succeeded` receipt with one of them `false` is the step's answer (a rejected root cause or fix),
+not a failed step. Which checks each stage must report, and which must have run, is in
 `DesktopDebugPolicy.RequiredChecks`. A receipt missing any of it is sent back as a revision with
 the missing codes in the next brief; after 3 tries the run escalates with `evidence_missing`.
 Answers to `desktop-debug` waits stay on the computer, like requirements and triage.

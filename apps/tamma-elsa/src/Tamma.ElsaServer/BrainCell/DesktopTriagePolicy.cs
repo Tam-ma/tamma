@@ -353,7 +353,8 @@ public static class DesktopTriagePolicy
         {
             Kind = DesktopDirectiveKinds.Complete, StageId = "done",
             // Triage never starts work. It names desktop-debug for whoever starts work on the issue.
-            NextWorkflowId = RoutesToDebug(s) ? DesktopDebugPolicy.WorkflowId : null,
+            // v1 clients keep the unit complete.
+            NextWorkflowId = s.IsV2 && RoutesToDebug(s) ? DesktopDebugPolicy.WorkflowId : null,
         },
         Halt => new DesktopStepDirective
         {
@@ -367,9 +368,10 @@ public static class DesktopTriagePolicy
         },
     };
 
-    /// <summary>A triaged (not fallback) decision for a bug whose cause is not known.</summary>
+    /// <summary>A triaged (not fallback) decision for a bug whose cause is not known. A non-bug kind never routes.</summary>
     public static bool RoutesToDebug(DesktopTriageState s)
-        => s.CauseUnknown && s.FallbackReason is null && s.Kind is not null;
+        => s.CauseUnknown && s.FallbackReason is null
+           && TriageVocabulary.StripTammaPrefix(s.Kind) is "ui-bug" or "backend-bug" or "security-bug" or "investigation";
 
     public static string RunOutcomeOf(DesktopTriageState s) => s.Stage switch
     {

@@ -183,6 +183,29 @@ public class DesktopDebugBridgeTests
     }
 
     [Test]
+    public async Task Reviewer_rejections_reopen_the_investigation_or_send_the_fix_back_through_the_real_step_routing()
+    {
+        var r = await StartAsync(Context());
+        r = await NextAsync(r, P.Intake, T.Intake(P.VerdictReady, P.EnvLocal));
+        r = await NextAsync(r, P.Gather, T.Gathered(P.EvidenceEnough));
+        r = await NextAsync(r, P.Reproduce, T.Repro(true));
+        r = await NextAsync(r, P.Hypothesize, T.Hypotheses("h1"));
+        r = await NextAsync(r, P.Experiment, T.Results(("h1", P.Confirmed)));
+        r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
+        r = await NextAsync(r, P.RootCauseReview, T.Approved(false));
+        Execute(r, P.Hypothesize).Brief.Should().Contain("did not accept the last root cause");
+
+        r = await NextAsync(r, P.Hypothesize, T.Hypotheses("h2"));
+        r = await NextAsync(r, P.Experiment, T.Results(("h2", P.Confirmed)));
+        r = await NextAsync(r, P.RootCauseStage, T.RootCauseDoc());
+        r = await NextAsync(r, P.RootCauseReview, T.Approved(true));
+        r = await NextAsync(r, P.Fix, T.FixReceipt());
+        r = await NextAsync(r, P.Verify, T.VerifyReceipt());
+        r = await NextAsync(r, P.Review, T.Approved(false));
+        Execute(r, P.Fix).Brief.Should().Contain("review_changes");
+    }
+
+    [Test]
     public async Task Cancel_ends_the_run_for_the_owning_seat_only()
     {
         var r = await StartAsync(Context());

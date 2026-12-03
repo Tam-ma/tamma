@@ -228,7 +228,7 @@ public static partial class DesktopDebugPolicy
     /// <summary>Stages whose receipt must carry an evidence document.</summary>
     public static readonly IReadOnlySet<string> EvidenceStages = new HashSet<string>(StringComparer.Ordinal)
     {
-        Intake, Gather, Instrument, Reproduce, Experiment, RootCauseStage, Fix, Verify,
+        Intake, Gather, Instrument, Reproduce, Hypothesize, Experiment, RootCauseStage, Fix, Verify,
     };
 
     public const string ChoiceAnswer = "answer";
@@ -260,6 +260,10 @@ public static partial class DesktopDebugPolicy
 
     [GeneratedRegex("^[A-Za-z0-9_-]{1,32}$")]
     private static partial Regex IdPattern();
+
+    /// <summary>Hypothesis ids are opaque (<c>h1</c> … <c>h99</c>) so no text can ride in them.</summary>
+    [GeneratedRegex("^h[0-9]{1,2}$")]
+    private static partial Regex HypothesisIdPattern();
 
     // ── Routing (desktop-requirements and desktop-triage) ───────────────
 
@@ -305,14 +309,14 @@ public static partial class DesktopDebugPolicy
             if (d.Hypotheses is { } hs)
             {
                 if (hs.Count > MaxHypotheses) return null;
-                if (hs.Any(h => h is null || !IdPattern().IsMatch(h.Id) || h.Rank is < 1 or > MaxHypotheses)) return null;
+                if (hs.Any(h => h is null || !HypothesisIdPattern().IsMatch(h.Id) || h.Rank is < 1 or > MaxHypotheses)) return null;
                 if (hs.Select(h => h.Id).Distinct(StringComparer.Ordinal).Count() != hs.Count) return null;
                 if (hs.Select(h => h.Rank).Distinct().Count() != hs.Count) return null;
             }
             if (d.Results is { } rs)
             {
                 if (rs.Count > MaxHypotheses) return null;
-                if (rs.Any(r => r is null || !IdPattern().IsMatch(r.Id) || r.Result is not (Confirmed or RuledOutResult or Inconclusive))) return null;
+                if (rs.Any(r => r is null || !HypothesisIdPattern().IsMatch(r.Id) || r.Result is not (Confirmed or RuledOutResult or Inconclusive))) return null;
             }
             if (d.Masking is { } ms && (ms.Count > MaskingCodes.Count || ms.Any(m => m is null || !MaskingCodes.Contains(m)))) return null;
             if (d.Checks is { } cs)
@@ -334,6 +338,7 @@ public static partial class DesktopDebugPolicy
         {
             Status = receipt.Status,
             TestsPassed = receipt.TestsPassed,
+            LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
             Documents = receipt.Documents
                 .Select(doc => new DocumentSummary { Kind = doc.Kind, Sha256 = doc.Sha256.ToLowerInvariant(), ByteLen = doc.ByteLen })
@@ -401,8 +406,10 @@ public static partial class DesktopDebugPolicy
         if (receipt is null) return new[] { "receipt" };
         var d = receipt.Debug;
 
-        if (EvidenceStages.Contains(s.Stage) && receipt.Documents.Count == 0)
+        if (EvidenceStages.Contains(s.Stage) && !receipt.Documents.Any(x => x.ByteLen > 0))
             missing.Add("evidence_document");
+        if (receipt.Documents.Any(x => x.ByteLen == 0))
+            missing.Add("empty_document");
 
         if (RequiredChecks.TryGetValue(s.Stage, out var required))
         {
@@ -415,12 +422,19 @@ public static partial class DesktopDebugPolicy
                 var ran = c.Status is CheckDone or CheckFailed;
                 if (mustRun && !ran) missing.Add("check:" + code);
                 else if (ran && c.Commands < 1) missing.Add("commands:" + code);
+                // The fix's own checks must pass; verify reports failures on purpose (they send the fix back).
+                if (s.Stage == Fix && c.Status == CheckFailed) missing.Add("failed:" + code);
             }
         }
 
         switch (s.Stage)
         {
+            case Reproduce:
+                if (d?.Reproduced == true && !receipt.Documents.Any(x => x.Kind == DocumentKind.TestReport && x.ByteLen > 0))
+                    missing.Add("test_report");
+                break;
             case Experiment:
+                if (d?.InstrumentationAdded is null) missing.Add("instrumentation_added");
                 foreach (var r in d?.Results ?? new())
                 {
                     if (!r.Predicted) missing.Add("prediction:" + r.Id);
@@ -434,6 +448,10 @@ public static partial class DesktopDebugPolicy
             case Fix:
                 if (s.InstrumentationAdded && d?.Instrumentation is not (Removed or Kept))
                     missing.Add("instrumentation_disposition");
+                if (!receipt.Documents.Any(x => x.Kind == DocumentKind.Patch && x.ByteLen > 0)) missing.Add("patch");
+                if (!receipt.Documents.Any(x => x.Kind != DocumentKind.Patch && x.ByteLen > 0)) missing.Add("evidence_document");
+                if (receipt.TestsPassed == false) missing.Add("tests_passing");
+                if (!s.NoRepro && d?.ReproPassed == false) missing.Add("repro_passing");
                 break;
         }
         return missing;
@@ -455,10 +473,11 @@ public static partial class DesktopDebugPolicy
         if (d?.MatchesRootCause != true) reasons.Add("does_not_match_root_cause");
         if (!s.NoRepro && d?.ReproPassed != true) reasons.Add("repro_failing");
         if (receipt.TestsPassed != true) reasons.Add("tests_failing");
+        if (receipt.LintPassed == false) reasons.Add("lint_failing");
         // logs still show the error, new noise or a secret; corrupted records left; the trace
         // does not show the fixed path
         foreach (var c in d?.Checks ?? new())
-            if (c.Status == CheckFailed && c.Check != "repro") reasons.Add("check_failed:" + c.Check);
+            if (c.Status == CheckFailed && !(c.Check == "repro" && s.NoRepro)) reasons.Add("check_failed:" + c.Check);
         return reasons;
     }
 
@@ -651,16 +670,22 @@ public static partial class DesktopDebugPolicy
             return Terminal(next, Halt, "step_budget_exhausted", "The debugging flow used its step budget.");
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
             return Terminal(next, Escalate, "blocked", "A step is blocked; a person needs to look.");
-        if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
-            return Retry(next);
 
         var receipt = Read(receiptJson);
+        // The step activity routes a succeeded receipt with review_approved / tests_passed /
+        // lint_passed = false as needs_revision. Here that is the step's answer (a rejected root
+        // cause, a rejected fix), so the stage rules below handle it.
+        var gateAnswer = outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision && receipt?.Status == ReceiptStatus.Succeeded;
+        if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded && !gateAnswer)
+            return Retry(next);
+
         var d = receipt?.Debug;
         var doc = receipt?.Documents.FirstOrDefault();
+        // Instrumentation stays on the computer even when this receipt is sent back.
+        if (d?.InstrumentationAdded == true) next = next with { InstrumentationAdded = true };
         var missing = MissingEvidence(s, receipt);
         if (missing.Count > 0) return Retry(next, missing);
         next = next with { Missing = Array.Empty<string>() };
-        if (d?.InstrumentationAdded == true) next = next with { InstrumentationAdded = true };
 
         switch (s.Stage)
         {
@@ -692,7 +717,7 @@ public static partial class DesktopDebugPolicy
             case Reproduce:
                 if (d?.Reproduced is null) return Retry(next);
                 if (d.Reproduced == true)
-                    return doc is null ? Retry(next) : Go(next with { Reproduction = Ref(doc) }, Hypothesize);
+                    return Go(next with { Reproduction = Ref(receipt!.Documents.First(x => x.Kind == DocumentKind.TestReport && x.ByteLen > 0)) }, Hypothesize);
                 return NotReproduced(next);
 
             case Hypothesize:
@@ -717,7 +742,7 @@ public static partial class DesktopDebugPolicy
 
             case Fix:
                 if (receipt!.TestsPassed is null || (!next.NoRepro && d?.ReproPassed is null)) return Retry(next);
-                var patch = receipt.Documents.FirstOrDefault(x => x.Kind == DocumentKind.Patch) ?? doc!;
+                var patch = receipt.Documents.First(x => x.Kind == DocumentKind.Patch && x.ByteLen > 0);
                 return Go(next with { Fix = Ref(patch), InstrumentationDisposition = d?.Instrumentation }, Verify);
 
             case Verify:
@@ -879,7 +904,15 @@ public static partial class DesktopDebugPolicy
         => JsonSerializer.Deserialize<DesktopDebugState>(json, StateJson)
            ?? throw new InvalidOperationException("Empty desktop debug state.");
 
-    private static DesktopDebugState Go(DesktopDebugState s, string stage) => s with { Stage = stage };
+    /// <summary>Accepted progress: move to <paramref name="stage"/> and reset the retry count of both stages.</summary>
+    private static DesktopDebugState Go(DesktopDebugState s, string stage)
+    {
+        if (!s.Attempts.ContainsKey(s.Stage) && !s.Attempts.ContainsKey(stage)) return s with { Stage = stage };
+        var attempts = new Dictionary<string, int>(s.Attempts);
+        attempts.Remove(s.Stage);
+        attempts.Remove(stage);
+        return s with { Stage = stage, Attempts = attempts };
+    }
 
     private static DesktopDebugState Retry(DesktopDebugState s, IReadOnlyList<string>? missing = null)
     {

@@ -187,7 +187,7 @@ public class DesktopDebugPolicyTests
         });
         var next = P.Advance(s, Ok, bad);
         next.Stage.Should().Be(P.Experiment);
-        next.Missing.Should().BeEquivalentTo("prediction:h1", "one_variable:h1");
+        next.Missing.Should().BeEquivalentTo("prediction:h1", "one_variable:h1", "instrumentation_added");
     }
 
     [Test]
@@ -355,6 +355,128 @@ public class DesktopDebugPolicyTests
         P.TerminalDirective(P.Advance(P.Advance(s, Ok, verify), Ok, Approved(true))).RegressionTest.Should().BeNull();
     }
 
+    // ── review findings ─────────────────────────────────────────────────
+
+    [Test]
+    public void A_negative_review_routed_as_needs_revision_is_the_reviewers_answer_not_a_retry()
+    {
+        const string revise = WaitForDesktopStepActivity.OutcomeNeedsRevision;
+        WaitForDesktopStepActivity.OutcomeForReceipt(Approved(false)).Should().Be(revise, "the shared step activity routes it this way");
+
+        P.Advance(AtRootCauseReview(), revise, Approved(false)).Stage.Should().Be(P.Hypothesize);
+
+        var review = P.Advance(AtVerify(), Ok, VerifyReceipt());
+        P.Advance(review, revise, Approved(false)).Stage.Should().Be(P.Fix);
+
+        // A verify receipt with failing tests is a rejection of the fix too.
+        var failing = Receipt(new DebugReceipt { Masking = new(), MatchesRootCause = true, ReproPassed = true, Checks = Checks(P.Verify) }, tests: false);
+        var back = P.Advance(AtVerify(), revise, failing);
+        back.Stage.Should().Be(P.Fix);
+        back.Rejection.Should().Equal("tests_failing");
+
+        // A failed step (status failed) still retries.
+        P.Advance(AtVerify(), WaitForDesktopStepActivity.OutcomeFailed, null).Stage.Should().Be(P.Verify);
+    }
+
+    [Test]
+    public void Verify_rejects_a_failed_repro_check_and_a_lint_failure_even_with_repro_passed()
+    {
+        P.Advance(AtVerify(), Ok, VerifyReceipt(failed: "repro")).Rejection.Should().Equal("check_failed:repro");
+
+        var lint = P.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, TestsPassed = true, LintPassed = false,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = Sha('a'), ByteLen = 5 } },
+            Debug = new DebugReceipt { Masking = new(), MatchesRootCause = true, ReproPassed = true, Checks = Checks(P.Verify) },
+        })!;
+        lint.Should().Contain("\"lint_passed\":false");
+        P.Advance(AtVerify(), WaitForDesktopStepActivity.OutcomeNeedsRevision, lint).Rejection.Should().Equal("lint_failing");
+    }
+
+    [Test]
+    public void Fix_needs_a_non_empty_patch_and_separate_evidence_and_its_own_checks_must_pass()
+    {
+        var s = AtFix();
+        var onlyPatch = Receipt(new DebugReceipt { ReproPassed = true, Checks = Checks(P.Fix) }, tests: true, kinds: new[] { DocumentKind.Patch });
+        P.Advance(s, Ok, onlyPatch).Missing.Should().Contain("evidence_document");
+
+        var noPatch = Receipt(new DebugReceipt { ReproPassed = true, Checks = Checks(P.Fix) }, tests: true, kinds: new[] { DocumentKind.TestReport });
+        P.Advance(s, Ok, noPatch).Missing.Should().Contain("patch");
+
+        var empty = P.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, TestsPassed = true,
+            Documents = new()
+            {
+                new DocumentSummary { Kind = DocumentKind.Patch, Sha256 = Sha('a'), ByteLen = 0 },
+                new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = Sha('b'), ByteLen = 5 },
+            },
+            Debug = new DebugReceipt { ReproPassed = true, Checks = Checks(P.Fix) },
+        })!;
+        P.Advance(s, Ok, empty).Missing.Should().Contain("patch").And.Contain("empty_document");
+
+        var failedCheck = Receipt(new DebugReceipt
+        {
+            ReproPassed = true,
+            Checks = Checks(P.Fix).Select(c => c.Check == "failure_path_tests" ? new DebugCheck { Check = c.Check, Status = P.CheckFailed, Commands = 1 } : c).ToList(),
+        }, tests: true, kinds: new[] { DocumentKind.TestReport, DocumentKind.Patch });
+        P.Advance(s, Ok, failedCheck).Missing.Should().Contain("failed:failure_path_tests");
+
+        P.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision,
+            Receipt(new DebugReceipt { ReproPassed = true, Checks = Checks(P.Fix) }, tests: false, kinds: new[] { DocumentKind.TestReport, DocumentKind.Patch }))
+            .Missing.Should().Contain("tests_passing");
+    }
+
+    [Test]
+    public void A_reproduction_needs_a_test_report_and_hypotheses_need_a_document()
+    {
+        var notAReport = Receipt(new DebugReceipt { Reproduced = true, Checks = new() { Ran("repro") } }, kinds: new[] { DocumentKind.Summary });
+        P.Advance(AtReproduce(), Ok, notAReport).Missing.Should().Contain("test_report");
+
+        var hyp = P.Advance(AtReproduce(), Ok, Repro(true));
+        P.Advance(hyp, Ok, Receipt(new DebugReceipt { Hypotheses = new() { new DebugHypothesisRef { Id = "h1", Rank = 1 } } }, docs: 0))
+            .Missing.Should().Contain("evidence_document");
+    }
+
+    [Test]
+    public void Retry_counts_reset_on_accepted_progress()
+    {
+        var s = AtExperiment("h1");
+        var bad = Receipt(new DebugReceipt { InstrumentationAdded = false });
+        s = P.Advance(s, Ok, bad);
+        s = P.Advance(s, Ok, bad);
+        s.Attempts[P.Experiment].Should().Be(2);
+        s = P.Advance(s, Ok, Results(("h1", P.RuledOutResult)));
+        s = P.Advance(s, Ok, Hypotheses("h2"));
+        s.Attempts.Should().NotContainKey(P.Experiment);
+
+        s = P.Advance(s, Ok, bad);
+        s.Stage.Should().Be(P.Experiment, "one bad receipt in a new round is not the third failure");
+    }
+
+    [Test]
+    public void Instrumentation_reported_on_a_rejected_receipt_still_needs_a_disposition()
+    {
+        var s = AtExperiment("h1");
+        s = P.Advance(s, Ok, Receipt(new DebugReceipt
+        {
+            InstrumentationAdded = true,
+            Results = new() { new DebugExperimentResult { Id = "h1", Result = P.Confirmed, Predicted = false, Variables = 1 } },
+        }));
+        s.Stage.Should().Be(P.Experiment);
+        s.InstrumentationAdded.Should().BeTrue();
+    }
+
+    [Test]
+    public void Hypothesis_ids_are_opaque()
+    {
+        P.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Debug = new DebugReceipt { Hypotheses = new() { new DebugHypothesisRef { Id = "api_key_abc", Rank = 1 } } },
+        }).Should().BeNull();
+    }
+
     // ── limits, privacy, routing ────────────────────────────────────────
 
     [Test]
@@ -405,15 +527,15 @@ public class DesktopDebugPolicyTests
     [Test]
     public void Triage_names_debug_for_a_bug_with_an_unknown_cause_and_nothing_otherwise()
     {
-        static DesktopTriageState Triaged(bool causeUnknown)
+        static DesktopTriageState Triaged(bool causeUnknown, string kind = "backend-bug", string v = "v2")
         {
-            var s = DesktopTriagePolicy.Initial("""{"title":"x","labels":[]}""", "v2");
+            var s = DesktopTriagePolicy.Initial("""{"title":"x","labels":[]}""", v);
             s = DesktopTriagePolicy.Advance(s, Ok, null);
             s = DesktopTriagePolicy.Advance(s, Ok, null);
             s = DesktopTriagePolicy.Advance(s, Ok, """{"triage":{"clarity":"clear"}}""");
             s = DesktopTriagePolicy.Advance(s, Ok, null);
             s = DesktopTriagePolicy.Advance(s, Ok,
-                "{\"triage\":{\"kind\":\"backend-bug\",\"priority\":\"p1\",\"automation\":\"auto\",\"split\":false,\"cause_unknown\":"
+                "{\"triage\":{\"kind\":\"" + kind + "\",\"priority\":\"p1\",\"automation\":\"auto\",\"split\":false,\"cause_unknown\":"
                 + (causeUnknown ? "true" : "false") + "}}");
             for (var i = 0; i < 4; i++) s = DesktopTriagePolicy.Advance(s, Ok, """{"review_approved":true}""");
             s = DesktopTriagePolicy.Advance(s, Ok, null); // labels.write
@@ -424,6 +546,9 @@ public class DesktopDebugPolicyTests
 
         DesktopTriagePolicy.TerminalDirective(Triaged(true)).NextWorkflowId.Should().Be(P.WorkflowId);
         DesktopTriagePolicy.TerminalDirective(Triaged(false)).NextWorkflowId.Should().BeNull();
+        DesktopTriagePolicy.TerminalDirective(Triaged(true, kind: "feature")).NextWorkflowId.Should().BeNull("a feature is not a bug");
+        DesktopTriagePolicy.TerminalDirective(Triaged(true, kind: "investigation")).NextWorkflowId.Should().Be(P.WorkflowId);
+        DesktopTriagePolicy.TerminalDirective(Triaged(true, v: "v1")).NextWorkflowId.Should().BeNull("v1 keeps the unit complete");
     }
 
     [Test]
@@ -494,12 +619,13 @@ public class DesktopDebugPolicyTests
         }, kinds: new[] { DocumentKind.TestReport });
 
     internal static string Hypotheses(params string[] ids)
-        => Receipt(new DebugReceipt { Hypotheses = ids.Select((id, i) => new DebugHypothesisRef { Id = id, Rank = i + 1 }).ToList() }, docs: 0);
+        => Receipt(new DebugReceipt { Hypotheses = ids.Select((id, i) => new DebugHypothesisRef { Id = id, Rank = i + 1 }).ToList() });
 
     internal static string Results(params (string Id, string Result)[] results)
         => Receipt(new DebugReceipt
         {
             Results = results.Select(r => new DebugExperimentResult { Id = r.Id, Result = r.Result, Predicted = true, Variables = 1 }).ToList(),
+            InstrumentationAdded = false,
         });
 
     internal static string RootCauseDoc()

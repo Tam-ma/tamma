@@ -29,7 +29,7 @@ The user's answer to the questions is one of: **answer** (fold the answers in), 
 
 The triage fields come back on the step receipt under `triage` (`clarity`, `kind`, `priority`, `automation`, `split`, `child_count`, `cause_unknown`).
 
-Triage never starts work. When the decision says `cause_unknown`, the `complete` directive carries a body with `next_workflow_id = desktop-debug`, so whoever starts work on the issue uses [Desktop Debug](Workflow-Desktop-Debug). Otherwise `complete` has no body.
+Triage never starts work. When the decision is a bug kind (`ui-bug`, `backend-bug`, `security-bug`, `investigation`) and says `cause_unknown`, a v2 `complete` directive carries a body with `next_workflow_id = desktop-debug`, so whoever starts work on the issue uses [Desktop Debug](Workflow-Desktop-Debug). Otherwise `complete` has no body.
 
 ## Failures
 

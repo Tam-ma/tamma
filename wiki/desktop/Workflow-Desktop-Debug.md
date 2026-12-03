@@ -35,7 +35,7 @@ The cell holds the steps, the counters, the hypothesis ids and the document hash
 
 ### Evidence on every receipt
 
-The `intake`, `gather`, `instrument`, `reproduce`, `experiment`, `root_cause`, `fix` and `verify` receipts must carry an evidence document: the commands that ran and a summary of their output. The document stays on the computer; the cell keeps its hash. These stages must also report their checks as `debug.checks`, each with a status and the number of commands:
+The `intake`, `gather`, `instrument`, `reproduce`, `hypothesize`, `experiment`, `root_cause`, `fix` and `verify` receipts must carry a non-empty evidence document: the commands that ran and a summary of their output. A reproduction also needs a `test_report` document. A fix needs a `patch` document and a separate evidence document, its own checks must not be `failed`, and its tests must pass. Every experiment receipt reports `instrumentation_added`. The document stays on the computer; the cell keeps its hash. These stages must also report their checks as `debug.checks`, each with a status and the number of commands:
 
 | Stage | Checks to report | Must run |
 |---|---|---|
@@ -45,13 +45,15 @@ The `intake`, `gather`, `instrument`, `reproduce`, `experiment`, `root_cause`, `
 | `fix` | `error_handling`, `logging`, `tracing`, `regression_test`, `failure_path_tests` | all but `tracing` |
 | `verify` | `repro`, `logs`, `data`, `traces` | `repro` (unless there is no reproduction), `logs` |
 
-A status is `done`, `failed`, `unavailable` or `not_applicable`. A check that ran needs at least one command. A receipt that misses anything is sent back with the missing codes (for example `check:data` or `evidence_document`). After 3 tries the run escalates with `evidence_missing`.
+A status is `done`, `failed`, `unavailable` or `not_applicable`. A check that ran needs at least one command. A receipt that misses anything is sent back with the missing codes (for example `check:data` or `evidence_document`). After 3 tries in a row the run escalates with `evidence_missing`. The count resets when the stage makes progress.
+
+A reviewer's "no" (`review_approved: false`) and a verify receipt with failing tests or lint are answers, not failed steps: they reopen the investigation or send the fix back. Hypothesis ids are opaque (`h1`…`h99`), so no text rides in them.
 
 ### Loops and caps
 
 - **Reproduce.** If the bug does not reproduce, the stage runs again with a different approach. After 2 tries (`MaxReproAttempts`) the user picks: **more_info** (try again), **no_repro** (go on without a reproduction) or **escalate**.
 - **Hypothesize ⇄ experiment.** A confirmed hypothesis, with its evidence, goes to `root_cause`. If none is confirmed, a new round starts. After 4 rounds (`MaxRounds`) the user picks **more_info** (one more round) or **escalate**. A rejected root cause also starts a new round.
-- **Fix ⇄ verify ⇄ review.** Verify sends the fix back when it masks the symptom (`catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed`), does not change what the root-cause document names, fails the reproduction or the suite, or a log, data or trace check fails. Review can send it back too. After 3 sends (`MaxFixRounds`) the run escalates (`fix_masks_symptom` or `fix_rejected`).
+- **Fix ⇄ verify ⇄ review.** Verify sends the fix back when it masks the symptom (`catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed`), does not change what the root-cause document names, fails the reproduction, the suite or lint, or a repro, log, data or trace check fails. Review can send it back too. After 3 sends (`MaxFixRounds`) the run escalates (`fix_masks_symptom` or `fix_rejected`).
 - **Intake questions.** At most 2 rounds, same shape as [Desktop Requirements](Workflow-Desktop-Requirements): **answer**, **proceed** or **escalate**.
 
 ## Settings (editable in Studio)
@@ -85,7 +87,7 @@ Same as every Desktop root: `POST /internal/brain/v1/workflows/active` lists the
 ## How a run gets here
 
 - **Requirements.** `assess` reports `requirements.cause_unknown`. When it is true, the `complete` body names `next_workflow_id = desktop-debug`; otherwise `desktop-issue-cycle`.
-- **Triage.** `decision.draft` reports `triage.cause_unknown`. Triage never starts work; when the decision is a bug with an unknown cause, its `complete` body names `next_workflow_id = desktop-debug` for whoever starts work on the issue.
+- **Triage.** `decision.draft` reports `triage.cause_unknown`. Triage never starts work; when the decision is a bug kind (`ui-bug`, `backend-bug`, `security-bug`, `investigation`) with an unknown cause, its `complete` body names `next_workflow_id = desktop-debug` for whoever starts work on the issue. Protocol v1 clients keep the unit `complete`.
 
 The client starts `desktop-debug` itself with the same `run_context`.
 
@@ -93,6 +95,8 @@ The client starts `desktop-debug` itself with the same `run_context`.
 
 - Delivery (push, pull request, merge) is not part of this flow. The fix is committed on the computer; the client delivers it the same way it delivers a cycle.
 - The cell checks that each check was reported and ran, not what the evidence says. The reviewer stages read the documents.
+- The intake questions are kept by the cell (as in requirements) so a restarted Desktop can show them again. A question should not quote secrets from the report.
+- The brief names the prompt cell (for example `devops/collect-telemetry`) in text. The step has no structured prompt reference yet, so Desktop has to resolve the cell itself.
 
 ---
 
