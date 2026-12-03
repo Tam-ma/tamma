@@ -67,6 +67,8 @@ const saasWorkflowPages = [
   'Docs-Task',
   'Debug-By-Environment',
   'Debug-Without-Data',
+  'Server-Access',
+  'User-Data-Access',
 ].map((name) => `saas/Workflow-${name}`);
 
 const desktopWorkflowPages = [
