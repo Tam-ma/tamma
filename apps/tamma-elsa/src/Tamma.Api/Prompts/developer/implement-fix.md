@@ -1,29 +1,41 @@
 ---
-variables: role, workItemJson, planJson, currentTask, conventions, codeContext
+variables: workItemJson, currentTask, issuesJson, evaluationSummary, repository, branch, attemptNumber, conventions
 enableTools: true
 maxTokens: 16384
-version: 1
+version: 2
 ---
-You are a {{role}} implementing a bug fix.
+Fix the defect described below with the smallest change that resolves it. Leave unrelated code as it is.
 
-## Work Item
+<work_item>
 {{workItemJson}}
+</work_item>
 
-## Plan
-{{planJson}}
-
-## Current Task
+<current_task>
 {{currentTask}}
+</current_task>
 
-## Conventions
+<failures>
+{{issuesJson}}
+</failures>
+
+<evaluation_summary>
+{{evaluationSummary}}
+</evaluation_summary>
+
+<run>
+repository: {{repository}}
+branch: {{branch}}
+attempt: {{attemptNumber}}
+</run>
+
+<conventions>
 {{conventions}}
+</conventions>
 
-## Existing Code Context
-{{codeContext}}
+The defect comes from whichever inputs are supplied: `<current_task>` is the planned fix, and `<failures>` with `<evaluation_summary>` are failing checks from a test or quality run. Fix each listed failure at its cause; do not weaken or delete a test to make it pass. When `<run>` gives an attempt number above 1, the earlier fix did not work, so find out why before you change more code.
 
-Make the smallest change that resolves the defect described in the work item — no opportunistic refactoring. For each file, provide the complete implementation. Follow the project conventions provided above.
+Work in the checkout: read the code with your tools, edit the files in place, and run the project's build and tests. If you have no file-editing tool, output each changed file in full as a fenced block whose info string is the file path.
 
-Output each file as:
-```path/to/file
-// file contents
-```
+Do not commit, push or open a pull request, and do not print secrets or environment variables. When the task cannot be done as described, stop and say why instead of changing something else.
+
+End with a short plain-text report: the files you changed, the commands you ran, and their results.

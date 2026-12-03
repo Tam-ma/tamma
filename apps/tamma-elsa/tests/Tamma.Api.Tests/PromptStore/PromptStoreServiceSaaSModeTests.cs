@@ -78,6 +78,23 @@ public class PromptStoreServiceSaaSModeTests
     }
 
     [Test]
+    public async Task PromptStoreService_SaaSMode_ResolveRoleAction_TenantOverrideWithoutSystemPrompt_KeepsTheRoleSystemPrompt()
+    {
+        // The shared input and output rules live in the role's system prompt, so an
+        // override of the task text alone must not leave the call without them.
+        var tenantId = AmbientTenant;
+        await _service.UpsertRoleActionForTenantAsync(
+            tenantId, actingUserId: Guid.NewGuid(),
+            Role, Action,
+            new UpsertPromptInput(Template: "TENANT-OVERRIDDEN", SystemPrompt: null));
+
+        var resolved = await _service.ResolveRoleActionForTenantAsync(tenantId, Role, Action);
+
+        resolved.Template.Should().Be("TENANT-OVERRIDDEN");
+        resolved.SystemPrompt.Should().Be(Tamma.Api.Auth.SystemPrompts.RoleSystemPrompts[Role]);
+    }
+
+    [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleAction_FallsBackToSystemRoleAction()
     {
         var tenantId = AmbientTenant;

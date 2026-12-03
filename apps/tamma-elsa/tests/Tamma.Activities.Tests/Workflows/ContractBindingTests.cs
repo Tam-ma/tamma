@@ -391,8 +391,8 @@ public class ContractBindingTests
         {
             // ---- free-text consumers -------------------------------------------------
             [("senior_developer", "mentor-feedback")] =
-                "free-text mentoring guidance: MentorshipWorkflow's dispatch discards the result; " +
-                "CodeReviewWorkflow/BlockerDiagnosisWorkflow post the raw llmResponse text verbatim",
+                "free-text mentoring guidance: CodeReviewWorkflow uses the raw llmResponse text verbatim; " +
+                "BlockerDiagnosisWorkflow's dispatches discard the result",
             [("senior_developer", "code-review")] =
                 "CodeReviewWorkflow.StoreAnalysis keeps the raw response text (analysisText) and feeds it " +
                 "into the mentor-feedback call — no structured slice",
@@ -409,8 +409,8 @@ public class ContractBindingTests
 
             // ---- code/file-format output, consumed only via the success flag ---------
             [("developer", "implement-fix")] =
-                "file-format code output; TestingWorkflow/BlockerDiagnosisWorkflow read only the llm-call " +
-                "success flag, never the reply shape",
+                "code output: file edits plus a plain-text report; TestingWorkflow/BlockerDiagnosisWorkflow " +
+                "read only the llm-call success flag, never the reply shape",
             [("developer", "debug")] =
                 "DebuggingWorkflow.applyFix reads only the llm-call success flag (fix files come from the " +
                 "selected hypothesis, not the reply)",
@@ -457,10 +457,10 @@ public class ContractBindingTests
             // (security plan-review-security, devops review-operability, product_owner
             // review-scope) had NO other compiled emitter, so they moved to
             // ReviewProducerDispatchablePairs (policy-only).
-            [("architect", "plan-review")] = "panel review (TaskReviewWorkflow): lenient verdict parse, missing fields default to 'concerns'",
-            [("senior_developer", "plan-review")] = "panel review (TaskReviewWorkflow): lenient verdict parse, missing fields default to 'concerns'",
-            [("developer", "review-feasibility")] = "panel review (TaskReviewWorkflow): lenient verdict parse, missing fields default to 'concerns'",
-            [("tester", "review-testability")] = "panel review (TaskReviewWorkflow): lenient verdict parse, missing fields default to 'concerns'",
+            [("architect", "plan-review")] = "panel review (TaskReviewWorkflow.ReadReview): lenient parse of {decision, summary, issues}; anything unreadable defaults to 'concerns'",
+            [("senior_developer", "plan-review")] = "panel review (TaskReviewWorkflow.ReadReview): lenient parse of {decision, summary, issues}; anything unreadable defaults to 'concerns'",
+            [("developer", "review-feasibility")] = "panel review (TaskReviewWorkflow.ReadReview): lenient parse of {decision, summary, issues}; anything unreadable defaults to 'concerns'",
+            [("tester", "review-testability")] = "panel review (TaskReviewWorkflow.ReadReview): lenient parse of {decision, summary, issues}; anything unreadable defaults to 'concerns'",
 
             // Story 39-15 (D5) — the 4 triage-panel pairs MOVED to ReviewProducerDispatchablePairs:
             // TriagePanelReviewWorkflow was DELETED (the panel is now the lifecycle REVIEW stage over

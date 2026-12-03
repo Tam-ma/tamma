@@ -158,6 +158,8 @@ public class AmbiguityScoringWorkflow : WorkflowBase
                     ["contextFindings"] = ambiguityContext.Get(ctx) ?? "",
                     ["conventions"]     = "",
                 }),
+                // Repair and revise notes go into a variable the template declares, so the model sees them.
+                ["feedbackVariableName"] = "contextFindings",
                 ["issueId"]             = issueId.Get(ctx) ?? "",
                 ["correlationId"]       = issueId.Get(ctx) ?? "",
                 ["tenantId"]            = tenantId.Get(ctx) ?? "",

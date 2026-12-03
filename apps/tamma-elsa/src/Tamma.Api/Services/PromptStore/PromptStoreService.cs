@@ -363,7 +363,13 @@ public sealed class PromptStoreService
         var tenantOverride = await _repository.GetByTenantAsync(tenantId, "role-action", role, action);
         if (tenantOverride is not null)
         {
-            return ToResolved(role, action, tenantOverride, PromptSource.TenantOverride);
+            // An override that sets no system prompt keeps the role's system prompt
+            // (the tenant's own, else the shipped one). The shared input and output
+            // rules live there, so an override of the task text must not drop them.
+            var resolved = ToResolved(role, action, tenantOverride, PromptSource.TenantOverride);
+            return string.IsNullOrWhiteSpace(resolved.SystemPrompt)
+                ? resolved with { SystemPrompt = await ResolveRoleSystemForTenantAsync(tenantId, role) ?? string.Empty }
+                : resolved;
         }
 
         // Layer 2: system default role+action
@@ -630,10 +636,30 @@ public sealed class PromptStoreService
             throw new InvalidOperationException("Rendering a prompt requires a tenant.");
         var resolved = await ResolveRoleActionForTenantAsync(tid, role, action);
 
+        // A variable the template declares but this caller did not send renders as
+        // an empty string, not as a literal {{name}}: one cell can have several
+        // callers and not every caller has every input. It still counts as
+        // unresolved, so the audit event and the response keep reporting it.
+        var missing = resolved.Variables.Where(name => !variables.ContainsKey(name)).ToList();
+        var effective = variables;
+        if (missing.Count > 0)
+        {
+            var filled = new Dictionary<string, string>(variables);
+            foreach (var name in missing) filled[name] = string.Empty;
+            effective = filled;
+        }
+
         var rendered = RenderFull(
             systemTemplate: resolved.SystemPrompt,
             userTemplate:   resolved.Template,
-            variables:      variables);
+            variables:      effective);
+        if (missing.Count > 0)
+        {
+            rendered = rendered with
+            {
+                Unresolved = rendered.Unresolved.Concat(missing).Distinct(StringComparer.Ordinal).ToArray(),
+            };
+        }
 
         // IMP-2: emit the render audit event from the service layer.
         if (_events is not null)
