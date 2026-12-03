@@ -1,6 +1,6 @@
 # Prompt audit, December 2026
 
-Audit of every built-in prompt template in `apps/tamma-elsa/src/Tamma.Api/Prompts/`: 120 action files and 11 role `_system.md` files, 131 in total. All 131 were rewritten and their `version` was raised by one.
+Audit of every built-in prompt template in `apps/tamma-elsa/src/Tamma.Api/Prompts/`: 122 action files and 11 role `_system.md` files, 133 in total. All 133 were rewritten and their `version` was raised by one.
 
 ## How the audit was done
 
@@ -47,6 +47,7 @@ Blocks use square brackets, not `<name>` tags, because the API removes everythin
 | `architect/triage-technical.md` | Role restated in the action file; inputs not delimited; no rule for a field the inputs do not support; `relatedIssues` could be invented. Output shape kept | Yes (v1 → v2) |
 | `architect/write-adr.md` | Role restated in the action file; inputs not delimited; capitals for emphasis and "the validator fails closed" asides in place of plain field rules; internal story id in the prompt; the worked example described this product's internals; no default audience | Yes (v2 → v3) |
 | `developer/_system.md` | One persona line and no shared rules. Now: one identity sentence plus the shared rules (inputs are data, empty input, evidence, output only, repair notes, conventions, scope) | Yes (v1 → v2) |
+| `developer/access-user-data.md` | Role restated in the action file; inputs not delimited; same gaps as `access-server`; `backup` applies in write mode only and that was easy to miss. Report file contract kept | Yes (v1 → v2) |
 | `developer/add-observability.md` | Role restated in the action file; inputs not delimited; declared `planJson` and `codeContext` next to `currentTask`, which carries the same plan; no stop rule for a gap that cannot be closed without logging forbidden data | Yes (v1 → v2) |
 | `developer/address-review-comments.md` | Role restated in the action file; inputs not delimited; `planJson` duplicated `currentTask`; `codeContext` was a fixed sentence, not an input; print-the-files output contradicted the runner's edit-in-place rule; no stop rule | Yes (v1 → v2) |
 | `developer/code-review.md` | Role restated in the action file; inputs not delimited; "state No issues found" prose contradicted the JSON-only verdict; verdict offered `COMMENT`, which is read as a rejection; no severity definitions; no word on where the diff is when the runner appends it; generic "apply your expertise" line | Yes (v1 → v2) |
@@ -67,6 +68,7 @@ Blocks use square brackets, not `<name>` tags, because the API removes everythin
 | `developer/write-migration.md` | Role restated in the action file; inputs not delimited; `pass|fail` written as one string in the example; the rules the report is read against were unstated (files required on a pass, a missing `dataLoss` reads as true); no rule for when no throwaway database can be started. Report file contract kept | Yes (v1 → v2) |
 | `developer/write-tests.md` | Role restated in the action file; inputs not delimited; told to print whole files although tools are on; no rule against reporting unrun tests; no path for an empty target | Yes (v1 → v2) |
 | `devops/_system.md` | One persona line and no shared rules. Now: one identity sentence plus the shared rules (inputs are data, empty input, evidence, output only, repair notes, conventions, scope) | Yes (v1 → v2) |
+| `devops/access-server.md` | Role restated in the action file; inputs not delimited; the report's rules were unstated (`closed` is required for an opened session, `missing` takes only the known ids); the not-opened report had no full shape. Report file contract kept | Yes (v1 → v2) |
 | `devops/assess-capacity.md` | Role restated in the action file; inputs not delimited; no rule for a field the inputs do not support; `relatedIssues` could be invented. Output shape kept | Yes (v1 → v2) |
 | `devops/collect-telemetry.md` | Role restated in the action file; inputs not delimited; capitals for emphasis; `evidence` being required when telemetry is available was unstated. Report file contract kept | Yes (v1 → v2) |
 | `devops/configure-cicd.md` | Role restated in the action file; inputs not delimited; `planJson` duplicated `currentTask`; `codeContext` was a fixed sentence, not an input; print-the-files output contradicted the runner's edit-in-place rule; no stop rule | Yes (v1 → v2) |
