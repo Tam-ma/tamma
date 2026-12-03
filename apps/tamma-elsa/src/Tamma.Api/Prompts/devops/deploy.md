@@ -26,7 +26,7 @@ Merge commit {{mergeSha}} from branch {{branchName}}, issue {{issueNumber}}. Ope
 {{conventions}}
 </conventions>
 
-Follow the deployment procedure in `<conventions>`. Check the state of the environment before you change it and again afterwards, and keep each step reversible. Deploy only this change to this stage; `<completed_stages>` lists the stages already done. If the conventions do not say how to deploy to this stage, or a step fails, stop and report `failed` instead of improvising a procedure.
+Follow the deployment procedure the project defines: in `<conventions>`, or in the repository's own deploy scripts, pipeline configuration or documentation. Check the state of the environment before you change it and again afterwards, and keep each step reversible. Deploy only this change to this stage; `<completed_stages>` lists the stages already done. If the project defines no procedure for this stage, or a step fails, stop and report `failed`; do not improvise a procedure.
 
 When the work is finished or has failed, reply with one JSON object of this shape:
 ```json
