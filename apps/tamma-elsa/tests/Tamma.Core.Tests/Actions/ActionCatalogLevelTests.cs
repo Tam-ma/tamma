@@ -55,6 +55,8 @@ public class ActionCatalogLevelTests
         ["agent-action:generate-assessment-questions"] = 5,
         ["agent-action:incident-rootcause"] = 5,
         ["agent-action:collect-telemetry"] = 5,
+        // prod-logging-setup: the plan run writes a plan document only.
+        ["agent-action:plan-observability"] = 5,
         ["agent-action:manage-regression"] = 5,
         ["agent-action:monitor-health"] = 5,
         ["agent-action:plan-debugging"] = 5,
@@ -135,6 +137,8 @@ public class ActionCatalogLevelTests
         // ── Level 25 — write code on a branch (24) ──
         ["agent-action:address-review-comments"] = 25,
         ["agent-action:resolve-conflicts"] = 25,
+        // add-logging: logging code and a test on a Tamma branch (authoring zone).
+        ["agent-action:add-observability"] = 25,
         ["agent-action:author-ui-spec"] = 25,
         ["agent-action:design-api-contract"] = 25,
         ["agent-action:design-data-model"] = 25,
@@ -266,6 +270,8 @@ public class ActionCatalogLevelTests
         ["agent-action:rollback"] = 95,
         ["document-type:sprint-plan"] = 95,
         ["effect:deploy.rollback"] = 95,
+        // prod-logging-setup: deploying a new production logging setup changes hosting and cost (production zone).
+        ["effect:observability.setup"] = 90,
         ["effect:git.branch.delete"] = 95,
         ["effect:tracker.project.delete"] = 95,
         ["effect:tracker.work-item.delete"] = 95,
@@ -333,7 +339,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(212, "212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(215, "215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]
@@ -445,6 +451,7 @@ public class ActionCatalogLevelTests
             ["effect:secret.read"] = (MoveDecision.Accept, "a secret value in a model transcript can leak, and cannot be un-read — 90"),
             ["agent-action:rollback"] = (MoveDecision.Accept, "production rollback — 95"),
             ["effect:deploy.rollback"] = (MoveDecision.Accept, "production rollback branch — 95"),
+            ["effect:observability.setup"] = (MoveDecision.Accept, "prod-logging-setup's deploy gate — 90, the production zone: it changes production hosting and cost"),
             ["effect:git.branch.delete"] = (MoveDecision.Accept, "destroys something outside the deployment — 95"),
             ["effect:tracker.project.delete"] = (MoveDecision.Accept, "irreversible destroy of user work — 95"),
             ["effect:tracker.work-item.delete"] = (MoveDecision.Accept, "irreversible destroy of user work — 95"),

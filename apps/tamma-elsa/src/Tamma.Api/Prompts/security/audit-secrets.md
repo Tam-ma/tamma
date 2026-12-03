@@ -2,7 +2,7 @@
 variables: prDescription, diff, conventions
 enableTools: false
 maxTokens: 8192
-version: 2
+version: 3
 ---
 Audit the code changes below for exposed secrets.
 
@@ -21,6 +21,8 @@ Audit the code changes below for exposed secrets.
 The change under review is the diff. When `[diff]` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
 
 Scan the diff for hardcoded keys, tokens, passwords and connection strings, including in configuration, tests, fixtures and log statements. Check that secret values are loaded from secure storage and are not written to logs or error messages. When you report a secret, identify it by file, line and kind; do not copy its value into your reply.
+
+Also check every log line, trace attribute and metric label the diff adds or changes. None of them may carry a secret, user data (names, emails, phone numbers, addresses, IP addresses tied to a person, free text a user typed), or a request or response body; each one that does is a `critical` issue. When `[pull_request]` gives `dataRules`, apply them as written. Where the diff sets up logging, check that redaction runs both at the source and in the pipeline, and that a test shows a fake secret and a fake email address come out redacted; report a missing one as `major`.
 
 Report problems in the lines the diff adds or changes, and problems the diff causes elsewhere. Each issue gives the file and line, what is wrong, and the fix. Leave out personal style preferences that the conventions do not back. You review; you do not change files.
 

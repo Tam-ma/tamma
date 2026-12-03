@@ -292,6 +292,11 @@ public enum ExternalEffect
     /// <summary>Apply migrations to the <c>prod</c> database — DbWorkflow.</summary>
     [Wire("db.migrate.prod")] DbMigrateProd,
 
+    /// <summary>prod-logging-setup — deploy a new production logging setup (zone level 90).
+    /// Seam E gates it in <c>Tamma.ElsaServer/Workflows/ProdLoggingSetupWorkflow</c> after a
+    /// person merges the setup pull request; the deploy itself is deployment-pipeline's.</summary>
+    [Wire("observability.setup")] ObservabilitySetup,
+
     // ── Story 41-30 — scheduled-trigger admin mutations (the seam's
     //    effect:schedule.* trio; the background actor itself is
     //    automation:tenant-scheduled-trigger-service) ──
