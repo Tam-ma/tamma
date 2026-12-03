@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.9.0
+# tamma-runner-version: 1.9.1
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -73,7 +73,7 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.9.0'
+  TAMMA_RUNNER_VERSION: '1.9.1'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
