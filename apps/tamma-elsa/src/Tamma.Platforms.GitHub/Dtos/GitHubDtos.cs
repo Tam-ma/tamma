@@ -64,6 +64,14 @@ internal sealed class GitHubContentsDto
     [JsonPropertyName("size")] public long Size { get; set; }
 }
 
+/// <summary>One entry of a directory listing (<c>GET /repos/{o}/{r}/contents/{dir}</c>).</summary>
+internal sealed class GitHubDirEntryDto
+{
+    [JsonPropertyName("name")] public string? Name { get; set; }
+    [JsonPropertyName("path")] public string? Path { get; set; }
+    [JsonPropertyName("type")] public string? Type { get; set; }
+}
+
 internal sealed class GitHubRefObjectDto
 {
     [JsonPropertyName("sha")] public string? Sha { get; set; }

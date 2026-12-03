@@ -19,7 +19,7 @@ public class ActionGroupMembershipTests
         ActionCatalog.ByGroup[group].Select(k => k.ToWire()).OrderBy(w => w, StringComparer.Ordinal).ToArray();
 
     [Test]
-    public void PlanningAndAnalysis_has_the_40_expected_members()
+    public void PlanningAndAnalysis_has_the_41_expected_members()
     {
         // 29 → 37 (Story 41-1a): + triage-tech-debt, triage-pr, manage-regression,
         // incident-rootcause, facilitate-retro, track-impediments, coordinate-release,
@@ -46,6 +46,8 @@ public class ActionGroupMembershipTests
             "agent-action:plan-observability",
             // 39 → 40 (hosting): + check-hosting.
             "agent-action:check-hosting",
+            // 40 → 41 (project-setup): + check-project-setup.
+            "agent-action:check-project-setup",
         });
     }
 
@@ -180,7 +182,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void SourceControlWrite_has_the_20_expected_members()
+    public void SourceControlWrite_has_the_22_expected_members()
     {
         // 6 -> 10 (Story 43-12): the coarse effect:git.pull-request.merge is RETIRED
         // and replaced by the per-target trio git.merge.{dev,qa,main} (+3 net +2);
@@ -207,6 +209,8 @@ public class ActionGroupMembershipTests
             "effect:git.pull-request.review-reply",
             // 17 -> 18 (Story 40-1 AC7): the runner scaffold install.
             "effect:git.runner.install",
+            // 21 -> 22 (project-setup): the bootstrap pull request.
+            "effect:git.project-setup.bootstrap",
             // 18 -> 19: the reserved security-scan override (level 100, no performer).
             "effect:security.scan.override",
         });
@@ -353,6 +357,9 @@ public class ActionGroupMembershipTests
             "effect:access.request.decide",
             // db flow: resume a database step's human approval (machinery).
             "effect:db.approval.resume",
+            // project-setup: a person starts setup and answers its conventions wait (machinery).
+            "effect:project.setup.start",
+            "effect:project.setup.conventions",
             "effect:billing.webhook.receive",
             "effect:billing.webhook.replay",
             "effect:billing.subscription.checkout",
@@ -388,12 +395,13 @@ public class ActionGroupMembershipTests
         // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
         // 78 → 79 (release: + effect:release.run.start).
         // 79 → 80 (db flow: + effect:db.approval.resume).
-        expected.Should().HaveCount(82, "1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 6 billing effects + 35 automation + 11 platform tasks");
+        // 82 → 84 (project-setup: + effect:project.setup.{start,conventions}).
+        expected.Should().HaveCount(84, "1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 35 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_302()
+    public void The_per_group_counts_sum_to_306()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -425,7 +433,8 @@ public class ActionGroupMembershipTests
         {
             // 37 → 38 (debug flows): + collect-telemetry; 38 → 39 (logging flows): + plan-observability.
             // 39 → 40 (hosting): + check-hosting.
-            [ActionGroup.PlanningAndAnalysis] = 40,
+            // 40 → 41 (project-setup): + check-project-setup.
+            [ActionGroup.PlanningAndAnalysis] = 41,
             // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
             [ActionGroup.Authoring] = 27,
             [ActionGroup.ReviewAndAcceptance] = 35, // 34 → 35 (db flow: + review-migration)
@@ -436,7 +445,8 @@ public class ActionGroupMembershipTests
             [ActionGroup.CiAndTest] = 4,
             [ActionGroup.SourceControlRead] = 2,
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
-            [ActionGroup.SourceControlWrite] = 21,
+            // 21 → 22 (project-setup): + effect:git.project-setup.bootstrap.
+            [ActionGroup.SourceControlWrite] = 22,
             [ActionGroup.IssueTracking] = 25,
             // 9 → 18 (db flow: + 9 db keys); 18 → 19 (prod-logging-setup: + effect:observability.setup); 19 → 20 (hosting: + effect:hosting.change).
             [ActionGroup.DeployControl] = 20,
@@ -457,7 +467,8 @@ public class ActionGroupMembershipTests
             // 79 → 80 (db flow: + effect:db.approval.resume).
             // 80 → 81 (access flows: + effect:access.request.decide).
             // 81 → 82 (+ effect:workflow.tenant.start).
-            [ActionGroup.PlatformAutomation] = 82,
+            // 82 → 84 (project-setup: + effect:project.setup.{start,conventions}).
+            [ActionGroup.PlatformAutomation] = 84,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -493,7 +504,8 @@ public class ActionGroupMembershipTests
         // 294 → 299 (access flows): command-execution +4, platform-automation +1.
         // 299 → 300: platform-automation +1 (workflow.tenant.start).
         // 300 → 302 (hosting): deploy-control 19 → 20 (+effect:hosting.change), planning-and-analysis 39 → 40 (+check-hosting).
-        counts.Values.Sum().Should().Be(302);
+        // 302 → 306 (project-setup): source-control-write +1, platform-automation +2, planning-and-analysis +1.
+        counts.Values.Sum().Should().Be(306);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

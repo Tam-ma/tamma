@@ -180,7 +180,9 @@ public static class RolePhaseMap
                 // prod-logging-setup — plan production observability.
                 AgentAction.PlanObservability,
                 // hosting — read-only secret-name and DNS/TLS/health checks.
-                AgentAction.CheckHosting),
+                AgentAction.CheckHosting,
+                // project-setup — read-only CI and .gitignore check.
+                AgentAction.CheckProjectSetup),
 
             // tech_writer — documentation
             [AgentRole.TechWriter] = FreezeSet(

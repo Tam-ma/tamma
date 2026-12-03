@@ -77,7 +77,8 @@ public class RolePhaseMapTests
         // logging flows — 102 → 104: developer add-observability, devops plan-observability.
         // access flows — 104 → 106: devops access-server, developer access-user-data.
         // hosting — 106 → 107: devops check-hosting.
-        RolePhaseMap.ValidActions.Should().HaveCount(107);
+        // project-setup — 107 → 108: devops check-project-setup.
+        RolePhaseMap.ValidActions.Should().HaveCount(108);
     }
 
     [Test]

@@ -24,7 +24,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void AgentAction_plane_has_107_members()
+    public void AgentAction_plane_has_108_members()
     {
         // Derivation: grep -c '\[Wire(' src/Tamma.Core/Agents/AgentAction.cs → 96.
         // 80 → 96 (Story 41-1a): the 16 Epic 41 tokens (incl. the 41-8 Phase B
@@ -35,7 +35,8 @@ public class ActionVocabularyCountTests
         // 102 → 104 (logging flows): + add-observability, + plan-observability.
         // 104 → 106 (access flows): + devops access-server, + developer access-user-data.
         // 106 → 107 (hosting): + check-hosting.
-        Enum.GetValues<AgentAction>().Should().HaveCount(107);
+        // 107 → 108 (project-setup): + devops check-project-setup.
+        Enum.GetValues<AgentAction>().Should().HaveCount(108);
     }
 
     [Test]
@@ -57,7 +58,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_113_members()
+    public void ExternalEffect_has_116_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -125,7 +126,8 @@ public class ActionVocabularyCountTests
         // 108 → 111 (access flows: + effect:shell.open, + effect:user-data.access — the two flow gates; + effect:access.request.decide — the decision route, machinery).
         // 111 → 112 (+ effect:workflow.tenant.start, the tenant workflow start route — machinery).
         // 112 → 113 (hosting: + effect:hosting.change, the hosting flow's start gate).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(113);
+        // 113 → 116 (project-setup: + effect:git.project-setup.bootstrap, project.setup.{start,conventions} — the last two are machinery).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(116);
     }
 
     [Test]
@@ -189,7 +191,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_302()
+    public void TotalCatalogMembers_is_306()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -249,7 +251,8 @@ public class ActionVocabularyCountTests
         // 294 → 299 — agent actions 104 → 106, effect 108 → 111 (access flows).
         // 299 → 300 (+ effect:workflow.tenant.start).
         // 300 → 302 — effect 112 → 113, agent-action 106 → 107 (hosting: + effect:hosting.change, + agent-action:check-hosting).
-        ActionCatalog.All.Should().HaveCount(302);
-        ActionCatalog.ByKey.Should().HaveCount(302);
+        // 302 → 306 — effect 113 → 116, agent-action 107 → 108 (project-setup).
+        ActionCatalog.All.Should().HaveCount(306);
+        ActionCatalog.ByKey.Should().HaveCount(306);
     }
 }

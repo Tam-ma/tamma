@@ -142,6 +142,9 @@ public enum AgentAction
     // hosting — read-only checks of a project's hosting: secrets by name, then DNS, TLS
     // and health after the first deploy.
     [Wire("check-hosting")] CheckHosting,
+    // project-setup — read-only check: does the project run CI on pull requests, does its
+    // .gitignore cover its stack.
+    [Wire("check-project-setup")] CheckProjectSetup,
 
     // tech_writer
     [Wire("summarize-changes")] SummarizeChanges,

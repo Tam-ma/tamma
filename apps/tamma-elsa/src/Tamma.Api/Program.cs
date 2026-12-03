@@ -709,6 +709,9 @@ builder.Services.AddSingleton<Tamma.Api.Services.Runner.IRunnerTemplate,
     Tamma.Api.Services.Runner.EmbeddedRunnerTemplate>();
 builder.Services.AddScoped<Tamma.Api.Services.Runner.IRunnerScaffoldService,
     Tamma.Api.Services.Runner.RunnerScaffoldService>();
+// project-setup flow — the scan and the bootstrap pull request behind the engine-only routes.
+builder.Services.AddScoped<Tamma.Api.Services.ProjectSetup.IProjectSetupService,
+    Tamma.Api.Services.ProjectSetup.ProjectSetupService>();
 
 // ── Story 38 (Phase 1) — CI / JIRA / email step mediation ──
 // CI (GitHub Actions) reuses the git guard + token resolver (CI runs on the same
@@ -3769,6 +3772,27 @@ app.MapPost("/api/access/requests/{requestId}/decision", AccessEndpoints.Decide)
     .RequireAuthorization("WorkflowsManage")
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccessRequestDecide.ToWire()))
     .WithName("DecideAccessRequest");
+// project-setup flow — a tenant owner/admin starts setup for a repository, and answers the
+// flow's "pick conventions" wait. Both forward to the engine's internal routes (machinery: a
+// person's own command; the repository write is gated on effect:git.project-setup.bootstrap).
+app.MapPost("/api/project-setup/start", ProjectSetupEndpoints.Start)
+    .RequireAuthorization("PlatformsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ProjectSetupStart.ToWire()))
+    .WithName("StartProjectSetup");
+app.MapPost("/api/project-setup/conventions", ProjectSetupEndpoints.AnswerConventions)
+    .RequireAuthorization("PlatformsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ProjectSetupConventions.ToWire()))
+    .WithName("AnswerProjectSetupConventions");
+// project-setup flow — engine only. The scan is a read (no catalog member, like the other GET
+// reads); the bootstrap writes a branch + pull request and is BORN BOUND + ENFORCED.
+app.MapGet("/api/v1/git/{owner}/{repo}/project-setup/scan", ProjectSetupEndpoints.Scan)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("ProjectSetupScan");
+app.MapPost("/api/v1/git/{owner}/{repo}/project-setup/bootstrap", ProjectSetupEndpoints.Bootstrap)
+    .RequireAuthorization("EngineServiceOnly")
+    .WithName("ProjectSetupBootstrap")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GitProjectSetupBootstrap.ToWire()))
+    .EnforcesGovernance();
 // Epic 31 P2 (plan §4) — the READ-ONLY capability probe consumed by the engine's
 // CheckPlatformCapabilityActivity before each capability-gated action step. A GET
 // (no mutation) on the same engine-only plane as the mediation reads above — it

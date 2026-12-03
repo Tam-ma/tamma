@@ -479,6 +479,19 @@ public class TammaApiClient
 
     // ----- GitHub extra ops (Story 38 Phase 1 — commits / file-changes / delete) --
 
+    /// <summary>project-setup — <c>GET /api/v1/git/{owner}/{repo}/project-setup/scan</c>: the
+    /// default branch, root file names, existing config choices and runner state.</summary>
+    public virtual Task<ProjectScanApiResponse?> ScanProjectSetupAsync(
+        string repo, string? tenantId = null, CancellationToken ct = default)
+        => GetAsync<ProjectScanApiResponse>($"{_baseUrl}/api/v1/git/{RepoPath(repo)}/project-setup/scan", tenantId, ct);
+
+    /// <summary>project-setup — <c>POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap</c>:
+    /// one pull request with <c>.tamma/config.json</c> and the agent runner set.</summary>
+    [PerformsEffect(ExternalEffect.GitProjectSetupBootstrap)]
+    public virtual Task<ProjectBootstrapApiResponse?> BootstrapProjectSetupAsync(
+        string repo, ProjectBootstrapApiRequest request, string? tenantId = null, CancellationToken ct = default)
+        => PostAsync<ProjectBootstrapApiResponse>($"{_baseUrl}/api/v1/git/{RepoPath(repo)}/project-setup/bootstrap", request, tenantId, ct);
+
     /// <summary>release flow — <c>GET /api/v1/git/{owner}/{repo}/release-changes</c>: the latest
     /// release, the commits on the base branch since it, and what blocks a release now.</summary>
     public virtual Task<GitCallResponse?> GetReleaseChangesAsync(

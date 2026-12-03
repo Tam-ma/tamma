@@ -110,6 +110,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 65 | **Server Access** | `server-access` | A short shell session on a server through the project's own access path; qa, staging and prod wait for a person, write mode never on staging or prod | [Details](Workflow-Server-Access) |
 | 66 | **User Data Access** | `user-data-access` | Break-glass: approved, scoped, short-lived access to real user data in staging or prod; a person always approves, counts only come back | [Details](Workflow-User-Data-Access) |
 | 67 | **Hosting** | `hosting` | Plans hosting, writes it as code and a deploy-target record, opens a PR a person merges, checks secrets by name, then deploys with a person at every stage and checks DNS, TLS and health | [Details](Workflow-Hosting) |
+| 68 | **Project Setup** | `project-setup` | Gets an existing repository ready: a person picks the conventions and environments, one bootstrap PR adds `.tamma/config.json` and the agent runner, a person merges it, then a read-only check files issues for missing CI or `.gitignore` | [Details](Workflow-Project-Setup) |
 
 ## Who starts what
 
@@ -154,6 +155,7 @@ Started on command or by a tenant schedule: Release → CI With Debug Retry, Dep
 Database (no in-repo starter yet) → Branch Creation, Create Issues, Pull Request, CI With Debug Retry, Merge Approval
 Started on command: Add Logging → Pull Request, CI With Debug Retry, Deployment Pipeline;
   Production Logging Setup → Pull Request, CI With Debug Retry, Deployment Pipeline
+Started on command (dashboard "add project"): Project Setup → Create Issues
 Create Tenant has no in-repo starter.
 Debug By Environment (no in-repo starter yet) → Branch Creation, Debug Without Data, Debugging
 Server Access, User Data Access (no in-repo starter yet; a person answers the approval through the API)

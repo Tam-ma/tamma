@@ -138,6 +138,32 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
     }
 
     /// <inheritdoc />
+    public async Task<PlatformResult<IReadOnlyList<RepoEntry>>> ListDirectoryAsync(
+        string owner, string repoName, string path, string @ref, CancellationToken ct = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(owner);
+        ArgumentException.ThrowIfNullOrWhiteSpace(repoName);
+
+        // A directory path answers a JSON array (a file path answers an object, which the
+        // shape-mismatch guard maps to a typed failure). GitHub lists up to 1000 entries.
+        var dir = EncodePath(path ?? "");
+        var url = $"/repos/{Encode(owner)}/{Encode(repoName)}/contents" +
+                  (dir.Length == 0 ? "" : "/" + dir) + $"?ref={Encode(@ref)}";
+        var result = await _http.GetJsonAsync<List<GitHubDirEntryDto>>(url, ct).ConfigureAwait(false);
+        return result switch
+        {
+            PlatformResult<List<GitHubDirEntryDto>>.Ok ok => PlatformResult<IReadOnlyList<RepoEntry>>.FromOk(
+                ok.Value
+                    .Where(e => !string.IsNullOrEmpty(e.Name))
+                    .Select(e => new RepoEntry(e.Name!, e.Path ?? e.Name!, e.Type ?? "file"))
+                    .ToList()),
+            PlatformResult<List<GitHubDirEntryDto>>.Failed failed =>
+                PlatformResult<IReadOnlyList<RepoEntry>>.FromError(failed.Error),
+            _ => PlatformResult<IReadOnlyList<RepoEntry>>.FromServiceUnavailable(),
+        };
+    }
+
+    /// <inheritdoc />
     public async Task<PlatformResult<Branch>> CreateBranchAsync(
         CreateBranchRequest request, CancellationToken ct = default)
     {

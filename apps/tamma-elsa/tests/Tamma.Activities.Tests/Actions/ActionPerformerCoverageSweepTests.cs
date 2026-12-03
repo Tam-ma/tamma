@@ -570,6 +570,16 @@ public class ActionPerformerCoverageSweepTests
                 $"{flow} agent run (WaitForAgentRunActivity / ResolveReviewPromptActivity)"));
         }
 
+        //        - project-setup's read-only check run: devops/check-project-setup (task investigate).
+        var projectSetupCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "ProjectSetupWorkflow.cs"));
+        if (projectSetupCs.Contains($"AgentAction.{AgentAction.CheckProjectSetup}.ToWire()", StringComparison.Ordinal))
+        {
+            var wire = AgentAction.CheckProjectSetup.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(PlaneDispatch, $"agent-action:{wire}", "project-setup check run (WaitForAgentRunActivity)"));
+        }
+
         //        - the access flows' runner runs (server-access / user-data-access): devops
         //          access-server and developer access-user-data (task investigate), each behind
         //          its own in-process effect gate (effect:shell.open / effect:user-data.access).
