@@ -304,6 +304,24 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         null, ct)
                         .ConfigureAwait(false);
             }
+
+            // debug flows: a runner older than 1.8.0 treats task=investigate as "implement the
+            // plan slice" with a stored git token and pushes. The task is read-only, so an old,
+            // unmarked or unreadable runner refuses here. Fail closed.
+            if (IsInvestigateTask(body.Inputs))
+            {
+                var installed = probe is PlatformResult<byte[]>.Ok read
+                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
+                    : null;
+                if (!RunnerSupports(installed, InvestigateRunnerVersion))
+                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                        AgentDispatchFailureCodes.RunnerOutdated,
+                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
+                        $"a read-only investigation needs {InvestigateRunnerVersion} or later, so it was not dispatched. " +
+                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
+                        null, ct)
+                        .ConfigureAwait(false);
+            }
         }
         else if (RequiredRunnerVersion(body.Inputs) is not null)
         {
@@ -444,7 +462,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
-    internal const string ShippedRunnerVersion = "1.7.0";
+    internal const string ShippedRunnerVersion = "1.8.0";
 
     /// <summary>The first runner version that reviews the default branch itself (no diff against its base).</summary>
     internal const string DefaultBranchReviewRunnerVersion = "1.7.0";
@@ -507,6 +525,14 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     internal const string ResolveConflictsRunnerVersion = "1.4.0";
 
     internal const string ResolveConflictsTask = "resolve-conflicts";
+
+    /// <summary>The first runner version with the read-only task=investigate (debug flows).</summary>
+    internal const string InvestigateRunnerVersion = "1.8.0";
+
+    internal const string InvestigateTask = "investigate";
+
+    internal static bool IsInvestigateTask(IReadOnlyDictionary<string, string>? inputs) =>
+        string.Equals(TaskOf(inputs), InvestigateTask, StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsResolveConflictsTask(IReadOnlyDictionary<string, string>? inputs) =>
         string.Equals(TaskOf(inputs), ResolveConflictsTask, StringComparison.OrdinalIgnoreCase);

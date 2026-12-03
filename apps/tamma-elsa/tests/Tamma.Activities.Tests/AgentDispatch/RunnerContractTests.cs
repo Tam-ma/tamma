@@ -435,8 +435,19 @@ public class RunnerContractTests
         review.Should().Contain("steps: *tamma-steps", "the review job runs the same steps, not a drifting copy");
         yaml.Should().Contain("if: inputs.task != 'review' && inputs.task != 'security-scan'",
             "the write job never runs a review or a scan");
-        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' && inputs.task != 'deps-scan' }}",
+        yaml.Should().Contain("persist-credentials: ${{ inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'resolve-conflicts' && inputs.task != 'deps-scan' && inputs.task != 'investigate' }}",
             "a review or scan checkout keeps no git token");
+    }
+
+    [Test]
+    public void Investigate_IsReadOnly_NoTokenAndNoPush()
+    {
+        // The debug flows' read-only runs (runner 1.8.0): the answer is .tamma/report.json.
+        var yaml = ReadRunnerFile("tamma-agent.yml");
+        yaml.Should().Contain("inputs.task != 'deps-scan' && inputs.task != 'investigate' }}", "an investigation keeps no git token");
+        yaml.Should().Contain("inputs.task != 'security-scan' && inputs.task != 'deps-scan' && inputs.task != 'investigate'\n",
+            "an investigation never commits or pushes");
+        yaml.Should().Contain("Read only: change no file in the repository.");
     }
 
     [Test]
