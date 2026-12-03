@@ -345,6 +345,14 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.ReleaseRunStart] = new(SiteKind.RouteOnly, null,
                 "POST /api/releases/start — a tenant member starts the release workflow (machinery member), no TammaApiClient method"),
 
+            // access flows: the session gates run in-process; the decision route is machinery.
+            [ExternalEffect.ShellOpen] = new(SiteKind.InProcess, null,
+                "ServerAccessWorkflow's session gate; the session itself runs in the customer's runner"),
+            [ExternalEffect.UserDataAccess] = new(SiteKind.InProcess, null,
+                "UserDataAccessWorkflow's access gate; the session itself runs in the customer's runner"),
+            [ExternalEffect.AccessRequestDecide] = new(SiteKind.RouteOnly, null,
+                "POST /api/access/requests/{requestId}/decision — a tenant owner or admin answers an access request (machinery member), no TammaApiClient method"),
+
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
             [ExternalEffect.BillingWebhookReplay] = new(SiteKind.RouteOnly, null,

@@ -797,6 +797,13 @@ app.MapPost("/elsa/api/adl/release/start",
     Tamma.ElsaServer.Endpoints.ReleaseStartEndpoint.Start)
     .RequireAuthorization();
 
+// access flows — a tenant owner/admin answers a server-access or user-data-access request.
+// Tamma.Api's POST /api/access/requests/{requestId}/decision forwards here with the caller's
+// tenant, the server-derived approver and the org's member count. Same auth model as above.
+app.MapPost("/elsa/api/adl/access-approval/resume",
+    Tamma.ElsaServer.Endpoints.AccessApprovalResumeEndpoint.Resume)
+    .RequireAuthorization();
+
 // Epic 31 P3 (DG-5) — the engine-side half of the CI completion poller.
 // Tamma.Api's CiCompletionPollerService enumerates suspended CI-result waits
 // here (the WaitForCIResultsActivity bookmark under the common

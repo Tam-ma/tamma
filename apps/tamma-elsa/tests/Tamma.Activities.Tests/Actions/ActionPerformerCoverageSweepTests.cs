@@ -518,6 +518,31 @@ public class ActionPerformerCoverageSweepTests
                 "Debug flow runner run (debug-by-environment / debug-without-data)"));
         }
 
+        //        - the access flows' runner runs (server-access / user-data-access): devops
+        //          access-server and developer access-user-data (task investigate), each behind
+        //          its own in-process effect gate (effect:shell.open / effect:user-data.access).
+        var accessFlowCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "ServerAccessWorkflow.cs"));
+        foreach (var action in new[] { AgentAction.AccessServer, AgentAction.AccessUserData })
+        {
+            if (!accessFlowCs.Contains($"AgentAction.{action}.ToWire()", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                "Access flow runner run (server-access / user-data-access)"));
+        }
+        foreach (var effect in new[] { ExternalEffect.ShellOpen, ExternalEffect.UserDataAccess })
+        {
+            var key = new ActionKey(ActionNamespace.Effect, effect.ToWire()).ToWire();
+            if (!accessFlowCs.Contains($"ExternalEffect.{effect}.ToWire()", StringComparison.Ordinal)) continue;
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                key,
+                $"in-process access flow gate ({key})"));
+        }
+
         // 4d. In-process non-HTTP effects verified directly against live code.
         //     - effect:process.spawn -> ShellExecuteTool
         var shellToolCs = File.ReadAllText(

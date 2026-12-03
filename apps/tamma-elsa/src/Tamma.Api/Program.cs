@@ -3752,6 +3752,13 @@ app.MapPost("/api/releases/start", ReleaseEndpoints.Start)
     .RequireAuthorization("WorkflowsManage")
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.ReleaseRunStart.ToWire()))
     .WithName("StartRelease");
+// access flows: a tenant owner/admin approves or rejects a server-access or user-data-access
+// request. The approver and the tenant come from the caller; the API forwards to the engine's
+// internal resume route.
+app.MapPost("/api/access/requests/{requestId}/decision", AccessEndpoints.Decide)
+    .RequireAuthorization("WorkflowsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccessRequestDecide.ToWire()))
+    .WithName("DecideAccessRequest");
 // Epic 31 P2 (plan §4) — the READ-ONLY capability probe consumed by the engine's
 // CheckPlatformCapabilityActivity before each capability-gated action step. A GET
 // (no mutation) on the same engine-only plane as the mediation reads above — it
