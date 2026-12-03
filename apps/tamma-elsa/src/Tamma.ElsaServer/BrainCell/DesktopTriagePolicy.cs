@@ -34,6 +34,9 @@ public sealed record DesktopTriageState
     public bool Split { get; init; }
     public int ChildCount { get; init; }
 
+    /// <summary>The decision says the issue is a bug whose cause is not known: work on it uses <c>desktop-debug</c>.</summary>
+    public bool CauseUnknown { get; init; }
+
     /// <summary>The final label set written by <c>labels.write</c>.</summary>
     public IReadOnlyList<string> Labels { get; init; } = Array.Empty<string>();
 
@@ -143,6 +146,7 @@ public static class DesktopTriagePolicy
                 Automation = TriageVocabulary.TryParseAutomation(triage.Automation, out var automation) ? automation.ToLabel() : null,
                 Split = triage.Split,
                 ChildCount = triage.ChildCount,
+                CauseUnknown = triage.CauseUnknown,
             },
         });
     }
@@ -185,7 +189,7 @@ public static class DesktopTriagePolicy
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Balanced, read, 8) }),
             Draft => (BrainRole.Planner, ModelTier.Frontier,
                 "Draft the triage decision from the requirement, the findings and the acceptance criteria. Report triage.kind ("
-                + KindList + "), triage.priority (p0..p3), triage.automation (auto | assist | needs-human) and triage.split (true when the work has two or more parts that can be built and reviewed on their own). Labels people set on the issue are hints only.",
+                + KindList + "), triage.priority (p0..p3), triage.automation (auto | assist | needs-human), triage.split (true when the work has two or more parts that can be built and reviewed on their own) and triage.cause_unknown (true when the issue is a bug whose cause is not known). Labels people set on the issue are hints only.",
                 new List<string> { "triage.kind, triage.priority, triage.automation and triage.split reported" },
                 new List<ExactCall> { new ExactCall.ProviderTurn(BrainRole.Planner, ModelTier.Frontier, read, 12) }),
             var stage when stage == ReviewStage(s.ReviewIndex) => (BrainRole.Reviewer, ModelTier.Frontier,
@@ -274,6 +278,7 @@ public static class DesktopTriagePolicy
                     Priority = priority.ToLabel(),
                     Automation = automation.ToLabel(),
                     Split = triage.Split == true,
+                    CauseUnknown = triage.CauseUnknown == true,
                     ReviewApprovals = 0,
                     ReviewIndex = 0,
                 }, ReviewStage(0));
@@ -344,7 +349,12 @@ public static class DesktopTriagePolicy
 
     public static DesktopStepDirective TerminalDirective(DesktopTriageState s) => s.Stage switch
     {
-        Complete => new DesktopStepDirective { Kind = DesktopDirectiveKinds.Complete, StageId = "done" },
+        Complete => new DesktopStepDirective
+        {
+            Kind = DesktopDirectiveKinds.Complete, StageId = "done",
+            // Triage never starts work. It names desktop-debug for whoever starts work on the issue.
+            NextWorkflowId = RoutesToDebug(s) ? DesktopDebugPolicy.WorkflowId : null,
+        },
         Halt => new DesktopStepDirective
         {
             Kind = DesktopDirectiveKinds.Halt, StageId = "done",
@@ -356,6 +366,10 @@ public static class DesktopTriagePolicy
             ReasonCode = s.ReasonCode ?? "escalated", Message = s.Message ?? "escalated",
         },
     };
+
+    /// <summary>A triaged (not fallback) decision for a bug whose cause is not known.</summary>
+    public static bool RoutesToDebug(DesktopTriageState s)
+        => s.CauseUnknown && s.FallbackReason is null && s.Kind is not null;
 
     public static string RunOutcomeOf(DesktopTriageState s) => s.Stage switch
     {
@@ -451,7 +465,7 @@ public static class DesktopTriagePolicy
     private static DesktopTriageState Terminal(DesktopTriageState s, string stage, string reason, string message)
         => s with { Stage = stage, ReasonCode = reason, Message = message, LastStage = s.Stage, PendingWait = null };
 
-    private sealed record TriageFields(string? Clarity, string? Kind, string? Priority, string? Automation, bool? Split, int? ChildCount);
+    private sealed record TriageFields(string? Clarity, string? Kind, string? Priority, string? Automation, bool? Split, int? ChildCount, bool? CauseUnknown = null);
 
     private static TriageFields ReadTriage(string? receiptJson)
     {
@@ -466,7 +480,7 @@ public static class DesktopTriagePolicy
             string? Str(string name) => t.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
             bool? Bool(string name) => t.TryGetProperty(name, out var v) && v.ValueKind is JsonValueKind.True or JsonValueKind.False ? v.GetBoolean() : null;
             int? Int(string name) => t.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt32(out var i) ? i : null;
-            return new TriageFields(Str("clarity")?.Trim().ToLowerInvariant(), Str("kind"), Str("priority"), Str("automation"), Bool("split"), Int("child_count"));
+            return new TriageFields(Str("clarity")?.Trim().ToLowerInvariant(), Str("kind"), Str("priority"), Str("automation"), Bool("split"), Int("child_count"), Bool("cause_unknown"));
         }
         catch (JsonException) { return empty; }
     }

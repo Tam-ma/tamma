@@ -18,7 +18,7 @@ The Desktop version of [Triage Item Cycle](/saas/workflows/triage-item-cycle). I
 | `ambiguity.ask` | Show 1–5 questions. The cell then waits for the user **with no deadline**. |
 | `ambiguity.fold` | Fold the answers into a clarified requirement. |
 | `decision.ac` | Write acceptance criteria when the issue has none. |
-| `decision.draft` | Report `kind`, `priority` (`p0`–`p3`), `automation` (`auto`, `assist`, `needs-human`), `split`. |
+| `decision.draft` | Report `kind`, `priority` (`p0`–`p3`), `automation` (`auto`, `assist`, `needs-human`), `split`, and `cause_unknown` (a bug whose cause is not known). |
 | `decision.review.<role>` | Developer, tester, security and devops vote separately. Three votes approve the decision. Up to two revision rounds, then `tamma:needs-human`. |
 | `split.decompose` | Break into 2–8 children; report `child_count`. Outside that range keeps the issue whole. |
 | `split.create` | Create children with the parent's labels, parent and blocked-by links, and a scoped context scan each. |
@@ -27,7 +27,9 @@ The Desktop version of [Triage Item Cycle](/saas/workflows/triage-item-cycle). I
 
 The user's answer to the questions is one of: **answer** (fold the answers in), **skip** (carry on as written; noted in the result comment) or **needs-human** (label `tamma:needs-human`). Clients on protocol v1 cannot be asked, so they carry on as written.
 
-The triage fields come back on the step receipt under `triage` (`clarity`, `kind`, `priority`, `automation`, `split`, `child_count`).
+The triage fields come back on the step receipt under `triage` (`clarity`, `kind`, `priority`, `automation`, `split`, `child_count`, `cause_unknown`).
+
+Triage never starts work. When the decision says `cause_unknown`, the `complete` directive carries a body with `next_workflow_id = desktop-debug`, so whoever starts work on the issue uses [Desktop Debug](Workflow-Desktop-Debug). Otherwise `complete` has no body.
 
 ## Failures
 

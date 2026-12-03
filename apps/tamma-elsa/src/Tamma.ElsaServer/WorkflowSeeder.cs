@@ -89,6 +89,7 @@ public class WorkflowSeeder : BackgroundService
     public static IReadOnlyList<IWorkflow> DesktopOnlySeededWorkflows() => new IWorkflow[]
     {
         new DesktopRequirementsWorkflow(),
+        new DesktopDebugWorkflow(),
     };
 
     /// <summary>The code-first workflows a host seeds: Desktop cells also get the Desktop-only ones.</summary>
@@ -102,6 +103,7 @@ public class WorkflowSeeder : BackgroundService
         typeof(DesktopSubtaskWorkflow),
         typeof(DesktopTriageWorkflow),
         typeof(DesktopRequirementsWorkflow),
+        typeof(DesktopDebugWorkflow),
     };
 
     protected override Task ExecuteAsync(CancellationToken ct)

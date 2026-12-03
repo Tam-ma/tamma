@@ -10,5 +10,6 @@ The brain cell runs these Elsa workflows for Tamma Desktop. See [the brain cell 
 
 | 4 | **Desktop Triage** | `desktop-triage` | Decide how to label or split an issue | [Details](Workflow-Desktop-Triage) |
 | 5 | **Desktop Requirements** | `desktop-requirements` | Ask about unclear details of any work request, then write requirements for approval | [Details](Workflow-Desktop-Requirements) |
+| 6 | **Desktop Debug** | `desktop-debug` | Find and fix a bug whose cause is not known: gather evidence, reproduce, test hypotheses, document the root cause, fix and verify | [Details](Workflow-Desktop-Debug) |
 
 Desktop can also run [Git Commit Push](/saas/workflows/git-commit-push).
