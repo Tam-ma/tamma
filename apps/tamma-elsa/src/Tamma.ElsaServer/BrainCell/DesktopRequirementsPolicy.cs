@@ -37,6 +37,9 @@ public sealed record DesktopRequirementsState
     /// <summary>The document goes ahead on stated assumptions.</summary>
     public bool Assumed { get; init; }
 
+    /// <summary>The latest <c>assess</c> said this is a bug report whose cause is not known (→ <c>desktop-debug</c>).</summary>
+    public bool CauseUnknown { get; init; }
+
     /// <summary><c>round_cap</c> | <c>no_new_questions</c> | <c>user_skipped</c>.</summary>
     public string? AssumptionReason { get; init; }
 
@@ -76,7 +79,8 @@ public sealed record DesktopRequirementsState
 ///              A follow-up round runs only when incorporate reported new_questions;
 ///              at MaxRounds (default 3) the flow writes on stated assumptions.
 /// write (define-acceptance-criteria) → approve WAIT: approve | change
-///   approve → @complete (carries the document hash; the client starts planning)
+///   approve → @complete (carries the document hash and next_workflow_id: desktop-debug when
+///             assess reported a bug whose cause is not known, else desktop-issue-cycle)
 ///   change  → incorporate → assess → …
 /// Waits expire after WaitTimeoutSeconds → @halt (wait_expired). Cancel → halt (cancelled).
 /// </code>
@@ -85,7 +89,7 @@ public static partial class DesktopRequirementsPolicy
 {
     public const string WorkflowId = "desktop-requirements";
 
-    /// <summary>The workflow the client starts with the accepted document.</summary>
+    /// <summary>The workflow the client starts with the accepted document, unless it is a bug with an unknown cause.</summary>
     public const string NextWorkflowId = DesktopCyclePolicy.RootWorkflowId;
 
     public const string Assess = "assess";
@@ -180,6 +184,7 @@ public static partial class DesktopRequirementsPolicy
                     Options = (q.Options ?? new()).Select(o => o.Trim()).ToList(),
                 }).ToList(),
                 NewQuestions = r.NewQuestions,
+                CauseUnknown = r.CauseUnknown,
             },
         });
     }
@@ -200,7 +205,9 @@ public static partial class DesktopRequirementsPolicy
             Assess => (ModelTier.Balanced, "score-ambiguity",
                 "Decide whether the request is clear enough to write requirements for. Report requirements.verdict: "
                 + "`proceed` (a reasonable engineer would not have to guess), `clarify` (they would have to guess what is wanted) "
-                + "or `escalate` (a person must decide: the request conflicts with itself or with the project, or is not something Tamma should do).",
+                + "or `escalate` (a person must decide: the request conflicts with itself or with the project, or is not something Tamma should do). "
+                + "Also report requirements.cause_unknown = true when the request is a bug report whose cause is not known "
+                + "(something is broken and nobody knows why), false otherwise.",
                 "requirements.verdict reported", (ushort)8),
             Ask => (ModelTier.Balanced, "clarify-requirements",
                 $"Write 1 to {MaxQuestions} plain questions that remove the guesswork. Each question asks one thing. "
@@ -254,6 +261,7 @@ public static partial class DesktopRequirementsPolicy
         switch (s.Stage)
         {
             case Assess:
+                if (receipt?.Requirements?.CauseUnknown is { } unknown) next = next with { CauseUnknown = unknown };
                 return receipt?.Requirements?.Verdict switch
                 {
                     VerdictProceed => Go(next, Write),
@@ -326,7 +334,7 @@ public static partial class DesktopRequirementsPolicy
             StageId = "complete",
             Document = s.Document,
             Assumed = s.Assumed,
-            NextWorkflowId = NextWorkflowId,
+            NextWorkflowId = DesktopDebugPolicy.RouteFor(s.CauseUnknown),
         },
         Halt => new DesktopStepDirective
         {

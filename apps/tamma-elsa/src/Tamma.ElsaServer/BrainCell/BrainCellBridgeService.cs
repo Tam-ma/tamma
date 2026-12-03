@@ -129,6 +129,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         [DesktopTriagePolicy.WorkflowId] = DesktopTriageWorkflow.WorkflowDefinitionId,
         [DesktopRequirementsPolicy.WorkflowId] = DesktopRequirementsWorkflow.WorkflowDefinitionId,
         [DesktopCodingPolicy.WorkflowId] = DesktopCodingWorkflow.WorkflowDefinitionId,
+        [DesktopDebugPolicy.WorkflowId] = DesktopDebugWorkflow.WorkflowDefinitionId,
         [RepoGitPolicy.GitCommitPushId] = GitCommitPushWorkflow.WorkflowDefinitionId,
         [RepoGitPolicy.RepoHygieneId] = RepoHygieneWorkflow.WorkflowDefinitionId,
     };
@@ -138,6 +139,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         DesktopRequirementsPolicy.WorkflowId,
         DesktopCodingPolicy.WorkflowId,
+        DesktopDebugPolicy.WorkflowId,
+    };
+
+    /// <summary>Roots that keep the request on the computer: the cell never stores the text of an answer to their waits.</summary>
+    public static readonly IReadOnlySet<string> RequestOnDeviceRoots = new HashSet<string>(StringComparer.Ordinal)
+    {
+        DesktopTriagePolicy.WorkflowId,
+        DesktopRequirementsPolicy.WorkflowId,
+        DesktopDebugPolicy.WorkflowId,
     };
 
     /// <summary>Brain workflow id → Elsa definition id, for workflows only a fan-out may start.</summary>
@@ -249,6 +259,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.SafeIssueJson(request.Issue),
                 DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.SafeIssueJson(),
+                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.SafeIssueJson(),
                 _ => BrainCellWire.Serialize(request.Issue),
             };
             var input = new Dictionary<string, object>
@@ -335,6 +346,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(request.Receipt),
                 DesktopCodingPolicy.WorkflowId => DesktopCodingPolicy.ReceiptJsonFor(directive.StageId, request.Receipt),
+                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(request.Receipt),
                 _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt),
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt),
                 var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
@@ -485,9 +497,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 [DesktopStepMailbox.InputHumanChoice] = choice,
                 [DesktopStepMailbox.InputHumanAnsweredBy] = request.AnsweredBy == AnsweredBy.Auto ? "auto" : "user",
             };
-            // Triage and requirements answers stay on the computer; the cell keeps only the choice.
+            // Triage, requirements and debug answers stay on the computer; the cell keeps only the choice.
             if (directive.StageId != DesktopCyclePolicy.Accept && request.Answer is not null
-                && PropString(state, PropWorkflowId) is not (DesktopTriagePolicy.WorkflowId or DesktopRequirementsPolicy.WorkflowId))
+                && !RequestOnDeviceRoots.Contains(PropString(state, PropWorkflowId) ?? string.Empty))
                 input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
 
             var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
@@ -693,6 +705,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return DesktopRequirementsPolicy.StageLabel(stageId, waitingForHuman);
         if (workflowId == DesktopCodingPolicy.WorkflowId)
             return DesktopCodingPolicy.StageLabel(stageId, waitingForHuman);
+        if (workflowId == DesktopDebugPolicy.WorkflowId)
+            return DesktopDebugPolicy.StageLabel(stageId, waitingForHuman);
         if (waitingForHuman) return "Waiting for you";
         return stageId switch
         {
@@ -897,25 +911,33 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         });
 
     /// <summary>
-    /// Only a run that finished with a document (desktop-requirements) or a coding result
-    /// (desktop-coding) gets a complete body.
+    /// Only a run that finished with a document (desktop-requirements, desktop-debug), a coding
+    /// result (desktop-coding), or that names the next workflow (desktop-triage routing a bug to
+    /// desktop-debug) gets a complete body.
     /// </summary>
     private static CompleteBody? CompleteBodyOf(DesktopStepDirective directive)
         => directive.CodingResultJson is { } coding
             ? new CompleteBody { StageId = directive.StageId, Coding = BrainCellWire.Deserialize<CodingResult>(coding) }
-            : directive.Document is not { } doc
+            : directive.Document is null && directive.NextWorkflowId is null
             ? null
             : new CompleteBody
             {
                 StageId = directive.StageId,
-                Document = new DocumentSummary
-                {
-                    Kind = JsonSerializer.Deserialize<DocumentKind>($"\"{doc.Kind}\"", BrainCellWire.Options),
-                    Sha256 = doc.Sha256,
-                    ByteLen = doc.ByteLen,
-                },
+                Document = SummaryOf(directive.Document),
                 Assumed = directive.Assumed == true,
                 NextWorkflowId = directive.NextWorkflowId,
+                Fix = SummaryOf(directive.Fix),
+                RegressionTest = SummaryOf(directive.RegressionTest),
+            };
+
+    private static DocumentSummary? SummaryOf(DesktopDocumentRef? doc)
+        => doc is null
+            ? null
+            : new DocumentSummary
+            {
+                Kind = JsonSerializer.Deserialize<DocumentKind>($"\"{doc.Kind}\"", BrainCellWire.Options),
+                Sha256 = doc.Sha256,
+                ByteLen = doc.ByteLen,
             };
 
     private async Task<BrainCellResult<InternalCellDirectiveResponse>> SpawnAsync(

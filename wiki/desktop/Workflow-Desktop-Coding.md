@@ -61,8 +61,8 @@ The Desktop version of `tdd-with-debug-retry`:
 
 - Green failures, verify failures (which go back to green) and rejected red-test changes share one green budget: `MaxGreenAttempts`, default 3 (the third failure ends it), set on the Init Coding activity in Studio. After a verify failure, green goes straight back to verify, because the refactor already ran.
 - When the green budget runs out:
-  - **Root run, with `desktop-debug` registered as a child workflow in the cell:** a `desktop-debug` child runs. When it completes, green runs again with the root cause, and its budget resets.
-  - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. A `retry` answer carries the root cause, which goes into the next green brief. A `retry` with an empty answer asks again.
+  - **Root run, with `desktop-debug` registered as a child workflow in the cell:** a `desktop-debug` child runs. When it completes, green runs again with the root cause, and its budget resets. Today [Desktop Debug](Workflow-Desktop-Debug) runs only as a root, so this path is off.
+  - **Root run on v2, without `desktop-debug`:** the run pauses with `await_human`, kind `escalation`, reason `needs_debug`, and the options `retry` and `abort`. Desktop can run [Desktop Debug](Workflow-Desktop-Debug) as a root for the failing task. A `retry` answer carries the root cause, which goes into the next green brief. A `retry` with an empty answer asks again.
   - **A child run, or v1:** the run escalates with `needs_debug`.
 - At most 2 debug rounds per run. After that the run escalates (`retries_exhausted`).
 - `self_review` changes go back to green, on their own budget of 3. Every other stage also gets 3 tries.
