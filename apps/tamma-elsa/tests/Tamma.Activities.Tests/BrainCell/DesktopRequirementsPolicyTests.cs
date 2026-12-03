@@ -83,6 +83,14 @@ public class DesktopRequirementsPolicyTests
     }
 
     [Test]
+    public void Questions_in_any_script_are_asked()
+    {
+        var s = P.Advance(P.Initial(), Ok, Verdict(P.VerdictClarify));
+        s = P.Advance(s, Ok, Questions(("誰が承認しますか？", Array.Empty<string>())));
+        s.PendingWait!.Questions!.Should().ContainSingle().Which.Text.Should().Be("誰が承認しますか？");
+    }
+
+    [Test]
     public void Round_cap_writes_on_stated_assumptions()
     {
         var s = P.Initial(maxRounds: 2);

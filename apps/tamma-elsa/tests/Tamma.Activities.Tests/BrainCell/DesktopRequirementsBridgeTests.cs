@@ -249,6 +249,45 @@ public class DesktopRequirementsBridgeTests
         result.Error.Should().Be("unknown_workflow");
     }
 
+    [Test]
+    public async Task A_start_replay_from_another_seat_is_a_conflict_not_a_replay()
+    {
+        var request = Start(P.WorkflowId, Context());
+        (await Bridge(b => b.StartAsync(request, default))).Ok.Should().BeTrue();
+        var other = new InternalCellStartRequest
+        {
+            RunId = request.RunId, Caller = Caller(seat: "seat-2"), WorkflowId = request.WorkflowId,
+            Issue = request.Issue, ProtocolVersion = "v2", RunContext = Context(),
+        };
+        var replay = await Bridge(b => b.StartAsync(other, default));
+        replay.StatusCode.Should().Be(409);
+        replay.Error.Should().Be("run_id_conflict");
+    }
+
+    [Test]
+    public async Task Active_lists_fan_out_children_with_their_steps_and_cancel_stops_them()
+    {
+        var start = await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-fan", Caller = Caller(), WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+            Issue = new IssueContext { Title = "Fan out", Labels = new() { "fanout:2" } },
+            ProtocolVersion = "v2", RunContext = Context(),
+        }, default));
+        start.Ok.Should().BeTrue(start.Error);
+        var spawned = await NextAsync(start.Value!, "plan", new StepReceipt { Status = ReceiptStatus.Succeeded });
+        spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>();
+
+        // The client lost that response and restarted: /active still names each child's step.
+        var run = (await ActiveAsync(Caller())).Runs.Should().ContainSingle().Subject;
+        run.WaitingFor.Should().Be("children");
+        run.Children.Should().HaveCount(2).And.OnlyContain(c => c.WaitingFor == "step" && c.Decision is InternalCellDecision.Execute);
+
+        var cancelled = await Bridge(b => b.CancelAsync(Cancel(spawned, Caller()), default));
+        cancelled.Ok.Should().BeTrue(cancelled.Error);
+        foreach (var child in run.Children!)
+            (await StoredStateAsync(child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+    }
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private static RunContext Context(string thread = "thread-1", string? project = "prj-1", RunOrigin origin = RunOrigin.Chat)

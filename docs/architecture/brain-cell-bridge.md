@@ -116,7 +116,7 @@ copies it to fan-out children, and returns it on every directive (`run_context` 
 | `request_id` | no | The chat message or issue. `^[A-Za-z0-9][A-Za-z0-9._:#/@+-]{0,255}$` |
 | `origin` | yes | `chat`, `issue` or `connector`. |
 
-A bad value is `400 invalid_run_context` (an unknown `origin` is `400 invalid_body`). Ownership
+A `start` that reuses another seat's `run_id` is `409 run_id_conflict`. A bad value is `400 invalid_run_context` (an unknown `origin` is `400 invalid_body`). Ownership
 stays tenant + seat; the context is for lookup and display only. The ledger records
 `run.context_bound` right after `run.started`, carrying only `origin`.
 
@@ -173,7 +173,8 @@ The three filters are optional and only narrow the list. Response (newest first,
 ```
 
 - `waiting_for` is `human` (`decision` is `await_human`), `step` (`decision` is `execute`, the
-  step to run) or `children` (`child_instance_ids` instead of `decision`).
+  step to run) or `children` (no `decision`; `child_instance_ids` plus `children`, one entry
+  per unfinished child in the same shape, each with its own step and `bookmark_token`).
 - `round` is the number of question rounds (`desktop-requirements`); 0 for other workflows.
 - Only unfinished root runs of the caller's tenant **and** seat in this pool are listed. Anyone
   else gets `{"runs": []}`, never an error. Nothing is resumed: the client answers with the
@@ -198,7 +199,9 @@ Answers the run's terminal directive:
 
 The cell cancels the Elsa instance and any fan-out children, removes their bookmarks and timers,
 and records `run.cancelled` then `run.finished` (`outcome: "cancelled"`). A second cancel
-answers the same halt. Another seat or tenant gets `404 unknown_instance`; a finished run is
+answers the same halt, and finishes a cancel that stopped half way. Every child the root
+started is cancelled. Another seat or tenant gets `404 unknown_instance` (runs started before
+seats were recorded included); a finished run is
 `409 instance_finished`; a child instance is `409 not_a_root`.
 
 ### `complete` with a body

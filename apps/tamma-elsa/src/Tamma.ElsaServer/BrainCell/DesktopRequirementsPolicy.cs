@@ -125,7 +125,7 @@ public static partial class DesktopRequirementsPolicy
     [GeneratedRegex("^[A-Za-z0-9_-]{1,32}$")]
     private static partial Regex QuestionIdPattern();
 
-    [GeneratedRegex(@"[^a-z0-9]+")]
+    [GeneratedRegex(@"[^\p{L}\p{N}]+")]
     private static partial Regex NonWord();
 
     // ── Start ───────────────────────────────────────────────────────────
@@ -366,7 +366,7 @@ public static partial class DesktopRequirementsPolicy
         => JsonSerializer.Deserialize<DesktopRequirementsState>(json, StateJson)
            ?? throw new InvalidOperationException("Empty desktop requirements state.");
 
-    /// <summary>Lower-case letters and digits only, single spaces: two wordings of one question match.</summary>
+    /// <summary>Letters and digits (any script), lower-cased, single spaces: two wordings of one question match.</summary>
     public static string QuestionKey(string text)
         => NonWord().Replace(text.ToLowerInvariant(), " ").Trim();
 

@@ -431,6 +431,11 @@ public sealed class ActiveRunDto
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? ChildInstanceIds { get; init; }
 
+    /// <summary>While waiting for children: each unfinished child with its own pending step and token.</summary>
+    [JsonPropertyName("children")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ActiveRunDto>? Children { get; init; }
+
     /// <summary>Clarifying rounds so far (<c>desktop-requirements</c>); 0 elsewhere.</summary>
     [JsonPropertyName("round")] public uint Round { get; init; }
 

@@ -227,7 +227,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var existing = await FindRunRootAsync(request.Caller.TenantId, request.RunId, ct).ConfigureAwait(false);
             if (existing is not null)
             {
-                if (!string.Equals(existing.DefinitionId, definitionId, StringComparison.Ordinal))
+                // Another seat's run id is a conflict, never a replay: replay would hand over its step.
+                if (!string.Equals(existing.DefinitionId, definitionId, StringComparison.Ordinal)
+                    || !string.Equals(PropString(existing.WorkflowState, PropSeat), request.Caller.SeatId, StringComparison.Ordinal))
                     return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "run_id_conflict");
                 var existingClient = await _runtime.CreateClientAsync(existing.Id, ct).ConfigureAwait(false);
                 var existingState = await existingClient.ExportStateAsync(ct).ConfigureAwait(false);
@@ -609,15 +611,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || (request.ProjectId is not null && context?.ProjectId != request.ProjectId))
                 continue;
 
-            if (ActiveRunOf(instance, state, context) is { } run) runs.Add(run);
+            if (await ActiveRunOfAsync(instance, state, context, ct).ConfigureAwait(false) is { } run) runs.Add(run);
             if (runs.Count == MaxActiveRuns) break;
         }
 
         return BrainCellResult<ActiveRunsResponse>.Success(new ActiveRunsResponse { Runs = runs });
     }
 
-    private ActiveRunDto? ActiveRunOf(
-        Elsa.Workflows.Management.Entities.WorkflowInstance instance, WorkflowState state, RunContext? context)
+    private async Task<ActiveRunDto?> ActiveRunOfAsync(
+        Elsa.Workflows.Management.Entities.WorkflowInstance instance, WorkflowState state, RunContext? context, CancellationToken ct)
     {
         var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
         if (state.SubStatus != WorkflowSubStatus.Suspended || directive?.BookmarkId is null) return null;
@@ -631,6 +633,23 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             _ => (null, null),
         };
         if (waitingFor is null) return null;
+
+        List<ActiveRunDto>? children = null;
+        if (waitingFor == "children")
+        {
+            // A client that lost the spawn response still gets each child's pending step and token.
+            children = new List<ActiveRunDto>();
+            foreach (var childId in directive.ChildInstanceIds ?? Array.Empty<string>())
+            {
+                var child = (await _instances.FindManyAsync(new WorkflowInstanceFilter { Id = childId }, ct).ConfigureAwait(false))
+                    .FirstOrDefault();
+                if (child is null || child.Status == WorkflowStatus.Finished
+                    || !string.Equals(child.ParentWorkflowInstanceId, state.Id, StringComparison.Ordinal))
+                    continue;
+                if (await ActiveRunOfAsync(child, child.WorkflowState, context, ct).ConfigureAwait(false) is { } c)
+                    children.Add(c);
+            }
+        }
 
         var workflowId = PropString(state, PropWorkflowId) ?? string.Empty;
         var round = Prop(state, DesktopStepMailbox.RoundProperty) switch
@@ -653,6 +672,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             WaitingFor = waitingFor,
             Decision = decision,
             ChildInstanceIds = waitingFor == "children" ? directive.ChildInstanceIds?.ToList() : null,
+            Children = children,
             Round = (uint)Math.Max(0, round),
             BookmarkToken = directive.BookmarkId,
             RunContext = context,
@@ -699,21 +719,28 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                     request.ElsaInstanceId, request.Caller.TenantId, request.Caller.SeatId, ct)
                 .ConfigureAwait(false);
             if (error is not null) return BrainCellResult<InternalCellDirectiveResponse>.Fail(error.Value.Status, error.Value.Code);
+            // Cancel is for the owning seat only: no legacy unseated fallback here.
+            if (!string.Equals(PropString(state!, PropSeat), request.Caller.SeatId, StringComparison.Ordinal))
+                return BrainCellResult<InternalCellDirectiveResponse>.Fail(404, "unknown_instance");
             if (!string.IsNullOrEmpty(PropString(state!, PropParentInstance)))
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "not_a_root");
             if (IsCancelledRun(state!)) return CancelledEnvelope(state!);
-            if (state!.Status == WorkflowStatus.Finished)
+            // An earlier cancel that stopped after Elsa cancelled the instance is finished here.
+            var halfCancelled = state!.Status == WorkflowStatus.Finished && state.SubStatus == WorkflowSubStatus.Cancelled;
+            if (state.Status == WorkflowStatus.Finished && !halfCancelled)
                 return BrainCellResult<InternalCellDirectiveResponse>.Fail(409, "instance_finished");
 
             var directive = DesktopStepMailbox.Read(Prop(state, DesktopStepMailbox.DirectiveProperty));
             var stageId = directive?.StageId ?? "done";
-            if (directive is { Kind: DesktopDirectiveKinds.AwaitChildren, ChildInstanceIds: { Count: > 0 } children })
+            // Every child this root started, not only the ones a fan-in recorded.
+            var children = await _instances.FindManyAsync(new WorkflowInstanceFilter
             {
-                foreach (var childId in children)
-                    await CancelChildAsync(state, childId, ct).ConfigureAwait(false);
-            }
+                ParentWorkflowInstanceIds = new List<string> { state.Id },
+            }, ct).ConfigureAwait(false);
+            foreach (var child in children)
+                await CancelChildAsync(state, child.Id, ct).ConfigureAwait(false);
 
-            await CancelAndMarkAsync(client!, stageId, ct).ConfigureAwait(false);
+            await CancelAndMarkAsync(client!, stageId, alreadyCancelled: halfCancelled, ct).ConfigureAwait(false);
             var cancelled = await client!.ExportStateAsync(ct).ConfigureAwait(false);
             _logger.LogInformation("Brain cell run {InstanceId} cancelled by its seat at stage {Stage}", cancelled.Id, stageId);
             return CancelledEnvelope(cancelled);
@@ -732,14 +759,14 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 || !string.Equals(PropString(childState, PropParentInstance), parent.Id, StringComparison.Ordinal))
                 return;
             var childDirective = DesktopStepMailbox.Read(Prop(childState, DesktopStepMailbox.DirectiveProperty));
-            await CancelAndMarkAsync(childClient!, childDirective?.StageId ?? "done", ct).ConfigureAwait(false);
+            await CancelAndMarkAsync(childClient!, childDirective?.StageId ?? "done", alreadyCancelled: false, ct).ConfigureAwait(false);
         }).ConfigureAwait(false);
     }
 
     /// <summary>Cancels the instance, drops its bookmarks (and timers), and writes the cancelled terminal.</summary>
-    private async Task CancelAndMarkAsync(IWorkflowClient client, string stageId, CancellationToken ct)
+    private async Task CancelAndMarkAsync(IWorkflowClient client, string stageId, bool alreadyCancelled, CancellationToken ct)
     {
-        await client.CancelAsync(ct).ConfigureAwait(false);
+        if (!alreadyCancelled) await client.CancelAsync(ct).ConfigureAwait(false);
         var state = await client.ExportStateAsync(ct).ConfigureAwait(false);
         await _bookmarks.DeleteAsync(new BookmarkFilter { WorkflowInstanceId = state.Id }, ct).ConfigureAwait(false);
 
