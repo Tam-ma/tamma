@@ -482,6 +482,10 @@ public static partial class ActionCatalog
         // delete the branch).
         Effect(ExternalEffect.GitRunnerInstall, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Install agent runner", "Commit the canonical Tamma agent runner set (workflow + scripts) to a branch of the repo and open a pull request for it.",
             "POST /api/v1/repos/{owner}/{repo}/runner/install — RunnerScaffoldEndpoints.Install", min: 35),
+        // project-setup flow — the bootstrap pull request (config + runner set) at the runner
+        // install's level: a reviewable PR a person merges, never the default branch.
+        Effect(ExternalEffect.GitProjectSetupBootstrap, ActionGroup.SourceControlWrite, ActionRisk.Mutating, "Open the project setup pull request", "Commit .tamma/config.json and the Tamma agent runner set to tamma/project-setup and open a pull request for it.",
+            "POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap — ProjectSetupEndpoints.Bootstrap", min: 35),
         // SiteKey carries `{n:int}` (corrected 2026-07-30, 43-8 AC1 step 3) — the
         // live pattern is MapPatch("/api/v1/git/{owner}/{repo}/issues/{n:int}").
         Effect(ExternalEffect.GitIssuePatch, ActionGroup.IssueTracking, ActionRisk.Mutating, "Update issue", "Update an issue on the git platform.",
@@ -845,6 +849,14 @@ public static partial class ActionCatalog
         // person's answer; the database work itself is gated by the effect:db.* keys.
         Effect(ExternalEffect.DbApprovalResume, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Answer a database approval", "Approve or reject a database step that the access table sent to a person.",
             "POST /api/adl/db-approval/resume — AdlEndpoints.ResumeDbApproval", machinery: true),
+
+        // project-setup flow — a tenant owner/admin starts setup and answers its conventions
+        // wait. Machinery: a person's own command; the repository write is gated on
+        // effect:git.project-setup.bootstrap.
+        Effect(ExternalEffect.ProjectSetupStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start project setup", "Start the project-setup workflow for one repository.",
+            "POST /api/project-setup/start — ProjectSetupEndpoints.Start", machinery: true),
+        Effect(ExternalEffect.ProjectSetupConventions, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Pick project conventions", "Answer project setup's conventions wait: template, edited text and environments, or cancel.",
+            "POST /api/project-setup/conventions — ProjectSetupEndpoints.AnswerConventions", machinery: true),
 
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),
