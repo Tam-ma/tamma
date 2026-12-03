@@ -242,7 +242,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void DeployControl_has_the_19_expected_members()
+    public void DeployControl_has_the_20_expected_members()
     {
         // implement-infrastructure is deliberately NOT here (43-3 D5.1).
         // 6 -> 10 (Story 43-12): the coarse effect:deploy.promote-prod is RETIRED and
@@ -261,6 +261,8 @@ public class ActionGroupMembershipTests
             "effect:db.migrate.dev", "effect:db.migrate.qa", "effect:db.migrate.staging", "effect:db.migrate.prod",
             // 18 → 19 (prod-logging-setup): + effect:observability.setup.
             "effect:observability.setup",
+            // 19 → 20 (hosting): + the hosting flow's start gate.
+            "effect:hosting.change",
         });
     }
 
@@ -384,7 +386,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_281()
+    public void The_per_group_counts_sum_to_295()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -428,8 +430,8 @@ public class ActionGroupMembershipTests
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
             [ActionGroup.SourceControlWrite] = 21,
             [ActionGroup.IssueTracking] = 25,
-            // 9 → 18 (db flow: + 9 db keys); 18 → 19 (prod-logging-setup: + effect:observability.setup).
-            [ActionGroup.DeployControl] = 19,
+            // 9 → 18 (db flow: + 9 db keys); 18 → 19 (prod-logging-setup: + effect:observability.setup); 19 → 20 (hosting: + effect:hosting.change).
+            [ActionGroup.DeployControl] = 20,
             [ActionGroup.ExternalComms] = 2,
             [ActionGroup.ModelInvocation] = 8,
             [ActionGroup.Secrets] = 5,
@@ -478,7 +480,8 @@ public class ActionGroupMembershipTests
         // 278 → 291 (db flow): authoring +1, review-and-acceptance +1, command-execution +1,
         // deploy-control +9, platform-automation +1.
         // 291 → 294 (logging flows): authoring +1 (add-observability), planning-and-analysis +1 (plan-observability), deploy-control +1 (observability.setup).
-        counts.Values.Sum().Should().Be(294);
+        // 294 → 295 (hosting): deploy-control 19 → 20 (+effect:hosting.change).
+        counts.Values.Sum().Should().Be(295);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

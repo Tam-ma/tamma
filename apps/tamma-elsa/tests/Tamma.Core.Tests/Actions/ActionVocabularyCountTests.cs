@@ -55,7 +55,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_108_members()
+    public void ExternalEffect_has_109_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -120,7 +120,8 @@ public class ActionVocabularyCountTests
         // 96 → 97 (release: + effect:release.run.start, the release start route — machinery).
         // 97 → 107 (db flow: + effect:db.read, db.write.{dev,qa,staging,prod}, db.migrate.{dev,qa,staging,prod}, db.approval.resume — the last is machinery).
         // 107 → 108 (prod-logging-setup: + effect:observability.setup, the setup deploy gate).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(108);
+        // 108 → 109 (hosting: + effect:hosting.change, the hosting flow's start gate).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(109);
     }
 
     [Test]
@@ -184,7 +185,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_294()
+    public void TotalCatalogMembers_is_295()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -241,7 +242,8 @@ public class ActionVocabularyCountTests
         // 276 → 278 — agent actions 97 → 99 (debug flows: + collect-telemetry, + generate-test-data).
         // 278 → 291 — agent-action 99 → 102, effect 97 → 107 (db flow).
         // 291 → 294 (logging flows: + agent-action:add-observability, + agent-action:plan-observability, + effect:observability.setup).
-        ActionCatalog.All.Should().HaveCount(294);
-        ActionCatalog.ByKey.Should().HaveCount(294);
+        // 294 → 295 — effect 108 → 109 (hosting: + effect:hosting.change).
+        ActionCatalog.All.Should().HaveCount(295);
+        ActionCatalog.ByKey.Should().HaveCount(295);
     }
 }

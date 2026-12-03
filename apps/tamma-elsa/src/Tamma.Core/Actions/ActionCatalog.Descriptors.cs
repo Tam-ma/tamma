@@ -625,6 +625,11 @@ public static partial class ActionCatalog
             "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, staging", reversible: false, min: 85),
         Effect(ExternalEffect.DbMigrateProd, ActionGroup.DeployControl, ActionRisk.Destructive, "Migrate prod", "Apply merged migrations to the prod database; needs a recent backup and normally a person.",
             "Tamma.ElsaServer.Workflows.DbWorkflow — migrate, prod", reversible: false, min: 95),
+        // hosting — plan, write and apply a project's hosting and config. A person always
+        // approves (the hosting PR merge, then the pipeline's stage waits from the access
+        // table), so this key can only refuse. Level 90, like deploy.prod.
+        Effect(ExternalEffect.HostingChange, ActionGroup.DeployControl, ActionRisk.Command, "Change hosting", "Plan and apply a project's hosting or config change. A person always approves; this key can only turn the flow off.",
+            "Tamma.ElsaServer.Workflows.HostingWorkflow — start gate", reversible: false, min: 90),
         // Story 41-30 (D8) — the scheduled-trigger admin mutations. Grouped
         // platform-automation (43-3's grouping for the seam): the consequence
         // at completion is arming/changing/stopping platform automation, not a
