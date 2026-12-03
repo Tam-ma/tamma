@@ -77,6 +77,12 @@ public class EmitTestingEventActivity : Activity
     [Input(Description = "Underlying failure detail surfaced on a loud terminal (empty otherwise; never raw secrets)")]
     public Input<string?> ErrorDetail { get; set; } = new((string?)null);
 
+    [Input(Description = "The commit the event is about (the auto-fix commit), when there is one")]
+    public Input<string?> CommitSha { get; set; } = new((string?)null);
+
+    [Input(Description = "Comma-separated quality numbers CI did not report (coverage, lint, security)")]
+    public Input<string?> NotReported { get; set; } = new((string?)null);
+
     [JsonConstructor]
     public EmitTestingEventActivity() { }
 
@@ -103,7 +109,9 @@ public class EmitTestingEventActivity : Activity
             skillLevel: SkillLevel.GetOrDefault(context),
             filesChanged: FilesChanged.GetOrDefault(context),
             escalationReason: EscalationReason.GetOrDefault(context),
-            errorDetail: ErrorDetail.GetOrDefault(context));
+            errorDetail: ErrorDetail.GetOrDefault(context),
+            commitSha: CommitSha.GetOrDefault(context),
+            notReported: NotReported.GetOrDefault(context));
 
         TammaEventEmitter.Emit(context, this, _logger, evt);
 
@@ -140,7 +148,9 @@ public class EmitTestingEventActivity : Activity
         int skillLevel,
         int filesChanged,
         string? escalationReason,
-        string? errorDetail)
+        string? errorDetail,
+        string? commitSha = null,
+        string? notReported = null)
     {
         var tags = new Dictionary<string, object?>
         {
@@ -163,6 +173,12 @@ public class EmitTestingEventActivity : Activity
         if (filesChanged >= 0) data["filesChanged"] = filesChanged;
         if (!string.IsNullOrWhiteSpace(escalationReason)) data["escalationReason"] = escalationReason;
         if (!string.IsNullOrWhiteSpace(errorDetail)) data["errorDetail"] = errorDetail;
+        if (!string.IsNullOrWhiteSpace(commitSha))
+        {
+            tags["commitSha"] = commitSha;
+            data["commitSha"] = commitSha;
+        }
+        if (!string.IsNullOrWhiteSpace(notReported)) data["notReported"] = notReported;
 
         return new TammaEvent
         {

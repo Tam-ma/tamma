@@ -223,6 +223,7 @@ These need a product or design decision, or a change larger than a prompt fix.
 | 12 | Fixed | On input the sanitizer removes only null bytes. HTML, injection markers and hidden characters are reported as warnings, so code reaches the model byte-exact. Tool-call arguments also lose bidirectional control characters, since they become files and commands. Output sanitizing is unchanged. |
 | 13 | Fixed | `write-regression-test` and `generate-test-data` runs get their own runner instructions: reproduce, do not fix, leave the test failing. |
 | 14 | Not fixed | No tenant has overrides. |
+| 3 (testing-pipeline) | Fixed | The pipeline's auto-fix is a runner run that commits to the PR branch, CI re-runs on that commit, and coverage, lint and security CI did not report are "not reported" instead of 0 (see "Follow-up: testing-pipeline fixes land on the branch" below). |
 
 ## Independent review
 
@@ -251,4 +252,17 @@ After the fix to item 3, `debugging` still ran `implement-fix` in the API's work
 - `ci-with-debug-retry` and `tdd-with-debug-retry` read the real result: an escalated session stops the retry with the debugger's reason.
 - `debug-by-environment` hands the failing test its reproduction already committed (and `debug-without-data`'s) to `debugging`, which reuses it.
 
-Still open: `testing-pipeline`'s own auto-fix (an llm-call plus `CommitFixActivity`) has the same gap. `debugging` turns it off (`maxRetries` 1). Also open: the CI wait carries no coverage numbers, so `testing-pipeline`'s quality gate reads 0% coverage and fails a green run for every caller; `debugging` now reads CI's own conclusion instead.
+`testing-pipeline`'s own auto-fix and its quality gate had the same gaps; they are fixed in the next follow-up.
+
+## Follow-up: testing-pipeline fixes land on the branch
+
+`testing-pipeline` had two gaps left by the previous follow-up. Its auto-fix ran `implement-fix` through an llm-call in the API's workspace and `CommitFixActivity` posted to a route that does not exist, so nothing reached the PR branch. And its quality gate read coverage, lint and security that the CI wait never carries as 0, so it failed green runs for every caller. Now:
+
+- The auto-fix is a runner run (`WaitForAgentRunActivity`, `developer` / `implement-fix`, task `fix`, plan kind `quality-fix`) that commits and pushes to the PR branch. It is judged by `DebugFixRun.EvaluateQualityFix`, which shares the commit, receipt and masking checks with the debugging fix and uses a quality checklist (`DebugChecklist.QualityFixReport`: fix the issues, rerun the checks that reported them). No commit, no changed files, no receipt, masking or missing evidence → `GATE.AUTOFIX_REJECTED` and an escalation with the reason; never a CI re-run and never a pass.
+- CI after the fix counts only when it ran on exactly the fix commit; any other commit escalates `ci-sha-mismatch`. A pass after a fix reports `fixCommitSha`.
+- Coverage, lint and security that CI did not report are null ("not reported"), not 0. They neither pass nor fail the gate; the score is weighted over the reported parts; CI's own conclusion is the baseline. A number CI did report and that misses the bar now fails the gate (`GATE.FAILED`, `quality-gate-failed`) instead of ending at `GATE.PASSED` with `passed = false`.
+- `TEST.CI_TRIGGERED.SUCCESS` is emitted only after the trigger succeeded.
+- The pipeline's escalation and gate-failed steps sit behind first-branch joins, so they run whichever path reaches them.
+- `CommitFixActivity` and `WriteRegressionTestActivity` (unused since the previous follow-up) are deleted.
+
+Still open: the CI poller does not read coverage, lint or security from CI, so in practice those checks are "not reported" and the gate rests on CI's conclusion.

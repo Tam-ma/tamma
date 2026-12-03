@@ -452,6 +452,15 @@ jobs:
                   echo "5. Write .tamma/report.json in the shape the plan slice gives. A step you could not do is unavailable or not_applicable, never left out."
                   echo "6. Do NOT commit, push, or open a pull request — the runner does that."
                   echo "7. Do NOT print secrets or environment variables."
+                elif [ "$AGENT_ACTION" = "implement-fix" ] && [ "$(jq -r '.kind // ""' "$PLAN_SLICE" 2>/dev/null)" = "quality-fix" ]; then
+                  # Testing-pipeline auto-fix runs: fix what CI reported and prove it with a receipt Tamma checks.
+                  echo "1. Fix each issue the plan slice lists (failing tests, lint, coverage, security findings) at its cause. Nothing outside them."
+                  echo "2. Do every step in the plan slice's checklist. Record each one in the receipt with the commands you ran and a short summary of what they showed."
+                  echo "3. Do not skip, weaken or delete a test. Do not add lint-disable comments, coverage exclusions or audit ignores to hide an issue."
+                  echo "4. Run the repo's tests and the checks that reported the issues; they must pass with the fix."
+                  echo "5. Write .tamma/report.json in the shape the plan slice gives. A step you could not do is unavailable or not_applicable, never left out."
+                  echo "6. Do NOT commit, push, or open a pull request — the runner does that."
+                  echo "7. Do NOT print secrets or environment variables."
                 else
                   if [ "$TASK" = "review-fix" ]; then
                     echo "1. The plan slice lists review threads on this pull request. Make the change each thread asks for — nothing outside them."

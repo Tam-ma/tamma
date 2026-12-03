@@ -17,7 +17,7 @@ Runs the [Testing Pipeline](Workflow-Testing-Pipeline). When it fails, [Debuggin
 ## Steps
 
 1. **Init Inputs** (line 82). Resets the retry count to 0.
-2. **Testing Pipeline** (line 113). A new session id each time; sends `tenantId`.
+2. **Testing Pipeline** (line 113). A new session id each time; sends `tenantId` and `issueNumber` (the issue a pipeline auto-fix commits under).
 3. **Tests Passed?** (line 142), reading the child's `passed`. Yes → pass outputs.
 4. **CI Dispatch Unsupported?** (line 159). The child returned `ciUnsupported = true` → finish with `ciUnsupported = true`. No retry, since the answer would be the same.
 5. **Retries left?** (line 180). No → failure outputs.

@@ -96,7 +96,8 @@ public class ResumableStandardStructuralTests
             // TestCaseCreationWorkflow burned down in Story 39-15 — it now declares
             // [ResumeBehavior(LatestStateReEntry)] with the ComputeReEntryPositionActivity gate
             // (rebuilt as a document-lifecycle binding producing a typed TestSpec that consumes the Plan).
-            ["TestingWorkflow"] = "testing composite, delegates to sub-workflows (burn-down: 39-15+).",
+            // TestingWorkflow declares BookmarkSuspend since its auto-fix became a runner run
+            // (WaitForAgentRunActivity) that commits to the PR branch.
             // TriageContextGatheringWorkflow + TriagePODecisionWorkflow + TriageItemCycleWorkflow
             // burned down in Story 39-15 — all now declare [ResumeBehavior(LatestStateReEntry)] with
             // the ComputeReEntryPositionActivity gate (the context + PO stages are document-lifecycle

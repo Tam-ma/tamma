@@ -48,6 +48,19 @@ public static class DebugChecklist
     /// <summary>The verify checks that must have run.</summary>
     public static readonly IReadOnlyList<string> VerifyMustRun = new[] { "repro", "logs" };
 
+    /// <summary>
+    /// The testing-pipeline auto-fix (failing tests, lint, coverage or security findings that CI
+    /// reported): fix each issue at its cause, keep error handling and logging sound, cover the
+    /// change with tests, and run the checks that reported the issues again.
+    /// </summary>
+    public static readonly IReadOnlyList<string> QualityFixReport = new[]
+    {
+        "fix_issues", "error_handling", "logging", "tests", "rerun_checks",
+    };
+
+    /// <summary>The quality-fix checks that must have run.</summary>
+    public static readonly IReadOnlyList<string> QualityFixMustRun = new[] { "fix_issues", "rerun_checks" };
+
     /// <summary>Ways a fix hides the symptom instead of removing its cause. Any one rejects the fix.</summary>
     public static readonly IReadOnlySet<string> MaskingCodes = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -70,5 +83,8 @@ public static class DebugChecklist
         ["logs"] = "read the logs of the test run again: the error is gone, no new noise, no secrets",
         ["data"] = "check the stored data the path touches: no corrupted records are left",
         ["traces"] = "the trace shows the fixed path",
+        ["fix_issues"] = "fix each listed issue at its cause; name the files you changed and why",
+        ["tests"] = "add or update tests for the behaviour you changed",
+        ["rerun_checks"] = "run the project's tests and every check that reported an issue (linter, coverage, security audit) again: they pass",
     };
 }

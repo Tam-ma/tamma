@@ -49,10 +49,23 @@ public class CheckSecurityActivity : CodeActivity<SecurityCheckResult>
 
         var thresholds = QualityThresholds.ForSkillLevel(skillLevel);
 
-        var criticalCount = ciResults.SecurityIssues.Count(s => s.Severity == SecuritySeverity.Critical);
-        var highCount = ciResults.SecurityIssues.Count(s => s.Severity == SecuritySeverity.High);
-        var mediumCount = ciResults.SecurityIssues.Count(s => s.Severity == SecuritySeverity.Medium);
-        var lowCount = ciResults.SecurityIssues.Count(s => s.Severity == SecuritySeverity.Low);
+        // Not reported is not "no findings": the check neither passes nor fails the gate.
+        if (ciResults.SecurityIssues is not { } findings)
+        {
+            _logger?.LogInformation("Security check: not reported by CI");
+            context.SetResult(new SecurityCheckResult
+            {
+                Passed = true,
+                Reported = false,
+                Message = "Security scan not reported by CI",
+            });
+            return ValueTask.CompletedTask;
+        }
+
+        var criticalCount = findings.Count(s => s.Severity == SecuritySeverity.Critical);
+        var highCount = findings.Count(s => s.Severity == SecuritySeverity.High);
+        var mediumCount = findings.Count(s => s.Severity == SecuritySeverity.Medium);
+        var lowCount = findings.Count(s => s.Severity == SecuritySeverity.Low);
 
         var criticalPassed = criticalCount <= thresholds.MaxSecurityCritical;
         var highPassed = highCount <= thresholds.MaxSecurityHigh;
@@ -70,7 +83,7 @@ public class CheckSecurityActivity : CodeActivity<SecurityCheckResult>
             HighCount = highCount,
             MediumCount = mediumCount,
             LowCount = lowCount,
-            Vulnerabilities = ciResults.SecurityIssues,
+            Vulnerabilities = findings,
             Message = passed
                 ? $"Security scan passed: {criticalCount} critical, {highCount} high, {mediumCount} medium, {lowCount} low"
                 : $"Security scan failed: {criticalCount} critical (max {thresholds.MaxSecurityCritical}), " +

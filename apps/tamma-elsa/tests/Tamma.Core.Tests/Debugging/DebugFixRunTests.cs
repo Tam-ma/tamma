@@ -272,6 +272,114 @@ public class DebugFixRunTests
         plan["instructions"]!.GetValue<string>().Should().Contain(".tamma/report.json").And.Contain("\"checks\"").And.Contain("\"verify\"");
     }
 
+    // ── The testing-pipeline auto-fix ──
+
+    private static string QualityReceipt(bool fixedFlag = true, string[]? masking = null, Func<string, object?>? overrideCheck = null)
+    {
+        object? C(string code, string status = DebugChecklist.Done)
+            => overrideCheck is not null && overrideCheck(code) is { } o ? o : Check(code, status);
+        return JsonSerializer.Serialize(new
+        {
+            @fixed = fixedFlag,
+            summary = "fixed the lint errors",
+            checks = new[]
+            {
+                C("fix_issues"), C("error_handling", DebugChecklist.NotApplicable), C("logging", DebugChecklist.NotApplicable),
+                C("tests", DebugChecklist.NotApplicable), C("rerun_checks"),
+            }.Where(x => x is not null),
+            masking = masking ?? Array.Empty<string>(),
+        });
+    }
+
+    [Test]
+    public void AQualityFixThatCommittedFilesWithTheEvidence_IsAccepted_WithoutARegressionTest()
+    {
+        var v = DebugFixRun.EvaluateQualityFix(true, FixSha, Files, QualityReceipt());
+
+        v.Accepted.Should().BeTrue(v.Detail);
+        v.CommitSha.Should().Be(FixSha);
+        v.FilesChanged.Should().HaveCount(2);
+        v.Summary.Should().Be("fixed the lint errors");
+    }
+
+    [TestCase(false, FixSha, Files, DebugFixRun.Reason.FixRunFailed)]
+    [TestCase(true, "", Files, DebugFixRun.Reason.NoCommit)]
+    [TestCase(true, FixSha, "[]", DebugFixRun.Reason.NoChangedFiles)]
+    public void AQualityFixWithNoCommit_IsAFailure_NeverAPass(bool runOk, string sha, string files, string reason)
+    {
+        var v = DebugFixRun.EvaluateQualityFix(runOk, sha, files, QualityReceipt());
+
+        v.Accepted.Should().BeFalse();
+        v.Reason.Should().Be(reason);
+    }
+
+    [Test]
+    public void AQualityFixThatReportsThePreFixHead_PushedNothing()
+    {
+        var v = DebugFixRun.EvaluateQualityFix(true, "BASE123", Files, QualityReceipt(), previousHeadSha: "base123");
+
+        v.Accepted.Should().BeFalse();
+        v.Reason.Should().Be(DebugFixRun.Reason.NoCommit);
+        DebugFixRun.EvaluateQualityFix(true, FixSha, Files, QualityReceipt(), previousHeadSha: "base123").Accepted.Should().BeTrue();
+    }
+
+    [Test]
+    public void AQualityFixReceipt_IsRequired_AndMustSayFixed()
+    {
+        DebugFixRun.EvaluateQualityFix(true, FixSha, Files, null).Reason.Should().Be(DebugFixRun.Reason.ReceiptMissing);
+        DebugFixRun.EvaluateQualityFix(true, FixSha, Files, QualityReceipt(fixedFlag: false)).Reason.Should().Be(DebugFixRun.Reason.NotFixed);
+    }
+
+    [Test]
+    public void AQualityFixThatHidesAnIssue_IsRejected()
+    {
+        var v = DebugFixRun.EvaluateQualityFix(true, FixSha, Files, QualityReceipt(masking: new[] { "symptom_suppressed" }));
+
+        v.Reason.Should().Be(DebugFixRun.Reason.Masking);
+        v.Missing.Should().Equal("masking:symptom_suppressed");
+    }
+
+    [TestCase("fix_issues")]
+    [TestCase("rerun_checks")]
+    public void AQualityFixMustRunCheckThatDidNotRun_IsMissingEvidence(string code)
+    {
+        var v = DebugFixRun.EvaluateQualityFix(true, FixSha, Files,
+            QualityReceipt(overrideCheck: c => c == code ? Check(c, DebugChecklist.Unavailable) : null));
+
+        v.Reason.Should().Be(DebugFixRun.Reason.EvidenceMissing);
+        v.Missing.Should().Contain("check:" + code);
+    }
+
+    [Test]
+    public void AQualityFixWithAFailedRerun_IsRejected()
+    {
+        var v = DebugFixRun.EvaluateQualityFix(true, FixSha, Files,
+            QualityReceipt(overrideCheck: c => c == "rerun_checks" ? Check(c, DebugChecklist.Failed) : null));
+
+        v.Accepted.Should().BeFalse();
+        v.Missing.Should().Contain("failed:rerun_checks");
+    }
+
+    [Test]
+    public void TheQualityFixPlan_CarriesTheIssuesTheChecklistAndTheReceipt()
+    {
+        var plan = JsonNode.Parse(DebugFixRun.QualityFixPlanJson(
+            "[{\"category\":\"Lint\",\"message\":\"3 lint error(s)\"}]", "major issues", 2))!.AsObject();
+
+        plan["kind"]!.GetValue<string>().Should().Be(DebugFixRun.QualityFixPlanKind);
+        plan["attempt"]!.GetValue<int>().Should().Be(2);
+        plan["issues"]!.AsArray().Should().ContainSingle();
+        plan["checklist"]!.AsArray().Select(x => x!["check"]!.GetValue<string>()).Should().Equal(DebugChecklist.QualityFixReport);
+        plan["instructions"]!.GetValue<string>().Should().Contain(".tamma/report.json").And.Contain("lint-disable");
+    }
+
+    [Test]
+    public void TheQualityFixPlan_ToleratesUnreadableIssues()
+    {
+        var plan = JsonNode.Parse(DebugFixRun.QualityFixPlanJson("not json", null, 1))!.AsObject();
+        plan["issues"]!.AsArray().Should().BeEmpty();
+    }
+
     [TestCase(42, "adl-7", 42)]
     [TestCase(0, "adl-7", 7)]
     [TestCase(0, "story-x", 0)]

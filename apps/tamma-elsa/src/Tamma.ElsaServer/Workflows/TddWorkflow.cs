@@ -42,6 +42,8 @@ public class TddWorkflow : WorkflowBase
         // -- Workflow variables --
         var sessionId = builder.WithVariable<Guid>().Persisted();
         var storyId = builder.WithVariable<string>().Persisted();
+        // Tenant scope: passed to every testing-pipeline run (its CI trigger, CI wait and auto-fix run).
+        var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
         var taskDescription = builder.WithVariable<string>().Persisted();
         var taskFiles = builder.WithVariable<List<string>>().Persisted();
         var repositoryUrl = builder.WithVariable<string>().Persisted();
@@ -82,7 +84,12 @@ public class TddWorkflow : WorkflowBase
 
         // --- INIT: Capture inputs ---
         var setSessionId = Assign(sessionId, ctx => (object)ctx.GetInput<Guid>("sessionId"), "SetSessionId", "Capture Session ID");
-        var setStoryId = Assign(storyId, ctx => (object)(ctx.GetInput<string>("storyId") ?? ""), "SetStoryId", "Capture Story ID");
+        var setStoryId = Assign(storyId, ctx =>
+        {
+            var tenant = ctx.GetInput<string>("tenantId");
+            if (!string.IsNullOrWhiteSpace(tenant)) tenantId.Set(ctx, tenant);
+            return (object)(ctx.GetInput<string>("storyId") ?? "");
+        }, "SetStoryId", "Capture Story ID");
         var setTaskDescription = Assign(taskDescription, ctx => (object)(ctx.GetInput<string>("taskDescription") ?? ""), "SetTaskDescription", "Capture Task Description");
         var setTaskFiles = Assign(taskFiles, ctx => (object)(ctx.GetInput<List<string>>("taskFiles") ?? new List<string>()), "SetTaskFiles", "Capture Task Files");
         var setRepositoryUrl = Assign(repositoryUrl, ctx => (object)(ctx.GetInput<string>("repositoryUrl") ?? ""), "SetRepositoryUrl", "Capture Repository URL");
@@ -156,7 +163,11 @@ public class TddWorkflow : WorkflowBase
                 ["SessionId"] = sessionId.Get(ctx),
                 ["Repository"] = repositoryUrl.Get(ctx),
                 ["Branch"] = branchName.Get(ctx),
-                ["SkillLevel"] = skillLevel.Get(ctx)
+                ["SkillLevel"] = skillLevel.Get(ctx),
+                ["storyId"] = storyId.Get(ctx) ?? "",
+                ["tenantId"] = tenantId.Get(ctx) ?? "",
+                // RED expects the new tests to fail: no auto-fix (it would implement the feature).
+                ["maxRetries"] = 1
             }),
             WaitForCompletion = new(true),
             Result = new(testingPipelineResult)
@@ -238,7 +249,9 @@ public class TddWorkflow : WorkflowBase
                 ["SessionId"] = sessionId.Get(ctx),
                 ["Repository"] = repositoryUrl.Get(ctx),
                 ["Branch"] = branchName.Get(ctx),
-                ["SkillLevel"] = skillLevel.Get(ctx)
+                ["SkillLevel"] = skillLevel.Get(ctx),
+                ["storyId"] = storyId.Get(ctx) ?? "",
+                ["tenantId"] = tenantId.Get(ctx) ?? ""
             }),
             WaitForCompletion = new(true),
             Result = new(testingPipelineResult)
@@ -339,7 +352,9 @@ public class TddWorkflow : WorkflowBase
                 ["SessionId"] = sessionId.Get(ctx),
                 ["Repository"] = repositoryUrl.Get(ctx),
                 ["Branch"] = branchName.Get(ctx),
-                ["SkillLevel"] = skillLevel.Get(ctx)
+                ["SkillLevel"] = skillLevel.Get(ctx),
+                ["storyId"] = storyId.Get(ctx) ?? "",
+                ["tenantId"] = tenantId.Get(ctx) ?? ""
             }),
             WaitForCompletion = new(true),
             Result = new(testingPipelineResult)

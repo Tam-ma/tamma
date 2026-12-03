@@ -40,10 +40,12 @@ public class CIResultsPayload
     public int PassedTests { get; set; }
     public int FailedTests { get; set; }
     public int SkippedTests { get; set; }
-    public double CoveragePercentage { get; set; }
-    public int LintWarnings { get; set; }
-    public int LintErrors { get; set; }
-    public List<SecurityVulnerability> SecurityIssues { get; set; } = new();
+    // Coverage, lint and security are null when CI did not report them. A missing number
+    // is "not reported", never 0: the gate judges only the numbers CI actually reported.
+    public double? CoveragePercentage { get; set; }
+    public int? LintWarnings { get; set; }
+    public int? LintErrors { get; set; }
+    public List<SecurityVulnerability>? SecurityIssues { get; set; }
     public List<FailedTestDetail> FailedTestDetails { get; set; } = new();
     public DateTime CompletedAt { get; set; }
     public TimeSpan Duration { get; set; }
@@ -111,6 +113,9 @@ public class QualityGateResult
     public bool AutoFixable { get; set; }
     public int SkillLevel { get; set; }
     public QualityThresholds AppliedThresholds { get; set; } = new();
+
+    /// <summary>The quality numbers CI did not report (coverage, lint, security); their scores are -1.</summary>
+    public List<string> NotReported { get; set; } = new();
 }
 
 /// <summary>
@@ -224,6 +229,52 @@ public class QualityThresholds
     }
 }
 
+/// <summary>
+/// The gate's weighted score (coverage 40%, lint 25%, security 25%, build 10%) over the parts
+/// CI actually reported. A part that was not reported is left out and the weights of the rest
+/// are scaled up, so a missing number never counts as 0.
+/// </summary>
+public static class QualityScore
+{
+    public const double CoverageWeight = 0.40;
+    public const double LintWeight = 0.25;
+    public const double SecurityWeight = 0.25;
+    public const double BuildWeight = 0.10;
+
+    public static double Weighted(double? coverage, double? lint, double? security, double build)
+    {
+        var sum = build * BuildWeight;
+        var weight = BuildWeight;
+        if (coverage is { } c) { sum += c * CoverageWeight; weight += CoverageWeight; }
+        if (lint is { } l) { sum += l * LintWeight; weight += LintWeight; }
+        if (security is { } s) { sum += s * SecurityWeight; weight += SecurityWeight; }
+        return sum / weight;
+    }
+
+    /// <summary>
+    /// The lint score (0-100) over the counts CI reported, or null when it reported neither. A
+    /// count CI did not report adds nothing and lends no allowance to the other.
+    /// </summary>
+    public static double? Lint(int? errors, int? warnings, int maxErrors, int maxWarnings)
+    {
+        if (errors is null && warnings is null) return null;
+        var total = (errors ?? 0) + (warnings ?? 0);
+        var allowed = (errors is null ? 0 : maxErrors) + (warnings is null ? 0 : maxWarnings);
+        if (total == 0) return 100;
+        return total <= allowed ? 100 : Math.Max(0, 100 - (total - allowed) * 10);
+    }
+
+    /// <summary>The names of the quality numbers CI did not report (coverage, lint, security).</summary>
+    public static IReadOnlyList<string> NotReported(CIResultsPayload ci)
+    {
+        var missing = new List<string>();
+        if (ci.CoveragePercentage is null) missing.Add("coverage");
+        if (ci.LintWarnings is null && ci.LintErrors is null) missing.Add("lint");
+        if (ci.SecurityIssues is null) missing.Add("security");
+        return missing;
+    }
+}
+
 // ============================================
 // Coverage, Lint, Security Check Outputs
 // ============================================
@@ -234,7 +285,9 @@ public class QualityThresholds
 public class CoverageCheckResult
 {
     public bool Passed { get; set; }
-    public double ActualCoverage { get; set; }
+    /// <summary>False when CI did not report coverage: the check then neither passes nor fails the gate.</summary>
+    public bool Reported { get; set; } = true;
+    public double? ActualCoverage { get; set; }
     public double RequiredCoverage { get; set; }
     public double Gap { get; set; }
     public List<string> UncoveredFiles { get; set; } = new();
@@ -247,6 +300,8 @@ public class CoverageCheckResult
 public class LintCheckResult
 {
     public bool Passed { get; set; }
+    /// <summary>False when CI did not report lint counts: the check then neither passes nor fails the gate.</summary>
+    public bool Reported { get; set; } = true;
     public int WarningCount { get; set; }
     public int ErrorCount { get; set; }
     public int MaxWarnings { get; set; }
@@ -261,6 +316,8 @@ public class LintCheckResult
 public class SecurityCheckResult
 {
     public bool Passed { get; set; }
+    /// <summary>False when CI did not report a security scan: the check then neither passes nor fails the gate.</summary>
+    public bool Reported { get; set; } = true;
     public int CriticalCount { get; set; }
     public int HighCount { get; set; }
     public int MediumCount { get; set; }
@@ -300,26 +357,9 @@ public class QualityReport
     public string TeachingFeedback { get; set; } = string.Empty;
     public int ConsecutivePassCount { get; set; }
     public bool ThresholdsTightened { get; set; }
-}
 
-// ============================================
-// Commit Fix
-// ============================================
-
-/// <summary>
-/// Result of an auto-fix commit attempt.
-/// </summary>
-public class CommitFixResult
-{
-    public bool Success { get; set; }
-    public string? CommitSha { get; set; }
-    public string? CommitMessage { get; set; }
-    public int FilesChanged { get; set; }
-    public int AttemptNumber { get; set; }
-    public int MaxAttempts { get; set; }
-    public bool ShouldRetry { get; set; }
-    public string? Error { get; set; }
-    public List<string> FixedIssues { get; set; } = new();
+    /// <summary>The quality numbers CI did not report (coverage, lint, security). They did not affect Passed.</summary>
+    public List<string> NotReported { get; set; } = new();
 }
 
 // ============================================

@@ -54,7 +54,22 @@ public class CheckCoverageActivity : CodeActivity<CoverageCheckResult>
 
         var thresholds = QualityThresholds.ForSkillLevel(skillLevel);
         var requiredCoverage = coverageOverride ?? thresholds.MinCoveragePercent;
-        var actualCoverage = ciResults.CoveragePercentage;
+
+        // Not reported is not 0: the check neither passes nor fails the gate.
+        if (ciResults.CoveragePercentage is not { } actualCoverage)
+        {
+            _logger?.LogInformation("Coverage check: not reported by CI (required {Required}%)", requiredCoverage);
+            context.SetResult(new CoverageCheckResult
+            {
+                Passed = true,
+                Reported = false,
+                ActualCoverage = null,
+                RequiredCoverage = requiredCoverage,
+                Message = "Coverage not reported by CI",
+            });
+            return ValueTask.CompletedTask;
+        }
+
         var gap = requiredCoverage - actualCoverage;
         var passed = actualCoverage >= requiredCoverage;
 
