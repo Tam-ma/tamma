@@ -254,6 +254,9 @@ public class ActionCatalogLevelTests
         ["effect:mcp.tool.invoke"] = 80,
         ["effect:process.spawn"] = 80,
         ["tool:shell_execute"] = 80,
+        // server-access (2026-12-02): opening a server shell, and the agent run that uses it — 80.
+        ["effect:shell.open"] = 80,
+        ["agent-action:access-server"] = 80,
         // ── Level 85 — deploy staging (1, 43-12) — the staging pipeline stage. git.webhook.register (85) LEFT this
         //    table on 2026-08-08 (Epic 31 P4 M3): it went live as provisioning
         //    MACHINERY (its first caller is the server-initiated
@@ -270,6 +273,8 @@ public class ActionCatalogLevelTests
         // 42-10 — an LLM reading a secret VALUE into model context (43-11 Amendment 4:
         // "secret read is ONE action at 90", manage-secrets zone).
         ["effect:secret.read"] = 90,
+        // user-data-access (2026-12-02): the agent run that uses approved access to real user data — 90.
+        ["agent-action:access-user-data"] = 90,
         // ── Level 95 — delete / rollback / hard deletes (6) ──
         ["agent-action:rollback"] = 95,
         ["document-type:sprint-plan"] = 95,
@@ -283,6 +288,8 @@ public class ActionCatalogLevelTests
         // ── Level 100 — override a security scan block (1) ──
         // Reserved (no performer in the tree): the issue cycle stops at a blocked scan.
         ["effect:security.scan.override"] = 100,
+        // user-data-access (2026-12-02): real user data. The flow always waits for a person; the key can only refuse.
+        ["effect:user-data.access"] = 100,
         // ── db flow (12) — read is 10; writes and migrations rise with the environment
         //    (dev 60, qa 65, staging 85, prod 95). The flow's agent actions sit with their
         //    peers: query-data 40, write-migration 25, review-migration 40. ──
@@ -343,7 +350,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(217, "217 = 215 + effect:hosting.change (90) + agent-action:check-hosting (5) (hosting); 215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(221, "221 = 219 + effect:hosting.change (90) + agent-action:check-hosting (5) (hosting); 219 = 215 + effect:shell.open (80) + agent-action:access-server (80) + agent-action:access-user-data (90) + effect:user-data.access (100) (access flows); 215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]
@@ -372,7 +379,8 @@ public class ActionCatalogLevelTests
         // 76 → 77 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
         // 77 → 78 (release: + effect:release.run.start — machinery).
         // 78 → 79 (db flow: + effect:db.approval.resume — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(79);
+        // 79 → 80 (access flows: + effect:access.request.decide — machinery).
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(80);
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));
     }
@@ -441,6 +449,11 @@ public class ActionCatalogLevelTests
             ["effect:agent-dispatch.run"] = (MoveDecision.Accept, "external agent run, unbounded reach — 80"),
             ["effect:mcp.tool.invoke"] = (MoveDecision.Accept, "unbounded reach + no CI drift signal (2026-07-30 MCP decision survives in substance) — 80"),
             ["agent-action:deploy"] = (MoveDecision.Accept, "production/tenant, irreversibly — 90"),
+            // access flows (2026-12-02).
+            ["effect:shell.open"] = (MoveDecision.Accept, "a shell on a server, unbounded reach — 80; the access table still sends qa, staging and prod to a person"),
+            ["agent-action:access-server"] = (MoveDecision.Accept, "the run that uses a server shell — same 80 as effect:shell.open"),
+            ["agent-action:access-user-data"] = (MoveDecision.Accept, "the run that uses real user data — 90; the flow always waits for a person first"),
+            ["effect:user-data.access"] = (MoveDecision.Accept, "real user data — top of the dial; the flow waits for a person whatever the dial"),
             ["effect:security.scan.override"] = (MoveDecision.Accept, "reserved, top of the dial — the issue cycle never performs it; a blocked security scan always goes to a person — 100"),
             // 43-12 — the coarse deploy.promote-prod split into per-env keys. Only the
             // envs ABOVE the default dial (70) carry a decision here: qa 75,
