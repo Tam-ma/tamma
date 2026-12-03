@@ -362,6 +362,9 @@ public class TemplateExampleConformanceTests
             [("devops", "collect-telemetry")] = "telemetry report {telemetry, evidence, missingSignal, attached} read by DebugFlows.ParseTelemetry; no document type",
             [("developer", "plan-debugging")] = "rebuild report {enoughSignal, path, requestSequence, dataShape, missingSignal} read by DebugFlows.ParseRebuild; no document type",
             [("tester", "generate-test-data")] = "fixtures committed on the runner plus a {reproduced, how} report read by DebugFlows.ParseReproduce; no document type",
+            // ---- hosting: runner runs whose answer is a .tamma/report.json the flow reads ----
+            [("devops", "plan-deployment")] = "hosting plan {host, secretStore, environments, monthlyCost, missing, summary} read by HostingFlows.ParsePlan; no document type",
+            [("devops", "check-hosting")] = "secret-name check or DNS/TLS/health check read by HostingFlows.ParseSecretsCheck / ParseVerify; no document type",
             [("developer", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
             [("devops", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",
             [("product_owner", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",
@@ -387,7 +390,6 @@ public class TemplateExampleConformanceTests
             [("developer", "plan-fix")] = "fix-planning notes on the legacy plan wire; no story declares it a Plan producer",
             [("senior_developer", "plan-implementation")] = "implementation notes on the legacy plan wire; the bound Plan producer is (senior_developer, create-tasks)",
             [("senior_developer", "plan-refactor")] = "refactor notes on the legacy plan wire; no story declares it a Plan producer",
-            [("devops", "plan-deployment")] = "deployment notes on the legacy plan wire; no story declares it a Plan producer",
 
             // ---- plan/task review lenses on the legacy verdict wire ------------------
             // Every one instructs the CURRENT reviewer cell shape — top-level issues[] plus a
@@ -448,7 +450,7 @@ public class TemplateExampleConformanceTests
             [("developer", "address-review-comments")] = "patch text; no compiled dispatch site (pr-review-feedback fixes through the coding-agent run)",
             [("senior_developer", "triage-pr")] = "cell-local {threads:[{threadId, decision, reply}]} shape; ReviewFeedbackPlan.ParseTriage fails each unclear thread closed to needs-human",
             [("developer", "write-tests")] = "file-format test code; the TestSpec producer is the SEPARATE bound (tester, write-tests) cell",
-            [("devops", "implement-infrastructure")] = "file-format infrastructure code; callers read only the llm-call success flag",
+            [("devops", "implement-infrastructure")] = "file-format infrastructure code; the hosting flow reads only the run's commit",
             [("devops", "configure-cicd")] = "file-format pipeline configuration; callers read only the llm-call success flag",
 
             // ---- free-text summaries --------------------------------------------------
