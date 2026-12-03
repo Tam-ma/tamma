@@ -90,6 +90,8 @@ public enum AgentAction
     // project's runner, and write a migration with its down step.
     [Wire("query-data")] QueryData,
     [Wire("write-migration")] WriteMigration,
+    // add-logging — add structured logging, a trace span or a metric where debugging found a gap.
+    [Wire("add-observability")] AddObservability,
 
     // tester
     [Wire("plan-test-strategy")] PlanTestStrategy,
@@ -134,6 +136,9 @@ public enum AgentAction
     [Wire("collect-telemetry")] CollectTelemetry,
     // server-access — a short shell session on a server through the project's own access path.
     [Wire("access-server")] AccessServer,
+    // prod-logging-setup — plan production logs, traces, metrics, redaction, retention,
+    // alerts and dashboards; the agent picks the backend.
+    [Wire("plan-observability")] PlanObservability,
 
     // tech_writer
     [Wire("summarize-changes")] SummarizeChanges,

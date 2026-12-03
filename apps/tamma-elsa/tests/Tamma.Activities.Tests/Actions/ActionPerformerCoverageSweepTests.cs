@@ -119,7 +119,7 @@ public class ActionPerformerCoverageSweepTests
                 "No workflow dispatches its producer cell (designer, author-ui-spec) yet.",
                 "41-27"),
 
-            // ── Agent actions owned by drafted Epic 41 stories (36) ─────────
+            // ── Agent actions owned by drafted Epic 41 stories (34; audit-secrets and monitor-health are now performed by the logging flows) ──
             // Note: 41-2 (define-acceptance-criteria), 41-3 (prioritize-backlog),
             // 41-9 (write-adr) already shipped; write-regression-test, plan-refactor,
             // refactor, and implement-feature are live via MediatedLlmText.CompleteAsync.
@@ -129,7 +129,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:assess-technical-risk"] = new("Awaiting tech-debt/risk triage workflow.", "41-11"),
             ["agent-action:assess-vulnerability"] = new("Awaiting security audit workflow.", "41-20"),
             ["agent-action:audit-accessibility"] = new("Awaiting design/accessibility review workflow.", "41-28"),
-            ["agent-action:audit-secrets"] = new("Awaiting security audit workflow (metadata-only pin owned by 42-10 AC7).", "41-20"),
             ["agent-action:author-ui-spec"] = new("Awaiting UX/UI spec authoring workflow.", "41-27"),
             ["agent-action:design-system"] = new("Awaiting system design workflow.", "41-10"),
             ["agent-action:diagnose-incident"] = new("Awaiting incident diagnosis workflow.", "41-22"),
@@ -138,7 +137,6 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:facilitate-retro"] = new("Awaiting retrospective facilitation workflow (Phase A).", "41-8"),
             ["agent-action:incident-rootcause"] = new("Awaiting incident root-cause workflow.", "41-22"),
             ["agent-action:manage-regression"] = new("Awaiting regression management workflow.", "41-16"),
-            ["agent-action:monitor-health"] = new("Awaiting health monitoring workflow.", "41-23"),
             ["agent-action:plan-incident-response"] = new("Awaiting incident response planning workflow.", "41-22"),
             ["agent-action:plan-migration-strategy"] = new("Awaiting migration strategy workflow.", "41-12"),
             ["agent-action:plan-roadmap"] = new("Awaiting roadmap planning workflow.", "41-4"),
@@ -167,12 +165,12 @@ public class ActionPerformerCoverageSweepTests
             // by ApplyRefactoringActivity.cs:95; review-feasibility and
             // review-testability are performed by TaskReviewWorkflow.DevReview
             // and TaskReviewWorkflow.TesterReview; review-acceptance by
-            // FinalAcceptanceWorkflow.ReviewAcceptance; plan-debugging by DebugWithoutDataWorkflow — leaving 17 unowned rows.)
+            // FinalAcceptanceWorkflow.ReviewAcceptance; plan-debugging by DebugWithoutDataWorkflow — leaving 17 unowned rows;
+            // implement-infrastructure is now performed by prod-logging-setup — 16.)
             ["agent-action:configure-cicd"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-api-contract"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-data-model"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-integration"] = new("No dispatcher and no owning story.", "none"),
-            ["agent-action:implement-infrastructure"] = new("No dispatcher; 41-29 routes infra tasks to the coding path rather than this cell.", "none"),
             ["agent-action:plan-deployment"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-fix"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:plan-implementation"] = new("No dispatcher and no owning story.", "none"),
@@ -546,6 +544,33 @@ public class ActionPerformerCoverageSweepTests
             }
         }
 
+        //        - the logging flows' agent runs (task implement / review) and their
+        //          read-only review runs (ResolveReviewPromptActivity role + action):
+        //          add-logging -> developer/add-observability, security/audit-secrets;
+        //          prod-logging-setup -> devops/plan-observability, devops/implement-infrastructure,
+        //          security/audit-secrets, devops/monitor-health.
+        var addLoggingCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "AddLoggingWorkflow.cs"));
+        var prodLoggingCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "ProdLoggingSetupWorkflow.cs"));
+        foreach (var (source, flow, action) in new[]
+        {
+            (addLoggingCs, "add-logging", AgentAction.AddObservability),
+            (addLoggingCs, "add-logging", AgentAction.AuditSecrets),
+            (prodLoggingCs, "prod-logging-setup", AgentAction.PlanObservability),
+            (prodLoggingCs, "prod-logging-setup", AgentAction.ImplementInfrastructure),
+            (prodLoggingCs, "prod-logging-setup", AgentAction.MonitorHealth),
+        })
+        {
+            if (!source.Contains($"AgentAction.{action}.ToWire()", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                $"{flow} agent run (WaitForAgentRunActivity / ResolveReviewPromptActivity)"));
+        }
+
         //        - the access flows' runner runs (server-access / user-data-access): devops
         //          access-server and developer access-user-data (task investigate), each behind
         //          its own in-process effect gate (effect:shell.open / effect:user-data.access).
@@ -605,6 +630,15 @@ public class ActionPerformerCoverageSweepTests
                     new ActionKey(ActionNamespace.Effect, de.ToWire()).ToWire(),
                     $"in-process DeploymentPipelineWorkflow ({expectedToken})"));
             }
+        }
+
+        //     - effect:observability.setup -> ProdLoggingSetupWorkflow's Seam E gate
+        if (prodLoggingCs.Contains("ExternalEffect.ObservabilitySetup.ToWire()", StringComparison.Ordinal))
+        {
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                new ActionKey(ActionNamespace.Effect, ExternalEffect.ObservabilitySetup.ToWire()).ToWire(),
+                "in-process ProdLoggingSetupWorkflow (setup deploy gate)"));
         }
 
         return performers;
@@ -879,16 +913,16 @@ public class ActionPerformerCoverageSweepTests
         }
 
         // Exact pin of the unowned list so product-owner retirement or assignment is
-        // always a visible, reviewed diff (17 rows — plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
+        // always a visible, reviewed diff (16 rows — plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
         // FinalAcceptanceWorkflow.ReviewAcceptance; refactor graduated via
         // ApplyRefactoringActivity.cs:95; review-feasibility and review-testability
-        // graduated via TaskReviewWorkflow.DevReview / TesterReview).
+        // graduated via TaskReviewWorkflow.DevReview / TesterReview; 17 → 16:
+        // implement-infrastructure graduated via ProdLoggingSetupWorkflow).
         unowned.Should().Equal(
             "agent-action:configure-cicd",
             "agent-action:design-api-contract",
             "agent-action:design-data-model",
             "agent-action:design-integration",
-            "agent-action:implement-infrastructure",
             "agent-action:plan-deployment",
             "agent-action:plan-fix",
             "agent-action:plan-implementation",

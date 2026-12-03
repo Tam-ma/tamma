@@ -44,6 +44,9 @@ public static class SchedulableDefinitions
         // release — cut a release on a schedule (input_json carries
         // {"repository":"owner/name","baseBranch":"main"}).
         "release",
+        // prod-logging-setup — check that production logging still works (daily by
+        // default; input_json carries {"repository":"owner/name","mode":"check"}).
+        "prod-logging-setup",
     };
 }
 

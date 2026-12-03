@@ -395,6 +395,10 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.DbMigrateQa] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a qa migration apply (runner task db-apply)"),
             [ExternalEffect.DbMigrateStaging] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a staging migration apply (runner task db-apply)"),
             [ExternalEffect.DbMigrateProd] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a prod migration apply (runner task db-apply)"),
+            // prod-logging-setup — Seam E gates the setup's deploy after a person merges the
+            // setup pull request; the deploy itself is deployment-pipeline's (deploy.prod).
+            [ExternalEffect.ObservabilitySetup] = new(SiteKind.InProcess, null,
+                "ProdLoggingSetupWorkflow's setup deploy gate (Seam E, CheckActionGateActivity) before deployment-pipeline"),
             // Story 43-12 — RESERVED keys: real catalog rows at their zone levels with
             // no performer in the tree yet. deploy.qa has no pipeline stage
             // (dev -> staging -> prod); git.checks.bypass has nothing that bypasses

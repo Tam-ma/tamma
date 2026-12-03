@@ -72,7 +72,10 @@ public class RunnerSecurityScanTests
         yaml.Should().Contain("mktemp -d \"${RUNNER_TEMP}/tamma-runner-scripts.XXXXXX\"");
         yaml.Should().Contain("echo \"TAMMA_RUN_SCRIPTS_DIR=${scripts_dir}\" >> \"$GITHUB_ENV\"");
         // A run dispatched on the branch it judges refuses to start.
-        yaml.Should().Contain("if [ \"${GITHUB_REF_NAME:-}\" = \"$BRANCH_NAME\" ]; then");
+        // The one exception is a review of the default branch itself.
+        yaml.Should().Contain("if [ \"${GITHUB_REF_NAME:-}\" = \"$BRANCH_NAME\" ] \\");
+        yaml.Should().Contain("&& ! { [ \"$TASK\" = \"review\" ] && [ -n \"${DEFAULT_BRANCH:-}\" ] && [ \"$BRANCH_NAME\" = \"$DEFAULT_BRANCH\" ]; }; then");
+        yaml.Should().Contain("DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}");
 
         // Every script call goes through the chosen directory; none names the checkout's copy.
         var steps = yaml[yaml.IndexOf("      - name: Set up Node.js", StringComparison.Ordinal)..];
