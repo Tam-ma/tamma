@@ -176,7 +176,7 @@ public sealed class RotationTriggerServiceTests
             Task.FromResult(new ApprovalGateLocation(false, null, null));
         public Task<MergeApprovalResumeResult> ResumeDeploymentApprovalAsync(int i, string? t, string? r, string? sha, string d, string? f, string? a, string? stage = null, string? releaseTag = null) =>
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));
-        public Task<MergeApprovalResumeResult> ResumeDbApprovalAsync(int i, string? t, string r, string d, string? f, string? a) =>
+        public Task<MergeApprovalResumeResult> ResumeDbApprovalAsync(int i, string? t, string r, string id, string d, string? f, string? a) =>
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));
         public Task<MergeApprovalResumeResult> ResumeBlockerResolutionAsync(Guid sid, string k, string? l, bool res, string? pt, string? det, string? sr, string? resolver) =>
             Task.FromResult(new MergeApprovalResumeResult(false, false, null));

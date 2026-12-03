@@ -78,6 +78,40 @@ public class DbWorkTests
     public void CredentialName_IsANameNeverAValue(string? name, bool ok)
         => DbAccess.IsValidCredentialName(name).Should().Be(ok);
 
+    [TestCase("TAMMA_DB_PROD", "prod", true)]
+    [TestCase("TAMMA_DB_PROD_RO", "prod", true)]
+    [TestCase("TAMMA_DB_LOCAL", "local", true)]
+    [TestCase("TAMMA_DB_PROD", "local", false)]
+    [TestCase("TAMMA_DB_PRODUCTION", "prod", false)]
+    [TestCase("TAMMA_DB_STAGING", "prod", false)]
+    [TestCase("TAMMA_DB_DEV", "staging", false)]
+    public void Credential_MustBelongToTheGatedEnvironment(string name, string env, bool ok)
+        => DbAccess.CredentialMatchesEnvironment(name, env).Should().Be(ok);
+
+    [TestCase("update", "prod", true)]
+    [TestCase("delete", "prod", true)]
+    [TestCase("migration", "prod", true)]
+    [TestCase("apply", "prod", true)]
+    [TestCase("read", "prod", false)]
+    [TestCase("update", "staging", false)]
+    public void ProdChanges_AlwaysWaitForAPerson(string kind, string env, bool human)
+        => DbAccess.AlwaysNeedsHuman(kind, env).Should().Be(human);
+
+    [Test]
+    public void ApplyMatches_OnlyTheCountedMigrations_WithAMatchingSchema()
+    {
+        var pre = new DbPreflightReport(2, new DbBackup(true, Now));
+        DbWork.ApplyMatches(pre, new DbApplyReport(2, true, false, "")).Should().BeTrue();
+        DbWork.ApplyMatches(pre, new DbApplyReport(3, true, false, "")).Should().BeFalse("a migration merged after the approval");
+        DbWork.ApplyMatches(pre, new DbApplyReport(2, false, false, "")).Should().BeFalse();
+        DbWork.ApplyMatches(null, new DbApplyReport(2, true, false, "")).Should().BeFalse();
+    }
+
+    [Test]
+    public void ApplyPlan_CarriesThePreflightCount()
+        => JsonNode.Parse(DbWork.StepPlanJson(DbWork.StepApply, "apply", "prod", "TAMMA_DB_PROD", "", null, 2))!["expectedRows"]!
+            .GetValue<int>().Should().Be(2);
+
     [Test]
     public void Backup_OnlyStagingAndProd_NeedARecentOne()
     {
@@ -189,11 +223,11 @@ public class DbWorkTests
     public void ApprovalComment_NamesTheEnvironment_TheStatement_AndHowToAnswer()
     {
         var dry = new DbDryRunReport("UPDATE t SET a=1 WHERE id=7", 1, ["t"], new DbBackup(true, Now));
-        var text = DbWork.ApprovalComment(DbWork.StepWrite, "prod", "acme/app", 42, dry, null);
+        var text = DbWork.ApprovalComment(DbWork.StepWrite, "prod", "acme/app", 42, "ab12cd34", dry, null);
         text.Should().Contain("`prod`").And.Contain("**1** row(s) in `t`.").And.Contain("UPDATE t SET a=1 WHERE id=7");
-        text.Should().Contain("/api/adl/db-approval/resume").And.Contain("\"issueNumber\":42");
+        text.Should().Contain("/api/adl/db-approval/resume").And.Contain("\"issueNumber\":42").And.Contain("\"approvalId\":\"ab12cd34\"");
 
-        DbWork.ApprovalComment(DbWork.StepApply, "staging", "acme/app", 42, null, new DbPreflightReport(3, new DbBackup(true, Now)))
+        DbWork.ApprovalComment(DbWork.StepApply, "staging", "acme/app", 42, "ab12cd34", null, new DbPreflightReport(3, new DbBackup(true, Now)))
             .Should().Contain("**3** merged migration(s)");
     }
 

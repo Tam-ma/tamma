@@ -295,6 +295,7 @@ public static class AdlEndpoints
     public sealed record DbApprovalDecisionRequest(
         string Repository,
         int IssueNumber,
+        string ApprovalId,
         string Decision,
         string? Feedback);
 
@@ -317,13 +318,15 @@ public static class AdlEndpoints
             return Results.BadRequest(new { error = "repository is required (owner/repo)" });
         if (req.IssueNumber <= 0)
             return Results.BadRequest(new { error = "issueNumber (> 0) is required" });
+        if (string.IsNullOrWhiteSpace(req.ApprovalId))
+            return Results.BadRequest(new { error = "approvalId (from the issue comment) is required" });
 
         var tenantId = tenantContext.TenantId?.ToString();
         var approver = ResolveApprover(principal);
         try
         {
             var result = await elsa.ResumeDbApprovalAsync(
-                req.IssueNumber, tenantId, req.Repository.Trim(), req.Decision.Trim(), req.Feedback, approver);
+                req.IssueNumber, tenantId, req.Repository.Trim(), req.ApprovalId.Trim(), req.Decision.Trim(), req.Feedback, approver);
             if (result.GateNotFound)
                 return Results.NotFound(new { error = "gate_not_waiting", detail = "No database step is waiting for approval on this issue." });
             logger.LogInformation("Drove db-approval wait for issue #{Issue} with decision {Decision} (approver {Approver})",

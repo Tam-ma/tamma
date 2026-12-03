@@ -195,9 +195,9 @@ public class DbWorkflow : WorkflowBase
             _ => "the task kind is not read, update, delete, schema-change, migration or apply; a person must say what to do");
 
         var inputsOk = Decide("DbInputsOk", "Inputs Valid?", ctx => InputsValid(
-            repository.Get(ctx), issueNumber.Get(ctx), kind.Get(ctx), request.Get(ctx), credentialName.Get(ctx)) is null);
+            repository.Get(ctx), issueNumber.Get(ctx), kind.Get(ctx), environment.Get(ctx), request.Get(ctx), credentialName.Get(ctx)) is null);
         var setInvalid = Outcome("SetDbInvalid", "Invalid Inputs", DbOutcome.Failed,
-            ctx => InputsValid(repository.Get(ctx), issueNumber.Get(ctx), kind.Get(ctx), request.Get(ctx), credentialName.Get(ctx)) ?? "");
+            ctx => InputsValid(repository.Get(ctx), issueNumber.Get(ctx), kind.Get(ctx), environment.Get(ctx), request.Get(ctx), credentialName.Get(ctx)) ?? "");
 
         var readConfig = new ReadRepoConventionsActivity
         {
@@ -236,13 +236,15 @@ public class DbWorkflow : WorkflowBase
         gate.SetDisplayText("Check Database Access Gate");
 
         // Only an automated, readable answer skips the person. "unavailable" waits (fail closed).
+        // A prod change always waits, whatever the dial says.
         var setGateRoute = new SetVariable
         {
             Id = "SetDbGateRoute",
             Name = "Approval Needed?",
             Variable = needsHuman,
             Value = new Input<object?>(ctx =>
-                (object)!DeploymentPipelineWorkflow.ProductionGateAutomates(gateEnforced.Get(ctx), gateOutcome.Get(ctx))),
+                (object)(!DeploymentPipelineWorkflow.ProductionGateAutomates(gateEnforced.Get(ctx), gateOutcome.Get(ctx))
+                    || DbAccess.AlwaysNeedsHuman(kind.Get(ctx) ?? "", environment.Get(ctx) ?? DbEnvironments.Prod))),
         };
         setGateRoute.SetDisplayText("Approval Needed?");
 
@@ -308,8 +310,9 @@ public class DbWorkflow : WorkflowBase
             ctx => $"**Database read ({environment.Get(ctx)})** — {DbWork.ParseRead(readReport.Get(ctx))?.RowCount ?? 0} row(s).\n\n{DbWork.ParseRead(readReport.Get(ctx))?.Answer}");
         var emitReadOk = Event("EmitDbReadSuccess", DbEvents.ReadSucceeded,
             ctx => new { environment = environment.Get(ctx), rowCount = DbWork.ParseRead(readReport.Get(ctx))?.RowCount ?? 0 });
+        // The answer goes on the issue only; the run's detail (and DB.TASK.COMPLETED) holds the count.
         var setReadDone = Outcome("SetDbReadDone", "Read Done", DbOutcome.Done,
-            ctx => DbWork.ParseRead(readReport.Get(ctx))?.Answer ?? "");
+            ctx => $"read {DbWork.ParseRead(readReport.Get(ctx))?.RowCount ?? 0} row(s) in {environment.Get(ctx)}; the answer is on the issue");
         var setReadFailed = Outcome("SetDbReadFailed", "Read Failed", DbOutcome.Failed,
             ctx => DbWork.DescribeRunFailure("read", agentError.Get(ctx)));
         var emitReadFailed = Event("EmitDbReadFailed", DbEvents.ReadFailed, ctx => new { detail = detail.Get(ctx) });
@@ -390,7 +393,7 @@ public class DbWorkflow : WorkflowBase
         // ── Approval (shared by read, write and apply) ────────────────────
         var askOnIssue = IssueComment("DbAskApproval", "Ask For Approval On The Issue", repository, issueNumber, tenantId,
             ctx => DbWork.ApprovalComment(approvalStep.Get(ctx), environment.Get(ctx), repository.Get(ctx), issueNumber.Get(ctx),
-                DryRun(ctx), Preflight(ctx)));
+                sessionSuffix.Get(ctx), DryRun(ctx), Preflight(ctx)));
         var setAskFailed = Outcome("SetDbAskFailed", "Could Not Ask For Approval", DbOutcome.Failed,
             _ => "the approval request could not be posted on the issue, so nobody would see it");
         var emitApprovalRequested = Event("EmitDbApprovalRequested", DbEvents.ApprovalRequested, ctx => new
@@ -406,6 +409,7 @@ public class DbWorkflow : WorkflowBase
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
+            ApprovalId = new Input<string?>(ctx => sessionSuffix.Get(ctx)),
             Decision = new Output<string?>(decision),
             Feedback = new Output<string?>(feedback),
             Approver = new Output<string?>(approver),
@@ -421,6 +425,11 @@ public class DbWorkflow : WorkflowBase
             _ => "the approval answer was neither approve nor reject; nothing was changed");
         var approvedRead = Decide("DbApprovedRead", "Approved A Read?", ctx => approvalStep.Get(ctx) == DbWork.StepRead);
         var approvedWrite = Decide("DbApprovedWrite", "Approved A Write?", ctx => approvalStep.Get(ctx) == DbWork.StepWrite);
+        // The wait has no time limit, so the backup is checked again when the answer arrives.
+        var writeStillBacked = Decide("DbWriteStillBacked", "Backup Still Recent?",
+            ctx => DbWork.BackupOk(environment.Get(ctx) ?? DbEnvironments.Prod, DryRun(ctx)?.Backup, DateTimeOffset.UtcNow));
+        var applyStillBacked = Decide("DbApplyStillBacked", "Backup Still Recent?",
+            ctx => DbWork.BackupOk(environment.Get(ctx) ?? DbEnvironments.Prod, Preflight(ctx)?.Backup, DateTimeOffset.UtcNow));
 
         // ── Migration: write, test, review, PR, merge ─────────────────────
         var createBranch = new DispatchWorkflow
@@ -588,9 +597,11 @@ public class DbWorkflow : WorkflowBase
             ctx => DbWork.BackupOk(environment.Get(ctx), Preflight(ctx)?.Backup, DateTimeOffset.UtcNow));
         var applyNeedsHuman = Decide("DbApplyNeedsHuman", "Apply Needs Approval?", ctx => needsHuman.Get(ctx));
         var setApproveApply = SetStep("SetDbApproveApply", DbWork.StepApply, approvalStep);
-        var applyRun = DbStep("DbApply", "Apply And Check The Schema (agent run)", DbWork.ApplyTask, DbWork.StepApply, applyOk, applyReport);
-        var applied = Decide("DbApplied", "Applied And Schema Matches?", ctx =>
-            applyOk.Get(ctx) && DbWork.ParseApply(applyReport.Get(ctx)) is { Applied: > 0, SchemaMatches: true });
+        // The apply carries the preflight's count: the agent stops if more migrations are pending now.
+        var applyRun = DbStep("DbApply", "Apply And Check The Schema (agent run)", DbWork.ApplyTask, DbWork.StepApply, applyOk, applyReport,
+            ctx => ((string?)null, Preflight(ctx)?.Pending ?? 0));
+        var applied = Decide("DbApplied", "Applied What Was Counted, Schema Matches?", ctx =>
+            applyOk.Get(ctx) && DbWork.ApplyMatches(Preflight(ctx), DbWork.ParseApply(applyReport.Get(ctx))));
         var emitApplied = Event("EmitDbMigrationApplied", DbEvents.MigrationApplied, ctx => new
         {
             environment = environment.Get(ctx),
@@ -652,6 +663,7 @@ public class DbWorkflow : WorkflowBase
                 reviewMigration, revValid, revApproved, emitReviewed, retryAfterReview, bumpAfterReview, setReviewExhausted, setReviewFailed,
                 openPr, prOk, setPrFailed, ci, ciOk, setCiFailed, mergeGate, merged, mergeRejected, closePr, setPrRejected, setCloseFailed, setMergeOther,
                 preflight, preValid, setPreFailed, anyPending, setNothingPending, applyBackupOk, applyNeedsHuman, setApproveApply,
+                writeStillBacked, applyStillBacked,
                 applyRun, applied, emitApplied, setApplyDone, setApplyFailed, emitMigFailed,
                 emitCompleted, outputs, finish,
             },
@@ -741,8 +753,12 @@ public class DbWorkflow : WorkflowBase
                 Connect(emitApproved, approvedRead),
                 ConnectOutcome(approvedRead, "True", readRun),
                 ConnectOutcome(approvedRead, "False", approvedWrite),
-                ConnectOutcome(approvedWrite, "True", writeRun),
-                ConnectOutcome(approvedWrite, "False", applyRun),
+                ConnectOutcome(approvedWrite, "True", writeStillBacked),
+                ConnectOutcome(writeStillBacked, "True", writeRun),
+                ConnectOutcome(writeStillBacked, "False", fileFinding),
+                ConnectOutcome(approvedWrite, "False", applyStillBacked),
+                ConnectOutcome(applyStillBacked, "True", applyRun),
+                ConnectOutcome(applyStillBacked, "False", fileFinding),
 
                 // Migration
                 Connect(createBranch, branchOk),
@@ -833,13 +849,13 @@ public class DbWorkflow : WorkflowBase
     }
 
     /// <summary>Why the inputs cannot run, or null when they can.</summary>
-    public static string? InputsValid(string? repository, int issueNumber, string kind, string? request, string? credentialName)
+    public static string? InputsValid(string? repository, int issueNumber, string? kind, string? environment, string? request, string? credentialName)
     {
         if (string.IsNullOrWhiteSpace(repository) || !repository.Contains('/')) return "the repository must be owner/repo";
         if (issueNumber <= 0) return "a database task needs the issue it belongs to (issueNumber)";
         if (kind != DbKinds.Apply && string.IsNullOrWhiteSpace(request)) return "the request is empty";
-        if (DbKinds.UsesDatabase(kind) && !DbAccess.IsValidCredentialName(credentialName))
-            return "credentialName must name a repository secret TAMMA_DB_<NAME> (the name only, never the value)";
+        if (DbKinds.UsesDatabase(kind ?? "") && !DbAccess.CredentialMatchesEnvironment(credentialName, environment ?? DbEnvironments.Prod))
+            return $"credentialName must name the {environment} repository secret TAMMA_DB_{(environment ?? DbEnvironments.Prod).ToUpperInvariant()} (or TAMMA_DB_{(environment ?? DbEnvironments.Prod).ToUpperInvariant()}_*), by name only, never the value";
         return null;
     }
 

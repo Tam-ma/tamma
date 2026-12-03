@@ -10,7 +10,7 @@ namespace Tamma.ElsaServer.Endpoints;
 /// Resumes the <c>db</c> flow's approval wait (<see cref="WaitForDbApprovalActivity"/>).
 /// Tamma.Api's owner/admin-only <c>POST /api/adl/db-approval/resume</c> forwards here with the
 /// caller's own tenant and the server-derived approver. The bookmark name carries tenant +
-/// repository + issue, so a caller can only reach a wait in its own tenant (otherwise 404);
+/// repository + issue + the request's approval id, so a caller can only reach a wait in its own tenant (otherwise 404);
 /// more than one live wait on the name is refused (409). Mapped with
 /// <c>.RequireAuthorization()</c> (engine service only), like the sibling resume routes.
 /// </summary>
@@ -20,6 +20,7 @@ public static class DbApprovalResumeEndpoint
         string? TenantId,
         string? Repository,
         int IssueNumber,
+        string? ApprovalId,
         string Decision,
         string? Feedback,
         string? Approver);
@@ -37,8 +38,10 @@ public static class DbApprovalResumeEndpoint
             return Results.BadRequest(new { error = "decision is required" });
         if (string.IsNullOrWhiteSpace(request.Repository) || request.IssueNumber <= 0)
             return Results.BadRequest(new { error = "repository and a positive issueNumber are required" });
+        if (string.IsNullOrWhiteSpace(request.ApprovalId))
+            return Results.BadRequest(new { error = "approvalId (from the issue comment) is required" });
 
-        var name = WaitForDbApprovalActivity.BookmarkName(request.TenantId, request.Repository, request.IssueNumber);
+        var name = WaitForDbApprovalActivity.BookmarkName(request.TenantId, request.Repository, request.IssueNumber, request.ApprovalId);
         var bookmarks = (await bookmarkStore
             .FindManyAsync(new BookmarkFilter { Name = name }, ct)
             .ConfigureAwait(false)).ToList();

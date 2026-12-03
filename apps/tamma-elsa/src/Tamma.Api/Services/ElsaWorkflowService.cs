@@ -413,12 +413,12 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
 
     /// <inheritdoc />
     public async Task<MergeApprovalResumeResult> ResumeDbApprovalAsync(
-        int issueNumber, string? tenantId, string repository, string decision, string? feedback, string? approver)
+        int issueNumber, string? tenantId, string repository, string approvalId, string decision, string? feedback, string? approver)
     {
         _logger.LogInformation("Resuming db-approval wait for issue #{Issue} (decision={Decision})",
             issueNumber, SanitizeForLog(decision));
         await EnsureHealthyAsync();
-        var payload = new { tenantId, repository, issueNumber, decision, feedback, approver };
+        var payload = new { tenantId, repository, issueNumber, approvalId, decision, feedback, approver };
         var response = await _httpClient.PostAsJsonAsync("/elsa/api/adl/db-approval/resume", payload, JsonOptions);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             return new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null);

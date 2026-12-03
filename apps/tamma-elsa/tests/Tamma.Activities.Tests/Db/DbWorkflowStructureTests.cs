@@ -42,17 +42,22 @@ public class DbWorkflowStructureTests
         var g = Graph();
         g.HasEdge("DbIsLocal", "SetDbLocalRoute", "True").Should().BeTrue();
         g.HasEdge("DbIsLocal", "CheckDbGate", "False").Should().BeTrue();
-        DbWorkflow.InputsValid("acme/app", 1, DbKinds.Read, "count rows", "TAMMA_DB_LOCAL").Should().BeNull();
+        DbWorkflow.InputsValid("acme/app", 1, DbKinds.Read, "local", "count rows", "TAMMA_DB_LOCAL").Should().BeNull();
     }
 
-    [TestCase("", 1, "read", "q", "TAMMA_DB_X")]
-    [TestCase("acme/app", 0, "read", "q", "TAMMA_DB_X")]
-    [TestCase("acme/app", 1, "read", " ", "TAMMA_DB_X")]
+    [TestCase("", 1, "read", "q", "TAMMA_DB_PROD")]
+    [TestCase("acme/app", 0, "read", "q", "TAMMA_DB_PROD")]
+    [TestCase("acme/app", 1, "read", " ", "TAMMA_DB_PROD")]
     [TestCase("acme/app", 1, "read", "q", "DATABASE_URL")]
     [TestCase("acme/app", 1, "read", "q", null)]
-    public void InputsValid_RefusesMissingInputs_AndAnyCredentialThatIsNotATammaDbName(
+    [TestCase("acme/app", 1, "update", "q", "TAMMA_DB_DEV")]
+    public void InputsValid_RefusesMissingInputs_AndACredentialOfAnotherEnvironment(
         string repo, int issue, string kind, string request, string? credential)
-        => DbWorkflow.InputsValid(repo, issue, kind, request, credential).Should().NotBeNull();
+        => DbWorkflow.InputsValid(repo, issue, kind, "prod", request, credential).Should().NotBeNull();
+
+    [Test]
+    public void ALocalTask_CannotCarryTheProdCredential()
+        => DbWorkflow.InputsValid("acme/app", 1, DbKinds.Update, "local", "fix", "TAMMA_DB_PROD").Should().NotBeNull();
 
     [Test]
     public void TheGate_WiresEveryOutcome_AndDeniedRunsNothing()
@@ -77,7 +82,7 @@ public class DbWorkflowStructureTests
         g.HasEdge("DbWriteBackupOk", "DbWriteNeedsHuman", "True").Should().BeTrue();
         g.HasEdge("DbWriteNeedsHuman", "SetDbApproveWrite", "True").Should().BeTrue();
         g.HasEdge("DbWriteNeedsHuman", "DbWrite", "False").Should().BeTrue();
-        Inbound(g, "DbWrite").Should().BeEquivalentTo("DbWriteNeedsHuman", "DbApprovedWrite");
+        Inbound(g, "DbWrite").Should().BeEquivalentTo("DbWriteNeedsHuman", "DbWriteStillBacked");
     }
 
     [Test]
@@ -87,7 +92,7 @@ public class DbWorkflowStructureTests
         g.Activity<DispatchWorkflow>("DbFileBackupFinding").WorkflowDefinitionId.Expression!.Value.Should().Be("create-issues");
         g.Reachable("DbFileBackupFinding").Should().Contain("EmitDbBackupMissing").And.Contain("SetDbNoBackup")
             .And.NotContain(new[] { "DbWrite", "DbApply" });
-        Inbound(g, "DbFileBackupFinding").Should().BeEquivalentTo("DbWriteBackupOk", "DbApplyBackupOk");
+        Inbound(g, "DbFileBackupFinding").Should().BeEquivalentTo("DbWriteBackupOk", "DbApplyBackupOk", "DbWriteStillBacked", "DbApplyStillBacked");
     }
 
     [Test]
@@ -99,8 +104,13 @@ public class DbWorkflowStructureTests
         g.Reachable("DbWaitApproval", WaitForDbApprovalActivity.OutcomeReject).Should().NotContain(new[] { "DbRead", "DbWrite", "DbApply" });
         g.Reachable("DbWaitApproval", WaitForDbApprovalActivity.OutcomeInvalid).Should().NotContain(new[] { "DbRead", "DbWrite", "DbApply" });
         g.HasEdge("DbApprovedRead", "DbRead", "True").Should().BeTrue();
-        g.HasEdge("DbApprovedWrite", "DbWrite", "True").Should().BeTrue();
-        g.HasEdge("DbApprovedWrite", "DbApply", "False").Should().BeTrue();
+        // The wait has no time limit: the backup is checked again before the change runs.
+        g.HasEdge("DbApprovedWrite", "DbWriteStillBacked", "True").Should().BeTrue();
+        g.HasEdge("DbWriteStillBacked", "DbWrite", "True").Should().BeTrue();
+        g.HasEdge("DbWriteStillBacked", "DbFileBackupFinding", "False").Should().BeTrue();
+        g.HasEdge("DbApprovedWrite", "DbApplyStillBacked", "False").Should().BeTrue();
+        g.HasEdge("DbApplyStillBacked", "DbApply", "True").Should().BeTrue();
+        g.HasEdge("DbApplyStillBacked", "DbFileBackupFinding", "False").Should().BeTrue();
         Inbound(g, "DbAskApproval").Should().BeEquivalentTo("SetDbApproveRead", "SetDbApproveWrite", "SetDbApproveApply");
     }
 

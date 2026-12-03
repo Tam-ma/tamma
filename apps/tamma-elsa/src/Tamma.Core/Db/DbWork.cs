@@ -154,6 +154,22 @@ public static class DbAccess
     /// refuses any other name up front.
     /// </summary>
     public static bool IsValidCredentialName(string? name) => name is not null && CredentialName.IsMatch(name);
+
+    /// <summary>
+    /// The credential must belong to the environment the gate checked: <c>TAMMA_DB_&lt;ENV&gt;</c> or
+    /// <c>TAMMA_DB_&lt;ENV&gt;_*</c> (for example <c>TAMMA_DB_PROD</c>, <c>TAMMA_DB_PROD_RO</c>). Otherwise a
+    /// task labelled local could carry the prod secret past every gate.
+    /// </summary>
+    public static bool CredentialMatchesEnvironment(string? name, string environment)
+    {
+        if (!IsValidCredentialName(name)) return false;
+        var prefix = "TAMMA_DB_" + environment.ToUpperInvariant();
+        return name == prefix || name!.StartsWith(prefix + "_", StringComparison.Ordinal);
+    }
+
+    /// <summary>A prod change (write, migration, apply) always waits for a person, whatever the dial says.</summary>
+    public static bool AlwaysNeedsHuman(string kind, string environment)
+        => environment == DbEnvironments.Prod && kind is not DbKinds.Read;
 }
 
 /// <summary>A backup the agent found for the environment's database.</summary>
@@ -228,11 +244,10 @@ public static class DbWork
             ["noUserDataColumns"] = environment == DbEnvironments.Prod && step == StepRead,
             ["needsBackupCheck"] = DbEnvironments.NeedsBackup(environment) && step is StepDryRun or StepPreflight,
         };
-        if (statement is not null)
-        {
-            plan["statement"] = statement;
-            plan["expectedRows"] = expectedRows;
-        }
+        if (statement is not null) plan["statement"] = statement;
+        // write: the dry run's row count; apply: the preflight's pending count. The agent stops
+        // before changing anything when the database no longer matches.
+        if (statement is not null || expectedRows > 0) plan["expectedRows"] = expectedRows;
         return plan.ToJsonString();
     }
 
@@ -310,6 +325,10 @@ public static class DbWork
             ? new DbApplyReport(n, m, Bool(o, "rolledBack") ?? false, Str(o, "detail") ?? "")
             : null);
 
+    /// <summary>The apply ran exactly the migrations the preflight counted, and the schema matches.</summary>
+    public static bool ApplyMatches(DbPreflightReport? preflight, DbApplyReport? apply)
+        => preflight is not null && apply is { SchemaMatches: true } && apply.Applied == preflight.Pending;
+
     /// <summary>The write committed exactly the rows the dry run counted.</summary>
     public static bool WriteMatches(DbDryRunReport? dryRun, DbWriteReport? write)
         => dryRun is not null && write is { Committed: true } && write.RowsAffected == dryRun.RowsAffected;
@@ -323,7 +342,7 @@ public static class DbWork
     /// <summary>The issue comment asking a person to approve a step. Names the environment, the
     /// step and what it will do; holds no row values and no secrets.</summary>
     public static string ApprovalComment(string step, string environment, string repository, int issueNumber,
-        DbDryRunReport? dryRun, DbPreflightReport? preflight)
+        string approvalId, DbDryRunReport? dryRun, DbPreflightReport? preflight)
     {
         var sb = new StringBuilder();
         sb.AppendLine(CultureInfo.InvariantCulture, $"**Tamma needs approval for a database step in `{environment}`.**");
@@ -349,7 +368,7 @@ public static class DbWork
         }
         sb.AppendLine();
         sb.AppendLine(CultureInfo.InvariantCulture,
-            $"Approve or reject: `POST /api/adl/db-approval/resume` with `{{\"repository\":\"{repository}\",\"issueNumber\":{issueNumber},\"decision\":\"approve|reject\"}}`.");
+            $"Approve or reject: `POST /api/adl/db-approval/resume` with `{{\"repository\":\"{repository}\",\"issueNumber\":{issueNumber},\"approvalId\":\"{approvalId}\",\"decision\":\"approve|reject\"}}`. The id belongs to this request only.");
         return sb.ToString();
     }
 

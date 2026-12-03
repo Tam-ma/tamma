@@ -33,7 +33,7 @@ Any dispatch of definition `db` with the inputs below (for example the engine's 
 | `environment` | `local`, `dev`, `qa`, `staging` or `prod`. Anything else, or nothing, counts as **prod** |
 | `kind` | `read`, `update`, `delete`, `migration` (`schema-change` is the same), or `apply` (apply merged migrations only) |
 | `request` | What to do, in words (not needed for `apply`) |
-| `credentialName` | Name of the repository secret that holds the connection string. Must match `TAMMA_DB_[A-Z0-9_]+` |
+| `credentialName` | Name of the repository secret that holds the connection string. It must belong to the environment: `TAMMA_DB_<ENV>` or `TAMMA_DB_<ENV>_*` (for example `TAMMA_DB_PROD`, `TAMMA_DB_PROD_RO`, `TAMMA_DB_LOCAL`), so a task labelled local can never carry the prod secret |
 
 Outputs: `outcome` (`done`, `denied`, `rejected`, `no_backup`, `needs_human`, `failed`), `detail`, `prNumber`.
 
@@ -49,7 +49,8 @@ The gate is `CheckActionGateActivity` on one key per kind and environment. `loca
 
 - **Denied** stops the run (`DB.ACCESS.DENIED`, outcome `denied`).
 - **Automated** runs the step.
-- **Requires human**, or a gate that cannot be read, means a person approves before the database is touched. With the default dial, staging and prod writes and migrations always need a person.
+- **Requires human**, or a gate that cannot be read, means a person approves before the database is touched. With the default dial, staging writes and migrations need a person.
+- **A prod write, migration or apply always waits for a person**, whatever the dial says. Prod reads follow the gate.
 
 ## Flow
 
@@ -94,24 +95,25 @@ APPLY
   -> staging / prod: recent backup? no -> finding, stop (no_backup)
   -> (approval if needed)
   -> agent run: developer / query-data, task db-apply
+       counts again and applies nothing if more migrations are pending than the preflight counted;
        applies with the project's own tool, then checks the schema
-       applied and the schema matches -> done; otherwise -> failed
+       applied exactly the counted migrations and the schema matches -> done; otherwise -> failed
 ```
 
 ## Approving a step
 
-When a person must decide, Tamma comments on the issue: the environment, the step, and for a write the statement and the dry run's row count. The flow then waits with no time limit.
+When a person must decide, Tamma comments on the issue: the environment, the step, for a write the statement and the dry run's row count, and an `approvalId` for this request only. The flow then waits with no time limit. When the answer arrives, the backup is checked again; if it is now older than 24 hours, the flow files the finding and stops.
 
 An owner or admin answers with:
 
 ```
 POST /api/adl/db-approval/resume
-{"repository": "owner/name", "issueNumber": 42, "decision": "approve" | "reject", "feedback": "optional"}
+{"repository": "owner/name", "issueNumber": 42, "approvalId": "<from the comment>", "decision": "approve" | "reject", "feedback": "optional"}
 ```
 
 The approver is the signed-in caller, never a field in the body. The route forwards to the engine's `POST /elsa/api/adl/db-approval/resume`. It is governed by the machinery member `effect:db.approval.resume`. Any other decision ends the run as `needs_human`; nothing runs.
 
-One database task per issue can wait at a time (the wait is keyed by tenant, repository and issue).
+The wait is keyed by tenant, repository, issue and approval id, so an answer to an older request on the same issue never approves a newer one.
 
 ## The agent's report
 
@@ -136,6 +138,8 @@ Runner **1.8.0** or later is needed on GitHub; other platforms are refused (`cap
 - `db-read`, `db-dry-run`, `db-write`, `db-apply` and `review-migration` run in the read-only `tamma-review` job. Their checkout keeps no git token, nothing is pushed and no issue comment is posted by the runner.
 - `TAMMA_DB_CREDENTIAL` is set only for `db-*` tasks, and only from a secret whose name starts with `TAMMA_DB_`.
 - `write-migration` runs in the normal agent job and pushes its files to the `tamma/` branch.
+- Database steps and `review-migration` never load the branch's `.claude/settings.json` (no repository hooks).
+- Result redaction also removes the password part of a connection-string secret on its own. A report that contains it is dropped.
 
 ## Roles and actions
 
@@ -159,10 +163,11 @@ Runner **1.8.0** or later is needed on GitHub; other platforms are refused (`cap
 | `DB.MIGRATION.PLANNED` / `TESTED` / `REVIEWED` / `APPLIED` / `FAILED` | Migration steps |
 | `DB.TASK.COMPLETED` | The run ended (`outcome`, `detail`) |
 
-Events carry counts, the environment and the step. They never carry row values or secret values.
+Events carry counts, the environment and the step. They never carry row values or secret values. A read's answer goes only on the issue.
 
 ## Not in this version
 
 - **Starters.** The issue cycle does not yet route `data` / `migration` tasks here, debugging does not start a read, and the deployment pipeline does not call `apply`.
 - **Desktop.** The local version (`db.dry_run`, `db.backup`, `db.write`, `db.migration_roundtrip`, `db.apply` cell steps with `await_human` approvals) belongs to TammaDesktop.
+- **The dry run is trusted to roll back.** The agent runs it in an explicit transaction with ROLLBACK, but the flow cannot prove that from outside the runner. Use a read-only credential for prod reads.
 - **Scope and time limits per task** are passed in the plan as words; the flow sets a 30-minute run limit.

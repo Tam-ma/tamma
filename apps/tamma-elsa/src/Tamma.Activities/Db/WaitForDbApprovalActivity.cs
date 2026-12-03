@@ -14,8 +14,8 @@ namespace Tamma.Activities.Db;
 /// <summary>
 /// The human approval of a <c>db</c> step: the access table said a person decides (staging
 /// when the dial is below the key's level, prod normally, or an unreadable gate). Suspends on
-/// a bookmark keyed by tenant + repository + issue, so one database task per issue waits at a
-/// time, and resumes with <c>{decision, feedback, approver}</c> from
+/// a bookmark keyed by tenant + repository + issue + approval id (fresh per run and shown in
+/// the issue comment, so an answer to an older request can never approve a newer one), and resumes with <c>{decision, feedback, approver}</c> from
 /// <c>POST /elsa/api/adl/db-approval/resume</c> (forwarded by Tamma.Api's
 /// <c>POST /api/adl/db-approval/resume</c>, owner/admin only).
 ///
@@ -41,6 +41,9 @@ public class WaitForDbApprovalActivity : Activity
     [Input(Description = "Tenant id (folded into the bookmark name)")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
 
+    [Input(Description = "This request's approval id (shown in the issue comment)")]
+    public Input<string?> ApprovalId { get; set; } = new((string?)null);
+
     [Output(Description = "approve | reject | invalid")]
     public Output<string?> Decision { get; set; } = default!;
 
@@ -57,13 +60,14 @@ public class WaitForDbApprovalActivity : Activity
     /// The bookmark name both sides compute. The readable part folds characters, so a hash of
     /// the exact repository (case-insensitive) keeps two similar repository names apart.
     /// </summary>
-    public static string BookmarkName(string? tenantId, string? repository, int issueNumber)
+    public static string BookmarkName(string? tenantId, string? repository, int issueNumber, string? approvalId)
     {
         var tenant = WaitForMergeApprovalActivity.NormalizeSegment(tenantId);
         var repo = WaitForMergeApprovalActivity.NormalizeSegment(repository);
         var exact = (repository ?? "").Trim().ToLowerInvariant();
         var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(exact)), 0, 8).ToLowerInvariant();
-        return $"db-approval-{tenant}-{repo}-{issueNumber}-{hash}";
+        var id = WaitForMergeApprovalActivity.NormalizeSegment(approvalId);
+        return $"db-approval-{tenant}-{repo}-{issueNumber}-{hash}-{id}";
     }
 
     /// <summary>Map a decision to an outcome. Unknown or empty is <c>Invalid</c>.</summary>
@@ -77,7 +81,8 @@ public class WaitForDbApprovalActivity : Activity
 
     protected override ValueTask ExecuteAsync(ActivityExecutionContext context)
     {
-        var name = BookmarkName(TenantId.GetOrDefault(context), Repository.GetOrDefault(context), IssueNumber.GetOrDefault(context));
+        var name = BookmarkName(TenantId.GetOrDefault(context), Repository.GetOrDefault(context), IssueNumber.GetOrDefault(context),
+            ApprovalId.GetOrDefault(context));
         context.GetService<ILogger<WaitForDbApprovalActivity>>()?.LogInformation(
             "Waiting for a person to approve a database step ({Bookmark})", name);
         context.CreateBookmark(new CreateBookmarkArgs

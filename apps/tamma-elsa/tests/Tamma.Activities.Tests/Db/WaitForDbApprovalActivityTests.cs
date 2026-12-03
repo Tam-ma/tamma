@@ -19,17 +19,19 @@ public class WaitForDbApprovalActivityTests
     [Test]
     public void Bookmark_IsStable_AndCaseInsensitiveOnTheRepository()
     {
-        var a = WaitForDbApprovalActivity.BookmarkName("t1", "Acme/App", 7);
+        var a = WaitForDbApprovalActivity.BookmarkName("t1", "Acme/App", 7, "id1");
         a.Should().StartWith("db-approval-").And.Contain("-7-");
-        WaitForDbApprovalActivity.BookmarkName("t1", "acme/app", 7).Should().Be(a);
+        WaitForDbApprovalActivity.BookmarkName("t1", "acme/app", 7, "id1").Should().Be(a);
     }
 
     [Test]
     public void Bookmark_KeepsSimilarRepositories_TenantsAndIssuesApart()
     {
-        var a = WaitForDbApprovalActivity.BookmarkName("t1", "acme/my-app", 7);
-        WaitForDbApprovalActivity.BookmarkName("t1", "acme/my_app", 7).Should().NotBe(a);
-        WaitForDbApprovalActivity.BookmarkName("t2", "acme/my-app", 7).Should().NotBe(a);
-        WaitForDbApprovalActivity.BookmarkName("t1", "acme/my-app", 8).Should().NotBe(a);
+        var a = WaitForDbApprovalActivity.BookmarkName("t1", "acme/my-app", 7, "id1");
+        WaitForDbApprovalActivity.BookmarkName("t1", "acme/my_app", 7, "id1").Should().NotBe(a);
+        WaitForDbApprovalActivity.BookmarkName("t2", "acme/my-app", 7, "id1").Should().NotBe(a);
+        WaitForDbApprovalActivity.BookmarkName("t1", "acme/my-app", 8, "id1").Should().NotBe(a);
+        WaitForDbApprovalActivity.BookmarkName("t1", "acme/my-app", 7, "id2").Should().NotBe(a,
+            "an answer to an older request on the same issue must not approve a newer one");
     }
 }

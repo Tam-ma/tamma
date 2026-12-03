@@ -93,7 +93,7 @@ public interface IElsaWorkflowService
     /// wait in its own tenant. A 404 (nothing waiting) is <see cref="MergeApprovalResumeResult.GateNotFound"/>.
     /// </summary>
     Task<MergeApprovalResumeResult> ResumeDbApprovalAsync(
-        int issueNumber, string? tenantId, string repository, string decision, string? feedback, string? approver);
+        int issueNumber, string? tenantId, string repository, string approvalId, string decision, string? feedback, string? approver);
 
     /// <summary>
     /// Follow-up #15 — resume the <c>blocker-diagnosis</c> progressive resolution ladder

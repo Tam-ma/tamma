@@ -677,15 +677,15 @@ public class AdlEndpointsTests
     {
         var tenant = Guid.NewGuid();
         _elsa
-            .Setup(s => s.ResumeDbApprovalAsync(9, tenant.ToString(), "octo/repo", "approve", "ok", "alice@example.com"))
+            .Setup(s => s.ResumeDbApprovalAsync(9, tenant.ToString(), "octo/repo", "a1b2", "approve", "ok", "alice@example.com"))
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-db"));
 
         var result = await AdlEndpoints.ResumeDbApproval(
-            new AdlEndpoints.DbApprovalDecisionRequest(" octo/repo ", 9, "approve", "ok"),
+            new AdlEndpoints.DbApprovalDecisionRequest(" octo/repo ", 9, "a1b2", "approve", "ok"),
             _elsa.Object, TenantContext(tenant), Principal("alice@example.com"), _loggerFactory);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status200OK);
-        _elsa.Verify(s => s.ResumeDbApprovalAsync(9, tenant.ToString(), "octo/repo", "approve", "ok", "alice@example.com"), Times.Once);
+        _elsa.Verify(s => s.ResumeDbApprovalAsync(9, tenant.ToString(), "octo/repo", "a1b2", "approve", "ok", "alice@example.com"), Times.Once);
     }
 
     [TestCase("merge")]
@@ -694,7 +694,7 @@ public class AdlEndpointsTests
     public async Task ResumeDbApproval_UnknownDecision_Is400_AndNeverForwarded(string decision)
     {
         var result = await AdlEndpoints.ResumeDbApproval(
-            new AdlEndpoints.DbApprovalDecisionRequest("octo/repo", 9, decision, null),
+            new AdlEndpoints.DbApprovalDecisionRequest("octo/repo", 9, "a1b2", decision, null),
             _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.test"), _loggerFactory);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest);
@@ -705,10 +705,13 @@ public class AdlEndpointsTests
     public async Task ResumeDbApproval_MissingRepoOrIssue_Is400()
     {
         (StatusCodeOf(await AdlEndpoints.ResumeDbApproval(
-            new AdlEndpoints.DbApprovalDecisionRequest(" ", 9, "approve", null),
+            new AdlEndpoints.DbApprovalDecisionRequest(" ", 9, "a1b2", "approve", null),
             _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.test"), _loggerFactory))).Should().Be(StatusCodes.Status400BadRequest);
         (StatusCodeOf(await AdlEndpoints.ResumeDbApproval(
-            new AdlEndpoints.DbApprovalDecisionRequest("octo/repo", 0, "approve", null),
+            new AdlEndpoints.DbApprovalDecisionRequest("octo/repo", 0, "a1b2", "approve", null),
+            _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.test"), _loggerFactory))).Should().Be(StatusCodes.Status400BadRequest);
+        (StatusCodeOf(await AdlEndpoints.ResumeDbApproval(
+            new AdlEndpoints.DbApprovalDecisionRequest("octo/repo", 9, " ", "approve", null),
             _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.test"), _loggerFactory))).Should().Be(StatusCodes.Status400BadRequest);
         _elsa.VerifyNoOtherCalls();
     }
@@ -717,11 +720,11 @@ public class AdlEndpointsTests
     public async Task ResumeDbApproval_NothingWaiting_Is404()
     {
         _elsa
-            .Setup(s => s.ResumeDbApprovalAsync(It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .Setup(s => s.ResumeDbApprovalAsync(It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>()))
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null));
 
         var result = await AdlEndpoints.ResumeDbApproval(
-            new AdlEndpoints.DbApprovalDecisionRequest("octo/repo", 9, "reject", null),
+            new AdlEndpoints.DbApprovalDecisionRequest("octo/repo", 9, "a1b2", "reject", null),
             _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.test"), _loggerFactory);
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status404NotFound);

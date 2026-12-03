@@ -293,6 +293,8 @@ if command -v jq >/dev/null 2>&1; then
   # PASSWD, CREDENTIAL) and whose value is 8 characters or longer is removed
   # from every string of the result: whole, line by line, and base64-encoded.
   # The workflow passes the agent keys to this step for this purpose only.
+  # A connection-string value (scheme://user:password@host, or password=...)
+  # also has its password part removed on its own.
   # A review that quoted a secret is never an approval: the reviewed branch
   # got the model to read a key, so the verdict becomes request_changes.
   # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
@@ -300,7 +302,9 @@ if command -v jq >/dev/null 2>&1; then
       ([$ENV | to_entries[]
         | select(.key | test("KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL"; "i"))
         | .value | select(type == "string")
-        | ., (split("\n")[] | gsub("^\\s+|\\s+$"; ""))
+        | ., (split("\n")[] | gsub("^\\s+|\\s+$"; "")),
+            (capture("://[^:/@\\s]*:(?<p>[^@\\s]+)@")? | .p),
+            (capture("(?i)password=(?<p>[^;&\\s]+)")? | .p)
         | select(length >= 8)
         | ., @base64] | unique | sort_by(-length)) as $secrets
       | def redact: reduce $secrets[] as $s (.; split($s) | join("[redacted]"));
