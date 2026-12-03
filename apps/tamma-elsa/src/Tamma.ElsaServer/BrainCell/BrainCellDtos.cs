@@ -58,7 +58,7 @@ public enum DocumentKind { Plan, Patch, Review, TestReport, Summary, Other }
 public enum ChildOutcome { Completed, Escalated, Halted }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<HaltCode>))]
-public enum HaltCode { StepBudgetExhausted, RunExpired, PolicyViolation, WaitExpired }
+public enum HaltCode { StepBudgetExhausted, RunExpired, PolicyViolation, WaitExpired, Cancelled }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<EvaluateKind>))]
 public enum EvaluateKind { Ambiguity, PlanCritique, Gate }
@@ -71,6 +71,10 @@ public enum GateVerdict { Pass, Revise, Escalate }
 
 [JsonConverter(typeof(SnakeCaseEnumConverter<BudgetHint>))]
 public enum BudgetHint { Economy, Standard, Premium }
+
+/// <summary>Where a Desktop run's work request came from.</summary>
+[JsonConverter(typeof(SnakeCaseEnumConverter<RunOrigin>))]
+public enum RunOrigin { Chat, Issue, Connector }
 
 /// <summary>Wire spellings of <see cref="CellPool"/> (header + config values).</summary>
 public static class CellPoolNames
@@ -108,6 +112,32 @@ public sealed class InternalCaller
     [JsonPropertyName("seat_id")] public required string SeatId { get; init; }
     [JsonPropertyName("seat_tier")] public required SeatTier SeatTier { get; init; }
     [JsonPropertyName("pool")] public required CellPool Pool { get; init; }
+}
+
+/// <summary>
+/// Where a Desktop run lives on the user's side: the device, the thread and the request that
+/// started it. Ownership stays tenant + seat; these ids are for lookup and display only.
+/// Validated by <see cref="RunContextRules"/> (fail closed). <c>project_id</c> is opaque and
+/// never a local path.
+/// </summary>
+public sealed class RunContext
+{
+    /// <summary>The Desktop device's public id (from its device.json; never its key).</summary>
+    [JsonPropertyName("device_id")] public required string DeviceId { get; init; }
+
+    /// <summary>The Desktop thread the run belongs to.</summary>
+    [JsonPropertyName("thread_id")] public required string ThreadId { get; init; }
+
+    [JsonPropertyName("project_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectId { get; init; }
+
+    /// <summary>The chat message or issue that started the run.</summary>
+    [JsonPropertyName("request_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RequestId { get; init; }
+
+    [JsonPropertyName("origin")] public required RunOrigin Origin { get; init; }
 }
 
 public sealed class DocumentSummary
@@ -191,6 +221,45 @@ public sealed class StepReceipt
     [JsonPropertyName("triage")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public TriageReceipt? Triage { get; init; }
+
+    /// <summary><c>desktop-requirements</c> stages only: the verdict, the questions, or the follow-up flag.</summary>
+    [JsonPropertyName("requirements")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RequirementsReceipt? Requirements { get; init; }
+}
+
+/// <summary>
+/// What a <c>desktop-requirements</c> step reports back. Each stage reads the field it needs:
+/// <c>assess</c> → <c>verdict</c>; <c>ask</c> → <c>questions</c>; <c>incorporate</c> → <c>new_questions</c>.
+/// </summary>
+public sealed class RequirementsReceipt
+{
+    /// <summary><c>proceed</c> | <c>clarify</c> | <c>escalate</c>.</summary>
+    [JsonPropertyName("verdict")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Verdict { get; init; }
+
+    /// <summary>1 to 5 plain questions, each with suggested answers.</summary>
+    [JsonPropertyName("questions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<WaitQuestion>? Questions { get; init; }
+
+    /// <summary>True only when the answers opened a real question that was not asked before.</summary>
+    [JsonPropertyName("new_questions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? NewQuestions { get; init; }
+}
+
+/// <summary>One question shown to the user, with suggested answers they can pick or ignore.</summary>
+public sealed class WaitQuestion
+{
+    /// <summary>Set by the cell on <c>await_human</c>; optional on a receipt.</summary>
+    [JsonPropertyName("id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Id { get; init; }
+
+    [JsonPropertyName("text")] public required string Text { get; init; }
+    [JsonPropertyName("options")] public List<string> Options { get; init; } = new();
 }
 
 /// <summary>Final acceptance counts on an <c>accept</c> receipt.</summary>
@@ -253,6 +322,11 @@ public sealed class InternalCellStartRequest
     [JsonPropertyName("trigger")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Trigger { get; init; }
+
+    /// <summary>Required for <c>desktop-requirements</c>; optional for the other Desktop roots.</summary>
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
 }
 
 public sealed class InternalChildResult
@@ -317,6 +391,78 @@ public sealed class InternalCellEventsRequest
     [JsonPropertyName("after_seq")] public uint AfterSeq { get; init; }
 }
 
+/// <summary><c>POST /workflows/active</c>: the caller's unfinished root runs, optionally narrowed.</summary>
+public sealed class InternalCellActiveRequest
+{
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+
+    [JsonPropertyName("device_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? DeviceId { get; init; }
+
+    [JsonPropertyName("thread_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ThreadId { get; init; }
+
+    [JsonPropertyName("project_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ProjectId { get; init; }
+}
+
+/// <summary>One unfinished run, with what it is waiting for, so a restarted client can pick it up.</summary>
+public sealed class ActiveRunDto
+{
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+    [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+    [JsonPropertyName("workflow_id")] public required string WorkflowId { get; init; }
+    [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("stage_label")] public required string StageLabel { get; init; }
+
+    /// <summary><c>human</c> (decision is <c>await_human</c>), <c>step</c> (decision is <c>execute</c>) or <c>children</c>.</summary>
+    [JsonPropertyName("waiting_for")] public required string WaitingFor { get; init; }
+
+    /// <summary>The pending <c>await_human</c> or <c>execute</c> decision; absent while waiting for children.</summary>
+    [JsonPropertyName("decision")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public InternalCellDecision? Decision { get; init; }
+
+    [JsonPropertyName("child_instance_ids")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<string>? ChildInstanceIds { get; init; }
+
+    /// <summary>While waiting for children: each unfinished child with its own pending step and token.</summary>
+    [JsonPropertyName("children")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ActiveRunDto>? Children { get; init; }
+
+    /// <summary>Clarifying rounds so far (<c>desktop-requirements</c>); 0 elsewhere.</summary>
+    [JsonPropertyName("round")] public uint Round { get; init; }
+
+    [JsonPropertyName("bookmark_token")] public required string BookmarkToken { get; init; }
+
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
+
+    [JsonPropertyName("started_at_ms")] public long StartedAtMs { get; init; }
+    [JsonPropertyName("updated_at_ms")] public long UpdatedAtMs { get; init; }
+}
+
+public sealed class ActiveRunsResponse
+{
+    [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
+    [JsonPropertyName("runs")] public List<ActiveRunDto> Runs { get; init; } = new();
+}
+
+/// <summary><c>POST /workflows/cancel</c>: the owning seat ends a root run.</summary>
+public sealed class InternalCellCancelRequest
+{
+    [JsonPropertyName("run_id")] public required string RunId { get; init; }
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+    [JsonPropertyName("elsa_instance_id")] public required string ElsaInstanceId { get; init; }
+}
+
 public sealed class RunEventDto
 {
     [JsonPropertyName("seq")] public uint Seq { get; init; }
@@ -362,6 +508,11 @@ public sealed class RunEventDto
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
+    /// <summary><c>run.context_bound</c> only: <c>chat</c> | <c>issue</c> | <c>connector</c>.</summary>
+    [JsonPropertyName("origin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Origin { get; init; }
 }
 
 public sealed class RunEventsResponse
@@ -370,6 +521,10 @@ public sealed class RunEventsResponse
     [JsonPropertyName("run_id")] public required string RunId { get; init; }
     [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
     [JsonPropertyName("events")] public List<RunEventDto> Events { get; init; } = new();
+
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
 }
 
 public sealed class InternalCellEvaluateRequest
@@ -622,6 +777,33 @@ public sealed class InternalAwaitHuman
     public string? ActionKey { get; init; }
 
     [JsonPropertyName("expires_at_ms")] public required long ExpiresAtMs { get; init; }
+
+    /// <summary>The open questions, each with suggested answers (<c>desktop-requirements</c> <c>ask</c>).</summary>
+    [JsonPropertyName("questions")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<WaitQuestion>? Questions { get; init; }
+}
+
+/// <summary>
+/// The optional body of a <c>complete</c> decision. Only <c>desktop-requirements</c> sends one:
+/// the accepted requirements document (kept on the computer; the cell holds its hash).
+/// Every other workflow still writes the unit form <c>{"kind":"complete"}</c>.
+/// </summary>
+public sealed class CompleteBody
+{
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+
+    [JsonPropertyName("document")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DocumentSummary? Document { get; init; }
+
+    /// <summary>True when the document went ahead on stated assumptions (questions skipped or the round cap hit).</summary>
+    [JsonPropertyName("assumed")] public bool Assumed { get; init; }
+
+    /// <summary>The workflow the client should start next with this document (e.g. <c>desktop-issue-cycle</c>).</summary>
+    [JsonPropertyName("next_workflow_id")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? NextWorkflowId { get; init; }
 }
 
 // ─── InternalCellDecision (adjacently tagged: kind + body) ──────────────────
@@ -644,7 +826,7 @@ public abstract record InternalCellDecision
         public override string Kind => KindExecute;
     }
 
-    public sealed record Complete : InternalCellDecision
+    public sealed record Complete(CompleteBody? Body = null) : InternalCellDecision
     {
         public override string Kind => KindComplete;
     }
@@ -694,7 +876,8 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
         return kind switch
         {
             InternalCellDecision.KindExecute => new InternalCellDecision.Execute(Body<InternalStep>()),
-            InternalCellDecision.KindComplete => new InternalCellDecision.Complete(),
+            InternalCellDecision.KindComplete => new InternalCellDecision.Complete(
+                body.ValueKind == JsonValueKind.Object ? body.Deserialize<CompleteBody>(options) : null),
             InternalCellDecision.KindNotDelivered => new InternalCellDecision.NotDelivered(),
             InternalCellDecision.KindEscalate => new InternalCellDecision.Escalate(Body<EscalationDirective>()),
             InternalCellDecision.KindHalt => new InternalCellDecision.Halt(Body<HaltReason>()),
@@ -730,6 +913,10 @@ public sealed class InternalCellDecisionConverter : JsonConverter<InternalCellDe
                 writer.WritePropertyName("body");
                 JsonSerializer.Serialize(writer, w.Wait, options);
                 break;
+            case InternalCellDecision.Complete { Body: { } completeBody }:
+                writer.WritePropertyName("body");
+                JsonSerializer.Serialize(writer, completeBody, options);
+                break;
             case InternalCellDecision.Complete:
             case InternalCellDecision.NotDelivered:
                 break; // unit variants: {"kind":"complete"} / {"kind":"not_delivered"}
@@ -745,6 +932,11 @@ public sealed class InternalCellDirectiveResponse
     [JsonPropertyName("workflow_version")] public required string WorkflowVersion { get; init; }
     [JsonPropertyName("pack_version")] public required string PackVersion { get; init; }
     [JsonPropertyName("decision")] public required InternalCellDecision Decision { get; init; }
+
+    /// <summary>The run's device, thread, project and request, when the start named them.</summary>
+    [JsonPropertyName("run_context")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public RunContext? RunContext { get; init; }
 }
 
 public sealed class Finding
@@ -796,6 +988,8 @@ public static class BrainCellWire
     public const string PathRespond = "/internal/brain/v1/workflows/respond";
     public const string PathEvents = "/internal/brain/v1/workflows/events";
     public const string PathEvaluate = "/internal/brain/v1/workflows/evaluate";
+    public const string PathActive = "/internal/brain/v1/workflows/active";
+    public const string PathCancel = "/internal/brain/v1/workflows/cancel";
     public const string PathOrcDecide = "/internal/brain/v1/orc/decide";
     public const string PathHealth = "/internal/brain/v1/health";
 

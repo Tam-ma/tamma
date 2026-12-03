@@ -46,10 +46,7 @@ public class DesktopCycleInitActivity : CodeActivity
         var initial = DesktopCyclePolicy.Initial(issueJson, isChild, timeoutSeconds, protocolVersion);
         CycleStateJson.Set(context, DesktopCyclePolicy.Serialize(initial));
 
-        DesktopEventLedger.Append(
-            context,
-            DesktopRunEventKinds.RunStarted,
-            stageId: initial.Stage);
+        RunContextRules.RecordStart(context, initial.Stage);
 
         DesktopEventLedger.Append(
             context,
