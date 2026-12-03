@@ -76,6 +76,8 @@ public class MachineryInventoryTests
         "effect:pricing.backfill.run",
         // release: start the release workflow on command (machinery).
         "effect:release.run.start",
+        // access flows: answer an access request (machinery).
+        "effect:access.request.decide",
         // db flow: resume a database step's human approval (machinery).
         "effect:db.approval.resume",
         "effect:billing.webhook.receive",
@@ -184,7 +186,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(80, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:workflow.tenant.start = 80");
+        MachineryInventory.Should().HaveCount(81, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

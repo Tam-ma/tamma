@@ -75,7 +75,8 @@ public class RolePhaseMapTests
         // debug flows — 97 → 99: devops collect-telemetry, tester generate-test-data.
         // db flow — 99 → 102: developer query-data and write-migration, senior_developer review-migration.
         // logging flows — 102 → 104: developer add-observability, devops plan-observability.
-        RolePhaseMap.ValidActions.Should().HaveCount(104);
+        // access flows — 104 → 106: devops access-server, developer access-user-data.
+        RolePhaseMap.ValidActions.Should().HaveCount(106);
     }
 
     [Test]

@@ -139,13 +139,16 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CommandExecution_has_the_3_expected_members()
+    public void CommandExecution_has_the_7_expected_members()
     {
         WiresIn(ActionGroup.CommandExecution).Should().BeEquivalentTo(new[]
         {
             "tool:shell_execute", "effect:process.spawn",
             // 2 → 3 (db flow): + query-data (the agent runs database statements).
             "agent-action:query-data",
+            // 3 → 7 (access flows): the server shell gate and run, the user-data gate and run.
+            "effect:shell.open", "agent-action:access-server",
+            "effect:user-data.access", "agent-action:access-user-data",
         });
     }
 
@@ -310,7 +313,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void PlatformAutomation_has_the_51_expected_members()
+    public void PlatformAutomation_has_the_82_expected_members()
     {
         var expected = new List<string>
         {
@@ -343,6 +346,7 @@ public class ActionGroupMembershipTests
             "effect:orchestrator.config.delete",
             "effect:pricing.backfill.run",
             "effect:release.run.start",
+            "effect:access.request.decide",
             // db flow: resume a database step's human approval (machinery).
             "effect:db.approval.resume",
             "effect:billing.webhook.receive",
@@ -380,12 +384,12 @@ public class ActionGroupMembershipTests
         // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
         // 78 → 79 (release: + effect:release.run.start).
         // 79 → 80 (db flow: + effect:db.approval.resume).
-        expected.Should().HaveCount(81, "1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 6 billing effects + 35 automation + 11 platform tasks");
+        expected.Should().HaveCount(82, "1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 6 billing effects + 35 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_281()
+    public void The_per_group_counts_sum_to_300()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -423,7 +427,7 @@ public class ActionGroupMembershipTests
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 10,
             [ActionGroup.CodeWrite] = 1,
-            [ActionGroup.CommandExecution] = 3, // 2 → 3 (db flow: + query-data)
+            [ActionGroup.CommandExecution] = 7, // 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
             [ActionGroup.CiAndTest] = 4,
             [ActionGroup.SourceControlRead] = 2,
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
@@ -446,7 +450,9 @@ public class ActionGroupMembershipTests
             // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
             // 78 → 79 (release: + effect:release.run.start).
             // 79 → 80 (db flow: + effect:db.approval.resume).
-            [ActionGroup.PlatformAutomation] = 81,
+            // 80 → 81 (access flows: + effect:access.request.decide).
+            // 81 → 82 (+ effect:workflow.tenant.start).
+            [ActionGroup.PlatformAutomation] = 82,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -479,8 +485,9 @@ public class ActionGroupMembershipTests
         // 278 → 291 (db flow): authoring +1, review-and-acceptance +1, command-execution +1,
         // deploy-control +9, platform-automation +1.
         // 291 → 294 (logging flows): authoring +1 (add-observability), planning-and-analysis +1 (plan-observability), deploy-control +1 (observability.setup).
-        // 294 → 295: platform-automation +1 (workflow.tenant.start).
-        counts.Values.Sum().Should().Be(295);
+        // 294 → 299 (access flows): command-execution +4, platform-automation +1.
+        // 299 → 300: platform-automation +1 (workflow.tenant.start).
+        counts.Values.Sum().Should().Be(300);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }
