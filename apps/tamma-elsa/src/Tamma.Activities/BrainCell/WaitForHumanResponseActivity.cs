@@ -61,6 +61,9 @@ public class WaitForHumanResponseActivity : Activity
     [Input(Description = "JSON array of allowed choice objects ([{\"id\":\"approve\",\"label\":\"Approve\"}])")]
     public Input<string?> OptionsJson { get; set; } = new((string?)null);
 
+    [Input(Description = "Optional JSON array of open questions ([{\"id\":\"q1\",\"text\":\"...\",\"options\":[\"...\"]}])")]
+    public Input<string?> QuestionsJson { get; set; } = new((string?)null);
+
     [Input(Description = "Optional action key when pausing for per-action approval")]
     public Input<string?> ActionKey { get; set; } = new((string?)null);
 
@@ -102,6 +105,7 @@ public class WaitForHumanResponseActivity : Activity
         var reasonCode = ReasonCode.GetOrDefault(context);
         var options = ParseOptions(OptionsJson.GetOrDefault(context));
         var actionKey = ActionKey.GetOrDefault(context);
+        var questions = ParseQuestions(QuestionsJson.GetOrDefault(context));
 
         var timeoutSeconds = TimeoutSeconds.GetOrDefault(context);
         var noTimeout = timeoutSeconds == NoTimeout;
@@ -138,6 +142,7 @@ public class WaitForHumanResponseActivity : Activity
             Options = options,
             ActionKey = string.IsNullOrWhiteSpace(actionKey) ? null : actionKey,
             ExpiresAtMs = noTimeout ? null : expiresAtMs,
+            Questions = questions.Count > 0 ? questions : null,
         };
         context.WorkflowExecutionContext.Properties[DesktopStepMailbox.DirectiveProperty] =
             DesktopStepMailbox.Serialize(directive);
@@ -244,6 +249,22 @@ public class WaitForHumanResponseActivity : Activity
 
         _logger?.LogInformation("Brain human wait {WaitId} at stage {Stage}: expired", waitId, stage);
         await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
+    }
+
+    private static List<DesktopWaitQuestion> ParseQuestions(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return new();
+        try
+        {
+            return JsonSerializer.Deserialize<List<DesktopWaitQuestion>>(json, DesktopStepMailbox.Json)?
+                .Where(q => q is not null && !string.IsNullOrWhiteSpace(q.Id) && !string.IsNullOrWhiteSpace(q.Text))
+                .Select(q => q with { Options = q.Options ?? Array.Empty<string>() })
+                .ToList() ?? new();
+        }
+        catch (JsonException)
+        {
+            return new();
+        }
     }
 
     private static List<DesktopWaitOption> ParseOptions(string? json)
