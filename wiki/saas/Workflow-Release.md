@@ -78,7 +78,7 @@ The commits since the last release set the lowest bump:
 
 - **Human merge.** A person merges the release PR on the platform. No step in the flow merges it, whatever the autonomy level. To reject a release, close the PR; the run ends `needs_human` when the wait runs out.
 - **Action gate.** Publishing the release is outward-facing, so the flow asks the action governance about `effect:git.release.create` (`CheckActionGateActivity`) after the merge and before the tag. Only an automated answer publishes. "Requires a person", "denied" or an unreadable gate ends the run as `needs_human`: the PR has merged, so a person tags and publishes by hand. The API's `POST /releases` route checks the same key again.
-- **Deployment.** [Deployment Pipeline](Workflow-Deployment-Pipeline) runs its own dev, staging and production gates. Given `releaseTag`, it cuts no second release.
+- **Deployment.** [Deployment Pipeline](Workflow-Deployment-Pipeline) runs its own dev, staging and production gates. Given `releaseTag`, it cuts no second release. The deployment has no issue, so a gate that asks a person is keyed on the tag: answer it with `POST /api/adl/deploy-approval/resume`, for example `{"repository": "acme/app", "releaseTag": "v1.4.0", "stage": "production", "decision": "approve"}` (see [Answering an approval](Workflow-Deployment-Pipeline#answering-an-approval)). Set `stage` to the stage that is waiting (`dev`, `staging` or `production`). Unanswered, the gate escalates as needing a person after `Deployment:ApprovalEscalationMinutes` (24 hours by default) and keeps waiting. A rejection ends the run `deploy_failed`.
 
 ## Roles and actions
 
@@ -140,7 +140,6 @@ The starting read needs the latest release, commit listing and issue listing. Gi
 - No retry of an unreadable plan reply, and no automatic fix of a failing release CI.
 - A `/tamma release` issue comment does not start a run yet.
 - A closed (rejected) release PR is noticed only when the merge wait runs out.
-- The deployment it starts has no issue. A production gate that asks a person there cannot be answered from the approval endpoint yet, which needs an issue number.
 - The `release.schedule` key in `.tamma/config.json` is not read. The schedule is a tenant schedule.
 
 ---
