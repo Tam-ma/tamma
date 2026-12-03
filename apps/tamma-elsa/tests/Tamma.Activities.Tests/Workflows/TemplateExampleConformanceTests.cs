@@ -378,6 +378,8 @@ public class TemplateExampleConformanceTests
             // ---- debug flows: runner runs whose answer is a .tamma/report.json the flow reads ----
             [("devops", "collect-telemetry")] = "telemetry report {telemetry, evidence, missingSignal, attached} read by DebugFlows.ParseTelemetry; no document type",
             [("developer", "plan-debugging")] = "rebuild report {enoughSignal, path, requestSequence, dataShape, missingSignal} read by DebugFlows.ParseRebuild; no document type",
+            [("devops", "access-server")] = "session report {opened, closed, mode, commands, failedCommands, missing, summary} read by AccessFlows.ParseReport; no document type",
+            [("developer", "access-user-data")] = "session report {opened, closed, mode, rows, missing, summary} read by AccessFlows.ParseReport; no document type",
             [("tester", "generate-test-data")] = "fixtures committed on the runner plus a {reproduced, how} report read by DebugFlows.ParseReproduce; no document type",
             [("developer", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
             [("devops", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",
