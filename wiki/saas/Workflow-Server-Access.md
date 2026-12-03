@@ -52,8 +52,8 @@ Start
 | Step | Role / action | What it does |
 |---|---|---|
 | Check | — | The host, purpose, mode (`read-only` by default, or `write`) and a duration above zero are required. There is no fixed duration cap: the agent asks for what the task needs and the approver sees it. Text that looks like user data or a secret is refused, because it would land in the approval comment. |
-| Gate | `effect:shell.open` (level 80) | A refusal stops the flow. The flow opens alone only when the table says auto and the gate automates. |
-| Approval | a person | A comment on the task's issue shows the request and its id. A tenant owner or admin answers with `POST /api/access/requests/{requestId}/decision` and `{"decision": "approve"}` or `"reject"`. There is no timeout: nothing is open while it waits. |
+| Gate | `effect:shell.open` (level 80) | A refusal stops the flow. The flow opens alone only when the table says auto and the gate automates; a gate that cannot be read means a person decides. |
+| Approval | a person | A comment on the task's issue shows the request and its id. A tenant owner or admin answers with `POST /api/access/requests/{requestId}/decision` and `{"decision": "approve"}` or `"reject"`; any other caller, including a service key, gets 403. There is no timeout: nothing is open while it waits. |
 | Session | `devops` / `access-server` | Runs in the customer's runner with a read-only checkout (task `investigate`: no git token, no commit). The agent uses the access path the project already uses (its broker, bastion or session manager), stays inside the mode and duration, and closes the session. |
 | Finding or alert | — | A missing practice files a `tamma:access` finding. A session that may still be open files a `tamma:access` alert issue so a person closes it. |
 

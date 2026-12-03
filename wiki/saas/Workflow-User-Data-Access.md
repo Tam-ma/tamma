@@ -51,7 +51,7 @@ Start
 |---|---|---|
 | Check | — | The reason, scope (tables, columns, a row filter), mode (`read-only` by default, or `write`) and a duration above zero are required. There is no fixed duration cap: the agent asks for what the task needs and the approver sees it. Text that looks like user data or a secret is refused. |
 | Gate | `effect:user-data.access` | A refusal stops the flow. Anything else goes to a person. |
-| Approval | a person | A comment on the task's issue shows the request and its id. A tenant owner or admin answers with `POST /api/access/requests/{requestId}/decision`. The API sends the approver and the org's member count; in prod a self-approval counts as a rejection when the org has more than one person. |
+| Approval | a person | A comment on the task's issue shows the request and its id. A tenant owner or admin answers with `POST /api/access/requests/{requestId}/decision`. Only a tenant owner or admin may answer (a service key gets 403). The API sends the approver and the org's member count. In prod, when the org has more than one person, a self-approval or a request with no `requestedBy` counts as a rejection. |
 | Session | `developer` / `access-user-data` | Runs in the customer's runner with a read-only checkout (task `investigate`). The agent gets scoped, short-lived access through the project's own access path, stays inside the scope, mode and duration, reports counts only, and revokes the access. |
 | Finding or alert | — | A missing practice files a `tamma:access` finding. Access that may still be open files a `tamma:access` alert issue so a person revokes it. |
 

@@ -49,9 +49,10 @@ public class AccessEndpointsTests
         return tc.Object;
     }
 
-    private static ITenantMembershipRepository Members(int count)
+    private static ITenantMembershipRepository Members(int count, string? role = "admin")
     {
         var repo = new Mock<ITenantMembershipRepository>();
+        repo.Setup(r => r.GetRoleAsync(It.IsAny<Guid>(), It.IsAny<Guid>())).ReturnsAsync(role);
         repo.Setup(r => r.ListByTenantAsync(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<int>()))
             .ReturnsAsync((new List<TenantMembership>(), count));
         return repo.Object;
@@ -93,6 +94,30 @@ public class AccessEndpointsTests
         body.GetProperty("decision").GetString().Should().Be("approve");
         body.GetProperty("approverUserId").GetString().Should().Be(user.ToString());
         body.GetProperty("memberCount").GetInt32().Should().Be(3);
+    }
+
+    [TestCase("member")]
+    [TestCase(null)]
+    public async Task Decide_RefusesAnyoneButAnOwnerOrAdmin(string? role)
+    {
+        var (factory, handler) = Engine();
+        var result = await AccessEndpoints.Decide("abc", new AccessEndpoints.DecisionRequest("approve"),
+            Tenant(Guid.NewGuid()), Members(2, role), factory, Caller(Guid.NewGuid()), CancellationToken.None);
+
+        (await StatusOf(result)).Should().Be(403);
+        handler.Path.Should().BeNull();
+    }
+
+    [Test]
+    public async Task Decide_RefusesACallerWithNoUserId()
+    {
+        var (factory, handler) = Engine();
+        var keyOnly = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim("scope", "workflows:manage") }, "ApiKey"));
+        var result = await AccessEndpoints.Decide("abc", new AccessEndpoints.DecisionRequest("approve"),
+            Tenant(Guid.NewGuid()), Members(2), factory, keyOnly, CancellationToken.None);
+
+        (await StatusOf(result)).Should().Be(403);
+        handler.Path.Should().BeNull();
     }
 
     [TestCase(true, "maybe", "abc")]

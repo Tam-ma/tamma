@@ -38,8 +38,16 @@ public static class AccessEndpoints
         if (string.IsNullOrWhiteSpace(requestId) || requestId.Length > 64)
             return Results.BadRequest(new { error = "requestId is required" });
 
-        var (_, memberCount) = await memberships.ListByTenantAsync(tenantId, 1, 0).ConfigureAwait(false);
+        // Only a known tenant owner or admin answers; a caller with no user id (a service key)
+        // or another role is refused.
         var approverUserId = AdlEndpoints.ResolveApproverUserId(principal);
+        if (approverUserId == Guid.Empty)
+            return Results.Json(new { error = "a tenant owner or admin must answer" }, statusCode: StatusCodes.Status403Forbidden);
+        var role = await memberships.GetRoleAsync(tenantId, approverUserId).ConfigureAwait(false);
+        if (role is not (Authorization.TenantRoleHierarchy.Owner or Authorization.TenantRoleHierarchy.Admin))
+            return Results.Json(new { error = "a tenant owner or admin must answer" }, statusCode: StatusCodes.Status403Forbidden);
+
+        var (_, memberCount) = await memberships.ListByTenantAsync(tenantId, 1, 0).ConfigureAwait(false);
 
         var engine = httpClientFactory.CreateClient(ElsaClientName);
         using var response = await engine.PostAsJsonAsync(ResumePath, new
@@ -48,7 +56,7 @@ public static class AccessEndpoints
             requestId = requestId.Trim(),
             decision,
             approver = AdlEndpoints.ResolveApprover(principal),
-            approverUserId = approverUserId == Guid.Empty ? "" : approverUserId.ToString(),
+            approverUserId = approverUserId.ToString(),
             memberCount,
         }, ct).ConfigureAwait(false);
         var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);

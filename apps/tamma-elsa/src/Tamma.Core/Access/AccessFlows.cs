@@ -146,18 +146,17 @@ public static class AccessFlows
     public static bool ServerOpensAlone(string? environment)
         => AccessTable.Shell(environment) == DebugAccess.Auto;
 
-    /// <summary>The approver's decision, checked. Approve only counts when, for prod user
-    /// data in an org of more than one person, the approver is not the requester.
-    /// An unknown requester (the agent asked on its own) counts as someone else.</summary>
+    /// <summary>The approver's decision, checked. Approve only counts when the approver is
+    /// known, and, for prod user data in an org of more than one person, the requester is known
+    /// and is not the approver. Anything missing fails closed.</summary>
     public static string CheckDecision(string? decision, bool needsSecondPerson, string? requestedBy, string? approverUserId)
     {
         var d = decision?.Trim().ToLowerInvariant();
         if (d != "approve") return Decision.Rejected;
-        if (needsSecondPerson
-            && !string.IsNullOrWhiteSpace(requestedBy)
-            && string.Equals(requestedBy.Trim(), approverUserId?.Trim(), StringComparison.OrdinalIgnoreCase))
-            return Decision.SelfApproval;
-        return Decision.Approved;
+        if (!Guid.TryParse(approverUserId, out var approver) || approver == Guid.Empty) return Decision.UnknownPerson;
+        if (!needsSecondPerson) return Decision.Approved;
+        if (!Guid.TryParse(requestedBy, out var requester) || requester == Guid.Empty) return Decision.UnknownPerson;
+        return requester == approver ? Decision.SelfApproval : Decision.Approved;
     }
 
     /// <summary>The checked approval decisions.</summary>
@@ -166,6 +165,7 @@ public static class AccessFlows
         public const string Approved = "approved";
         public const string Rejected = "rejected";
         public const string SelfApproval = "self-approval";
+        public const string UnknownPerson = "unknown-person";
     }
 
     /// <summary>The comment posted on the issue so a person can approve. It names the request
@@ -323,7 +323,7 @@ public static class AccessFlows
             _ => "the run ended without a readable report, so Tamma cannot tell whether access is still open",
         };
         return Draft(
-            $"Access: check and close {kind} access to {target} in {env}",
+            $"Access: check and close {kind} access in {env} (request {requestId})",
             (issueNumber > 0 ? $"While working on #{issueNumber}, " : "") +
             $"{what} (request `{requestId}`).\n\n" +
             "Check the project's access log for this request, revoke any session or account that is still open, " +

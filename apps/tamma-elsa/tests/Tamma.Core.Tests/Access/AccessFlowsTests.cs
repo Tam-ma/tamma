@@ -90,8 +90,18 @@ public class AccessFlowsTests
         AccessFlows.CheckDecision("approve", true, me, me).Should().Be(AccessFlows.Decision.SelfApproval);
         AccessFlows.CheckDecision("approve", true, me, Guid.NewGuid().ToString()).Should().Be(AccessFlows.Decision.Approved);
         AccessFlows.CheckDecision("approve", false, me, me).Should().Be(AccessFlows.Decision.Approved);
-        // The agent asked on its own: any owner or admin is someone else.
-        AccessFlows.CheckDecision("approve", true, "", me).Should().Be(AccessFlows.Decision.Approved);
+        AccessFlows.CheckDecision("approve", true, me.ToUpperInvariant(), me).Should().Be(AccessFlows.Decision.SelfApproval);
+    }
+
+    [Test]
+    public void Decision_UnknownPeople_FailClosed()
+    {
+        var me = Guid.NewGuid().ToString();
+        // No requester on a second-person request: Tamma cannot tell who asked.
+        AccessFlows.CheckDecision("approve", true, "", me).Should().Be(AccessFlows.Decision.UnknownPerson);
+        // No approver id (a service key): never an approval.
+        AccessFlows.CheckDecision("approve", false, me, "").Should().Be(AccessFlows.Decision.UnknownPerson);
+        AccessFlows.CheckDecision("approve", false, me, Guid.Empty.ToString()).Should().Be(AccessFlows.Decision.UnknownPerson);
     }
 
     [TestCase("reject")]
@@ -180,6 +190,9 @@ public class AccessFlowsTests
         }
         finding.Should().Contain("backup").And.Contain("audit logging");
         alert.Should().Contain("req1").And.Contain("not closed");
+        // The alert title names the request, never the target, so each alert is its own issue.
+        JsonDocument.Parse(alert).RootElement[0].GetProperty("title").GetString()
+            .Should().Contain("req1").And.NotContain("api-1");
     }
 
     [Test]

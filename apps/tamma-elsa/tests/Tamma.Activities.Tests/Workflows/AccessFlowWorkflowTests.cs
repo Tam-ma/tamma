@@ -124,6 +124,10 @@ public class AccessFlowWorkflowTests
     }
 
     [Test]
+    public void AnUnreadableGate_IsNeverAGrant()
+        => Source("ServerAccessWorkflow.cs").Should().Contain("gateOutcome.Get(ctx) != CheckActionGateActivity.OutcomeUnavailable");
+
+    [Test]
     public void UserData_NeverOpensAlone()
     {
         var src = Source("ServerAccessWorkflow.cs");

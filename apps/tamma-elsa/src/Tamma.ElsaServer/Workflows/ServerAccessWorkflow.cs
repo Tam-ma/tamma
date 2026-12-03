@@ -90,7 +90,7 @@ public class ServerAccessWorkflow : AccessWorkflowBase
 ///
 /// <para>Inputs: <c>repository, issueNumber, issueTitle, environment, reason, scope, mode
 /// (read-only | write), durationMinutes, requestedBy (user id of the person who asked for the
-/// task), baseBranch, conventions, tenantId</c>. Outputs: <c>success</c>, <c>status</c>
+/// task; required for prod in an org of more than one person, or no approval counts), baseBranch, conventions, tenantId</c>. Outputs: <c>success</c>, <c>status</c>
 /// (done | refused | rejected | needs-human | failed), <c>environment</c>, <c>requestId</c>,
 /// <c>summary</c> (the agent's note, only when clean), <c>findingIssue</c>, <c>reason</c>,
 /// <c>error</c>.</para>
@@ -327,7 +327,10 @@ public abstract class AccessWorkflowBase : WorkflowBase
         };
         gate.SetDisplayText("Check Access Gate");
         var setGateDenied = End("SetAccessGateDenied", "Gate Denied", AccessFlows.Status.Refused, _ => Reason.GateDenied);
-        var opensAlone = new FlowDecision(ctx => spec.OpensAlone(environment.Get(ctx) ?? DebugEnvironment.Prod))
+        // An unreadable gate ("unavailable" still takes the Automated edge) is not a grant: a
+        // person decides.
+        var opensAlone = new FlowDecision(ctx => spec.OpensAlone(environment.Get(ctx) ?? DebugEnvironment.Prod)
+            && gateOutcome.Get(ctx) != CheckActionGateActivity.OutcomeUnavailable)
         { Id = "AccessOpensAlone", Name = "Table Says Auto?" };
         opensAlone.SetDisplayText("Table Says Auto?");
 
