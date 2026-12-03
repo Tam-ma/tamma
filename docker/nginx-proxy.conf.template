@@ -259,10 +259,12 @@ server {
 }
 
 # =============================================================================
-# elsa.tamma.dev — ELSA Studio + Server API (RBAC: admin/owner only)
+# elsa.tamma.dev — ELSA Studio + Server API (platform admins only)
 #
 # Auth: Role-check endpoint validates tamma_session JWT cookie and verifies
-# the user's role has 'elsa:access' permission (admin or owner).
+# the user is a platform admin (platformRole=platform_admin). The proxy
+# injects the engine's admin API key, so a tenant admin/owner must not reach
+# it; tenants start workflows via POST /api/workflows/definitions/{id}/start.
 # Users without a valid session are redirected to GitHub OAuth login.
 # Users with insufficient role see a 403 page.
 #
@@ -346,8 +348,7 @@ server {
     # Tamma.Api→engine hop (http://elsa-server:5000), which presents the Elsa
     # admin API key directly — it must NEVER be reachable from the public
     # internet. The general /elsa/api/ block below injects the admin API key for
-    # any dashboard admin/owner (of ANY tenant) who can pass /auth/role-check,
-    # which would let them bypass Tamma.Api's tenant scoping entirely. This more
+    # anyone who passes /auth/role-check (platform admins only). This more
     # specific prefix wins nginx's longest-match and hard-blocks the path.
     location /elsa/api/adl/ {
         return 404;
@@ -378,7 +379,7 @@ server {
         proxy_set_header Authorization "ApiKey $ELSA_ADMIN_API_KEY";
     }
 
-    # ----- ELSA Studio UI: RBAC-gated (admin/owner only) -----
+    # ----- ELSA Studio UI: platform admins only -----
     location / {
         auth_request /auth/role-check;
         error_page 401 = @oauth2_redirect;

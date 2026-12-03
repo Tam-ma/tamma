@@ -321,10 +321,13 @@ internal static class KnownUngovernedEndpoints
     // member effect:db.approval.resume — PinnedCount and PinHistory unmodified.
     // access flows — 281 → 282: POST /api/access/requests/{requestId}/decision, BORN .Governs-BOUND
     // to machinery member effect:access.request.decide — PinnedCount and PinHistory unmodified.
-    // project-setup — 282 → 285: POST /api/project-setup/{start,conventions} (machinery) and
+    // Tenant workflow start — 282 → 283: POST /api/workflows/definitions/{definitionId}/start
+    // is a NEW in-scope mutating endpoint, BORN .Governs-BOUND to machinery member
+    // effect:workflow.tenant.start — PinnedCount and PinHistory are unmodified.
+    // project-setup — 283 → 286: POST /api/project-setup/{start,conventions} (machinery) and
     // POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap (enforced), all BORN .Governs-BOUND
     // — PinnedCount and PinHistory unmodified.
-    internal const int PinnedInScopeCount = 285;
+    internal const int PinnedInScopeCount = 286;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set
