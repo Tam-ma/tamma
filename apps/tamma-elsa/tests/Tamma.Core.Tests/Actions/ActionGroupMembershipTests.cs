@@ -46,7 +46,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void Authoring_has_the_25_expected_members()
+    public void Authoring_has_the_26_expected_members()
     {
         // Includes implement-infrastructure (43-3 D5.1 — the assignment most
         // likely to be overruled) and the write-tests family (D5.2).
@@ -65,6 +65,8 @@ public class ActionGroupMembershipTests
             "agent-action:resolve-conflicts",
             // 24 → 25 (debug-without-data): + generate-test-data.
             "agent-action:generate-test-data",
+            // 25 → 26 (db flow): + write-migration.
+            "agent-action:write-migration",
             "agent-action:write-regression-test", "agent-action:implement-infrastructure",
             "agent-action:design-system", "agent-action:plan-sprint",
             "agent-action:draft-user-flow", "agent-action:author-ui-spec",
@@ -72,7 +74,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void ReviewAndAcceptance_has_the_17_agent_plus_17_document_members()
+    public void ReviewAndAcceptance_has_the_18_agent_plus_17_document_members()
     {
         // 16 → 17 agent members (Story 41-1a: + review-design); 10 → 16 document
         // members (Story 41-1b: + acceptance-criteria, backlog-ordering,
@@ -87,6 +89,8 @@ public class ActionGroupMembershipTests
             "agent-action:plan-review-security", "agent-action:code-review-security",
             "agent-action:review-compliance", "agent-action:review-operability", "agent-action:review-docs",
             "agent-action:review-design",
+            // 17 → 18 agent members (db flow): + review-migration.
+            "agent-action:review-migration",
             "document-type:findings", "document-type:ambiguity-assessment", "document-type:clarification",
             "document-type:decomposition", "document-type:plan", "document-type:design",
             "document-type:review", "document-type:triage-decision", "document-type:diagnosis",
@@ -131,12 +135,14 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CommandExecution_has_the_6_expected_members()
+    public void CommandExecution_has_the_7_expected_members()
     {
         WiresIn(ActionGroup.CommandExecution).Should().BeEquivalentTo(new[]
         {
             "tool:shell_execute", "effect:process.spawn",
-            // 2 → 6 (access flows): the server shell gate and run, the user-data gate and run.
+            // 2 → 3 (db flow): + query-data (the agent runs database statements).
+            "agent-action:query-data",
+            // 3 → 7 (access flows): the server shell gate and run, the user-data gate and run.
             "effect:shell.open", "agent-action:access-server",
             "effect:user-data.access", "agent-action:access-user-data",
         });
@@ -235,7 +241,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void DeployControl_has_the_9_expected_members()
+    public void DeployControl_has_the_18_expected_members()
     {
         // implement-infrastructure is deliberately NOT here (43-3 D5.1).
         // 6 -> 10 (Story 43-12): the coarse effect:deploy.promote-prod is RETIRED and
@@ -248,6 +254,10 @@ public class ActionGroupMembershipTests
             "effect:deploy.dev", "effect:deploy.qa",
             "effect:deploy.staging", "effect:deploy.prod",
             "effect:deploy.rollback",
+            // 9 → 18 (db flow): the per-environment database keys.
+            "effect:db.read",
+            "effect:db.write.dev", "effect:db.write.qa", "effect:db.write.staging", "effect:db.write.prod",
+            "effect:db.migrate.dev", "effect:db.migrate.qa", "effect:db.migrate.staging", "effect:db.migrate.prod",
         });
     }
 
@@ -331,6 +341,8 @@ public class ActionGroupMembershipTests
             "effect:pricing.backfill.run",
             "effect:release.run.start",
             "effect:access.request.decide",
+            // db flow: resume a database step's human approval (machinery).
+            "effect:db.approval.resume",
             "effect:billing.webhook.receive",
             "effect:billing.webhook.replay",
             "effect:billing.subscription.checkout",
@@ -364,8 +376,8 @@ public class ActionGroupMembershipTests
         // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
         // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
         // 78 → 79 (release: + effect:release.run.start).
-        // 79 → 80 (access flows: + effect:access.request.decide).
-        expected.Should().HaveCount(80, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 access-decide effect + 6 billing effects + 35 automation + 11 platform tasks");
+        // 79 → 80 (db flow: + effect:db.approval.resume).
+        expected.Should().HaveCount(81, "1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 6 billing effects + 35 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
@@ -401,19 +413,18 @@ public class ActionGroupMembershipTests
         var counts = new Dictionary<ActionGroup, int>
         {
             [ActionGroup.PlanningAndAnalysis] = 38,
-            [ActionGroup.Authoring] = 25,
-            [ActionGroup.ReviewAndAcceptance] = 34,
+            [ActionGroup.Authoring] = 26, // 25 → 26 (db flow: + write-migration)
+            [ActionGroup.ReviewAndAcceptance] = 35, // 34 → 35 (db flow: + review-migration)
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 10,
             [ActionGroup.CodeWrite] = 1,
-            // 2 → 6 (access flows): + shell.open, access-server, user-data.access, access-user-data.
-            [ActionGroup.CommandExecution] = 6,
+            [ActionGroup.CommandExecution] = 7, // 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
             [ActionGroup.CiAndTest] = 4,
             [ActionGroup.SourceControlRead] = 2,
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
             [ActionGroup.SourceControlWrite] = 21,
             [ActionGroup.IssueTracking] = 25,
-            [ActionGroup.DeployControl] = 9,
+            [ActionGroup.DeployControl] = 18, // 9 → 18 (db flow: + 9 db keys)
             [ActionGroup.ExternalComms] = 2,
             [ActionGroup.ModelInvocation] = 8,
             [ActionGroup.Secrets] = 5,
@@ -428,8 +439,9 @@ public class ActionGroupMembershipTests
             // 71 → 72 (Story 34-10: + effect:pricing.backfill.run).
             // 77 → 78 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
             // 78 → 79 (release: + effect:release.run.start).
-            // 79 → 80 (access flows: + effect:access.request.decide).
-            [ActionGroup.PlatformAutomation] = 80,
+            // 79 → 80 (db flow: + effect:db.approval.resume).
+            // 80 → 81 (access flows: + effect:access.request.decide).
+            [ActionGroup.PlatformAutomation] = 81,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -459,8 +471,10 @@ public class ActionGroupMembershipTests
         // 276 → 275: deploy-control 10 → 9 (effect:deploy.uat retired).
         // 275 → 276 (release): platform-automation 78 → 79 (+effect:release.run.start).
         // 276 → 278 (debug flows): planning-and-analysis 37 → 38 (+collect-telemetry), authoring 24 → 25 (+generate-test-data).
-        // 278 → 283 (access flows): command-execution 2 → 6, platform-automation 79 → 80.
-        counts.Values.Sum().Should().Be(283);
+        // 278 → 291 (db flow): authoring +1, review-and-acceptance +1, command-execution +1,
+        // deploy-control +9, platform-automation +1.
+        // 291 → 296 (access flows): command-execution +4, platform-automation +1.
+        counts.Values.Sum().Should().Be(296);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

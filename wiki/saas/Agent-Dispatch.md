@@ -91,7 +91,7 @@ ExecuteAgentActivity
 
 ## A structured report from a run
 
-A plan can ask the agent to write `.tamma/report.json`. The runner passes it back as `report` in `result.json`: only from a successful run, and only when it is one JSON object of at most 64 KB (otherwise `null`). `WaitForAgentRunActivity` exposes it as `ReportJson`. The flow that asked for it checks the contents and treats a missing report as a failed run. [Dependency Updates](Workflow-Dependency-Updates) uses it for its scan and apply runs.
+A plan can ask the agent to write `.tamma/report.json`. The runner passes it back as `report` in `result.json`: only from a successful run, and only when it is one JSON object of at most 64 KB (otherwise `null`). `WaitForAgentRunActivity` exposes it as `ReportJson`. The flow that asked for it checks the contents and treats a missing report as a failed run. [Dependency Updates](Workflow-Dependency-Updates) uses it for its scan and apply runs; [Database](Workflow-Database) uses it for every database step (counts only, never row values).
 
 ## Role and action on a run
 

@@ -41,8 +41,9 @@ public class AgentActionTests
         // (senior_developer) + manage-regression (tester) + incident-rootcause (devops)).
         // branch-sync — 96 → 97: developer resolve-conflicts.
         // debug flows — 97 → 99: devops collect-telemetry, tester generate-test-data.
-        // access flows — 99 → 101: devops access-server, developer access-user-data.
-        Enum.GetValues<AgentAction>().Length.Should().Be(101);
+        // db flow — 99 → 102: query-data, write-migration, review-migration.
+        // access flows — 102 → 104: devops access-server, developer access-user-data.
+        Enum.GetValues<AgentAction>().Length.Should().Be(104);
     }
 
     [TestCase("context-scan", AgentAction.ContextScan)]

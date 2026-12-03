@@ -518,6 +518,34 @@ public class ActionPerformerCoverageSweepTests
                 "Debug flow runner run (debug-by-environment / debug-without-data)"));
         }
 
+        //        - agent-action:{query-data,write-migration,review-migration} -> db flow runs
+        var dbWorkflowCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.ElsaServer", "Workflows", "DbWorkflow.cs"));
+        foreach (var action in new[] { AgentAction.QueryData, AgentAction.WriteMigration, AgentAction.ReviewMigration })
+        {
+            if (!dbWorkflowCs.Contains($"AgentAction.{action}.ToWire()", StringComparison.Ordinal)) continue;
+            var wire = action.ToWire();
+            dispatchedActionWires.Add(wire);
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                $"agent-action:{wire}",
+                $"DbWorkflow -> runner agent run ({wire})"));
+        }
+
+        //        - effect:db.* -> DbWorkflow's access gate (DbAccess.GateKey builds the key per environment)
+        if (dbWorkflowCs.Contains("DbAccess.GateKey", StringComparison.Ordinal)
+            && dbWorkflowCs.Contains("CheckActionGateActivity", StringComparison.Ordinal))
+        {
+            foreach (var env in new[] { "dev", "qa", "staging", "prod" })
+            {
+                foreach (var kind in new[] { Tamma.Core.Db.DbKinds.Read, Tamma.Core.Db.DbKinds.Update, Tamma.Core.Db.DbKinds.Apply })
+                {
+                    var key = Tamma.Core.Db.DbAccess.GateKey(kind, env)!;
+                    performers.Add(new DerivedPerformer(PlaneDispatch, key, $"in-process DbWorkflow access gate ({kind}, {env})"));
+                }
+            }
+        }
+
         //        - the access flows' runner runs (server-access / user-data-access): devops
         //          access-server and developer access-user-data (task investigate), each behind
         //          its own in-process effect gate (effect:shell.open / effect:user-data.access).

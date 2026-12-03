@@ -352,6 +352,9 @@ public class MediationClientEffectSweepTests
                 "UserDataAccessWorkflow's access gate; the session itself runs in the customer's runner"),
             [ExternalEffect.AccessRequestDecide] = new(SiteKind.RouteOnly, null,
                 "POST /api/access/requests/{requestId}/decision — a tenant owner or admin answers an access request (machinery member), no TammaApiClient method"),
+            // db flow: a person answers a database step's approval wait (machinery member).
+            [ExternalEffect.DbApprovalResume] = new(SiteKind.RouteOnly, null,
+                "POST /api/adl/db-approval/resume — a tenant owner/admin approves or rejects a database step (machinery member), no TammaApiClient method"),
 
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
@@ -381,6 +384,17 @@ public class MediationClientEffectSweepTests
                 + "itself runs inside the LLM tool loop, so this gates the TRANSITION only"),
             [ExternalEffect.DeployRollback] = new(SiteKind.InProcess, null,
                 "DeploymentPipelineWorkflow's RollbackProduction branch; same tool-loop limitation as promote"),
+            // db flow — DbWorkflow's access gate (CheckActionGateActivity); the database step itself
+            // runs in the project's runner (agent task db-*).
+            [ExternalEffect.DbRead] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a read (runner task db-read)"),
+            [ExternalEffect.DbWriteDev] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a dev write (runner task db-write)"),
+            [ExternalEffect.DbWriteQa] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a qa write (runner task db-write)"),
+            [ExternalEffect.DbWriteStaging] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a staging write (runner task db-write)"),
+            [ExternalEffect.DbWriteProd] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a prod write (runner task db-write)"),
+            [ExternalEffect.DbMigrateDev] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a dev migration apply (runner task db-apply)"),
+            [ExternalEffect.DbMigrateQa] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a qa migration apply (runner task db-apply)"),
+            [ExternalEffect.DbMigrateStaging] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a staging migration apply (runner task db-apply)"),
+            [ExternalEffect.DbMigrateProd] = new(SiteKind.InProcess, null, "DbWorkflow's access gate before a prod migration apply (runner task db-apply)"),
             // Story 43-12 — RESERVED keys: real catalog rows at their zone levels with
             // no performer in the tree yet. deploy.qa has no pipeline stage
             // (dev -> staging -> prod); git.checks.bypass has nothing that bypasses
