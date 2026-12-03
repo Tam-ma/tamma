@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.9.0
+# tamma-runner-version: 1.9.1
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -19,6 +19,9 @@
 # variable from the verdict, the scan report, the log tail and the error text.
 
 set -uo pipefail
+# Files written here (agent output copies, result.json) are readable by the
+# runner user only.
+umask 077
 
 TAMMA_DIR="${TAMMA_DIR:-.tamma}"
 RESULT_PATH="${TAMMA_DIR}/result.json"
@@ -225,37 +228,58 @@ if [ "$SUCCESS" = true ] && [ -f "$REPORT_FILE" ] && [ ! -L "$REPORT_FILE" ] && 
   fi
 fi
 
-# ── Log summary ────────────────────────────────────────────────────────────
-LOG_SUMMARY=""
+# ── jq inputs ──────────────────────────────────────────────────────────────
+# Every text and JSON value reaches jq through a file, never argv: argv is
+# visible to every process on the runner, and these values are agent output,
+# reports and verdicts. printf (a shell builtin) and tail write the files, so
+# the values sit in no process's argv. Only numbers and booleans stay in argv.
+INPUT_DIR="${TAMMA_DIR}/collect-inputs"
+rm -rf "$INPUT_DIR"
+mkdir -p "$INPUT_DIR"
+printf '%s' "$TASK" > "${INPUT_DIR}/task"
+printf '%s' "$BRANCH" > "${INPUT_DIR}/branch_name"
+printf '%s' "$SESSION" > "${INPUT_DIR}/tamma_session_id"
+printf '%s' "$COMMIT_SHA" > "${INPUT_DIR}/commit_sha"
+printf '%s' "$ERROR_MESSAGE" > "${INPUT_DIR}/error_message"
+printf '%s' "$PROVIDER" > "${INPUT_DIR}/agent_provider"
+printf '%s' "$AGENT_VERSION" > "${INPUT_DIR}/agent_version"
+printf '%s' "$HYGIENE_OUTCOME" > "${INPUT_DIR}/hygiene_outcome"
+printf '%s' "$PUSH_OUTCOME" > "${INPUT_DIR}/push_outcome"
+printf '%s' "$REVIEW_JSON" > "${INPUT_DIR}/review.json"
+printf '%s' "$SECURITY_SCAN_JSON" > "${INPUT_DIR}/security_scan.json"
+printf '%s' "$REPORT_JSON" > "${INPUT_DIR}/report.json"
+# Log summary: the agent log's tail, straight from file to file.
+: > "${INPUT_DIR}/agent_log_summary"
 if [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -f "${TAMMA_DIR}/agent.log" ]; then
-  LOG_SUMMARY="$(tail -c "$MAX_LOG_CHARS" "${TAMMA_DIR}/agent.log")"
+  tail -c "$MAX_LOG_CHARS" "${TAMMA_DIR}/agent.log" > "${INPUT_DIR}/agent_log_summary"
 fi
 
 # ── Emit ───────────────────────────────────────────────────────────────────
 if command -v jq >/dev/null 2>&1; then
-  # jq owns all escaping: every value below is untrusted text (agent output,
-  # branch names, plan-derived paths).
+  # jq owns all escaping: every text value is untrusted (agent output, branch
+  # names, plan-derived paths). --slurpfile wraps a file's JSON in an array,
+  # hence the [0] below.
   jq -n \
     --argjson success "$SUCCESS" \
-    --arg task "$TASK" \
+    --rawfile task "${INPUT_DIR}/task" \
     --argjson issue_number "$ISSUE_NUMBER" \
-    --arg branch_name "$BRANCH" \
-    --arg tamma_session_id "$SESSION" \
+    --rawfile branch_name "${INPUT_DIR}/branch_name" \
+    --rawfile tamma_session_id "${INPUT_DIR}/tamma_session_id" \
     --rawfile files_raw "$FILES_FILE" \
     --argjson pr_number "$PR_NUMBER" \
-    --arg commit_sha "$COMMIT_SHA" \
-    --arg error_message "$ERROR_MESSAGE" \
-    --arg agent_log_summary "$LOG_SUMMARY" \
+    --rawfile commit_sha "${INPUT_DIR}/commit_sha" \
+    --rawfile error_message "${INPUT_DIR}/error_message" \
+    --rawfile agent_log_summary "${INPUT_DIR}/agent_log_summary" \
     --argjson tokens_used "$TOKENS" \
     --argjson duration_seconds "$DURATION" \
-    --arg agent_provider "$PROVIDER" \
-    --arg agent_version "$AGENT_VERSION" \
-    --argjson review "$REVIEW_JSON" \
-    --argjson security_scan "$SECURITY_SCAN_JSON" \
-    --argjson report "$REPORT_JSON" \
-    --arg hygiene_outcome "$HYGIENE_OUTCOME" \
+    --rawfile agent_provider "${INPUT_DIR}/agent_provider" \
+    --rawfile agent_version "${INPUT_DIR}/agent_version" \
+    --slurpfile review "${INPUT_DIR}/review.json" \
+    --slurpfile security_scan "${INPUT_DIR}/security_scan.json" \
+    --slurpfile report "${INPUT_DIR}/report.json" \
+    --rawfile hygiene_outcome "${INPUT_DIR}/hygiene_outcome" \
     --argjson hygiene_secrets "$HYGIENE_SECRETS" \
-    --arg push_outcome "$PUSH_OUTCOME" \
+    --rawfile push_outcome "${INPUT_DIR}/push_outcome" \
     '{
       success: $success,
       task: $task,
@@ -271,9 +295,9 @@ if command -v jq >/dev/null 2>&1; then
       duration_seconds: $duration_seconds,
       agent_provider: $agent_provider,
       agent_version: (if $agent_version == "" then null else $agent_version end),
-      review: $review,
-      security_scan: $security_scan,
-      report: $report,
+      review: $review[0],
+      security_scan: $security_scan[0],
+      report: $report[0],
       hygiene: (if $hygiene_outcome == "" then null else {
         workflow_id: "git-commit-push",
         step_id: "hygiene-check",
@@ -366,5 +390,8 @@ else
 }
 EOF
 fi
+
+# The copies made for jq were only inputs; result.json is what ships.
+rm -rf "$INPUT_DIR"
 
 echo "Wrote ${RESULT_PATH}."

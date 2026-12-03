@@ -623,6 +623,11 @@ public enum ExternalEffect
     [Wire("billing.subscription.cancel")] BillingSubscriptionCancel,
     [Wire("billing.subscription.seats")] BillingSubscriptionChangeSeats,
 
+    /// <summary><c>POST /api/workflows/definitions/{definitionId}/start</c> —
+    /// <c>TenantWorkflowStartEndpoints.Start</c>. Starts an allowlisted Elsa
+    /// workflow for the caller's tenant (machinery).</summary>
+    [Wire("workflow.tenant.start")] WorkflowTenantStart,
+
 }
 
 /// <summary><see cref="ExternalEffect"/> wire helper.</summary>

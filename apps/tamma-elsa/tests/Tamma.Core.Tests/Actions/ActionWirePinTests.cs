@@ -137,7 +137,8 @@ public class ActionWirePinTests
             "billing.subscription.checkout",
             "billing.subscription.change",
             "billing.subscription.cancel",
-            "billing.subscription.seats");
+            "billing.subscription.seats",
+            "workflow.tenant.start");
     }
 
     [Test]

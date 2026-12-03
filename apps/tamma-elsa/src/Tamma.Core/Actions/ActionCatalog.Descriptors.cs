@@ -865,6 +865,8 @@ public static partial class ActionCatalog
             "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/cancel — Cancel", machinery: true),
         Effect(ExternalEffect.BillingSubscriptionChangeSeats, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Update the subscription seat count", "Update the subscription seat count for the member tenant.",
             "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/seats — ChangeSeats", machinery: true),
+        Effect(ExternalEffect.WorkflowTenantStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start a tenant workflow", "Start an allowlisted workflow for the caller's tenant.",
+            "POST /api/workflows/definitions/{definitionId}/start — Start", machinery: true),
 
         // ── automation (27) — EscalatableToHuman=false for the whole plane ────
 
