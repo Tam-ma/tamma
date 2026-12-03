@@ -353,6 +353,9 @@ public class TemplateExampleConformanceTests
             [("developer", "query-data")] = "database steps on the runner; a .tamma/report.json read by DbWork.Parse* (counts only, no rows); no document type",
             [("developer", "write-migration")] = "migration files on the runner plus a .tamma/report.json read by DbWork.ParseMigration; no document type",
             [("senior_developer", "review-migration")] = "a {decision, concerns} .tamma/report.json read by DbWork.ParseReview; no document type",
+            // ---- logging flows: the agent edits files on the runner; the plan run's report is a runner file ----
+            [("developer", "add-observability")] = "file edits on the runner (logging code and its test); add-logging reads only the run's success flag",
+            [("devops", "plan-observability")] = "a plan document in the repo plus a .tamma/report.json {backend, summary, cost, planPath} read by ObservabilityPlan.Parse; no document type",
             // ---- release: the plan reply is a small {bump, blockers, summary} object the release flow reads ----
             [("project_manager", "coordinate-release")] = "release plan {bump, blockers, summary} read by ReleasePlan.ParsePlan; no document type",
             // ---- debug flows: runner runs whose answer is a .tamma/report.json the flow reads ----
@@ -430,7 +433,7 @@ public class TemplateExampleConformanceTests
             [("senior_developer", "triage-technical")] = "technical-triage lens on the retired P0-P3 / severity / ownerRole vocabulary; no document type claims it",
 
             // ---- operational assessments on the retired triage vocabulary ------------
-            [("devops", "monitor-health")] = "health report on the retired P0-P3 / severity / ownerRole vocabulary; no document type claims it",
+            [("devops", "monitor-health")] = "prod-logging-setup's read-only check on the legacy code-review issue wire (a review run's verdict); no document type claims it",
             [("devops", "assess-capacity")] = "capacity report on the retired P0-P3 / severity / ownerRole vocabulary; no document type claims it",
 
             // ---- cell-local diagnosis-shaped analyses --------------------------------

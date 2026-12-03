@@ -74,7 +74,8 @@ public class RolePhaseMapTests
         // branch-sync — 96 → 97: developer resolve-conflicts.
         // debug flows — 97 → 99: devops collect-telemetry, tester generate-test-data.
         // db flow — 99 → 102: developer query-data and write-migration, senior_developer review-migration.
-        RolePhaseMap.ValidActions.Should().HaveCount(102);
+        // logging flows — 102 → 104: developer add-observability, devops plan-observability.
+        RolePhaseMap.ValidActions.Should().HaveCount(104);
     }
 
     [Test]

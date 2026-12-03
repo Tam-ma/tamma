@@ -121,7 +121,9 @@ public static class RolePhaseMap
                 AgentAction.ResolveConflicts,
                 // db flow — database steps and migrations.
                 AgentAction.QueryData,
-                AgentAction.WriteMigration),
+                AgentAction.WriteMigration,
+                // add-logging — add the missing log, span or metric.
+                AgentAction.AddObservability),
 
             // tester — QA, test engineering
             [AgentRole.Tester] = FreezeSet(
@@ -170,7 +172,9 @@ public static class RolePhaseMap
                 // the triage-panel review lens).
                 AgentAction.IncidentRootcause,
                 // debug-by-environment — read logs, metrics and traces.
-                AgentAction.CollectTelemetry),
+                AgentAction.CollectTelemetry,
+                // prod-logging-setup — plan production observability.
+                AgentAction.PlanObservability),
 
             // tech_writer — documentation
             [AgentRole.TechWriter] = FreezeSet(
