@@ -116,7 +116,9 @@ public static class RolePhaseMap
                 // Story 39-15 (D5) — the split Findings-producing triage-context cell.
                 AgentAction.TriageContextScan,
                 // branch-sync — resolve merge conflicts with the base branch.
-                AgentAction.ResolveConflicts),
+                AgentAction.ResolveConflicts,
+                // add-logging — add the missing log, span or metric.
+                AgentAction.AddObservability),
 
             // tester — QA, test engineering
             [AgentRole.Tester] = FreezeSet(
@@ -161,7 +163,9 @@ public static class RolePhaseMap
                 AgentAction.ReviewOperability,
                 // Story 41-1a — 41-22's Diagnosis producer (diagnose-incident stays
                 // the triage-panel review lens).
-                AgentAction.IncidentRootcause),
+                AgentAction.IncidentRootcause,
+                // prod-logging-setup — plan production observability.
+                AgentAction.PlanObservability),
 
             // tech_writer — documentation
             [AgentRole.TechWriter] = FreezeSet(

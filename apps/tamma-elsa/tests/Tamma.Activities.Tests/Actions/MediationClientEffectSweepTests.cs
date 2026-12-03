@@ -373,6 +373,10 @@ public class MediationClientEffectSweepTests
                 + "itself runs inside the LLM tool loop, so this gates the TRANSITION only"),
             [ExternalEffect.DeployRollback] = new(SiteKind.InProcess, null,
                 "DeploymentPipelineWorkflow's RollbackProduction branch; same tool-loop limitation as promote"),
+            // prod-logging-setup — Seam E gates the setup's deploy after a person merges the
+            // setup pull request; the deploy itself is deployment-pipeline's (deploy.prod).
+            [ExternalEffect.ObservabilitySetup] = new(SiteKind.InProcess, null,
+                "ProdLoggingSetupWorkflow's setup deploy gate (Seam E, CheckActionGateActivity) before deployment-pipeline"),
             // Story 43-12 — RESERVED keys: real catalog rows at their zone levels with
             // no performer in the tree yet. deploy.qa has no pipeline stage
             // (dev -> staging -> prod); git.checks.bypass has nothing that bypasses

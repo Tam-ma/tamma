@@ -102,6 +102,8 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 57 | **Dependency Updates** | `dependency-updates` | Scheduled or from Dependabot alerts: scan, security review of majors, grouped and tested updates in one PR (a critical CVE gets its own), human merge gate | [Details](Workflow-Dependency-Updates) |
 | 58 | **Release** | `release` | On command or schedule: plan the version, write notes and changelog, open a release PR, then tag, publish and deploy after a person merges it | [Details](Workflow-Release) |
 | 59 | **Docs Task** | `docs-task` | tech_writer writes and reviews docs for a docs task or a code change; never blocks the merge, undone docs file an issue | [Details](Workflow-Docs-Task) |
+| 60 | **Add Logging** | `add-logging` | Add a missing log, span or metric where debugging found a blind spot; a data check keeps secrets and user data out of logs; a person merges | [Details](Workflow-Add-Logging) |
+| 61 | **Production Logging Setup** | `prod-logging-setup` | Once per project: plan, implement and data-check logging as code, a person merges, the governance gate decides the deploy; then a scheduled check | [Details](Workflow-Prod-Logging-Setup) |
 
 ## Who starts what
 
@@ -141,8 +143,10 @@ Mentorship (no in-repo caller) → Context Gathering, Assessment, Plan Generatio
 
 Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
-Started by a tenant schedule: Branch Cleanup, Dependency Updates, Release
+Started by a tenant schedule: Branch Cleanup, Dependency Updates, Release, Production Logging Setup (check)
 Started on command or by a tenant schedule: Release → CI With Debug Retry, Deployment Pipeline
+Started on command: Add Logging → Pull Request, CI With Debug Retry, Deployment Pipeline;
+  Production Logging Setup → Pull Request, CI With Debug Retry, Deployment Pipeline
 Create Tenant has no in-repo starter.
 ```
 

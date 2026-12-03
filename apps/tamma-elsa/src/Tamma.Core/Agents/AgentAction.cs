@@ -82,6 +82,8 @@ public enum AgentAction
     [Wire("triage-context-scan")] TriageContextScan,
     // branch-sync — resolve merge conflicts after the base branch is merged into a Tamma branch.
     [Wire("resolve-conflicts")] ResolveConflicts,
+    // add-logging — add structured logging, a trace span or a metric where debugging found a gap.
+    [Wire("add-observability")] AddObservability,
 
     // tester
     [Wire("plan-test-strategy")] PlanTestStrategy,
@@ -120,6 +122,9 @@ public enum AgentAction
     // Story 41-1a — 41-22's Diagnosis producer. Distinct from diagnose-incident,
     // which is the triage-panel review lens (RolePhaseMap.GetTriageActionForRole).
     [Wire("incident-rootcause")] IncidentRootcause,
+    // prod-logging-setup — plan production logs, traces, metrics, redaction, retention,
+    // alerts and dashboards; the agent picks the backend.
+    [Wire("plan-observability")] PlanObservability,
 
     // tech_writer
     [Wire("summarize-changes")] SummarizeChanges,

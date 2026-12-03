@@ -349,6 +349,9 @@ public class TemplateExampleConformanceTests
             [("architect", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
             // ---- branch-sync: the agent edits files on the runner; its report is a runner file ----
             [("developer", "resolve-conflicts")] = "file edits on the runner plus a .tamma/conflicts.json report the runner itself checks; no document type",
+            // ---- logging flows: the agent edits files on the runner; the plan run's report is a runner file ----
+            [("developer", "add-observability")] = "file edits on the runner (logging code and its test); add-logging reads only the run's success flag",
+            [("devops", "plan-observability")] = "a plan document in the repo plus a .tamma/report.json {backend, summary, cost, planPath} read by ObservabilityPlan.Parse; no document type",
             // ---- release: the plan reply is a small {bump, blockers, summary} object the release flow reads ----
             [("project_manager", "coordinate-release")] = "release plan {bump, blockers, summary} read by ReleasePlan.ParsePlan; no document type",
             [("developer", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
@@ -423,7 +426,7 @@ public class TemplateExampleConformanceTests
             [("senior_developer", "triage-technical")] = "technical-triage lens on the retired P0-P3 / severity / ownerRole vocabulary; no document type claims it",
 
             // ---- operational assessments on the retired triage vocabulary ------------
-            [("devops", "monitor-health")] = "health report on the retired P0-P3 / severity / ownerRole vocabulary; no document type claims it",
+            [("devops", "monitor-health")] = "prod-logging-setup's read-only check on the legacy code-review issue wire (a review run's verdict); no document type claims it",
             [("devops", "assess-capacity")] = "capacity report on the retired P0-P3 / severity / ownerRole vocabulary; no document type claims it",
 
             // ---- cell-local diagnosis-shaped analyses --------------------------------

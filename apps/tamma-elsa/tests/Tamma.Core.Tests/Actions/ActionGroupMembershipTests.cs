@@ -19,7 +19,7 @@ public class ActionGroupMembershipTests
         ActionCatalog.ByGroup[group].Select(k => k.ToWire()).OrderBy(w => w, StringComparer.Ordinal).ToArray();
 
     [Test]
-    public void PlanningAndAnalysis_has_the_37_expected_members()
+    public void PlanningAndAnalysis_has_the_38_expected_members()
     {
         // 29 → 37 (Story 41-1a): + triage-tech-debt, triage-pr, manage-regression,
         // incident-rootcause, facilitate-retro, track-impediments, coordinate-release,
@@ -40,11 +40,13 @@ public class ActionGroupMembershipTests
             "agent-action:triage-tech-debt", "agent-action:triage-pr", "agent-action:manage-regression",
             "agent-action:incident-rootcause", "agent-action:facilitate-retro", "agent-action:track-impediments",
             "agent-action:coordinate-release", "agent-action:audit-accessibility",
+            // 37 → 38 (prod-logging-setup): + plan-observability.
+            "agent-action:plan-observability",
         });
     }
 
     [Test]
-    public void Authoring_has_the_24_expected_members()
+    public void Authoring_has_the_25_expected_members()
     {
         // Includes implement-infrastructure (43-3 D5.1 — the assignment most
         // likely to be overruled) and the write-tests family (D5.2).
@@ -61,6 +63,8 @@ public class ActionGroupMembershipTests
             "agent-action:address-review-comments", "agent-action:write-test-cases",
             // 23 → 24 (branch-sync): + resolve-conflicts.
             "agent-action:resolve-conflicts",
+            // 24 → 25 (add-logging): + add-observability.
+            "agent-action:add-observability",
             "agent-action:write-regression-test", "agent-action:implement-infrastructure",
             "agent-action:design-system", "agent-action:plan-sprint",
             "agent-action:draft-user-flow", "agent-action:author-ui-spec",
@@ -228,7 +232,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void DeployControl_has_the_9_expected_members()
+    public void DeployControl_has_the_10_expected_members()
     {
         // implement-infrastructure is deliberately NOT here (43-3 D5.1).
         // 6 -> 10 (Story 43-12): the coarse effect:deploy.promote-prod is RETIRED and
@@ -241,6 +245,8 @@ public class ActionGroupMembershipTests
             "effect:deploy.dev", "effect:deploy.qa",
             "effect:deploy.staging", "effect:deploy.prod",
             "effect:deploy.rollback",
+            // 9 → 10 (prod-logging-setup): + effect:observability.setup.
+            "effect:observability.setup",
         });
     }
 
@@ -361,7 +367,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_276()
+    public void The_per_group_counts_sum_to_279()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -391,8 +397,10 @@ public class ActionGroupMembershipTests
         // above.
         var counts = new Dictionary<ActionGroup, int>
         {
-            [ActionGroup.PlanningAndAnalysis] = 37,
-            [ActionGroup.Authoring] = 24,
+            // 37 → 38 (logging flows): + agent-action:plan-observability.
+            [ActionGroup.PlanningAndAnalysis] = 38,
+            // 24 → 25 (logging flows): + agent-action:add-observability.
+            [ActionGroup.Authoring] = 25,
             [ActionGroup.ReviewAndAcceptance] = 34,
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 10,
@@ -403,7 +411,8 @@ public class ActionGroupMembershipTests
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
             [ActionGroup.SourceControlWrite] = 21,
             [ActionGroup.IssueTracking] = 25,
-            [ActionGroup.DeployControl] = 9,
+            // 9 → 10 (prod-logging-setup): + effect:observability.setup.
+            [ActionGroup.DeployControl] = 10,
             [ActionGroup.ExternalComms] = 2,
             [ActionGroup.ModelInvocation] = 8,
             [ActionGroup.Secrets] = 5,
@@ -447,7 +456,8 @@ public class ActionGroupMembershipTests
         // 275 → 276 (pr-review-feedback): adds a source-control write.
         // 276 → 275: deploy-control 10 → 9 (effect:deploy.uat retired).
         // 275 → 276 (release): platform-automation 78 → 79 (+effect:release.run.start).
-        counts.Values.Sum().Should().Be(276);
+        // 276 → 279 (logging flows): authoring 24 → 25 (+add-observability), planning-and-analysis 37 → 38 (+plan-observability), deploy-control 9 → 10 (+observability.setup).
+        counts.Values.Sum().Should().Be(279);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

@@ -78,6 +78,8 @@ public class ActionWirePinTests
             // (no pipeline stage exists — dev->staging->prod only).
             "deploy.dev", "deploy.qa", "deploy.staging", "deploy.prod",
             "deploy.rollback",
+            // prod-logging-setup: the setup deploy gate.
+            "observability.setup",
             // 41-30 — the scheduled-trigger admin surface (tree-truth reconcile).
             "schedule.create", "schedule.update", "schedule.delete",
             // 44-2 — the NATIVE tracker's ten mutating routes. `tracker.` prefixed

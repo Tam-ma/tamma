@@ -43,6 +43,9 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
     [Output(Description = "The repo's .tamma/config.json `release` object as JSON (empty when the repo does not use the release flow)")]
     public Output<string> ReleaseConfigJson { get; set; } = default!;
 
+    [Output(Description = "The repo's .tamma/config.json `observability` object as JSON (empty when production logging is not recorded as set up)")]
+    public Output<string> ObservabilityConfigJson { get; set; } = default!;
+
     [JsonConstructor]
     public ReadRepoConventionsActivity() { }
 
@@ -61,6 +64,7 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
         var repo = Repository.Get(context);
         var conventions = "";
         var releaseConfig = "";
+        var observabilityConfig = "";
 
         // 2026-08-13 (engine-driven E2E): store-rehydrated activities are built
         // by the [JsonConstructor] with NULL ctor-injected members — resolve
@@ -84,6 +88,7 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
                 repo);
             Conventions.Set(context, conventions);
             ReleaseConfigJson.Set(context, releaseConfig);
+            ObservabilityConfigJson.Set(context, observabilityConfig);
             return;
         }
 
@@ -117,6 +122,12 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
                 {
                     releaseConfig = releaseElement.GetRawText();
                 }
+
+                if (doc.RootElement.TryGetProperty("observability", out var observabilityElement)
+                    && observabilityElement.ValueKind == JsonValueKind.Object)
+                {
+                    observabilityConfig = observabilityElement.GetRawText();
+                }
             }
             else
             {
@@ -133,6 +144,7 @@ public class ReadRepoConventionsActivity : TammaAsyncActivity
 
         Conventions.Set(context, conventions);
         ReleaseConfigJson.Set(context, releaseConfig);
+        ObservabilityConfigJson.Set(context, observabilityConfig);
 
         Logger?.LogInformation(
             "Repo conventions for {Repo}: {Length} chars",

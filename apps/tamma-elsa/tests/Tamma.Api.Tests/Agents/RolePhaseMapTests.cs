@@ -72,7 +72,8 @@ public class RolePhaseMapTests
         // (architect), triage-pr (senior_developer), manage-regression (tester),
         // incident-rootcause (devops). 80 → 96.
         // branch-sync — 96 → 97: developer resolve-conflicts.
-        RolePhaseMap.ValidActions.Should().HaveCount(97);
+        // logging flows — 97 → 99: developer add-observability, devops plan-observability.
+        RolePhaseMap.ValidActions.Should().HaveCount(99);
     }
 
     [Test]

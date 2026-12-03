@@ -24,13 +24,14 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void AgentAction_plane_has_97_members()
+    public void AgentAction_plane_has_99_members()
     {
         // Derivation: grep -c '\[Wire(' src/Tamma.Core/Agents/AgentAction.cs → 96.
         // 80 → 96 (Story 41-1a): the 16 Epic 41 tokens (incl. the 41-8 Phase B
         // write-retro-narrative lockstep cell).
         // 96 → 97 (branch-sync): + resolve-conflicts.
-        Enum.GetValues<AgentAction>().Should().HaveCount(97);
+        // 97 → 99 (logging flows): + add-observability, + plan-observability.
+        Enum.GetValues<AgentAction>().Should().HaveCount(99);
     }
 
     [Test]
@@ -52,7 +53,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_97_members()
+    public void ExternalEffect_has_98_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -115,7 +116,8 @@ public class ActionVocabularyCountTests
         // 96 -> 97 (pr-review-feedback, 2026-12-02: + effect:git.pull-request.review-reply, the review-thread reply route).
         // 97 → 96: effect:deploy.uat retired.
         // 96 → 97 (release: + effect:release.run.start, the release start route — machinery).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(97);
+        // 97 → 98 (prod-logging-setup: + effect:observability.setup, the setup deploy gate).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(98);
     }
 
     [Test]
@@ -179,7 +181,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_276()
+    public void TotalCatalogMembers_is_279()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -233,7 +235,8 @@ public class ActionVocabularyCountTests
         // 275 → 276 — effect 96 → 97 (pr-review-feedback, 2026-12-02: + effect:git.pull-request.review-reply).
         // 276 → 275: effect:deploy.uat retired.
         // 275 → 276 — effect 96 → 97 (release: + effect:release.run.start).
-        ActionCatalog.All.Should().HaveCount(276);
-        ActionCatalog.ByKey.Should().HaveCount(276);
+        // 276 → 279 (logging flows: + agent-action:add-observability, + agent-action:plan-observability, + effect:observability.setup).
+        ActionCatalog.All.Should().HaveCount(279);
+        ActionCatalog.ByKey.Should().HaveCount(279);
     }
 }

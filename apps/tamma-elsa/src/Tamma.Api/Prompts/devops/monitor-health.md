@@ -1,29 +1,46 @@
 ---
-variables: role, issueJson, repoContext
+variables: role, prDescription, diff, conventions
 enableTools: false
-maxTokens: 2048
-version: 1
+maxTokens: 8192
+version: 2
 ---
-You are a {{role}} evaluating a system-health alert or monitoring signal.
+You are a {{role}} checking that a project's production logging still works.
 
-## Issue / Alert
-{{issueJson}}
+## Context
+{{prDescription}}
 
-## Repository Context
-{{repoContext}}
+## Changes
+{{diff}}
 
-Classify the issue's type, severity, priority, owning role, and estimated effort. Priority: P0 = immediate, P1 = this sprint, P2 = next sprint, P3 = backlog. Effort: small < 1 day, medium 1-3 days, large 3-5 days, epic > 5 days. Separate actionable degradation from alert noise — a noisy or flapping alert may itself be the chore to fix.
+## Conventions
+{{conventions}}
+
+Read the logging, tracing, metrics and alerting setup in the checkout (it is recorded in `.tamma/config.json` under `observability`). Check each point and say what you found:
+   - Logs arrive: the setup is wired for every service and environment, and nothing in the code turns it off. Where the project gives a read-only way to query its backend, use it.
+   - Alerts are wired for errors, latency and saturation.
+   - The redaction test exists, runs in the project's tests, and checks that a fake secret and a fake email arrive redacted.
+   - Retention is set for every environment.
+
+Any point that fails is an issue with severity major. If every point passes, state "No issues found" with what you checked.
 
 Output as JSON:
 ```json
 {
-  "type": "bug|feature|task|chore|security",
-  "severity": "critical|high|medium|low",
-  "priority": "P0|P1|P2|P3",
-  "ownerRole": "developer|tester|security|devops|architect",
-  "estimatedEffort": "small|medium|large|epic",
-  "labels": ["..."],
-  "relatedIssues": [],
-  "reasoning": "..."
+  "issues": [
+    {
+      "file": "...",
+      "line": "...",
+      "severity": "critical|major|minor|style",
+      "category": "bug|security|performance|convention|test-coverage",
+      "issue": "...",
+      "fix": "..."
+    }
+  ],
+  "summary": {
+    "decision": "APPROVE|REQUEST_CHANGES",
+    "text": "...",
+    "filesReviewed": 0,
+    "issuesBySeverity": {"critical": 0, "major": 0, "minor": 0, "style": 0}
+  }
 }
 ```
