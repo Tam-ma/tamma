@@ -227,6 +227,14 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 $"'{body.Ref}', the branch it judges. It was not dispatched.",
                 null, ct).ConfigureAwait(false);
 
+        // db flow: the database tasks and the migration review need the GitHub runner (its
+        // read-only job and the TAMMA_DB_CREDENTIAL hand-off). Fail closed elsewhere.
+        if (IsDbFlowTask(body.Inputs) && driver.Kind != PlatformKind.GitHub)
+            return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                AgentDispatchFailureCodes.CapabilityUnsupported,
+                "Database tasks need the GitHub runner; this platform's runner has no database mode.",
+                null, ct).ConfigureAwait(false);
+
         if (IsResolveConflictsTask(body.Inputs) && (driver.Kind != PlatformKind.GitHub || IsDispatchedOnTheBranchItJudges(body)))
             return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
                 AgentDispatchFailureCodes.DispatchRejected,
@@ -284,6 +292,23 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                               $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade."
                             : $"Could not read '{workflowFile}' on '{body.Ref}' to confirm the runner supports a {what} " +
                               $"({required} or later), so the {what} was not dispatched.",
+                        null, ct)
+                        .ConfigureAwait(false);
+            }
+
+            // db flow: a runner older than 1.9.0 treats a db-* or review-migration task as
+            // "implement the plan" with write access and no database credential. Fail closed.
+            if (IsDbFlowTask(body.Inputs))
+            {
+                var installed = probe is PlatformResult<byte[]>.Ok read
+                    ? Tamma.Api.Services.Runner.RunnerVersionMarker.Parse(read.Value)
+                    : null;
+                if (!RunnerSupports(installed, DbFlowRunnerVersion))
+                    return await DispatchFailAsync(tenantId, repo, body.CorrelationId, dispatchedAt,
+                        AgentDispatchFailureCodes.RunnerOutdated,
+                        $"The Tamma runner on '{body.Ref}' in {owner}/{name} is version '{installed?.Trim() ?? "unmarked or unreadable"}'; " +
+                        $"database tasks need {DbFlowRunnerVersion} or later, so it was not dispatched. " +
+                        $"Upgrade to runner {ShippedRunnerVersion}: POST /api/v1/repos/{owner}/{name}/runner/install with upgrade=true, or install-runner.sh --upgrade.",
                         null, ct)
                         .ConfigureAwait(false);
             }
@@ -462,7 +487,17 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
-    internal const string ShippedRunnerVersion = "1.8.0";
+    internal const string ShippedRunnerVersion = "1.9.0";
+
+    /// <summary>The first runner version with the db flow tasks (db-*, write-migration, review-migration).</summary>
+    internal const string DbFlowRunnerVersion = "1.9.0";
+
+    /// <summary>The db flow's runner tasks.</summary>
+    internal static bool IsDbFlowTask(IReadOnlyDictionary<string, string>? inputs) =>
+        TaskOf(inputs) is { } task
+        && (task.StartsWith("db-", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(task, "write-migration", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(task, "review-migration", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The first runner version that reviews the default branch itself (no diff against its base).</summary>
     internal const string DefaultBranchReviewRunnerVersion = "1.7.0";

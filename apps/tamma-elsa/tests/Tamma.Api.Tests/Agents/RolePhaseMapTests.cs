@@ -73,7 +73,8 @@ public class RolePhaseMapTests
         // incident-rootcause (devops). 80 → 96.
         // branch-sync — 96 → 97: developer resolve-conflicts.
         // debug flows — 97 → 99: devops collect-telemetry, tester generate-test-data.
-        RolePhaseMap.ValidActions.Should().HaveCount(99);
+        // db flow — 99 → 102: developer query-data and write-migration, senior_developer review-migration.
+        RolePhaseMap.ValidActions.Should().HaveCount(102);
     }
 
     [Test]

@@ -317,7 +317,9 @@ internal static class KnownUngovernedEndpoints
     // .Governs-BOUND to effect:git.pull-request.review-reply — PinnedCount and PinHistory unmodified.
     // release — 279 → 280: POST /api/releases/start, BORN .Governs-BOUND to machinery member
     // effect:release.run.start — PinnedCount and PinHistory unmodified.
-    internal const int PinnedInScopeCount = 280;
+    // db flow — 280 → 281: POST /api/adl/db-approval/resume, BORN .Governs-BOUND to machinery
+    // member effect:db.approval.resume — PinnedCount and PinHistory unmodified.
+    internal const int PinnedInScopeCount = 281;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set
