@@ -425,6 +425,62 @@ public class DesktopCodingBridgeTests
         cancel.Value.BookmarkToken.Should().Be(escalated.BookmarkToken);
     }
 
+    [Test]
+    public async Task A_child_whose_cancel_stopped_half_way_counts_as_halted_at_fan_in()
+    {
+        var (parent, child) = await SpawnCodingChildAsync();
+        await ElsaCancelOnlyAsync(child.ElsaInstanceId);
+
+        var fanIn = await FanInAsync(parent, child, ChildOutcome.Halted);
+
+        fanIn.Ok.Should().BeTrue(fanIn.Error);
+        fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+            .Which.Directive.ReasonCode.Should().Be("child_not_completed");
+    }
+
+    [Test]
+    public async Task A_parent_cancel_finishes_a_child_whose_cancel_stopped_half_way()
+    {
+        var (parent, child) = await SpawnCodingChildAsync();
+        await ElsaCancelOnlyAsync(child.ElsaInstanceId);
+
+        (await Bridge(b => b.CancelAsync(Cancel(parent.ElsaInstanceId), default))).Ok.Should().BeTrue();
+
+        (await EventsAsync(child.ElsaInstanceId)).Single(e => e.Kind == DesktopRunEventKinds.Cancelled)
+            .ReasonCode.Should().Be("parent_cancelled");
+        (await Bridge(b => b.CancelAsync(Cancel(child.ElsaInstanceId), default))).Value!.Decision
+            .Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+    }
+
+    [Test]
+    public async Task A_child_with_no_recorded_seat_cannot_be_cancelled_by_an_empty_seat()
+    {
+        var (_, child) = await SpawnCodingChildAsync();
+        using (var scope = _provider.CreateScope())
+        {
+            var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(child.ElsaInstanceId);
+            var state = await client.ExportStateAsync();
+            state.Properties[ElsaBrainCellBridgeService.PropSeat] = string.Empty;
+            await client.ImportStateAsync(state);
+        }
+
+        var refused = await Bridge(b => b.CancelAsync(Cancel(child.ElsaInstanceId, Caller(seat: "")), default));
+
+        refused.StatusCode.Should().Be(404);
+        (await StoredStateAsync(child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
+    }
+
+    /// <summary>What a cancel leaves when it stops after Elsa cancelled the instance, before the bridge marked it.</summary>
+    private async Task ElsaCancelOnlyAsync(string instanceId)
+    {
+        using var scope = _provider.CreateScope();
+        var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+        await client.CancelAsync();
+        var state = await client.ExportStateAsync();
+        state.Status.Should().Be(WorkflowStatus.Finished);
+        state.SubStatus.Should().Be(WorkflowSubStatus.Cancelled);
+    }
+
     private async Task<(InternalCellDirectiveResponse Parent, InternalChildSpawn Child)> SpawnCodingChildAsync()
     {
         var start = await Bridge(b => b.StartAsync(Start(C.RootWorkflowId, Context(), labels: new() { "tamma:feature" }), default));

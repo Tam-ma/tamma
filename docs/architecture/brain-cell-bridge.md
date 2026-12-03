@@ -59,7 +59,7 @@ Replays inside the 30 s window are harmless: `start` is idempotent per (pool, te
 | `POST /internal/brain/v1/workflows/respond` | Answers an `await_human` wait (v2). |
 | `POST /internal/brain/v1/workflows/events` | The run's event ledger. Owning seat only. |
 | `POST /internal/brain/v1/workflows/active` | The caller's unfinished root runs and what each waits for. Used to resume after a client restart. |
-| `POST /internal/brain/v1/workflows/cancel` | The owning seat ends a root run. |
+| `POST /internal/brain/v1/workflows/cancel` | The owning seat ends a run, root or fan-out child, and the children it started. |
 | `POST /internal/brain/v1/workflows/evaluate` | Deterministic ambiguity / plan critique / gate scoring. |
 | `POST /internal/brain/v1/orc/decide` | Deterministic role, tier and provider choice (cross-provider review). |
 | `GET /internal/brain/v1/health` | Pool, cell id, pack version. Unsigned. |
@@ -214,6 +214,14 @@ and `parent_cancelled` on a child its parent's cancel ended.
 - **Idempotent:** a second cancel answers the same halt, and finishes a cancel that stopped half
   way. A run that already finished another way answers its own terminal directive (`complete`,
   `escalate`, `halt`, `not_delivered`) with its `done:` token. There is no `409` for a finished run.
+  An instance Elsa faulted has no terminal directive and stays `500 instance_faulted`, as on every
+  other call.
+- **Seat:** a run with no recorded seat (started before seats were recorded) cannot be cancelled
+  through this route; it ends by expiry or retention.
+- **Interrupted cancel:** if a cancel stops after Elsa cancelled an instance but before the
+  bridge wrote its terminal, the next cancel (of it or of its parent) finishes it, and fan-in
+  counts it as `halted`. A storage error while cancelling a child fails the parent's cancel
+  before the parent is marked, so a retry walks the children again.
 - **Fan-in:** a cancelled child ends with outcome `halted`. Its parent stays at fan-in; the client
   reports the child as `halted`, and the parent escalates `child_not_completed`. Claiming
   another outcome for it is `409 child_outcome_mismatch`.
