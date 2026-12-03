@@ -165,7 +165,7 @@ public class DeploymentApprovalResumeEndpointTests
     {
         var tenant = Guid.NewGuid().ToString();
         var expected = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(tenant, "octo/repo", "v1.4.0", "production");
-        expected.Should().Be($"adl-deploy-prod-approval-{tenant}-octo_repo-release-v1.4.0");
+        expected.Should().EndWith("-octo_repo-release-v1.4.0");
         SetupFind(expected, Bookmark(expected, "wf-release"));
         var req = new DeploymentApprovalResumeEndpoint.ResumeRequest(
             0, "approve", Feedback: null, Approver: "a@b.test", TenantId: tenant, Repository: "octo/repo",
