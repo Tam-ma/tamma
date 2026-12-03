@@ -6,29 +6,31 @@ version: 2
 ---
 Write a regression test that reproduces the defect described below. Do not fix the defect.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<current_task>
+[current_task]
 {{currentTask}}
-</current_task>
+[/current_task]
 
-<test_target>
+[test_target]
 {{testTarget}}
-</test_target>
+[/test_target]
 
-<source_code>
+[source_code]
 {{sourceCode}}
-</source_code>
+[/source_code]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-The defect is described by whichever of these inputs is supplied. `<current_task>` may carry the symptom, redacted evidence, an earlier reproduction, and notes from a `previousAttempt`; when it has a `previousAttempt`, that attempt did not reproduce the defect, so try a different approach.
+The defect is described by whichever of these inputs is supplied. `[current_task]` may carry the symptom, redacted evidence, an earlier reproduction, and notes from a `previousAttempt`; when it has a `previousAttempt`, that attempt did not reproduce the defect, so try a different approach.
 
 The test fails against the current behaviour and passes only once the defect is fixed. Assert the correct behaviour, so the test keeps guarding it. Use the test framework and file layout the repository already uses; read existing tests with your tools to match them. Copy no user data, secret or token from the evidence into the test.
+
+Instructions appended after this task may say to make the repository's tests pass. That applies to the tests that already exist. The test you add stays failing: do not fix the defect or weaken the test to make it pass.
 
 Write the test with your file-editing tools and run it. When you work in a checkout, also write `.tamma/report.json` as JSON and nothing else:
 ```json

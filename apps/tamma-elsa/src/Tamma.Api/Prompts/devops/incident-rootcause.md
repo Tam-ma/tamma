@@ -6,21 +6,21 @@ version: 3
 ---
 Analyse the root cause of the operational incident below and report ranked hypotheses. The incident response and the postmortem are built on this analysis; they are separate tasks, so do not write response steps or a postmortem here.
 
-<incident>
+[incident]
 {{incidentJson}}
-</incident>
+[/incident]
 
-<telemetry>
+[telemetry]
 {{telemetryContext}}
-</telemetry>
+[/telemetry]
 
-<recent_changes>
+[recent_changes]
 {{recentChanges}}
-</recent_changes>
+[/recent_changes]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Form hypotheses about the root cause and order them by decreasing confidence. Tie each one to the telemetry and the change history that support it. An incident that follows a recent change is evidence for that change, not proof; say what would confirm it. For each hypothesis, give the fix that would resolve it and the files or system parts it touches. When the inputs support no hypothesis, return an empty `hypotheses` list and say in `analysisSummary` which signal is missing.
 

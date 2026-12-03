@@ -6,21 +6,21 @@ version: 3
 ---
 Propose a technical design for the requirement in the work item below. A person reviews and approves the proposal before any work is planned.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<repository>
+[repository]
 {{repository}}
-</repository>
+[/repository]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Describe the recommended approach, give at least two alternatives that differ in a way that matters with the trade-offs of each, say which one you recommend and why, and evaluate how the design meets or trades away each constraint stated in the inputs. Take requirements and constraints only from the inputs. When the inputs leave a design question open, name it in `constraintEvaluation` instead of assuming an answer.
 

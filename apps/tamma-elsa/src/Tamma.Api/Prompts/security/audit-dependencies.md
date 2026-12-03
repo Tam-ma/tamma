@@ -6,17 +6,17 @@ version: 3
 ---
 Audit the repository's dependencies: find what can be updated and what is vulnerable. A later step applies the updates you approve, so change no file in the repository other than the report.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<plan>
+[plan]
 {{planJson}}
-</plan>
+[/plan]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Use the package tooling the project already uses: its package manager's commands for outdated packages and for security audits, its lock files and its advisories. For each available update, record the package, its ecosystem, the current and the newest version, and whether the change is a patch, minor or major version. When the update fixes a security advisory, record the advisory id and its severity.
 

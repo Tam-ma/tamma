@@ -6,21 +6,21 @@ version: 2
 ---
 Review the planning document below for security risks.
 
-<subject>
+[subject]
 {{subjectJson}}
-</subject>
+[/subject]
 
-<document>
+[document]
 {{planJson}}
-</document>
+[/document]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-<validation_feedback>
+[validation_feedback]
 {{repairNotes}}
-</validation_feedback>
+[/validation_feedback]
 
 Check the security implications of each task: input validation, authentication and authorization, handling of secrets and sensitive data, and new dependencies or exposed surface. A task that introduces a risk without a mitigation is an issue.
 
@@ -48,10 +48,10 @@ Reply with one JSON object of this shape (the values are illustrative):
 }
 ```
 Field rules, which the reply is validated against:
-- `subject` is the object in `<subject>`, copied unchanged.
+- `subject` is the object in `[subject]`, copied unchanged.
 - `decision` is `approve`, `request-changes` or `needs-discussion`. `severity` is `critical`, `major`, `minor` or `suggestion`.
 - `summary` is not empty. Every issue has a non-empty `category` and `suggestedFix`.
 - `decision` cannot be `approve` while any issue is `critical`.
 - When you find nothing, return `"issues": []` with `approve`.
 
-`<validation_feedback>` is empty on a first attempt.
+`[validation_feedback]` is empty on a first attempt.

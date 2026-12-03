@@ -6,19 +6,19 @@ version: 2
 ---
 Write a postmortem for the incident below, to be posted as an issue comment.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<findings>
+[findings]
 {{findings}}
-</findings>
+[/findings]
 
-<audience>
+[audience]
 {{audience}}
-</audience>
+[/audience]
 
-Put impact and timeline in the summary, the root cause under Key Findings, and prevention and follow-ups under Action Items. Describe what happened in the system and the process, not who was at fault. Write for the audience named in `<audience>`; when it is empty, write for the engineers working on the item. State only what the inputs support.
+Put impact and timeline in the summary, the root cause under Key Findings, and prevention and follow-ups under Action Items. Describe what happened in the system and the process, not who was at fault. Write for the audience named in `[audience]`; when it is empty, write for the engineers working on the item. State only what the inputs support.
 
 Reply with markdown only, in this structure:
 

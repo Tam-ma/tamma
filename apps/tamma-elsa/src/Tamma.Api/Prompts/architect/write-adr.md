@@ -6,17 +6,17 @@ version: 3
 ---
 Write an Architecture Decision Record (ADR) for the one significant technical decision the inputs describe: what was decided, why, what it costs, and what was rejected.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<decision_context>
+[decision_context]
 {{findings}}
-</decision_context>
+[/decision_context]
 
-<audience>
+[audience]
 {{audience}}
-</audience>
+[/audience]
 
 Record the decision that was made, as the inputs show it. Write it in the past tense and the active voice ("we chose X"), not as a proposal. Name each alternative that was considered and the concrete reason it was not chosen. Name the consequences that were accepted, including the costs. Take context, alternatives and consequences only from the inputs; if the inputs do not show a decision, or show no rejected alternative, say that in the body instead of inventing one.
 
@@ -39,6 +39,6 @@ Reply with one JSON object of this shape (the values are illustrative):
 ```
 Field rules, which the reply is validated against:
 - `kind` is `adr`.
-- `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `<audience>`; when it is empty, use `engineering`.
+- `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `[audience]`; when it is empty, use `engineering`.
 - `title` is not empty and names the decision, not the work item.
 - `body` is not empty.

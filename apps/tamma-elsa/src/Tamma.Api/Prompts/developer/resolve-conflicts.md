@@ -6,19 +6,19 @@ version: 2
 ---
 Finish the merge of the base branch `{{baseBranch}}` into this pull request branch. Some files conflict. The branch has to keep both changes: what the base branch changed, and what this branch did for the work item below.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<conflicted_files>
+[conflicted_files]
 {{conflicts}}
-</conflicted_files>
+[/conflicted_files]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-When `<conflicted_files>` holds a note instead of a list, the list follows these instructions.
+When `[conflicted_files]` holds a note instead of a list, the list follows these instructions.
 
 How to resolve each kind of file:
 - Source and test files: keep both intents, the base branch's change and this branch's change. Keep every test from both sides.

@@ -6,23 +6,23 @@ version: 2
 ---
 Write a status report on progress against commitments for the period below, from the recorded events.
 
-<events>
+[events]
 {{eventWindowJson}}
-</events>
+[/events]
 
-<sprint_plan>
+[sprint_plan]
 {{sprintPlanJson}}
-</sprint_plan>
+[/sprint_plan]
 
-<blockers>
+[blockers]
 {{blockersJson}}
-</blockers>
+[/blockers]
 
-<audience>
+[audience]
 {{audience}}
-</audience>
+[/audience]
 
-Report what the events show. Keep delivered work separate from forecast, state risks directly, and do not round progress up. When `<sprint_plan>` is empty there is no accepted plan to measure against: report what the events show and say that no plan was available.
+Report what the events show. Keep delivered work separate from forecast, state risks directly, and do not round progress up. When `[sprint_plan]` is empty there is no accepted plan to measure against: report what the events show and say that no plan was available.
 
 The `body` is markdown. This section layout is the convention; it is not validated:
 - `## Status Summary`: one paragraph on the overall state against commitments (on track, at risk or off track) and why.
@@ -44,5 +44,5 @@ Reply with one JSON object of this shape (the values are illustrative):
 ```
 Field rules, which the reply is validated against:
 - `kind` is `status-update`.
-- `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `<audience>`; when it is empty, use `stakeholder`.
+- `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `[audience]`; when it is empty, use `stakeholder`.
 - `title` and `body` are not empty.

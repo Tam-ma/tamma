@@ -6,19 +6,19 @@ version: 4
 ---
 Write the clarifying questions a stakeholder has to answer before the requirement in the work item below can be implemented.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-`<context_findings>` holds the ambiguities already identified, when there are any. Write one question per ambiguity, gap or contradiction in the requirement. Make each question open-ended (not answerable with yes or no) and specific enough that its answer settles the point. Ask only about problems the requirement shows; leave out generic questions.
+`[context_findings]` holds the ambiguities already identified, when there are any. Write one question per ambiguity, gap or contradiction in the requirement. Make each question open-ended (not answerable with yes or no) and specific enough that its answer settles the point. Ask only about problems the requirement shows; leave out generic questions.
 
 Reply with one JSON object of this shape (the questions are illustrative):
 ```json

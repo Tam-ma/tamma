@@ -6,19 +6,19 @@ version: 2
 ---
 Write assessment questions that show whether a developer understands the story below well enough to implement it.
 
-<story>
+[story]
 {{storyContext}}
-</story>
+[/story]
 
-<skill_level>
+[skill_level]
 {{skillLevel}}
-</skill_level>
+[/skill_level]
 
-<previous_gaps>
+[previous_gaps]
 {{previousGaps}}
-</previous_gaps>
+[/previous_gaps]
 
-Write exactly {{questionCount}} questions, pitched at a developer of the skill level given. Each question is open-ended (not answerable with yes or no) and specific to this story: its requirements, technical design, testing, edge cases and risks. `<previous_gaps>` lists gaps already identified for this developer; do not ask about those topics again.
+Write exactly {{questionCount}} questions, pitched at a developer of the skill level given. Each question is open-ended (not answerable with yes or no) and specific to this story: its requirements, technical design, testing, edge cases and risks. `[previous_gaps]` lists gaps already identified for this developer; do not ask about those topics again.
 
 Reply with a JSON array of question strings and no wrapper object:
 ```json

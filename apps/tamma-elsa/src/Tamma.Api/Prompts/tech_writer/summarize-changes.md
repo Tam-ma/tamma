@@ -6,23 +6,23 @@ version: 2
 ---
 Write the description of the pull request that merges `{{branchName}}` into `{{baseBranch}}` in {{repository}}. The pull request delivers issue {{issueNumber}}.
 
-<issue_title>
+[issue_title]
 {{issueTitle}}
-</issue_title>
+[/issue_title]
 
-<plan>
+[plan]
 {{planJson}}
-</plan>
+[/plan]
 
-<change_summary>
+[change_summary]
 {{changeSummary}}
-</change_summary>
+[/change_summary]
 
-<test_summary>
+[test_summary]
 {{testSummary}}
-</test_summary>
+[/test_summary]
 
-Write for the reviewer: what the change does and why, then what was tested. Describe only changes that appear in `<change_summary>` and test results that appear in `<test_summary>`. When `<test_summary>` is empty, write "Not reported" under Testing instead of describing tests.
+Write for the reviewer: what the change does and why, then what was tested. Describe only changes that appear in `[change_summary]` and test results that appear in `[test_summary]`. When `[test_summary]` is empty, write "Not reported" under Testing instead of describing tests.
 
 Reply with markdown only, with no code fence around it, in this structure:
 

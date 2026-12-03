@@ -6,17 +6,17 @@ version: 2
 ---
 Write the implementation plan for the work item as ordered tasks.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Settle the significant design decisions in the plan itself, so the implementer does not have to choose an approach mid-task.
 

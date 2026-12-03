@@ -6,17 +6,17 @@ version: 3
 ---
 Break the work item below into ordered tasks that developers can pick up one at a time.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Each task stands alone: it names the files it touches, the tasks it depends on, and enough in its `description` to implement without asking a question. Plan only; change no files. Check the paths you name with your tools, and add no task the work item does not call for.
 

@@ -6,23 +6,23 @@ version: 3
 ---
 Write end-user documentation for the change on this branch.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<docs_task>
+[docs_task]
 {{currentTask}}
-</docs_task>
+[/docs_task]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Read the change on this branch and the documentation that already exists. Explain what users can now do, organised by task ("how do I ..."). Leave out implementation details.
 
 - Put the documentation where the project already keeps it, such as a `docs/` folder, the README, or a wiki folder in the repository, and follow the style of the documentation around it. Create a new location only when the project has none.
 - Change documentation files only; leave code as it is.
-- If `<docs_task>` carries `reviewNotes`, a reviewer asked for those changes: make them.
+- If `[docs_task]` carries `reviewNotes`, a reviewer asked for those changes: make them.
 - If the project has a documentation build or link check, run it and fix what it reports.
 - Document only behaviour the change has. If you cannot tell from the code how something behaves, leave it out and say so in your report.
 

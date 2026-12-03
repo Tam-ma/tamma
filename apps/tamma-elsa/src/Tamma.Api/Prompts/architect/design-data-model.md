@@ -6,17 +6,17 @@ version: 2
 ---
 Plan the data model for the work item as ordered tasks.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 The tasks cover entities, relationships, constraints and indexes, and the schema changes that create them. State data-integrity and migration concerns in the tasks that carry them.
 

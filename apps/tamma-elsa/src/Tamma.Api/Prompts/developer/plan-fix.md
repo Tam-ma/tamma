@@ -6,17 +6,17 @@ version: 2
 ---
 Plan the fix for the defect in the work item as ordered tasks.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Limit the tasks to the defect and its regression test. Leave unrelated cleanup out.
 

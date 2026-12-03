@@ -6,27 +6,27 @@ version: 2
 ---
 Audit the design document below (a UI spec or a description of a UI change) against the accessibility standard.
 
-<subject>
+[subject]
 {{subjectJson}}
-</subject>
+[/subject]
 
-<document>
+[document]
 {{planJson}}
-</document>
+[/document]
 
-<accessibility_standard>
+[accessibility_standard]
 {{a11yStandard}}
-</accessibility_standard>
+[/accessibility_standard]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-<validation_feedback>
+[validation_feedback]
 {{repairNotes}}
-</validation_feedback>
+[/validation_feedback]
 
-Audit against the standard in `<accessibility_standard>`; when it is empty, use WCAG 2.2 level AA and say so in `summary`. Go through the document surface by surface: semantics and labelling, keyboard operability, focus management, contrast, and announcements of state changes. Each issue's `category` names the clause of the standard it breaks.
+Audit against the standard in `[accessibility_standard]`; when it is empty, use WCAG 2.2 level AA and say so in `summary`. Go through the document surface by surface: semantics and labelling, keyboard operability, focus management, contrast, and announcements of state changes. Each issue's `category` names the clause of the standard it breaks.
 
 You judge the document; you do not rewrite it. Review what the document says: the work item it came from is not among your inputs unless the document quotes it, so raise a missing requirement only when the document's own text shows the gap. Each issue names the part of the document it concerns (a task id, section or field), what is wrong, and the change that resolves it. Stay inside your review area; other reviewers cover the rest.
 
@@ -52,10 +52,10 @@ Reply with one JSON object of this shape (the values are illustrative):
 }
 ```
 Field rules, which the reply is validated against:
-- `subject` is the object in `<subject>`, copied unchanged.
+- `subject` is the object in `[subject]`, copied unchanged.
 - `decision` is `approve`, `request-changes` or `needs-discussion`. `severity` is `critical`, `major`, `minor` or `suggestion`.
 - `summary` is not empty. Every issue has a non-empty `category` and `suggestedFix`.
 - `decision` cannot be `approve` while any issue is `critical`.
 - When you find nothing, return `"issues": []` with `approve`.
 
-`<validation_feedback>` is empty on a first attempt.
+`[validation_feedback]` is empty on a first attempt.

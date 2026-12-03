@@ -6,23 +6,23 @@ version: 2
 ---
 Draft the user flows for the feature in the work item below: the screens a user moves through, the states each screen can be in, and the transitions between them. The draft is reviewed before anything is built.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<acceptance_criteria>
+[acceptance_criteria]
 {{acceptanceCriteriaJson}}
-</acceptance_criteria>
+[/acceptance_criteria]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-Design for the task the user is trying to do, not for the data model. Give every screen its purpose and its states, including the empty, loading and error states, and name the trigger of every transition. Record the accessibility requirements each screen imposes. `<acceptance_criteria>` may be empty. Take requirements only from the work item and the acceptance criteria; put anything they leave undecided in `openQuestions`.
+Design for the task the user is trying to do, not for the data model. Give every screen its purpose and its states, including the empty, loading and error states, and name the trigger of every transition. Record the accessibility requirements each screen imposes. `[acceptance_criteria]` may be empty. Take requirements only from the work item and the acceptance criteria; put anything they leave undecided in `openQuestions`.
 
 Reply with one JSON object of this shape:
 ```json

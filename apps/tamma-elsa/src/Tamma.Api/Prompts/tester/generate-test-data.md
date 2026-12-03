@@ -6,19 +6,19 @@ version: 2
 ---
 Reproduce a production failure locally with fake data. Do not fix the bug.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<plan>
+[plan]
 {{planJson}}
-</plan>
+[/plan]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-`<plan>` holds the failing path that was rebuilt from redacted telemetry: the request sequence, the code path and the data shape (types, nulls, sizes, counts).
+`[plan]` holds the failing path that was rebuilt from redacted telemetry: the request sequence, the code path and the data shape (types, nulls, sizes, counts).
 
 1. Generate fake data with that shape, as fixtures or a seed script in the project's existing test folders, using the fixture and seeding tools the project already uses. Build the data from the shape only. Copy no value from the evidence: no user data, secrets, tokens, or request and response bodies. Describe a value by its shape (type, length, null or not, count), and keep the redaction markers the source left.
 2. Seed the fake data and replay the request sequence locally.

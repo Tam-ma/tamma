@@ -6,19 +6,19 @@ version: 3
 ---
 Rebuild the path of a production failure from redacted telemetry, so that the failure can be reproduced locally without production data. This is a read-only task: change no file in the repository.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<plan>
+[plan]
 {{planJson}}
-</plan>
+[/plan]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-`<plan>` holds the symptom and the redacted evidence. From that evidence and the code and schema in this checkout, work out:
+`[plan]` holds the symptom and the redacted evidence. From that evidence and the code and schema in this checkout, work out:
 - the request sequence that leads to the failure;
 - the code path it takes;
 - the shape of the data involved: types, nulls, sizes and counts.

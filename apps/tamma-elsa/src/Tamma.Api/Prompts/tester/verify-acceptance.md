@@ -6,34 +6,34 @@ version: 3
 ---
 Do the final acceptance check: decide, criterion by criterion, whether the delivered change does what the issue asked. You judge only; you change nothing.
 
-<request>
+[request]
 {{request}}
-</request>
+[/request]
 
-<acceptance_criteria>
+[acceptance_criteria]
 {{acceptanceCriteria}}
-</acceptance_criteria>
+[/acceptance_criteria]
 
-<test_results>
+[test_results]
 {{testResults}}
-</test_results>
+[/test_results]
 
-<diff>
+[diff]
 {{diff}}
-</diff>
+[/diff]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-The change under review is the diff. When `<diff>` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
+The change under review is normally the diff. `[diff]` may hold a note instead of a diff. Then either the diff is in the fenced block that follows these instructions, or, when the note says the work is already merged, there is no diff and you check each criterion against the code and tests in the checkout. When you can read the repository, read the code around a change before you report a problem with it.
 
-Give every criterion in `<acceptance_criteria>` exactly one result:
-- `met`: the diff does it, and a test or the code itself shows it works. Name the file, test or line.
-- `unmet`: the diff does not do it, or does it wrong. Say what is missing.
+Give every criterion in `[acceptance_criteria]` exactly one result:
+- `met`: the change does it, and a test or the code itself shows it works. Name the file, test or line.
+- `unmet`: the change does not do it, or does it wrong. Say what is missing.
 - `untested`: the code may do it, but nothing shows it works. Say what proof is missing.
 
-Judge only the listed criteria, and use their ids as written. Do not add, split, merge or reword criteria. If you think a criterion is missing, say so in `summary.text`; it changes no result. When you cannot decide between `met` and `untested`, choose `untested`. When `<acceptance_criteria>` is empty, return no issues, `REQUEST_CHANGES`, and say in `summary.text` that there were no criteria to judge.
+Judge only the listed criteria, and use their ids as written. Do not add, split, merge or reword criteria. If you think a criterion is missing, say so in `summary.text`; it changes no result. When you cannot decide between `met` and `untested`, choose `untested`. When `[acceptance_criteria]` is empty, return no issues, `REQUEST_CHANGES`, and say in `summary.text` that there were no criteria to judge.
 
 The reply uses the review verdict JSON with these meanings, which replace any generic review example given after these instructions:
 - one `issues` entry per criterion;

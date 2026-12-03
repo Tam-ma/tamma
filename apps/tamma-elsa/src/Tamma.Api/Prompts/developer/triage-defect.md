@@ -6,21 +6,21 @@ version: 3
 ---
 Review the draft triage decision below before it is accepted.
 
-<subject>
+[subject]
 {{subjectJson}}
-</subject>
+[/subject]
 
-<document>
+[document]
 {{planJson}}
-</document>
+[/document]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-<validation_feedback>
+[validation_feedback]
 {{repairNotes}}
-</validation_feedback>
+[/validation_feedback]
 
 Check whether the draft's kind, complexity and automation level are realistic from an implementation standpoint: a complex defect marked trivial, or a risky change marked safe to automate, is an issue. You are checking the draft, not replacing it: do not produce your own classification.
 
@@ -48,10 +48,10 @@ Reply with one JSON object of this shape (the values are illustrative):
 }
 ```
 Field rules, which the reply is validated against:
-- `subject` is the object in `<subject>`, copied unchanged.
+- `subject` is the object in `[subject]`, copied unchanged.
 - `decision` is `approve`, `request-changes` or `needs-discussion`. `severity` is `critical`, `major`, `minor` or `suggestion`.
 - `summary` is not empty. Every issue has a non-empty `category` and `suggestedFix`.
 - `decision` cannot be `approve` while any issue is `critical`.
 - When you find nothing, return `"issues": []` with `approve`.
 
-`<validation_feedback>` is empty on a first attempt.
+`[validation_feedback]` is empty on a first attempt.

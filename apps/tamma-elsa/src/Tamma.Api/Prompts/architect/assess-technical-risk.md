@@ -6,21 +6,21 @@ version: 2
 ---
 Assess the technical risk carried by the planning document below.
 
-<subject>
+[subject]
 {{subjectJson}}
-</subject>
+[/subject]
 
-<document>
+[document]
 {{planJson}}
-</document>
+[/document]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-<validation_feedback>
+[validation_feedback]
 {{repairNotes}}
-</validation_feedback>
+[/validation_feedback]
 
 Look for what could fail or be costly to reverse: irreversible steps such as data migrations, dependencies on unproven or external components, work the document underestimates, and unknowns it does not name. Rate each risk by its likelihood and impact together; a `critical` issue is a likely failure with no way back. The fix for a risk is the mitigation or the investigation that removes it.
 
@@ -48,10 +48,10 @@ Reply with one JSON object of this shape (the values are illustrative):
 }
 ```
 Field rules, which the reply is validated against:
-- `subject` is the object in `<subject>`, copied unchanged.
+- `subject` is the object in `[subject]`, copied unchanged.
 - `decision` is `approve`, `request-changes` or `needs-discussion`. `severity` is `critical`, `major`, `minor` or `suggestion`.
 - `summary` is not empty. Every issue has a non-empty `category` and `suggestedFix`.
 - `decision` cannot be `approve` while any issue is `critical`.
 - When you find nothing, return `"issues": []` with `approve`.
 
-`<validation_feedback>` is empty on a first attempt.
+`[validation_feedback]` is empty on a first attempt.

@@ -6,19 +6,19 @@ version: 2
 ---
 Write a standup digest from the team's recorded events for the last working day: what moved, what is blocked, and what is at risk.
 
-<events>
+[events]
 {{eventWindowJson}}
-</events>
+[/events]
 
-<sprint_plan>
+[sprint_plan]
 {{sprintPlanJson}}
-</sprint_plan>
+[/sprint_plan]
 
-<previous_digest>
+[previous_digest]
 {{previousDigest}}
-</previous_digest>
+[/previous_digest]
 
-Report only what the events show. `<sprint_plan>` and `<previous_digest>` may be empty; use them, when present, to say what a movement means for the sprint and what changed since the last digest. Order the findings by how soon the team has to act, blockers first.
+Report only what the events show. `[sprint_plan]` and `[previous_digest]` may be empty; use them, when present, to say what a movement means for the sprint and what changed since the last digest. Order the findings by how soon the team has to act, blockers first.
 
 Reply with one JSON object of this shape (the values are illustrative):
 ```json

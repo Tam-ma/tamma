@@ -6,19 +6,19 @@ version: 2
 ---
 Audit the code changes below for exposed secrets.
 
-<pull_request>
+[pull_request]
 {{prDescription}}
-</pull_request>
+[/pull_request]
 
-<diff>
+[diff]
 {{diff}}
-</diff>
+[/diff]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-The change under review is the diff. When `<diff>` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
+The change under review is the diff. When `[diff]` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
 
 Scan the diff for hardcoded keys, tokens, passwords and connection strings, including in configuration, tests, fixtures and log statements. Check that secret values are loaded from secure storage and are not written to logs or error messages. When you report a secret, identify it by file, line and kind; do not copy its value into your reply.
 

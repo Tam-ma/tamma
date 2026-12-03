@@ -6,17 +6,17 @@ version: 2
 ---
 Plan the integration between systems or services that the work item needs, as ordered tasks.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 The tasks establish the integration seam: contracts and data mapping, authentication, and failure handling (timeouts, retries, idempotency). Prefer boundaries that leave either side replaceable.
 

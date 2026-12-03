@@ -6,23 +6,23 @@ version: 2
 ---
 Assemble the retrospective for the sprint below from its recorded history: what went well, what hurt, and the action items that follow.
 
-<sprint_plan>
+[sprint_plan]
 {{sprintPlanJson}}
-</sprint_plan>
+[/sprint_plan]
 
-<sprint_events>
+[sprint_events]
 {{sprintEventsJson}}
-</sprint_events>
+[/sprint_events]
 
-<standup_digests>
+[standup_digests]
 {{standupDigests}}
-</standup_digests>
+[/standup_digests]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-Compare the commitment in `<sprint_plan>` with what the events show happened. Each finding is one observation: something that went well, something that hurt, or a proposed action item. Start each `title` with `went-well:`, `hurt:` or `action:`. Findings name processes and events, not people at fault. An action item says what changes and how the team will know it was done, so it can be tracked. `<standup_digests>` may be empty.
+Compare the commitment in `[sprint_plan]` with what the events show happened. Each finding is one observation: something that went well, something that hurt, or a proposed action item. Start each `title` with `went-well:`, `hurt:` or `action:`. Findings name processes and events, not people at fault. An action item says what changes and how the team will know it was done, so it can be tracked. `[standup_digests]` may be empty.
 
 Reply with one JSON object of this shape (the values are illustrative):
 ```json

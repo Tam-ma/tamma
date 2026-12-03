@@ -6,19 +6,19 @@ version: 3
 ---
 Write the acceptance criteria for the work item below: the testable conditions that define when the work is done. The criteria are checked before merge and again at final acceptance. This is not a task breakdown; say when the work is done, not how to do it.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-`<context_findings>` holds the accepted clarification and findings, when they exist.
+`[context_findings]` holds the accepted clarification and findings, when they exist.
 
 Write one criterion per condition that can be tested on its own. A person who did not write the code has to be able to check each criterion without reading the others, so a criterion that can only be judged by impression does not qualify. Cover the behaviour the work item asks for: the normal path, the error and edge conditions the context names, and whatever the clarification settled. Leave out criteria that need work this item does not include.
 

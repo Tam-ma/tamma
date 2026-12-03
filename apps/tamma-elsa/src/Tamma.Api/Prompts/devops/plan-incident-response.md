@@ -6,17 +6,17 @@ version: 2
 ---
 Plan the response to the incident in the work item as ordered tasks.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Put mitigation first: tasks that stabilise impact come before root-cause work. Include verification and stakeholder-communication tasks.
 

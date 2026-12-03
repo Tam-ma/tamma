@@ -6,27 +6,27 @@ version: 4
 ---
 Write the test cases for the implementation tasks below, before the implementation exists. The tests are expected to fail until the tasks are implemented.
 
-<test_target>
+[test_target]
 {{testTarget}}
-</test_target>
+[/test_target]
 
-<tasks>
+[tasks]
 {{tasksJson}}
-</tasks>
+[/tasks]
 
-<repository>
+[repository]
 {{repository}} (branch {{branchName}})
-</repository>
+[/repository]
 
-<context_ids>
+[context_ids]
 {{contextIds}}
-</context_ids>
+[/context_ids]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-Derive the test cases from the tasks: the normal path, the error paths and the edge cases of each task's observable behaviour. Use the test framework and file layout the repository already uses; read existing tests with your tools to match them. `<test_target>` may be empty; the tasks then define what to test.
+Derive the test cases from the tasks: the normal path, the error paths and the edge cases of each task's observable behaviour. Use the test framework and file layout the repository already uses; read existing tests with your tools to match them. `[test_target]` may be empty; the tasks then define what to test.
 
 Reply with one JSON object of this shape:
 ```json

@@ -6,13 +6,13 @@ version: 2
 ---
 Classify the technical issue or alert below.
 
-<issue>
+[issue]
 {{issueJson}}
-</issue>
+[/issue]
 
-<repository_context>
+[repository_context]
 {{repoContext}}
-</repository_context>
+[/repository_context]
 
 Weigh architectural impact alongside urgency.
 

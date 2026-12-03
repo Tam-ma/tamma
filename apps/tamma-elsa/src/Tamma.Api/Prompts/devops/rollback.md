@@ -6,27 +6,27 @@ version: 3
 ---
 Roll the {{stage}} environment back to the last known-good release, because the deployment of the change below failed.
 
-<stage>
+[stage]
 {{stage}}
-</stage>
+[/stage]
 
-<repository>
+[repository]
 {{repository}}
-</repository>
+[/repository]
 
-<change>
+[change]
 Merge commit {{mergeSha}} from branch {{branchName}}, issue {{issueNumber}}. Operation: {{operation}}.
-</change>
+[/change]
 
-<completed_stages>
+[completed_stages]
 {{completedStages}}
-</completed_stages>
+[/completed_stages]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-Follow the rollback procedure the project defines: in `<conventions>`, or in the repository's own deploy scripts, pipeline configuration or documentation. Restore the known-good state only; do not add fixes to the rollback. Check the state of the environment before the rollback and again afterwards. If the project defines no rollback procedure for this stage, or a step fails, stop and report `failed`; do not improvise a procedure.
+Follow the rollback procedure the project defines: in `[conventions]`, or in the repository's own deploy scripts, pipeline configuration or documentation. Restore the known-good state only; do not add fixes to the rollback. Check the state of the environment before the rollback and again afterwards. If the project defines no rollback procedure for this stage, or a step fails, stop and report `failed`; do not improvise a procedure.
 
 When the work is finished or has failed, reply with one JSON object of this shape:
 ```json

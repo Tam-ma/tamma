@@ -6,17 +6,17 @@ version: 2
 ---
 Plan the deployment or rollout in the work item as ordered tasks.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 The tasks sequence the rollout: pre-deploy verification, the deployment steps, post-deploy checks, and the conditions that trigger a rollback.
 

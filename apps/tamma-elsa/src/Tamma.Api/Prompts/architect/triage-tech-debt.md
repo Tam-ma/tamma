@@ -6,17 +6,17 @@ version: 2
 ---
 Draft a triage decision for the technical-debt or standing-risk item below, which a scheduled scan of the codebase reported. Reviewers check the draft before it is accepted.
 
-<debt_item>
+[debt_item]
 {{debtItemJson}}
-</debt_item>
+[/debt_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<repository>
+[repository]
 {{repository}}
-</repository>
+[/repository]
 
 Weigh how far the damage would reach and how fast the debt grows: debt that compounds, or that sits under frequently executed code, ranks above debt that is only untidy. Classify from the inputs. When they do not support a field, choose the more cautious value and say in `reasoning` what was missing.
 

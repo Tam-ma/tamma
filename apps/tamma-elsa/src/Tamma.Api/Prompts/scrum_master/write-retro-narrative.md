@@ -6,19 +6,19 @@ version: 2
 ---
 Write the narrative of a retrospective that has already been held, from its accepted findings.
 
-<retro_findings>
+[retro_findings]
 {{retroFindingsJson}}
-</retro_findings>
+[/retro_findings]
 
-<sprint_plan>
+[sprint_plan]
 {{sprintPlanJson}}
-</sprint_plan>
+[/sprint_plan]
 
-<audience>
+[audience]
 {{audience}}
-</audience>
+[/audience]
 
-Tell the sprint's story in order: the commitment, what happened, what the team learned, and what changes next. Every statement traces to a finding in `<retro_findings>`; add no conclusions of your own. Copy the action items word for word so they can still be tracked. Describe processes and events, and do not name a person as a cause.
+Tell the sprint's story in order: the commitment, what happened, what the team learned, and what changes next. Every statement traces to a finding in `[retro_findings]`; add no conclusions of your own. Copy the action items word for word so they can still be tracked. Describe processes and events, and do not name a person as a cause.
 
 The `body` is markdown. This section layout is the convention; it is not validated:
 - `## Sprint Retrospective`: one paragraph on the sprint against its commitment.
@@ -39,5 +39,5 @@ Reply with one JSON object of this shape (the values are illustrative):
 ```
 Field rules, which the reply is validated against:
 - `kind` is `retro-narrative`.
-- `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `<audience>`; when it is empty, use `team`.
+- `audience` is one of `engineering`, `developer`, `user`, `ops`, `stakeholder`, `team`, in lowercase. Use the value in `[audience]`; when it is empty, use `team`.
 - `title` and `body` are not empty.

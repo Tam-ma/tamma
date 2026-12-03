@@ -6,19 +6,19 @@ version: 2
 ---
 Map how a {{workItemType}} work item touches the user interface: screens, components, interaction states, navigation and accessibility markup, and the gap between the interface it implies and what the UI code provides. The team plans from your findings, so they do not have to re-read the repository.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<repository>
+[repository]
 {{repository}}
-</repository>
+[/repository]
 
-<previous_findings>
+[previous_findings]
 {{previousFindings}}
-</previous_findings>
+[/previous_findings]
 
-`<previous_findings>` holds what earlier scans already reported. Do not repeat it. Add what it lacks in your area, and where the code contradicts it, say so in `risks`.
+`[previous_findings]` holds what earlier scans already reported. Do not repeat it. Add what it lacks in your area, and where the code contradicts it, say so in `risks`.
 
 This is a read-only scan: read and search the repository with your tools and change nothing. List only files, interfaces and dependencies you opened or found by search. If you cannot read the repository, return empty arrays and one `risks` entry saying so; do not guess paths.
 

@@ -6,19 +6,19 @@ version: 2
 ---
 Write a research report on the work item below from the gathered context: ranked findings with confidence scores, for the engineering team.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<gathered_context>
+[gathered_context]
 {{findings}}
-</gathered_context>
+[/gathered_context]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-Draw every finding and every citation from `<gathered_context>`. When the context is thin, report only what it supports and lower `overallConfidence`; say in `summary` what could not be established.
+Draw every finding and every citation from `[gathered_context]`. When the context is thin, report only what it supports and lower `overallConfidence`; say in `summary` what could not be established.
 
 Reply with one JSON object of this shape:
 ```json

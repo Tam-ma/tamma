@@ -6,13 +6,13 @@ version: 2
 ---
 Classify the capacity or resource-utilisation concern below.
 
-<issue>
+[issue]
 {{issueJson}}
-</issue>
+[/issue]
 
-<repository_context>
+[repository_context]
 {{repoContext}}
-</repository_context>
+[/repository_context]
 
 Base severity and priority on the saturation trend and the headroom left, not only on current utilisation.
 

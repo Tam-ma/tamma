@@ -6,19 +6,19 @@ version: 2
 ---
 Collect the logs, metrics and traces that explain a bug in one environment. This is a read-only task: change no file, restart nothing, open no shell on a server, and write to no system.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<plan>
+[plan]
 {{planJson}}
-</plan>
+[/plan]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-`<plan>` names the environment and the symptom. Find the logs, metrics and traces around the symptom in that environment, using the logging, metrics and tracing tools the project already uses.
+`[plan]` names the environment and the symptom. Find the logs, metrics and traces around the symptom in that environment, using the logging, metrics and tracing tools the project already uses.
 
 Attach a debugger only when the plan says `attachDebugger: allowed`, and not in production under any plan.
 

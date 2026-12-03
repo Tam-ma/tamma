@@ -6,17 +6,17 @@ version: 2
 ---
 Plan the data or system migration in the work item as ordered phases, one task per phase.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Give each phase its rollback point and the compatibility window it needs. Keep the system operational throughout; plan a single cutover only when the work item requires one.
 

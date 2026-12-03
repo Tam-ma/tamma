@@ -102,6 +102,14 @@ public class ReviewerPromptWiringTests
         TaskReviewWorkflow.ReadReview(reply).Verdict.Should().NotBe("approve");
     }
 
+    [TestCase("{\"decision\":\"approve\",\"issues\":null}")]
+    [TestCase("{\"decision\":\"approve\",\"summary\":\"ok\"}")]
+    [TestCase("{\"decision\":\"approve\",\"summary\":\"  \",\"issues\":[]}")]
+    public void TaskReview_AnApproveWithoutASummaryAndAnIssueList_IsNotAnApproval(string reply)
+    {
+        TaskReviewWorkflow.ReadReview(reply).Verdict.Should().Be("concerns");
+    }
+
     [Test]
     public void TaskReview_StillReadsTheOlderReplyShape()
     {

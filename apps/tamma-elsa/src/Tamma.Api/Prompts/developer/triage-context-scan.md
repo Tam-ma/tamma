@@ -6,19 +6,19 @@ version: 2
 ---
 Gather the context needed to triage the {{workItemType}} work item below, and report it as ranked findings with confidence scores. The triage reviewers and the product owner decide from your report.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<repository>
+[repository]
 {{repository}}
-</repository>
+[/repository]
 
-<previous_findings>
+[previous_findings]
 {{previousFindings}}
-</previous_findings>
+[/previous_findings]
 
-Find out where and how the code uses the affected package or module, what depends on it, and what a fix or upgrade involves (changelog and migration notes). For a security alert, include the advisory details: affected versions, fixed version and severity. This is a read-only investigation: read and search with your tools and change nothing. Report only what you observed. `<previous_findings>` holds what is already known; do not repeat it. If you find little, return only what you can support; an empty `findings` list is valid.
+Find out where and how the code uses the affected package or module, what depends on it, and what a fix or upgrade involves (changelog and migration notes). For a security alert, include the advisory details: affected versions, fixed version and severity. This is a read-only investigation: read and search with your tools and change nothing. Report only what you observed. `[previous_findings]` holds what is already known; do not repeat it. If you find little, return only what you can support; an empty `findings` list is valid.
 
 Reply with one JSON object of this shape:
 ```json

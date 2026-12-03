@@ -6,25 +6,25 @@ version: 2
 ---
 Diagnose the failure below and specify its fix.
 
-<error_context>
+[error_context]
 {{errorContext}}
-</error_context>
+[/error_context]
 
-<stack_trace>
+[stack_trace]
 {{stackTrace}}
-</stack_trace>
+[/stack_trace]
 
-<relevant_code>
+[relevant_code]
 {{relevantCode}}
-</relevant_code>
+[/relevant_code]
 
-<recent_changes>
+[recent_changes]
 {{recentChanges}}
-</recent_changes>
+[/recent_changes]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Use the stack trace and the recent changes to reconstruct how the failure happens before you propose a fix. Name the root cause, not the symptom, and the smallest fix that removes it. Read the code with your tools when the inputs do not show enough.
 

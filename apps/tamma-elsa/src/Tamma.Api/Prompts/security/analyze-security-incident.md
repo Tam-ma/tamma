@@ -6,25 +6,25 @@ version: 2
 ---
 Diagnose the security incident below and specify the fix that closes the hole.
 
-<error_context>
+[error_context]
 {{errorContext}}
-</error_context>
+[/error_context]
 
-<stack_trace>
+[stack_trace]
 {{stackTrace}}
-</stack_trace>
+[/stack_trace]
 
-<relevant_code>
+[relevant_code]
 {{relevantCode}}
-</relevant_code>
+[/relevant_code]
 
-<recent_changes>
+[recent_changes]
 {{recentChanges}}
-</recent_changes>
+[/recent_changes]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Establish the attack path: the entry point, the weakness that was exploited, and what was exposed. Name the root cause, not the symptom, and the smallest fix that removes it. Read the code with your tools when the inputs do not show enough.
 

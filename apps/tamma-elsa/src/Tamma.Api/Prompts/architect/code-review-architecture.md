@@ -6,19 +6,19 @@ version: 2
 ---
 Review the code changes below for architectural soundness.
 
-<pull_request>
+[pull_request]
 {{prDescription}}
-</pull_request>
+[/pull_request]
 
-<diff>
+[diff]
 {{diff}}
-</diff>
+[/diff]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-The change under review is the diff. When `<diff>` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
+The change under review is the diff. When `[diff]` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
 
 Check that the change follows the architectural patterns the codebase and the conventions already use, keeps module and service boundaries intact, and does not break an interface contract other code relies on. Report a new pattern as an issue only when it conflicts with an existing one.
 

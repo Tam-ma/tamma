@@ -6,27 +6,27 @@ version: 3
 ---
 Deploy the merged change below to the {{stage}} environment.
 
-<stage>
+[stage]
 {{stage}}
-</stage>
+[/stage]
 
-<repository>
+[repository]
 {{repository}}
-</repository>
+[/repository]
 
-<change>
+[change]
 Merge commit {{mergeSha}} from branch {{branchName}}, issue {{issueNumber}}. Operation: {{operation}}.
-</change>
+[/change]
 
-<completed_stages>
+[completed_stages]
 {{completedStages}}
-</completed_stages>
+[/completed_stages]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-Follow the deployment procedure the project defines: in `<conventions>`, or in the repository's own deploy scripts, pipeline configuration or documentation. Check the state of the environment before you change it and again afterwards, and keep each step reversible. Deploy only this change to this stage; `<completed_stages>` lists the stages already done. If the project defines no procedure for this stage, or a step fails, stop and report `failed`; do not improvise a procedure.
+Follow the deployment procedure the project defines: in `[conventions]`, or in the repository's own deploy scripts, pipeline configuration or documentation. Check the state of the environment before you change it and again afterwards, and keep each step reversible. Deploy only this change to this stage; `[completed_stages]` lists the stages already done. If the project defines no procedure for this stage, or a step fails, stop and report `failed`; do not improvise a procedure.
 
 When the work is finished or has failed, reply with one JSON object of this shape:
 ```json

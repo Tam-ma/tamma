@@ -6,19 +6,19 @@ version: 3
 ---
 Rewrite the requirement in the work item below so that it includes the stakeholder's answers to the clarifying questions.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-`<context_findings>` holds the ambiguities, the questions that were asked, and the stakeholder's answers. Fold every answer into the requirement as a concrete statement that can be verified. Keep everything that was already clear, and change only what the answers settle. List the ambiguities the answers did not resolve; do not resolve them yourself.
+`[context_findings]` holds the ambiguities, the questions that were asked, and the stakeholder's answers. Fold every answer into the requirement as a concrete statement that can be verified. Keep everything that was already clear, and change only what the answers settle. List the ambiguities the answers did not resolve; do not resolve them yourself.
 
 Reply with one JSON object of this shape:
 ```json

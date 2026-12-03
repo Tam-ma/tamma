@@ -6,19 +6,19 @@ version: 2
 ---
 Build the impediment register for the period below from the team's recorded events: each blocker or standing source of friction, its impact, and who should own removing it.
 
-<events>
+[events]
 {{eventWindowJson}}
-</events>
+[/events]
 
-<open_impediments>
+[open_impediments]
 {{openImpedimentsJson}}
-</open_impediments>
+[/open_impediments]
 
-<sprint_plan>
+[sprint_plan]
 {{sprintPlanJson}}
-</sprint_plan>
+[/sprint_plan]
 
-Record each impediment as one finding: what is blocked, since when, what it is waiting on, and which role should own the unblock. Carry forward every impediment in `<open_impediments>` that the events do not show resolved, and mark the ones the events show resolved. Start each `title` with `open:`, `new:` or `resolved:`. Order the findings by their impact on the sprint commitment; when `<sprint_plan>` is empty, order by how long the item has been blocked.
+Record each impediment as one finding: what is blocked, since when, what it is waiting on, and which role should own the unblock. Carry forward every impediment in `[open_impediments]` that the events do not show resolved, and mark the ones the events show resolved. Start each `title` with `open:`, `new:` or `resolved:`. Order the findings by their impact on the sprint commitment; when `[sprint_plan]` is empty, order by how long the item has been blocked.
 
 Reply with one JSON object of this shape (the values are illustrative):
 ```json

@@ -409,8 +409,9 @@ public class ContractBindingTests
 
             // ---- code/file-format output, consumed only via the success flag ---------
             [("developer", "implement-fix")] =
-                "code output: file edits plus a plain-text report; TestingWorkflow/BlockerDiagnosisWorkflow " +
-                "read only the llm-call success flag, never the reply shape",
+                "code output: file edits plus a plain-text report whose first line summarises the fix; " +
+                "TestingWorkflow uses the first 120 characters of the reply as the commit description and " +
+                "BlockerDiagnosisWorkflow reads only the llm-call success flag — neither parses the reply",
             [("developer", "debug")] =
                 "DebuggingWorkflow.applyFix reads only the llm-call success flag (fix files come from the " +
                 "selected hypothesis, not the reply)",

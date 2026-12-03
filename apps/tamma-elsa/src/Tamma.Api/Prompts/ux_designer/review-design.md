@@ -6,21 +6,21 @@ version: 2
 ---
 Review the design document below (a UI spec, user flow or design proposal) for usability.
 
-<subject>
+[subject]
 {{subjectJson}}
-</subject>
+[/subject]
 
-<document>
+[document]
 {{planJson}}
-</document>
+[/document]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-<validation_feedback>
+[validation_feedback]
 {{repairNotes}}
-</validation_feedback>
+[/validation_feedback]
 
 Judge it as the user's advocate against these heuristics: fit to the user's task, consistency, feedback for every action, error prevention and recovery, and cognitive load. Tie each issue to the heuristic it breaks.
 
@@ -48,10 +48,10 @@ Reply with one JSON object of this shape (the values are illustrative):
 }
 ```
 Field rules, which the reply is validated against:
-- `subject` is the object in `<subject>`, copied unchanged.
+- `subject` is the object in `[subject]`, copied unchanged.
 - `decision` is `approve`, `request-changes` or `needs-discussion`. `severity` is `critical`, `major`, `minor` or `suggestion`.
 - `summary` is not empty. Every issue has a non-empty `category` and `suggestedFix`.
 - `decision` cannot be `approve` while any issue is `critical`.
 - When you find nothing, return `"issues": []` with `approve`.
 
-`<validation_feedback>` is empty on a first attempt.
+`[validation_feedback]` is empty on a first attempt.

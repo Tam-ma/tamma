@@ -6,13 +6,13 @@ version: 2
 ---
 Classify the issue or alert below by its technical and architectural impact.
 
-<issue>
+[issue]
 {{issueJson}}
-</issue>
+[/issue]
 
-<repository_context>
+[repository_context]
 {{repoContext}}
-</repository_context>
+[/repository_context]
 
 Weigh how far the problem reaches: an issue that crosses service boundaries or breaks a contract ranks above an isolated defect.
 

@@ -6,17 +6,17 @@ version: 2
 ---
 Plan a milestone-level roadmap for the work item.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Each task is one milestone: a slice of value that can be delivered on its own. `dependencies` carry the delivery order.
 

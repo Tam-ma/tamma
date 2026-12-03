@@ -6,17 +6,17 @@ version: 2
 ---
 Draft a triage decision for the suspect test below, which repeated failures in the CI history brought up. Decide whether it shows a real regression, is a flaky test, or fails because of its environment. Reviewers check the draft before it is accepted.
 
-<suspect_test>
+[suspect_test]
 {{suspectTestJson}}
-</suspect_test>
+[/suspect_test]
 
-<ci_history>
+[ci_history]
 {{ciHistoryJson}}
-</ci_history>
+[/ci_history]
 
-<repository>
+[repository]
 {{repository}}
-</repository>
+[/repository]
 
 Judge from the failure pattern: a test that fails on every run since one change points to a regression; one that passes and fails on the same commit is flaky; failures that follow a runner, a time of day or an external service point to the environment. Put your verdict in `labels` as one of `regression`, `flaky` or `environmental`. A regression is as urgent as what the test guards. A flaky test costs trust in the whole suite, so do not rank it lowest by default. When the history is too short to tell, say so in `reasoning` and choose `needs-human`.
 

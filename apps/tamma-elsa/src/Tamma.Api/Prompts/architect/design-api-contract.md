@@ -6,17 +6,17 @@ version: 2
 ---
 Plan the API contract for the work item as ordered tasks.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 The tasks pin down the contract: endpoints or operations, request and response schemas, error semantics and versioning. When a task breaks an existing consumer, say so in that task's `description`.
 

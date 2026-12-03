@@ -6,23 +6,23 @@ version: 3
 ---
 Write the UX specification that the implementation is built from: the user flows with their entry, success and error states, the screens each flow passes through, and the accessibility requirements of each screen.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<user_flow>
+[user_flow]
 {{userFlowJson}}
-</user_flow>
+[/user_flow]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-`<user_flow>` holds an accepted user-flow draft when there is one; when it is empty, derive the flows from the work item.
+`[user_flow]` holds an accepted user-flow draft when there is one; when it is empty, derive the flows from the work item.
 
 Specify each flow completely: where the user starts (`entryState`), what done looks like (`successState`), and at least one failure path with what the user sees and can do next (`errorStates`). Tie every screen to its flow and state its accessibility requirements: labels, roles, focus order, contrast and keyboard behaviour. Where the work item carries acceptance criteria, list in `acceptanceCriteriaRefs` the criteria each flow satisfies. Leave no interaction behaviour implied: write it as a state or a requirement.
 

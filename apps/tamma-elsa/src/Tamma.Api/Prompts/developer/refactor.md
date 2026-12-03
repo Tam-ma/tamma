@@ -6,17 +6,17 @@ version: 2
 ---
 Refactor the target code to reach the stated goal without changing its behaviour.
 
-<target_code>
+[target_code]
 {{targetCode}}
-</target_code>
+[/target_code]
 
-<refactoring_goal>
+[refactoring_goal]
 {{refactoringGoal}}
-</refactoring_goal>
+[/refactoring_goal]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 The public behaviour stays the same: same inputs, same outputs, same errors. Existing tests pass unchanged. If the goal cannot be reached without a behaviour change, stop and say which behaviour would change.
 
@@ -25,3 +25,5 @@ Work in the checkout: read the code with your tools, edit the files in place, an
 Do not commit, push or open a pull request, and do not print secrets or environment variables. When the task cannot be done as described, stop and say why instead of changing something else.
 
 End with a short plain-text report: the files you changed, the commands you ran, and their results.
+
+When the task or the instructions after it ask for a report file such as `.tamma/report.json`, also write that file in exactly the shape they give. The caller reads that file, not your reply.

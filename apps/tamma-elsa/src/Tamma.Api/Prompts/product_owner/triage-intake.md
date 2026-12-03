@@ -6,17 +6,17 @@ version: 4
 ---
 Draft a triage decision for the new issue or alert below. Reviewers check the draft before it is accepted.
 
-<item>
+[item]
 {{itemJson}}
-</item>
+[/item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<repository>
+[repository]
 {{repository}}
-</repository>
+[/repository]
 
 The item may carry a `clarifiedRequirement` (the answers to earlier clarifying questions), an `assumption` (questions nobody answered, so the item proceeds as written) and `acceptanceCriteria`. Use them when they are present.
 

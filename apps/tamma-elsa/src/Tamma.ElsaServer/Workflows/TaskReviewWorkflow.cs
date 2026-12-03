@@ -326,8 +326,9 @@ public class TaskReviewWorkflow : WorkflowBase
     /// <summary>
     /// Read one reviewer's reply. The review prompts reply with
     /// <c>{decision, summary, issues[{description, suggestedFix}]}</c>; the older
-    /// <c>{verdict, comments, suggestedChanges}</c> shape is still read. Only an
-    /// <c>approve</c> with no critical issue counts as approval; anything unreadable
+    /// <c>{verdict, comments, suggestedChanges}</c> shape is still read. An
+    /// <c>approve</c> counts only when the reply also has a summary and an
+    /// <c>issues</c> array with no critical issue; anything unreadable or incomplete
     /// is a concern, never an approval.
     /// </summary>
     public static (string Verdict, string Comments, string SuggestedChanges) ReadReview(string? reviewJson)
@@ -348,8 +349,14 @@ public class TaskReviewWorkflow : WorkflowBase
                 var notes = new List<string>();
                 var fixes = new List<string>();
                 var hasCritical = false;
-                if (ReadString(root, "summary") is { Length: > 0 } summary) notes.Add(summary);
-                if (root.TryGetProperty("issues", out var issues) && issues.ValueKind == JsonValueKind.Array)
+                var hasSummary = false;
+                if (ReadString(root, "summary") is { Length: > 0 } summary && !string.IsNullOrWhiteSpace(summary))
+                {
+                    hasSummary = true;
+                    notes.Add(summary);
+                }
+                var hasIssueList = root.TryGetProperty("issues", out var issues) && issues.ValueKind == JsonValueKind.Array;
+                if (hasIssueList)
                 {
                     foreach (var issue in issues.EnumerateArray())
                     {
@@ -363,7 +370,10 @@ public class TaskReviewWorkflow : WorkflowBase
                     }
                 }
 
-                var verdict = decision == "approve" && hasCritical ? "request-changes" : decision;
+                var verdict = decision != "approve" ? decision
+                    : hasCritical ? "request-changes"
+                    : hasSummary && hasIssueList ? decision
+                    : concerns;
                 return (verdict, string.Join("\n", notes), string.Join("; ", fixes));
             }
 

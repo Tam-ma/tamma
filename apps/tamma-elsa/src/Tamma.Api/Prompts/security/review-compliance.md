@@ -6,21 +6,21 @@ version: 2
 ---
 Review the code changes below against the regulatory and audit requirements the project states.
 
-<pull_request>
+[pull_request]
 {{prDescription}}
-</pull_request>
+[/pull_request]
 
-<diff>
+[diff]
 {{diff}}
-</diff>
+[/diff]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-The change under review is the diff. When `<diff>` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
+The change under review is the diff. When `[diff]` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
 
-Check that the change keeps the audit records the project requires, handles personal and sensitive data as the stated requirements demand, and keeps secrets and personal data out of logs and error messages. The requirements are the ones in `<conventions>` and the pull request; when neither states any, say so in `summary.text` and review only the logging of secrets and personal data.
+Check that the change keeps the audit records the project requires, handles personal and sensitive data as the stated requirements demand, and keeps secrets and personal data out of logs and error messages. The requirements are the ones in `[conventions]` and the pull request; when neither states any, say so in `summary.text` and review only the logging of secrets and personal data.
 
 Report problems in the lines the diff adds or changes, and problems the diff causes elsewhere. Each issue gives the file and line, what is wrong, and the fix. Leave out personal style preferences that the conventions do not back. You review; you do not change files.
 

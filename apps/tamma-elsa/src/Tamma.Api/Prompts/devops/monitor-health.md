@@ -6,13 +6,13 @@ version: 2
 ---
 Classify the system-health alert or monitoring signal below.
 
-<issue>
+[issue]
 {{issueJson}}
-</issue>
+[/issue]
 
-<repository_context>
+[repository_context]
 {{repoContext}}
-</repository_context>
+[/repository_context]
 
 Separate real degradation from alert noise. A noisy or flapping alert can itself be the chore to fix; classify it as that.
 

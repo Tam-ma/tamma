@@ -6,19 +6,19 @@ version: 3
 ---
 Review the pull request below for its effect on documentation.
 
-<pull_request>
+[pull_request]
 {{prDescription}}
-</pull_request>
+[/pull_request]
 
-<diff>
+[diff]
 {{diff}}
-</diff>
+[/diff]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-The change under review is the diff. When `<diff>` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
+The change under review is the diff. When `[diff]` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
 
 Flag public behaviour, APIs or configuration that the diff changes without a matching documentation update, and existing documentation or comments that the diff makes stale or wrong. For documentation changed in the diff, check that it is correct, clear, and kept where the project already keeps its docs.
 

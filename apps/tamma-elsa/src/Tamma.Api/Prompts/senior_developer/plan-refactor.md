@@ -6,17 +6,17 @@ version: 2
 ---
 Plan the refactoring in the work item as ordered tasks.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Each task is a behaviour-preserving step that leaves the tests passing. Where coverage is thin, put characterization tests first.
 

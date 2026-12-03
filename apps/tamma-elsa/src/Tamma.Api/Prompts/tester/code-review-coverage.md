@@ -6,19 +6,19 @@ version: 2
 ---
 Review the test coverage of the code changes below.
 
-<pull_request>
+[pull_request]
 {{prDescription}}
-</pull_request>
+[/pull_request]
 
-<diff>
+[diff]
 {{diff}}
-</diff>
+[/diff]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-The change under review is the diff. When `<diff>` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
+The change under review is the diff. When `[diff]` holds a note instead of a diff, the diff is in the fenced block that follows these instructions. When you can read the repository, read the code around a change before you report a problem with it.
 
 Flag every changed code path that ships without a test that exercises it. Check the tests that are in the diff: do they assert on behaviour, cover edge cases and error paths, and avoid mocking away the thing under test?
 

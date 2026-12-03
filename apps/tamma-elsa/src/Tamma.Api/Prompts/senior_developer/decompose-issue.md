@@ -6,17 +6,17 @@ version: 3
 ---
 Break the issue below into an ordered set of smaller sub-tasks that can each be implemented and merged on their own.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<gathered_context>
+[gathered_context]
 {{findings}}
-</gathered_context>
+[/gathered_context]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Size each sub-task between 2 and 8 hours, and give each a definition of done. Together the sub-tasks deliver what the issue asks for and nothing more. Take scope and dependencies from the issue and the context; a dependency exists only when one sub-task cannot start before another is finished.
 

@@ -6,17 +6,17 @@ version: 2
 ---
 Define the delivery scope of the work item as a list of tasks.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Use the smallest set of tasks that satisfies the stated requirements. Work the requirements do not ask for stays out.
 

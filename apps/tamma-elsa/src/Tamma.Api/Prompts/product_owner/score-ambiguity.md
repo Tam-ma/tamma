@@ -6,17 +6,17 @@ version: 2
 ---
 Score how ambiguous or underspecified the requirement in the work item below is. The team uses the score to decide whether to ask clarifying questions before work starts.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 The score runs from 0.0 (clear and fully specified) to 1.0 (cannot be implemented as written). List each ambiguity you find in the requirement, judged against the context. Report only ambiguities the text shows: a clear requirement scores near 0 with an empty `ambiguities` list.
 

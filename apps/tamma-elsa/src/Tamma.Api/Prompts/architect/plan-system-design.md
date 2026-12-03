@@ -6,17 +6,17 @@ version: 4
 ---
 Plan the work item below as ordered tasks, with the design decisions made in the plan.
 
-<work_item>
+[work_item]
 {{workItemJson}}
-</work_item>
+[/work_item]
 
-<context_findings>
+[context_findings]
 {{contextFindings}}
-</context_findings>
+[/context_findings]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
 Break the work into discrete tasks in the order they can be done. Each task's `description` states the component it changes, that component's responsibility and boundary, and any design trade-off the task settles, so the implementer does not have to choose an approach. Plan only; change no files. Check the paths you name with your tools, and add no task the work item does not call for.
 

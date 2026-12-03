@@ -6,19 +6,19 @@ version: 3
 ---
 Rank the whole set of backlog items below into one order, first to last, and justify each position. This is the order in which the set is worked; it is not a severity or priority label for a single issue.
 
-<items>
+[items]
 {{itemsJson}}
-</items>
+[/items]
 
-<repository_context>
+[repository_context]
 {{repoContext}}
-</repository_context>
+[/repository_context]
 
-<evidence>
+[evidence]
 {{evidence}}
-</evidence>
+[/evidence]
 
-Each entry in `<items>` has an `itemId`, an `issueId`, a `title` and a `summary`. `<evidence>` holds the accepted triage decisions and findings for these items, each block labelled with its document type and the item it belongs to. An item with no block has no evidence: rank it from its title and summary, and say so in its `rationale`.
+Each entry in `[items]` has an `itemId`, an `issueId`, a `title` and a `summary`. `[evidence]` holds the accepted triage decisions and findings for these items, each block labelled with its document type and the item it belongs to. An item with no block has no evidence: rank it from its title and summary, and say so in its `rationale`.
 
 Weigh value against effort, and let the evidence move an item when it says something the title does not, such as a triage decision that marks it urgent or a finding that shows it unblocks other work. Rank every item in the set, including ones you would drop, and rank nothing that is not in the set.
 
@@ -51,7 +51,7 @@ Reply with one JSON object of this shape (the values are illustrative):
 }
 ```
 Field rules, which the reply is validated against:
-- Each `itemId` is copied exactly from `<items>`, and every supplied item appears once.
+- Each `itemId` is copied exactly from `[items]`, and every supplied item appears once.
 - `rank` is an integer, and the ranks are 1 to N with no ties and no gaps.
 - Every item has a non-empty `rationale` that says why it sits at that position, not what the item is.
 - Every item has a non-empty `value` and a non-empty `effort`. Use one unit for each across the whole ordering (for example high/medium/low, story points, or days).

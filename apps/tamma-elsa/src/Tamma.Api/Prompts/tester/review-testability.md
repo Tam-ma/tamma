@@ -6,27 +6,27 @@ version: 2
 ---
 Review the planning document below for testability.
 
-<subject>
+[subject]
 {{subjectJson}}
-</subject>
+[/subject]
 
-<document>
+[document]
 {{planJson}}
-</document>
+[/document]
 
-<tasks>
+[tasks]
 {{tasksJson}}
-</tasks>
+[/tasks]
 
-<conventions>
+[conventions]
 {{conventions}}
-</conventions>
+[/conventions]
 
-<validation_feedback>
+[validation_feedback]
 {{repairNotes}}
-</validation_feedback>
+[/validation_feedback]
 
-Flag any task whose result would be hard to verify: hidden dependencies, non-deterministic behaviour, or no seam for a test double. Check that the stated testing covers the edge cases and error paths of each task, not only the happy path. `<tasks>` holds the task list derived from the document when the tasks are under review too; when it is empty, review `<document>` alone.
+Flag any task whose result would be hard to verify: hidden dependencies, non-deterministic behaviour, or no seam for a test double. Check that the stated testing covers the edge cases and error paths of each task, not only the happy path. `[tasks]` holds the task list derived from the document when the tasks are under review too; when it is empty, review `[document]` alone.
 
 You judge the document; you do not rewrite it. Review what the document says: the work item it came from is not among your inputs unless the document quotes it, so raise a missing requirement only when the document's own text shows the gap. Each issue names the part of the document it concerns (a task id, section or field), what is wrong, and the change that resolves it. Stay inside your review area; other reviewers cover the rest.
 
@@ -52,10 +52,10 @@ Reply with one JSON object of this shape (the values are illustrative):
 }
 ```
 Field rules, which the reply is validated against:
-- `subject` is the object in `<subject>`, copied unchanged.
+- `subject` is the object in `[subject]`, copied unchanged.
 - `decision` is `approve`, `request-changes` or `needs-discussion`. `severity` is `critical`, `major`, `minor` or `suggestion`.
 - `summary` is not empty. Every issue has a non-empty `category` and `suggestedFix`.
 - `decision` cannot be `approve` while any issue is `critical`.
 - When you find nothing, return `"issues": []` with `approve`.
 
-`<validation_feedback>` is empty on a first attempt.
+`[validation_feedback]` is empty on a first attempt.
