@@ -40,7 +40,9 @@ public class ActionGroupMembershipTests
             "agent-action:triage-tech-debt", "agent-action:triage-pr", "agent-action:manage-regression",
             "agent-action:incident-rootcause", "agent-action:facilitate-retro", "agent-action:track-impediments",
             "agent-action:coordinate-release", "agent-action:audit-accessibility",
-            // 37 → 38 (prod-logging-setup): + plan-observability.
+            // 37 → 38 (debug-by-environment): + collect-telemetry (read-only telemetry pull).
+            "agent-action:collect-telemetry",
+            // 38 → 39 (prod-logging-setup): + plan-observability.
             "agent-action:plan-observability",
         });
     }
@@ -63,7 +65,9 @@ public class ActionGroupMembershipTests
             "agent-action:address-review-comments", "agent-action:write-test-cases",
             // 23 → 24 (branch-sync): + resolve-conflicts.
             "agent-action:resolve-conflicts",
-            // 24 → 25 (add-logging): + add-observability.
+            // 24 → 25 (debug-without-data): + generate-test-data.
+            "agent-action:generate-test-data",
+            // 25 → 26 (add-logging): + add-observability.
             "agent-action:add-observability",
             "agent-action:write-regression-test", "agent-action:implement-infrastructure",
             "agent-action:design-system", "agent-action:plan-sprint",
@@ -367,7 +371,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_279()
+    public void The_per_group_counts_sum_to_281()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -397,10 +401,10 @@ public class ActionGroupMembershipTests
         // above.
         var counts = new Dictionary<ActionGroup, int>
         {
-            // 37 → 38 (logging flows): + agent-action:plan-observability.
-            [ActionGroup.PlanningAndAnalysis] = 38,
-            // 24 → 25 (logging flows): + agent-action:add-observability.
-            [ActionGroup.Authoring] = 25,
+            // 37 → 38 (debug flows): + collect-telemetry; 38 → 39 (logging flows): + plan-observability.
+            [ActionGroup.PlanningAndAnalysis] = 39,
+            // 24 → 25 (debug flows): + generate-test-data; 25 → 26 (logging flows): + add-observability.
+            [ActionGroup.Authoring] = 26,
             [ActionGroup.ReviewAndAcceptance] = 34,
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 10,
@@ -456,8 +460,9 @@ public class ActionGroupMembershipTests
         // 275 → 276 (pr-review-feedback): adds a source-control write.
         // 276 → 275: deploy-control 10 → 9 (effect:deploy.uat retired).
         // 275 → 276 (release): platform-automation 78 → 79 (+effect:release.run.start).
-        // 276 → 279 (logging flows): authoring 24 → 25 (+add-observability), planning-and-analysis 37 → 38 (+plan-observability), deploy-control 9 → 10 (+observability.setup).
-        counts.Values.Sum().Should().Be(279);
+        // 276 → 278 (debug flows): planning-and-analysis 37 → 38 (+collect-telemetry), authoring 24 → 25 (+generate-test-data).
+        // 278 → 281 (logging flows): authoring 25 → 26 (+add-observability), planning-and-analysis 38 → 39 (+plan-observability), deploy-control 9 → 10 (+observability.setup).
+        counts.Values.Sum().Should().Be(281);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

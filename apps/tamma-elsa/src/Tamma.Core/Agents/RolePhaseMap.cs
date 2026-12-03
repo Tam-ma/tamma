@@ -133,7 +133,9 @@ public static class RolePhaseMap
                 AgentAction.TriageDefect,
                 AgentAction.ReviewTestability,
                 // Story 41-1a — 41-16's regression/flaky-test management cell.
-                AgentAction.ManageRegression),
+                AgentAction.ManageRegression,
+                // debug-without-data — fake data from a data shape.
+                AgentAction.GenerateTestData),
 
             // security — security review, threat modelling
             [AgentRole.Security] = FreezeSet(
@@ -164,6 +166,8 @@ public static class RolePhaseMap
                 // Story 41-1a — 41-22's Diagnosis producer (diagnose-incident stays
                 // the triage-panel review lens).
                 AgentAction.IncidentRootcause,
+                // debug-by-environment — read logs, metrics and traces.
+                AgentAction.CollectTelemetry,
                 // prod-logging-setup — plan production observability.
                 AgentAction.PlanObservability),
 

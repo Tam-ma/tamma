@@ -65,6 +65,8 @@ const saasWorkflowPages = [
   'Dependency-Updates',
   'Release',
   'Docs-Task',
+  'Debug-By-Environment',
+  'Debug-Without-Data',
   'Add-Logging',
   'Prod-Logging-Setup',
 ].map((name) => `saas/Workflow-${name}`);

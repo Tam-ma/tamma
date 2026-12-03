@@ -102,8 +102,10 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 57 | **Dependency Updates** | `dependency-updates` | Scheduled or from Dependabot alerts: scan, security review of majors, grouped and tested updates in one PR (a critical CVE gets its own), human merge gate | [Details](Workflow-Dependency-Updates) |
 | 58 | **Release** | `release` | On command or schedule: plan the version, write notes and changelog, open a release PR, then tag, publish and deploy after a person merges it | [Details](Workflow-Release) |
 | 59 | **Docs Task** | `docs-task` | tech_writer writes and reviews docs for a docs task or a code change; never blocks the merge, undone docs file an issue | [Details](Workflow-Docs-Task) |
-| 60 | **Add Logging** | `add-logging` | Add a missing log, span or metric where debugging found a blind spot; a data check keeps secrets and user data out of logs; a person merges | [Details](Workflow-Add-Logging) |
-| 61 | **Production Logging Setup** | `prod-logging-setup` | Once per project: plan, implement and data-check logging as code, a person merges, the governance gate decides the deploy; then a scheduled check | [Details](Workflow-Prod-Logging-Setup) |
+| 60 | **Debug By Environment** | `debug-by-environment` | Picks how to debug from where the bug lives; prod only from redacted telemetry, then reproduced locally; no telemetry files a finding | [Details](Workflow-Debug-By-Environment) |
+| 61 | **Debug Without Data** | `debug-without-data` | Reproduces a prod failure locally with fake data built from the shape of redacted telemetry; never copies prod data | [Details](Workflow-Debug-Without-Data) |
+| 62 | **Add Logging** | `add-logging` | Add a missing log, span or metric where debugging found a blind spot; a data check keeps secrets and user data out of logs; a person merges | [Details](Workflow-Add-Logging) |
+| 63 | **Production Logging Setup** | `prod-logging-setup` | Once per project: plan, implement and data-check logging as code, a person merges, the governance gate decides the deploy; then a scheduled check | [Details](Workflow-Prod-Logging-Setup) |
 
 ## Who starts what
 
@@ -148,6 +150,7 @@ Started on command or by a tenant schedule: Release → CI With Debug Retry, Dep
 Started on command: Add Logging → Pull Request, CI With Debug Retry, Deployment Pipeline;
   Production Logging Setup → Pull Request, CI With Debug Retry, Deployment Pipeline
 Create Tenant has no in-repo starter.
+Debug By Environment (no in-repo starter yet) → Branch Creation, Debug Without Data, Debugging
 ```
 
 ---

@@ -354,6 +354,10 @@ public class TemplateExampleConformanceTests
             [("devops", "plan-observability")] = "a plan document in the repo plus a .tamma/report.json {backend, summary, cost, planPath} read by ObservabilityPlan.Parse; no document type",
             // ---- release: the plan reply is a small {bump, blockers, summary} object the release flow reads ----
             [("project_manager", "coordinate-release")] = "release plan {bump, blockers, summary} read by ReleasePlan.ParsePlan; no document type",
+            // ---- debug flows: runner runs whose answer is a .tamma/report.json the flow reads ----
+            [("devops", "collect-telemetry")] = "telemetry report {telemetry, evidence, missingSignal, attached} read by DebugFlows.ParseTelemetry; no document type",
+            [("developer", "plan-debugging")] = "rebuild report {enoughSignal, path, requestSequence, dataShape, missingSignal} read by DebugFlows.ParseRebuild; no document type",
+            [("tester", "generate-test-data")] = "fixtures committed on the runner plus a {reproduced, how} report read by DebugFlows.ParseReproduce; no document type",
             [("developer", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract); the Findings producer is the split (developer, triage-context-scan) cell",
             [("devops", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",
             [("product_owner", "context-scan")] = "free-text scan findings (ContextGatheringWorkflow.Extract)",
@@ -377,7 +381,6 @@ public class TemplateExampleConformanceTests
             [("architect", "design-integration")] = "integration notes on the legacy plan wire; the declared Design producer is (architect, design-system)",
             [("developer", "plan-implementation")] = "implementation notes on the legacy plan wire; the bound Plan producers are (architect, plan-system-design) and (senior_developer, create-tasks)",
             [("developer", "plan-fix")] = "fix-planning notes on the legacy plan wire; no story declares it a Plan producer",
-            [("developer", "plan-debugging")] = "debug-planning notes on the legacy plan wire; the Diagnosis producer is (senior_developer, debug-rootcause)",
             [("senior_developer", "plan-implementation")] = "implementation notes on the legacy plan wire; the bound Plan producer is (senior_developer, create-tasks)",
             [("senior_developer", "plan-refactor")] = "refactor notes on the legacy plan wire; no story declares it a Plan producer",
             [("devops", "plan-deployment")] = "deployment notes on the legacy plan wire; no story declares it a Plan producer",
