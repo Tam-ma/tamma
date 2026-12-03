@@ -158,6 +158,9 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:write-runbook"] = new("Awaiting runbook authoring workflow.", "41-26"),
             ["agent-action:write-user-docs"] = new("Awaiting user docs authoring workflow.", "41-25"),
 
+            // ── Agent actions performed on the Desktop device (no cell-side dispatch site) ──
+            ["agent-action:verify-change"] = new("Run on the device: desktop-coding's verify step names the cell (tester, verify-change) in its brief; the cell dispatches no LLM call for it.", "desktop-coding"),
+
             // ── Unowned reserved agent actions (AC8 — owner: "none") ────────
             // Surfaced explicitly for product-owner decision: assign an owning
             // story or retire from ActionCatalog via a 43-11 amendment.
