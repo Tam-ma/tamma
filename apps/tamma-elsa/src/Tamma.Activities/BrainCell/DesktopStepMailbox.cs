@@ -168,6 +168,8 @@ public sealed record DesktopStepDirective
     /// <summary>Complete: the workflow the client should start next with the document.</summary>
     public string? NextWorkflowId { get; init; }
 
+    /// <summary>Complete: the wire <c>CodingResult</c> JSON (<c>desktop-coding</c>).</summary>
+    public string? CodingResultJson { get; init; }
     /// <summary>Complete (<c>desktop-debug</c>): the fix.</summary>
     public DesktopDocumentRef? Fix { get; init; }
 

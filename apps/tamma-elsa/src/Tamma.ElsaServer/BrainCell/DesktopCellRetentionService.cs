@@ -58,6 +58,7 @@ public static class DesktopRunRetention
         DesktopSubtaskWorkflow.WorkflowDefinitionId,
         DesktopTriageWorkflow.WorkflowDefinitionId,
         DesktopRequirementsWorkflow.WorkflowDefinitionId,
+        DesktopCodingWorkflow.WorkflowDefinitionId,
         DesktopDebugWorkflow.WorkflowDefinitionId,
     };
 

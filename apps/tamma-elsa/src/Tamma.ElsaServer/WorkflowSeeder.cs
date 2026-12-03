@@ -83,6 +83,8 @@ public class WorkflowSeeder : BackgroundService
         new DesktopIssueCycleWorkflow(),
         new DesktopSubtaskWorkflow(),
         new DesktopTriageWorkflow(),
+        // A child of desktop-issue-cycle in any pool; a root only in the Desktop pool (the bridge checks).
+        new DesktopCodingWorkflow(),
     };
 
     /// <summary>Code-first workflows seeded only into Desktop-pool cells (no other host registers them).</summary>
@@ -103,6 +105,7 @@ public class WorkflowSeeder : BackgroundService
         typeof(DesktopSubtaskWorkflow),
         typeof(DesktopTriageWorkflow),
         typeof(DesktopRequirementsWorkflow),
+        typeof(DesktopCodingWorkflow),
         typeof(DesktopDebugWorkflow),
     };
 

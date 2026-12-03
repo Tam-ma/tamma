@@ -63,5 +63,5 @@ The Desktop pool sweeps run data every 30 minutes by default. A run becomes elig
 
 ## Related
 
-- [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle) and [Desktop Subtask](Workflow-Desktop-Subtask): the rules for each stage
+- [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle), [Desktop Coding](Workflow-Desktop-Coding) and [Desktop Subtask](Workflow-Desktop-Subtask): the rules for each stage
 - [Planned workflows](Planned-Workflows): Desktop workflows being designed

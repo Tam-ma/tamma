@@ -157,12 +157,14 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CiAndTest_has_the_4_expected_members()
+    public void CiAndTest_has_the_5_expected_members()
     {
         // Executing tests, not writing them (43-3 D5.2).
         WiresIn(ActionGroup.CiAndTest).Should().BeEquivalentTo(new[]
         {
             "agent-action:exploratory-test", "tool:run_tests", "effect:ci.tests.trigger",
+            // desktop-coding — run the change and check its output, logs, traces and data.
+            "agent-action:verify-change",
             // 43-17 follow-up — the ENGINE-CALLBACK CI dispatch. Distinct key from
             // effect:ci.tests.trigger (the /api/v1/ci mediation route) because an
             // effect binds at exactly one site; same class, same level (30).
@@ -401,7 +403,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_306()
+    public void The_per_group_counts_sum_to_307()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -442,7 +444,7 @@ public class ActionGroupMembershipTests
             [ActionGroup.CodeRead] = 10,
             [ActionGroup.CodeWrite] = 1,
             [ActionGroup.CommandExecution] = 7, // 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
-            [ActionGroup.CiAndTest] = 4,
+            [ActionGroup.CiAndTest] = 5, // 4 → 5 (desktop-coding: + verify-change)
             [ActionGroup.SourceControlRead] = 2,
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
             // 21 → 22 (project-setup): + effect:git.project-setup.bootstrap.
@@ -505,7 +507,8 @@ public class ActionGroupMembershipTests
         // 299 → 300: platform-automation +1 (workflow.tenant.start).
         // 300 → 302 (hosting): deploy-control 19 → 20 (+effect:hosting.change), planning-and-analysis 39 → 40 (+check-hosting).
         // 302 → 306 (project-setup): source-control-write +1, platform-automation +2, planning-and-analysis +1.
-        counts.Values.Sum().Should().Be(306);
+        // 306 → 307 (desktop-coding): ci-and-test +1 (verify-change).
+        counts.Values.Sum().Should().Be(307);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

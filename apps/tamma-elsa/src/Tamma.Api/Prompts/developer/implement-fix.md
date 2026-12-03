@@ -42,6 +42,10 @@ Fix the defect the way a senior engineer would, at its cause:
 
 Work in the checkout: read the code with your tools, edit the files in place, and run the project's build and tests. If you have no file-editing tool, output each changed file in full, after the first line of your report, as a fenced block whose info string is the file path.
 
+When the task or the work item carries design notes, follow them: handle each expected failure the way they say and never swallow an error; log through the project's existing logger at the level they name, once per error, with context and without secrets or personal data; add the traces or metrics they name through the project's existing tracer; and handle the data, migrations and compatibility they describe.
+
+Tests written for the task before this step define done: make them pass by changing the code. Do not edit them to pass. If one is wrong, change it only when you must, and say in the report which test and why.
+
 Do not commit, push or open a pull request, and do not print secrets or environment variables. When the task cannot be done as described, stop and say why instead of changing something else.
 
 Reply with a plain-text report. Its first line is one sentence, under 100 characters, that says what you fixed; it becomes the commit description. After it, list the files you changed, the commands you ran, and their results.

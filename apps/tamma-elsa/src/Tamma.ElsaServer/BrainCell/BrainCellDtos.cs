@@ -227,6 +227,11 @@ public sealed class StepReceipt
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public RequirementsReceipt? Requirements { get; init; }
 
+    /// <summary><c>desktop-coding</c> stages only: the checklist with evidence, and the red-test facts.</summary>
+    [JsonPropertyName("coding")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CodingReceipt? Coding { get; init; }
+
     /// <summary><c>desktop-debug</c> stages only: closed values and ids (never symptom, hypothesis or log text).</summary>
     [JsonPropertyName("debug")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
@@ -346,6 +351,85 @@ public sealed class DebugExperimentResult
 
     /// <summary>How many variables the experiment changed (must be 1).</summary>
     [JsonPropertyName("variables")] public int Variables { get; init; }
+}
+
+/// <summary>
+/// What a <c>desktop-coding</c> step reports back. Every stage reports <c>checks</c>: one entry
+/// per checklist item of the stage, each with its evidence (the commands run and a summary of
+/// their output). <c>red</c> also reports the counts from the real test run and the hash of the
+/// red tests; <c>green</c> and <c>refactor</c> report that hash again, so the cell can tell
+/// whether the red tests were edited.
+/// </summary>
+public sealed class CodingReceipt
+{
+    [JsonPropertyName("checks")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<CodingCheck>? Checks { get; init; }
+
+    /// <summary><c>red</c>: the new or changed test cases written for the task.</summary>
+    [JsonPropertyName("tests_written")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TestsWritten { get; init; }
+
+    /// <summary><c>red</c>: how many of those tests failed, read from the test run's output (never the count written).</summary>
+    [JsonPropertyName("tests_failed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? TestsFailed { get; init; }
+
+    /// <summary><c>red</c>: why the tests fail: <c>assertion</c> | <c>missing_code</c> (right) or <c>test_error</c> | <c>environment</c> (wrong).</summary>
+    [JsonPropertyName("fail_reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FailReason { get; init; }
+
+    /// <summary>sha256 over the red test files as they are now (sorted by path, path + content).</summary>
+    [JsonPropertyName("red_tests_sha256")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RedTestsSha256 { get; init; }
+
+    /// <summary><c>green</c>: why the red tests had to change. Without it a changed hash is rejected.</summary>
+    [JsonPropertyName("red_change_reason")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RedChangeReason { get; init; }
+}
+
+/// <summary>One checklist item of a <c>desktop-coding</c> stage, with its evidence.</summary>
+public sealed class CodingCheck
+{
+    [JsonPropertyName("id")] public required string Id { get; init; }
+
+    /// <summary><c>done</c> | <c>n/a</c> | <c>failed</c>. <c>n/a</c> still needs evidence: the reason.</summary>
+    [JsonPropertyName("status")] public required string Status { get; init; }
+
+    /// <summary>The commands run and a short summary of their output.</summary>
+    [JsonPropertyName("evidence")] public string Evidence { get; init; } = string.Empty;
+}
+
+/// <summary>The result a finished <c>desktop-coding</c> run carries on its <c>complete</c> directive.</summary>
+public sealed class CodingResult
+{
+    [JsonPropertyName("tests_written")] public int TestsWritten { get; init; }
+    [JsonPropertyName("red_tests_failed")] public int RedTestsFailed { get; init; }
+
+    /// <summary>Times red was sent back because some new tests already passed or failed for the wrong reason.</summary>
+    [JsonPropertyName("red_rewrites")] public int RedRewrites { get; init; }
+
+    /// <summary>True when a reviewer accepted a stated change to the red tests.</summary>
+    [JsonPropertyName("red_tests_changed")] public bool RedTestsChanged { get; init; }
+
+    [JsonPropertyName("debug_rounds")] public int DebugRounds { get; init; }
+
+    /// <summary>Every checklist item of every stage, with its final status (the evidence stays in the run folder).</summary>
+    [JsonPropertyName("checks")] public List<CodingCheckResult> Checks { get; init; } = new();
+
+    /// <summary>The test report, the diff summary and the other documents the stages reported (hashes only).</summary>
+    [JsonPropertyName("documents")] public List<DocumentSummary> Documents { get; init; } = new();
+}
+
+public sealed class CodingCheckResult
+{
+    [JsonPropertyName("stage_id")] public required string StageId { get; init; }
+    [JsonPropertyName("id")] public required string Id { get; init; }
+    [JsonPropertyName("status")] public required string Status { get; init; }
 }
 
 /// <summary>
@@ -936,6 +1020,11 @@ public sealed class CompleteBody
     [JsonPropertyName("next_workflow_id")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? NextWorkflowId { get; init; }
+
+    /// <summary><c>desktop-coding</c>: the tests, the checks and the documents of the finished change.</summary>
+    [JsonPropertyName("coding")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public CodingResult? Coding { get; init; }
 
     /// <summary><c>desktop-debug</c>: the fix (a patch document).</summary>
     [JsonPropertyName("fix")]
