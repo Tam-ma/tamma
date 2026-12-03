@@ -44,6 +44,31 @@ public class EvaluateResultsActivityTests
     }
 
     [Test]
+    public async Task AGreenRunThatReportsOnlyItsConclusion_TakesAllPass_NotACoverageFailure()
+    {
+        var ci = new CIResultsPayload { RunId = "run-2", Status = "success", BuildPassed = true };
+
+        var (edge, result) = await RunAsync(ci, skillLevel: 5);
+
+        edge.Should().Be("AllPass", "missing coverage, lint and security are not reported, not 0");
+        result.Issues.Should().BeEmpty();
+        result.OverallScore.Should().Be(100);
+        result.CoverageScore.Should().Be(-1);
+        result.NotReported.Should().Equal("coverage", "lint", "security");
+        result.Summary.Should().Contain("Not reported by CI: coverage, lint, security");
+    }
+
+    [Test]
+    public async Task ARedRunThatReportsOnlyItsConclusion_IsCritical()
+    {
+        var ci = new CIResultsPayload { RunId = "run-3", Status = "failure", BuildPassed = false };
+
+        var (edge, _) = await RunAsync(ci, skillLevel: 1);
+
+        edge.Should().Be("Critical", "CI's own failure is the baseline");
+    }
+
+    [Test]
     public async Task BuildFailure_IsCritical()
     {
         var ci = Green();

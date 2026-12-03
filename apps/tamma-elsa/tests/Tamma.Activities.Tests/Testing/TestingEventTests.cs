@@ -28,7 +28,7 @@ public class TestingEventTests
         TestingEvents.CiTimedOut.Should().Be("TEST.CI_TIMED_OUT.FAILED");
         TestingEvents.GateEvaluated.Should().Be("GATE.EVALUATED.SUCCESS");
         TestingEvents.AutofixCommitted.Should().Be("GATE.AUTOFIX_COMMITTED.SUCCESS");
-        TestingEvents.AutofixNoop.Should().Be("GATE.AUTOFIX_NOOP.FAILED");
+        TestingEvents.AutofixRejected.Should().Be("GATE.AUTOFIX_REJECTED.FAILED");
         TestingEvents.GatePassed.Should().Be("GATE.PASSED.SUCCESS");
         TestingEvents.GateFailed.Should().Be("GATE.FAILED.FAILED");
         TestingEvents.GateEscalated.Should().Be("GATE.ESCALATED.FAILED");
@@ -40,7 +40,7 @@ public class TestingEventTests
         // LOUD failures — never a silent false success.
         TestingEvents.StatusForEvent(TestingEvents.CiTriggeredFailed).Should().Be("error");
         TestingEvents.StatusForEvent(TestingEvents.CiTimedOut).Should().Be("error");
-        TestingEvents.StatusForEvent(TestingEvents.AutofixNoop).Should().Be("error");
+        TestingEvents.StatusForEvent(TestingEvents.AutofixRejected).Should().Be("error");
         TestingEvents.StatusForEvent(TestingEvents.GateFailed).Should().Be("error");
         TestingEvents.StatusForEvent(TestingEvents.GateEscalated).Should().Be("error");
 
@@ -61,7 +61,7 @@ public class TestingEventTests
             TestingEvents.ReasonRetryExhausted,
             TestingEvents.ReasonCiTimeout,
             TestingEvents.ReasonCiTriggerFailed,
-            TestingEvents.ReasonAutofixNoop,
+            TestingEvents.ReasonQualityGateFailed,
         };
         reasons.Should().OnlyContain(r => !string.IsNullOrWhiteSpace(r));
         reasons.Should().OnlyHaveUniqueItems();
@@ -157,19 +157,37 @@ public class TestingEventTests
     }
 
     [Test]
-    public void BuildTammaEvent_AutofixNoop_HasErrorStatus()
+    public void BuildTammaEvent_AutofixRejected_HasErrorStatus_AndTheRunCommit()
     {
         var evt = EmitTestingEventActivity.BuildTammaEvent(
-            TestingEvents.AutofixNoop,
+            TestingEvents.AutofixRejected,
             sessionId: "tdd-1", repository: "owner/repo", branch: "b", runId: "run-1",
             tenantId: null, attempt: 2, maxAttempts: 3,
             outcome: "MajorIssues", score: 50, skillLevel: 3, filesChanged: 0,
-            escalationReason: TestingEvents.ReasonAutofixNoop,
-            errorDetail: "LLM fix produced no file changes");
+            escalationReason: "fix-no-changed-files",
+            errorDetail: "the fix run reported no changed files",
+            commitSha: "abc123");
 
         evt.Status.Should().Be("error");
-        evt.Data["filesChanged"].Should().Be(0, "a zero-files-changed commit is recorded, not omitted");
-        evt.Data["escalationReason"].Should().Be("autofix-no-op");
+        evt.Data["filesChanged"].Should().Be(0, "a zero-files-changed run is recorded, not omitted");
+        evt.Data["escalationReason"].Should().Be("fix-no-changed-files");
+        evt.Data["commitSha"].Should().Be("abc123");
+        evt.Tags["commitSha"].Should().Be("abc123");
+    }
+
+    [Test]
+    public void BuildTammaEvent_GateEvaluated_RecordsWhatCiDidNotReport()
+    {
+        var evt = EmitTestingEventActivity.BuildTammaEvent(
+            TestingEvents.GateEvaluated,
+            sessionId: "s", repository: "owner/repo", branch: "b", runId: "run-1",
+            tenantId: null, attempt: 1, maxAttempts: 3,
+            outcome: "AllPass", score: 100, skillLevel: 3, filesChanged: -1,
+            escalationReason: null, errorDetail: null,
+            notReported: "coverage,lint,security");
+
+        evt.Data["notReported"].Should().Be("coverage,lint,security");
+        evt.Data.Should().NotContainKey("commitSha");
     }
 
     [Test]

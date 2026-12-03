@@ -407,13 +407,6 @@ public class ContractBindingTests
                 "ContextGatheringWorkflow.ExtractPO opportunistically lifts summary/links from JSON but " +
                 "falls back to the raw text as the summary — lenient, never fails closed",
 
-            // ---- code/file-format output, consumed only via the success flag ---------
-            [("developer", "implement-fix")] =
-                "code output: file edits plus a plain-text report whose first line summarises the fix; " +
-                "TestingWorkflow uses the first 120 characters of the reply as the commit description and " +
-                "DebuggingWorkflow.applyFix reads only the llm-call success flag (fix files come from the " +
-                "selected hypothesis) — neither parses the reply",
-
             // ---- per-thread sort with a conservative default ------------------------
             [("senior_developer", "triage-pr")] =
                 "PrReviewFeedbackWorkflow: ReviewFeedbackPlan.ParseTriage reads a cell-local per-thread " +
