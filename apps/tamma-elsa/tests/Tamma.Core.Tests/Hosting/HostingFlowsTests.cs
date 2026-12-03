@@ -71,6 +71,7 @@ public class HostingFlowsTests
     [TestCase("""{"host":"h","environments":[{"name":"prod","secrets":["has space"]}]}""")]
     [TestCase("""{"host":"h","environments":[{"name":"prod","domain":"not a domain"}]}""")]
     [TestCase("""{"host":"h","environments":[{"name":"prod"},{"name":"production"}]}""")]
+    [TestCase("""{"host":"h","environments":[{"name":"prod","domain":"xoxb-123456789012-abcdef.example.com"}]}""")]
     [TestCase("""{"host":"h","environments":[]}""")]
     [TestCase("""{"environments":[{"name":"prod"}]}""")]
     [TestCase("""{"host":"h","summary":"contact jane@example.com","environments":[{"name":"prod"}]}""")]
@@ -95,9 +96,10 @@ public class HostingFlowsTests
     [Test]
     public void WriteRunJson_CarriesThePlan_AndForbidsSecretValuesAndLiveChanges()
     {
-        var json = HostingFlows.WriteRunJson(HostingFlows.ParsePlan(GoodPlan)!);
+        var json = HostingFlows.WriteRunJson(HostingFlows.ParsePlan(GoodPlan)!, "resize the worker");
         using var doc = JsonDocument.Parse(json);
         doc.RootElement.GetProperty("plan").GetProperty("environments").GetArrayLength().Should().Be(3);
+        doc.RootElement.GetProperty("request").GetString().Should().Be("resize the worker");
         var instructions = doc.RootElement.GetProperty("instructions").GetString()!;
         instructions.Should().Contain(".tamma/config.json").And.Contain("never write a secret value");
         instructions.Should().Contain("Do not apply anything to a live environment");
@@ -114,24 +116,23 @@ public class HostingFlowsTests
     // ── Secret check ──
 
     [Test]
-    public void ParseSecretsCheck_CountsMissingNames_AndReadsTheCommit()
+    public void ParseSecretsCheck_CountsMissingNames()
     {
-        var sha = new string('a', 40);
         var check = HostingFlows.ParseSecretsCheck(
-            $$"""{"commit":"{{sha}}","secretStore":"Doppler","environments":[{"name":"prod","missingSecrets":["STRIPE_KEY"]},{"name":"dev","missingSecrets":[]}]}""")!;
+            """{"secretStore":"Doppler","environments":[{"name":"prod","missingSecrets":["STRIPE_KEY"]},{"name":"dev","missingSecrets":[]}]}""")!;
         check.Environments.Select(e => e.Environment).Should().Equal("dev", "prod");
         check.MissingCount.Should().Be(1);
-        check.Commit.Should().Be(sha);
 
         var issue = HostingFlows.MissingSecretsIssueJson(check);
         issue.Should().Contain("STRIPE_KEY").And.Contain("tamma:hosting").And.Contain("mode: apply");
     }
 
     [Test]
-    public void ParseSecretsCheck_DropsABadCommit_AndRefusesValues()
+    public void ParseSecretsCheck_FailsClosed_OnValuesAndUncheckedEnvironments()
     {
-        HostingFlows.ParseSecretsCheck("""{"commit":"abc","environments":[{"name":"dev","missingSecrets":[]}]}""")!
-            .Commit.Should().BeEmpty();
+        HostingFlows.ParseSecretsCheck("""{"environments":[{"name":"dev","missingSecrets":[]},{"name":"prod"}]}""")
+            .Should().BeNull("an environment without the list was not checked");
+        HostingFlows.ParseSecretsCheck("""{"environments":[{"name":"prod","missingSecrets":null}]}""").Should().BeNull();
         HostingFlows.ParseSecretsCheck("""{"environments":[{"name":"dev","missingSecrets":["sk-live: abc"]}]}""").Should().BeNull();
         HostingFlows.ParseSecretsCheck("""{"environments":[]}""").Should().BeNull();
     }
@@ -155,6 +156,8 @@ public class HostingFlowsTests
 
         HostingFlows.ParseVerify("""{"environments":[{"name":"dev","dns":"ok","tls":"ok","health":"ok"}]}""",
             HostingFlows.PipelineEnvironments).Should().BeNull("staging and prod are missing");
+        HostingFlows.ParseVerify("""{"environments":[{"name":"prod","dns":"failed","tls":"ok","health":"ok"},{"name":"production","dns":"ok","tls":"ok","health":"ok"}]}""",
+            new[] { "prod" }).Should().BeNull("two rows for one environment");
     }
 
     [Test]

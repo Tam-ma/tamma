@@ -151,18 +151,20 @@ public static class HostingFlows
 
     /// <summary>The plan of the run that writes the infrastructure code and the deploy-target
     /// record (devops / implement-infrastructure, commits on the hosting branch).</summary>
-    public static string WriteRunJson(HostingPlan plan)
+    public static string WriteRunJson(HostingPlan plan, string? request)
         => new JsonObject
         {
             ["kind"] = "hosting-write",
+            ["request"] = string.IsNullOrWhiteSpace(request) ? null : request.Trim(),
             ["plan"] = JsonNode.Parse(plan.ToJson()),
             ["instructions"] =
-                "Make the hosting plan above real as code in this repository, with the infrastructure and deploy tools " +
+                "Make the hosting plan above (and the request, when there is one) real as code in this repository, with the infrastructure and deploy tools " +
                 "the project already uses (or the ones the plan names). Write or update the \"hosting\" record in " +
                 ".tamma/config.json: {\"host\":\"…\",\"secretStore\":\"…\",\"environments\":[{\"name\":\"dev\",\"domain\":\"…\"," +
                 "\"deployCommand\":\"…\",\"healthUrl\":\"…\",\"secrets\":[\"NAME\"]}]} with the environments in order " +
                 "(dev, qa, staging, prod). Reference every secret by name only; never write a secret value, a key or a " +
-                "token into any file. Do not apply anything to a live environment: a person merges this first.",
+                "token into any file. Do not apply anything to a live environment: a person merges this first. Do not add a " +
+                "deploy that runs on merge for staging or prod; those deploys wait for a person in Tamma's pipeline.",
         }.ToJsonString();
 
     /// <summary>The plan of the secret check (devops / monitor-health, read-only), run on the
@@ -174,8 +176,7 @@ public static class HostingFlows
             ["instructions"] =
                 "Read the \"hosting\" record in .tamma/config.json. For every environment it lists, check that each named " +
                 "secret exists in the secret store the record names, by NAME only: list or look up names, never read, " +
-                "print or copy a value. Change nothing. Write .tamma/report.json as {\"commit\":\"the full SHA of the checked-out " +
-                "commit (git rev-parse HEAD)\",\"secretStore\":\"…\",\"environments\":[{\"name\":\"dev\",\"missingSecrets\":[\"NAME\"]}]} " +
+                "print or copy a value. Change nothing. Write .tamma/report.json as {\"secretStore\":\"…\",\"environments\":[{\"name\":\"dev\",\"missingSecrets\":[\"NAME\"]}]} " +
                 "with every environment in the record, in order. No hosting record: write {\"environments\":[]}.",
         }.ToJsonString();
 
@@ -218,7 +219,7 @@ public static class HostingFlows
             var name = DebugEnvironment.Normalize(Str(e, "name"));
             if (list.Any(x => x.Name == name)) return null; // two labels that both mean the same environment
             var domain = Str(e, "domain")?.Trim() ?? "";
-            if (domain.Length > 0 && !IsHostName(domain)) return null;
+            if (domain.Length > 0 && (!IsHostName(domain) || !IsCleanText(domain))) return null;
             var secrets = Strings(e, "secrets");
             if (secrets is null || secrets.Any(s => !IsSecretName(s))) return null;
             list.Add(new HostingEnvironment(name, domain, secrets.Distinct(StringComparer.Ordinal).ToList()));
@@ -240,8 +241,6 @@ public static class HostingFlows
         if (o is null) return null;
         var store = Str(o, "secretStore")?.Trim() ?? "";
         if (!IsCleanText(store)) return null;
-        var commit = Str(o, "commit")?.Trim().ToLowerInvariant() ?? "";
-        if (!IsCommitSha(commit)) commit = "";
         if (!o.TryGetPropertyValue("environments", out var envNode) || envNode is not JsonArray envs || envs.Count == 0)
             return null;
         var list = new List<EnvironmentSecrets>();
@@ -250,11 +249,13 @@ public static class HostingFlows
             if (item is not JsonObject e) return null;
             var name = DebugEnvironment.Normalize(Str(e, "name"));
             if (list.Any(x => x.Environment == name)) return null;
+            // An environment without the list was not checked: that is not "nothing missing".
+            if (e["missingSecrets"] is not JsonArray) return null;
             var missing = Strings(e, "missingSecrets");
             if (missing is null || missing.Any(s => !IsSecretName(s))) return null;
             list.Add(new EnvironmentSecrets(name, missing.Distinct(StringComparer.Ordinal).ToList()));
         }
-        return new SecretsCheck(store, commit, list.OrderBy(x => Array.IndexOf(Order, x.Environment)).ToList());
+        return new SecretsCheck(store, list.OrderBy(x => Array.IndexOf(Order, x.Environment)).ToList());
     }
 
     /// <summary>The post-deploy check, or null when missing or unreadable. Every environment
@@ -270,6 +271,7 @@ public static class HostingFlows
         {
             if (item is not JsonObject e) return null;
             var name = DebugEnvironment.Normalize(Str(e, "name"));
+            if (byName.ContainsKey(name)) return null; // two rows for one environment
             var dns = Word(Str(e, "dns"));
             var tls = Word(Str(e, "tls"));
             var health = Word(Str(e, "health"));
@@ -507,10 +509,8 @@ public sealed record HostingPlan(
 /// <summary>The missing secret names of one environment.</summary>
 public sealed record EnvironmentSecrets(string Environment, IReadOnlyList<string> Missing);
 
-/// <summary>The secret check: the store and, per environment in order, the missing names.
-/// <see cref="Commit"/> is the commit whose record was checked (empty when the run did not
-/// give a full SHA); an apply-mode run deploys that commit.</summary>
-public sealed record SecretsCheck(string SecretStore, string Commit, IReadOnlyList<EnvironmentSecrets> Environments)
+/// <summary>The secret check: the store and, per environment in order, the missing names.</summary>
+public sealed record SecretsCheck(string SecretStore, IReadOnlyList<EnvironmentSecrets> Environments)
 {
     /// <summary>The number of missing names across all environments.</summary>
     public int MissingCount => Environments.Sum(e => e.Missing.Count);

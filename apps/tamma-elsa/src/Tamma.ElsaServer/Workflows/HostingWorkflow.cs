@@ -243,6 +243,13 @@ public class HostingWorkflow : WorkflowBase
         var setRefused = End("SetHostingRefused", "Hosting Changes Refused", HostingFlows.Status.Refused, Reason.Refused);
         var emitRefused = Event("EmitHostingRefused", HostingEvents.Refused, ctx => new() { ["gateOutcome"] = gateOutcome.Get(ctx) });
 
+        // The shared gate takes its Automated edge when governance cannot be read; here that
+        // fails closed, since an unreadable gate is not a grant.
+        var gateRead = new FlowDecision(ctx => gateOutcome.Get(ctx) != CheckActionGateActivity.OutcomeUnavailable)
+        { Id = "HostingGateRead", Name = "Gate Readable?" };
+        gateRead.SetDisplayText("Gate Readable?");
+        var setGateUnavailable = End("SetHostingGateUnavailable", "Gate Unavailable", HostingFlows.Status.Failed, Reason.GateUnavailable);
+
         var isSetup = new FlowDecision(ctx => mode.Get(ctx) == HostingFlows.Mode.Setup) { Id = "HostingIsSetup", Name = "Setup?" };
         isSetup.SetDisplayText("Setup?");
 
@@ -286,7 +293,7 @@ public class HostingWorkflow : WorkflowBase
 
         var writeRun = Run("WriteHosting", "Write Infrastructure And Record (devops/implement-infrastructure)", HostingFlows.WriteTask,
             AgentAction.ImplementInfrastructure, ctx => hostingBranch.Get(ctx),
-            ctx => HostingFlows.WriteRunJson(HostingFlows.ParsePlan(planJson.Get(ctx))!), "write");
+            ctx => HostingFlows.WriteRunJson(HostingFlows.ParsePlan(planJson.Get(ctx))!, request.Get(ctx)), "write");
         // A run that pushed nothing wrote nothing: there is no record to merge.
         var writeLanded = new FlowDecision(ctx =>
         {
@@ -372,8 +379,9 @@ public class HostingWorkflow : WorkflowBase
                 if (check is null) return (object)SecretsStep.Failed;
                 environmentsJson.Set(ctx, JsonSerializer.Serialize(check.Environments.Select(e => e.Environment)));
                 missingCount.Set(ctx, check.MissingCount);
-                // Setup deploys the merge commit; apply deploys the commit whose record was checked.
-                var sha = !string.IsNullOrWhiteSpace(mergeSha.Get(ctx)) ? mergeSha.Get(ctx)! : check.Commit;
+                // Deploy exactly the commit whose record was checked: the runner's own checkout
+                // (not a field the agent wrote), so a later merge cannot slip in unchecked.
+                var sha = HostingFlows.IsCommitSha(runCommit.Get(ctx)) ? runCommit.Get(ctx)!.ToLowerInvariant() : "";
                 deploySha.Set(ctx, sha);
                 if (check.MissingCount > 0)
                 {
@@ -579,7 +587,7 @@ public class HostingWorkflow : WorkflowBase
             Start = readInputs,
             Activities =
             {
-                readInputs, modeOk, setBadMode, readConfig, gate, setRefused, emitRefused, isSetup,
+                readInputs, modeOk, setBadMode, readConfig, gate, gateRead, setGateUnavailable, setRefused, emitRefused, isSetup,
                 planRun, readPlan, planOk, setPlanFailed, emitPlanFailed,
                 createBranch, setBranchFailed, writeRun, writeLanded, setWriteFailed,
                 openPr, setPrFailed, emitProposed, ciGate, ciOk, setCiFailed,
@@ -596,8 +604,11 @@ public class HostingWorkflow : WorkflowBase
                 ConnectOutcome(modeOk, "False", setBadMode),
                 ConnectOutcome(modeOk, "True", readConfig),
                 Connect(readConfig, gate),
-                ConnectOutcome(gate, CheckActionGateActivity.EdgeAutomated, isSetup),
-                ConnectOutcome(gate, CheckActionGateActivity.EdgeRequiresHuman, isSetup),
+                ConnectOutcome(gate, CheckActionGateActivity.EdgeAutomated, gateRead),
+                ConnectOutcome(gate, CheckActionGateActivity.EdgeRequiresHuman, gateRead),
+                ConnectOutcome(gateRead, "True", isSetup),
+                ConnectOutcome(gateRead, "False", setGateUnavailable),
+                Connect(setGateUnavailable, collectFindings),
                 ConnectOutcome(gate, CheckActionGateActivity.EdgeDenied, setRefused),
                 Connect(setRefused, emitRefused),
                 Connect(emitRefused, collectFindings),
@@ -694,7 +705,7 @@ public class HostingWorkflow : WorkflowBase
                 Connect(outputs, finish),
             },
         };
-        FlowJoins.WaitAny(flowchart, isSetup, setPlanFailed, setWriteFailed, secretsRun, setSecretsFailed,
+        FlowJoins.WaitAny(flowchart, gateRead, setPlanFailed, setWriteFailed, secretsRun, setSecretsFailed,
             setVerifyFailed, collectFindings, succeeded, outputs);
         builder.Root = flowchart;
     }
@@ -711,6 +722,7 @@ public class HostingWorkflow : WorkflowBase
     {
         Reason.BadInput => "a run needs a repository, an issue number and a mode of setup or apply",
         Reason.Refused => "hosting changes are turned off for this tenant (effect:hosting.change is denied)",
+        Reason.GateUnavailable => "the hosting gate could not be read; nothing was changed. Run hosting again",
         Reason.PlanFailed => "the planning run did not finish or gave no usable plan",
         Reason.NoBranch => "the hosting branch could not be created",
         Reason.WriteFailed => "the run that writes the infrastructure code and the record did not commit",
@@ -732,6 +744,7 @@ public class HostingWorkflow : WorkflowBase
     {
         public const string BadInput = "bad-input";
         public const string Refused = "gate-denied";
+        public const string GateUnavailable = "gate-unavailable";
         public const string PlanFailed = "plan-failed";
         public const string NoBranch = "no-branch";
         public const string WriteFailed = "write-failed";

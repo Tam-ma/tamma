@@ -25,7 +25,7 @@ Ask and human both wait for a person. The flow never changes `local`, so every c
 
 - **The plan:** a person merges the hosting pull request. Tamma never merges it.
 - **Each environment:** the [Deployment Pipeline](Workflow-Deployment-Pipeline) waits for a person at dev, staging and prod (`requireDevApproval`, `requireStagingApproval`, `requireProdApproval`), whatever the autonomy dial says.
-- **`effect:hosting.change`** (level 90) is checked at the start. It can only refuse: `Denied` ends the run. Any other answer goes on, because a person approves later anyway.
+- **`effect:hosting.change`** (level 90) is checked at the start. It can only refuse: `Denied` ends the run, and so does a gate that cannot be read. Any other answer goes on, because a person approves later anyway.
 
 ## Flow
 
@@ -33,6 +33,7 @@ Ask and human both wait for a person. The flow never changes `local`, so every c
 Start -> inputs usable? (repository, issue number, mode) else failed
   -> Check Hosting Gate (effect:hosting.change)
        Denied -> HOSTING.RUN.REFUSED -> refused
+       unreadable -> failed
   -> mode setup:
        plan (devops / plan-deployment, read-only run)
          |-- no usable plan -> HOSTING.PLAN.FAILED -> failed
@@ -66,10 +67,10 @@ Start -> inputs usable? (repository, issue number, mode) else failed
 |---|---|---|
 | Gate | — | `effect:hosting.change`. Only a denial stops the run. |
 | Plan | `devops` / `plan-deployment` | Read-only runner run (task `investigate`). The agent reads the repo, picks the host and the environments (usually dev, staging, prod), and gives each environment's domain and secret names, the monthly cost, and the missing practices (backups, logging, CI). It writes `.tamma/report.json`. A secret-looking value, a bad secret name or domain, or a repeated environment makes the plan unusable. |
-| Write | `devops` / `implement-infrastructure` | Runner run (task `implement`) on `tamma/hosting-…`. Commits the infrastructure code and the `hosting` record in `.tamma/config.json`. It applies nothing. |
+| Write | `devops` / `implement-infrastructure` | Runner run (task `implement`) on `tamma/hosting-…`, given the plan and the request. Commits the infrastructure code and the `hosting` record in `.tamma/config.json`. It applies nothing and adds no deploy-on-merge for staging or prod. |
 | Approve | — | The pull request lists the host, the cost, each environment with its domain, the secret names to add and who approves it. CI runs once. A person merges it. |
-| Secrets | `devops` / `monitor-health` | Read-only run on the base branch. Checks that every secret the record names exists in the project's secret store, by name only. It also returns the commit it checked, which mode `apply` deploys. |
-| Apply | child [Deployment Pipeline](Workflow-Deployment-Pipeline) | The first deploy of the merged commit, with a person at each stage. It cuts no release. |
+| Secrets | `devops` / `monitor-health` | Read-only run on the base branch. Checks that every secret the record names exists in the project's secret store, by name only. Every environment must report its list; one without it fails the check. The commit the runner checked out is the commit that gets deployed. |
+| Apply | child [Deployment Pipeline](Workflow-Deployment-Pipeline) | The first deploy of the checked commit, with a person at each stage. It cuts no release. |
 | Verify | `devops` / `monitor-health` | Read-only run. DNS, TLS and the health URL of dev, staging and prod. |
 | Issues | — | `create-issues`: missing secrets or a failed DNS/TLS/health check (`tamma:hosting`), and one per missing practice (`tamma:observability` for logging, `tamma:hosting` otherwise). |
 
@@ -100,7 +101,7 @@ The write run keeps this in `.tamma/config.json`. Secrets are names only.
 
 **Inputs:** `repository`, `issueNumber` (required: the deploy approvals and issues refer to it), `issueTitle`, `baseBranch` (default `main`), `tenantId`, `mode` (`setup`, the default, or `apply`), `request` (optional: the change to plan, for a config change).
 
-Answer the pipeline's approvals with `POST /api/adl/deploy-approval/resume`, the issue number and the deployed commit (`mergeSha` on `HOSTING.PLAN.ACCEPTED` or `HOSTING.ENV.PROVISIONED`).
+Answer the pipeline's approvals with `POST /api/adl/deploy-approval/resume`, the issue number and the deployed commit (`mergeSha` on `HOSTING.ENV.PROVISIONED`, or the pipeline's own `DEPLOY.*` events).
 
 | Output | Meaning |
 |---|---|
@@ -119,6 +120,8 @@ Answer the pipeline's approvals with `POST /api/adl/deploy-approval/resume`, the
 
 - **qa deploys.** The pipeline has dev, staging and prod stages only. A `qa` environment is recorded but not deployed, and a record without all three pipeline environments goes to a person.
 - **The pipeline reading the record.** The pipeline's deploy step is still told the stage name only. Having it use the record's deploy command, health URL and migrations is a follow-up.
+- **The project's own deploy-on-merge.** If the project's CI already deploys on a push to the base branch, merging the hosting PR starts that deploy. The write run adds none for staging or prod, but it does not remove an existing one.
+- **The CI gate's fix loop.** The CI step reuses `ci-with-debug-retry` with no outer retries. The testing pipeline inside it can still commit a fix to the hosting branch, which the person reviews before merging.
 - **Production logging setup.** A missing logging practice is filed as a `tamma:observability` issue; the flow does not start a logging setup itself.
 - **Callers.** Nothing starts this flow automatically yet. Start it through the Elsa API with the inputs above.
 - **The Desktop app.** See the [Desktop wiki](/desktop/workflows).

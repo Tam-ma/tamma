@@ -60,8 +60,12 @@ public class HostingWorkflowTests
         var gate = _f.Activities.OfType<CheckActionGateActivity>().Single();
         gate.ActionKey.Expression!.Value.Should().Be("effect:hosting.change");
         Target("CheckHostingGate", CheckActionGateActivity.EdgeDenied).Should().Be("SetHostingRefused");
-        Target("CheckHostingGate", CheckActionGateActivity.EdgeAutomated).Should().Be("HostingIsSetup");
-        Target("CheckHostingGate", CheckActionGateActivity.EdgeRequiresHuman).Should().Be("HostingIsSetup");
+        Target("CheckHostingGate", CheckActionGateActivity.EdgeAutomated).Should().Be("HostingGateRead");
+        Target("CheckHostingGate", CheckActionGateActivity.EdgeRequiresHuman).Should().Be("HostingGateRead");
+        Target("HostingGateRead", "True").Should().Be("HostingIsSetup");
+        Target("HostingGateRead", "False").Should().Be("SetHostingGateUnavailable");
+        Reachable("SetHostingGateUnavailable").Should().NotContain(new[] { "PlanHosting", "HostingDeploy", "CheckHostingSecrets" });
+        Source().Should().Contain("gateOutcome.Get(ctx) != CheckActionGateActivity.OutcomeUnavailable", "an unreadable gate fails closed");
         Reachable("SetHostingRefused").Should().NotContain(new[] { "PlanHosting", "HostingDeploy", "CheckHostingSecrets" });
     }
 
@@ -133,6 +137,7 @@ public class HostingWorkflowTests
         src.Should().Contain("[\"requireStagingApproval\"] = HostingAccess.NeedsPerson(DebugEnvironment.Staging)");
         src.Should().Contain("[\"requireDevApproval\"] = HostingAccess.NeedsPerson(DebugEnvironment.Dev)");
         src.Should().Contain("[\"skipRelease\"] = true");
+        src.Should().Contain("HostingFlows.IsCommitSha(runCommit.Get(ctx))", "the deployed commit is the one the secret check's runner checked out");
         Target("HostingDeployOk", "True").Should().Be("EmitHostingProvisioned");
         Target("EmitHostingProvisioned").Should().Be("VerifyHosting");
     }
@@ -151,7 +156,7 @@ public class HostingWorkflowTests
     {
         foreach (var start in new[]
                  {
-                     "SetHostingBadInput", "SetHostingRefused", "SetHostingPlanFailed", "SetHostingBranchFailed",
+                     "SetHostingBadInput", "SetHostingRefused", "SetHostingGateUnavailable", "SetHostingPlanFailed", "SetHostingBranchFailed",
                      "SetHostingWriteFailed", "SetHostingPrFailed", "SetHostingCiFailed", "SetHostingNotMerged",
                      "SetHostingSecretsMissing", "SetHostingSecretsFailed", "SetHostingNotCovered", "SetHostingDeployFailed",
                      "SetHostingDomainFailed", "SetHostingVerifyFailed", "SetHostingCompleted",
