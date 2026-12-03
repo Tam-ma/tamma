@@ -237,6 +237,20 @@ public class ToolCallValidatorTests
     }
 
     [Test]
+    public void Validate_RemovesBidiControls_FromToolArguments_ButKeepsEmojiJoiners()
+    {
+        // "Trojan Source": a right-to-left override hides code in a file the tool writes.
+        var content = "if (isAdmin \u202E } \u2066// check\u2069 {\n// family: \U0001F468\u200D\U0001F469";
+        var args = JsonSerializer.Serialize(new { content });
+        var result = _validator.Validate(MakeToolCall("write_file", args), new List<string> { "write_file" });
+
+        result.IsValid.Should().BeTrue();
+        using var doc = JsonDocument.Parse(result.SanitizedArgumentsJson!);
+        doc.RootElement.GetProperty("content").GetString().Should()
+            .Be("if (isAdmin  } // check {\n// family: \U0001F468\u200D\U0001F469");
+    }
+
+    [Test]
     public void Validate_NestedObjectStringsKeptIntact()
     {
         var args = JsonSerializer.Serialize(new

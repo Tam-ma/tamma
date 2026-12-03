@@ -48,7 +48,9 @@ namespace Tamma.ElsaServer.Workflows;
 public class TaskCreationWorkflow : WorkflowBase
 {
     private const string PlanDocumentType = "plan";
-    private const string ProducerScope = "task-creation";
+    /// <summary>The suffix of the issue id the task-list lifecycle is keyed on; the task
+    /// reviews are recorded under the same id.</summary>
+    public const string ProducerScope = "task-creation";
     private const string AmbiguityAssessmentDocumentType = "ambiguity-assessment";
 
     protected override void Build(IWorkflowBuilder builder)

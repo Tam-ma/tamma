@@ -35,8 +35,11 @@ public class FetchBranchDiffActivity : CodeActivity<string>
     [Input(Description = "Repository (owner/repo or URL)")]
     public Input<string?> Repository { get; set; } = new((string?)null);
 
-    [Input(Description = "Branch whose changes are read (compared to the repository's default branch)")]
+    [Input(Description = "Branch whose changes are read")]
     public Input<string?> Branch { get; set; } = new((string?)null);
+
+    [Input(Description = "Branch the changes are compared to (the PR base); empty = the repository's default branch")]
+    public Input<string?> BaseBranch { get; set; } = new((string?)null);
 
     [Input(Description = "Tenant id (GUID string); empty = platform credentials")]
     public Input<string?> TenantId { get; set; } = new((string?)null);
@@ -69,7 +72,7 @@ public class FetchBranchDiffActivity : CodeActivity<string>
                 var response = await apiClient.GetFileChangesAsync(
                     repo, branch, context.WorkflowExecutionContext.Id,
                     CreateBranchActivity.NormalizeTenant(TenantId.GetOrDefault(context)),
-                    context.CancellationToken).ConfigureAwait(false);
+                    context.CancellationToken, BaseBranch.GetOrDefault(context)).ConfigureAwait(false);
                 if (response is { Success: true })
                     diff = BuildUnifiedDiff(response.FileChanges);
                 else

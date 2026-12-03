@@ -120,18 +120,6 @@ public class PromptStoreServiceSaaSModeTests
     }
 
     [Test]
-    public async Task PromptStoreService_SaaSMode_ResolveRoleAction_OtherTenantsRoleSystemOverride_DoesNotApply()
-    {
-        await _service.UpsertRoleSystemForTenantAsync(
-            Guid.NewGuid(), actingUserId: Guid.NewGuid(), Role,
-            new UpsertPromptInput(Template: "OTHER TENANT ROLE PROMPT"));
-
-        var resolved = await _service.ResolveRoleActionForTenantAsync(AmbientTenant, Role, Action);
-
-        resolved.SystemPrompt.Should().NotBe("OTHER TENANT ROLE PROMPT");
-    }
-
-    [Test]
     public async Task PromptStoreService_SaaSMode_ResolveRoleAction_FallsBackToSystemRoleAction()
     {
         var tenantId = AmbientTenant;

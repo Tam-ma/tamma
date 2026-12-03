@@ -78,7 +78,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void ReviewAndAcceptance_has_the_18_agent_plus_17_document_members()
+    public void ReviewAndAcceptance_has_the_19_agent_plus_17_document_members()
     {
         // 16 → 17 agent members (Story 41-1a: + review-design); 10 → 16 document
         // members (Story 41-1b: + acceptance-criteria, backlog-ordering,
@@ -95,6 +95,8 @@ public class ActionGroupMembershipTests
             "agent-action:review-design",
             // 17 → 18 agent members (db flow): + review-migration.
             "agent-action:review-migration",
+            // 18 → 19 (prompt audit 2026-12): + review-prose.
+            "agent-action:review-prose",
             "document-type:findings", "document-type:ambiguity-assessment", "document-type:clarification",
             "document-type:decomposition", "document-type:plan", "document-type:design",
             "document-type:review", "document-type:triage-decision", "document-type:diagnosis",
@@ -389,7 +391,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_300()
+    public void The_per_group_counts_sum_to_301()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -423,7 +425,7 @@ public class ActionGroupMembershipTests
             [ActionGroup.PlanningAndAnalysis] = 39,
             // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
             [ActionGroup.Authoring] = 27,
-            [ActionGroup.ReviewAndAcceptance] = 35, // 34 → 35 (db flow: + review-migration)
+            [ActionGroup.ReviewAndAcceptance] = 36, // 34 → 35 (db flow: + review-migration); 35 → 36 (+ review-prose)
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 10,
             [ActionGroup.CodeWrite] = 1,
@@ -487,7 +489,8 @@ public class ActionGroupMembershipTests
         // 291 → 294 (logging flows): authoring +1 (add-observability), planning-and-analysis +1 (plan-observability), deploy-control +1 (observability.setup).
         // 294 → 299 (access flows): command-execution +4, platform-automation +1.
         // 299 → 300: platform-automation +1 (workflow.tenant.start).
-        counts.Values.Sum().Should().Be(300);
+        // 300 → 301: review-and-acceptance +1 (review-prose).
+        counts.Values.Sum().Should().Be(301);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

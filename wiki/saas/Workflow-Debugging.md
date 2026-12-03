@@ -21,7 +21,7 @@ Finds and tries to fix the cause of a failure. It gathers context, gets a typed 
 3. **Collect context in parallel** (fork, line 315): error messages, relevant code, git history, test results, reproduction steps. A timer (line 332, `Debugging:ContextCollectionTimeoutSeconds`, default 15) lets the run go on with partial context. Whichever finishes first wins (line 356).
 4. **Diagnose** (line 419): [Debug Diagnosis](Workflow-Debug-Diagnosis), passing the context, the previous iteration context and the diagnosis it supersedes. Emits `DEBUG.DIAGNOSIS.SUCCESS` or `.FAILED`. Either way it goes on to step 5.
 5. **Select Hypothesis** (line 502). None → escalate `no-hypothesis-selected`. Otherwise `DEBUG.HYPOTHESIS.SELECTED`.
-6. **Bug mode only** (line 548): **Write Regression Test** (line 553) and run the [Testing Pipeline](Workflow-Testing-Pipeline) (line 575). If the run passes, the test does not reproduce the bug → `DEBUG.REGRESSION_TEST.INVALID` → escalate `regression-test-did-not-reproduce-bug`.
+6. **Bug mode only** (line 548): **Write Regression Test** (line 553) and run the [Testing Pipeline](Workflow-Testing-Pipeline) (line 575). Only a run that ran and did not pass counts as a reproduction (`RegressionRunReproduced`). A pass, no result, or a platform that cannot run CI → `DEBUG.REGRESSION_TEST.INVALID` → escalate `regression-test-did-not-reproduce-bug`.
 7. **Apply Fix** (line 638): [LLM Call](Workflow-LLM-Call) as `developer` / `implement-fix`, tools on. The issue is the work item; the hypothesis (root cause, suggested fix, affected files) is the current task; the collected errors and test results are the failures (`BuildApplyFixVariables`). `developer` / `debug` only diagnoses, so it is not used here. `DEBUG.FIX.ATTEMPTED`. Call failed → treat as a failed attempt (step 9).
 8. **Run Tests** (line 701): Testing Pipeline. Pass → `DEBUG.TESTS.PASSED` → **Record Resolution** (line 757) → update code index → `DEBUG.RESOLVED.SUCCESS` → resolved outputs.
 9. Fail → `DEBUG.TESTS.FAILED` → record the attempt → **Refine Hypothesis** (line 849) → iteration + 1. Over the limit → escalate `max-iterations-reached`; else back to step 5.
@@ -66,7 +66,7 @@ Finds and tries to fix the cause of a failure. It gathers context, gets a typed 
 
 ## Known gaps
 
-- **Nothing commits the fix.** Apply Fix runs with tools on, but no step in this flow commits or pushes what the agent changed, so the Testing Pipeline may still run on the unchanged branch.
+- **Nothing commits the fix.** Apply Fix runs with tools on, but its file tools write in the API's workspace, and no step commits or pushes to the branch, so the Testing Pipeline may still run on the unchanged branch.
 - In bug mode the regression test is generated but never committed, so the Testing Pipeline run does not include it.
 - The re-entry position (line 165) is computed but never read.
 - Callers send `sessionId` as a string or a fresh Guid; see [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry).

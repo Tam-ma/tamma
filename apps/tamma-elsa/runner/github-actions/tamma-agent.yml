@@ -439,7 +439,7 @@ jobs:
                 if [ "$AGENT_ACTION" = "write-regression-test" ] || [ "$AGENT_ACTION" = "generate-test-data" ]; then
                   echo "1. Reproduce the defect the role prompt and plan slice describe. Do not fix it."
                   echo "2. Change only tests and test data. Do not change the code under test."
-                  echo "3. Run the new test and confirm it fails for the reason the defect gives. Leave it failing: a failing test is the result of this run. Do not make it pass."
+                  echo "3. Run what the role prompt asks for (the new test, or the seeded data and replayed requests) and confirm the defect shows for the reason it gives. Leave it failing: a reproduced failure is the result of this run. Do not make it pass."
                   echo "4. Write .tamma/report.json in the shape the role prompt gives."
                   echo "5. Do NOT commit, push, or open a pull request — the runner does that."
                   echo "6. Do NOT print secrets or environment variables."

@@ -11,6 +11,7 @@ using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
 
 using Tamma.Api.Services.Agents;
+using Tamma.ElsaServer.Workflows.Helpers;
 using static Tamma.ElsaServer.Workflows.ActivityDisplayTextExtensions;
 
 namespace Tamma.ElsaServer.Workflows;
@@ -369,9 +370,13 @@ public class TaskReviewWorkflow : WorkflowBase
     /// <summary>The document type of the task list under review (task-creation produces a plan).</summary>
     public const string TaskReviewDocumentType = "plan";
 
-    /// <summary>The issue id the reviews are recorded under: <c>owner/repo#n</c>.</summary>
+    /// <summary>
+    /// The issue id the reviews are recorded under: the one the task-list document is stored
+    /// under (<c>owner/repo#n#task-creation</c>), so the reviews sit in the same lineage.
+    /// </summary>
     public static string TaskReviewIssueId(string? repository, int issueNumber)
-        => $"{repository}#{issueNumber}";
+        => CreationBindingHelper.ScopeIssueId(
+            CreationBindingHelper.DeriveIssueId(repository ?? "", issueNumber), TaskCreationWorkflow.ProducerScope);
 
     /// <summary>
     /// The subject the reviewers copy into their reply: the stored task-list document.

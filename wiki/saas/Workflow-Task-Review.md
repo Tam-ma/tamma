@@ -21,6 +21,7 @@ Each review goes through [Review Single Reviewer](Workflow-Review-Single-Reviewe
 1. **Initialize** (line 100).
 2. **Has Task Document?** (line 120). The subject of each review is the stored task-list document, so it needs `tasksDocumentId`. Without one → **Set No Task Document** (line 125): decision `needsHuman`, no reviews run.
 3. Four reviews in order: architect, senior developer, developer, tester. Each dispatches [Review Single Reviewer](Workflow-Review-Single-Reviewer) with the reviewer role, the subject (`{kind: document, documentId, documentType: plan}`), and variables `tasksJson`, `planJson`, `workItemJson`, `conventions` and `previousReviews` (the validated reviews of the reviewers before it, as `[{role, review}]`). Tools are off, as the templates declare. The single reviewer picks the action with `RolePhaseMap.GetReviewActionForRole`: `plan-review` for architect and senior developer, `review-feasibility` for developer, `review-testability` for tester.
+   The reviews are recorded under the task list's issue id, `owner/repo#n#task-creation`, so they sit in the same lineage as the task-list document.
 4. Each result is read with `ReadReviewerResult`: the validated review on success, else a `concerns` review naming the failure kind.
 5. **Aggregate Verdicts** (line 174). Any verdict other than `approve` fails the set and adds its comments to the notes. An `approve` with a critical issue, or without a summary and an issue list, is not an approval.
 6. **All Approved?** (line 216) → `approved`, else `needsChanges`.

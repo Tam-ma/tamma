@@ -597,12 +597,8 @@ public class DebuggingWorkflow : WorkflowBase
             var require = !bool.TryParse(requireRaw, out var r) || r; // default true
             if (!require) return true; // guard disabled -> proceed to fix
 
-            // The regression test must reproduce the bug == the pipeline must NOT pass.
-            var output = regressionRunOutput.Get(ctx);
-            var passed = output != null
-                && output.TryGetValue("passed", out var p) && p is bool b && b;
-            // Fails-as-expected when the run did NOT pass.
-            return !passed;
+            // The regression test must reproduce the bug == the pipeline ran and did NOT pass.
+            return RegressionRunReproduced(regressionRunOutput.Get(ctx));
         })
         { Id = "regressionFailsAsExpected", Name = "Regression Fails As Expected?" };
         regressionFailsAsExpected.SetDisplayText("Regression Fails As Expected?");
@@ -1202,6 +1198,21 @@ public class DebuggingWorkflow : WorkflowBase
             ["branch"] = branch ?? "",
             ["attemptNumber"] = Math.Max(1, iteration),
         };
+    }
+
+    /// <summary>
+    /// Whether the regression run reproduced the bug: the pipeline ran and did not pass.
+    /// No result, or a platform that cannot run CI, is not a reproduction (the run escalates
+    /// instead of applying a fix nothing was checked against). Pure.
+    /// </summary>
+    public static bool RegressionRunReproduced(IDictionary<string, object>? output)
+    {
+        if (output is null) return false;
+        if (output.TryGetValue("ciUnsupported", out var u) && IsTrue(u)) return false;
+        if (!output.TryGetValue("passed", out var p)) return false;
+        return !IsTrue(p);
+
+        static bool IsTrue(object? v) => v is true || (v is string s && bool.TryParse(s, out var b) && b);
     }
 
     private static string? DescribeHypothesis(Hypothesis? h)

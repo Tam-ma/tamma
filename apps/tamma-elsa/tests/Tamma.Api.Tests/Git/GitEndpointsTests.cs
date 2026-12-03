@@ -340,7 +340,7 @@ public class GitEndpointsTests
             return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done", Commits = new List<GitCommitDto>() });
         }
 
-        public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default)
+        public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default, string? baseBranch = null)
         {
             LastTenantId = tenantId; LastRepo = repo;
             return Task.FromResult(new GitMediationResult { Success = true, Outcome = "Done", FileChanges = new List<GitFileChangeDto>() });

@@ -50,9 +50,9 @@ public interface IGitMediationService
     /// <paramref name="since"/>). Read op — guard→token→platform→one event.</summary>
     Task<GitMediationResult> GetCommitsAsync(Guid? tenantId, string repo, string branch, DateTime? since, string correlationId, CancellationToken ct = default);
 
-    /// <summary>Read the file changes on <paramref name="branch"/> relative to the
-    /// repo default. Read op — guard→token→platform→one event.</summary>
-    Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default);
+    /// <summary>Read the file changes on <paramref name="branch"/> relative to
+    /// <paramref name="baseBranch"/>, else the repo default. Read op — guard→token→platform→one event.</summary>
+    Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default, string? baseBranch = null);
 
     /// <summary>Delete <paramref name="branchName"/> (the standalone delete the
     /// composite exposes, distinct from the verified post-merge delete). Write op.</summary>

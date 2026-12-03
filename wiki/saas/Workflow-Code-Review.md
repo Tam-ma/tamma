@@ -24,7 +24,7 @@ The mentorship review loop for a junior developer's branch: open a PR, ask revie
    - `TimedOut` → escalate.
    - `ChangesRequested` → iteration + 1 → `CODE_REVIEW.ITERATION.STARTED` → step 5.
 5. **Fix loop.**
-   - **Fetch Diff** (line 281): reads the branch's changes through the git-mediation file-changes endpoint and joins the per-file patches into one unified diff (`apps/tamma-elsa/src/Tamma.Activities/Review/FetchBranchDiffActivity.cs`). Whole files are kept up to 80,000 characters; the files that do not fit are listed by name under a `[diff truncated: ...]` marker. A failed read gives an empty diff (the review prompt then says it did not see one); the run does not fail.
+   - **Fetch Diff** (line 281): reads the branch's changes against the PR's base branch through the git-mediation file-changes endpoint and joins the per-file patches into one unified diff (`apps/tamma-elsa/src/Tamma.Activities/Review/FetchBranchDiffActivity.cs`). Whole files are kept up to 80,000 characters; the files that do not fit are listed by name under a `[diff truncated: ...]` marker. A failed read gives an empty diff (the review prompt then says it did not see one); the run does not fail.
    - **Analyze Changes** (line 292): [LLM Call](Workflow-LLM-Call) as `senior_developer` / `code-review`, tools off, with the diff, the reviewers' comments and the PR description (`BuildAnalyzeVariables`).
    - **Generate Guidance** (line 326): [LLM Call](Workflow-LLM-Call), tools off.
    - **Deliver Guidance** (line 362). Failed → escalate.
@@ -69,6 +69,7 @@ Read in PascalCase or camelCase (lines 114-128).
 ## Known gaps
 
 - [Mentorship](Workflow-Mentorship) supplies no `repositoryUrl`, so its dispatch ends at input validation (`apps/tamma-elsa/src/Tamma.Activities/Review/ValidateCodeReviewInputsActivity.cs:108`).
+- On GitLab the branch file-changes read is not supported, so Fetch Diff gives an empty diff and the review prompt says it saw none.
 - If it did run from Single Issue Cycle, it would open a second PR and merge it itself, outside [Merge Approval](Workflow-Merge-Approval).
 
 ---

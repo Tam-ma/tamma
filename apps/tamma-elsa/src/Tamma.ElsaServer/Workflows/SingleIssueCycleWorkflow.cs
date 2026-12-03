@@ -775,6 +775,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["planJson"] = planJson.Get(ctx),
                 ["contextIds"] = contextIds.Get(ctx),
                 ["conventions"] = conventions.Get(ctx),
+                // The task-list reviewers judge the tasks against the issue.
+                ["workItemJson"] = workItemJson.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
             }),
             WaitForCompletion = new(true),

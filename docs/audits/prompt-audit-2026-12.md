@@ -212,15 +212,15 @@ These need a product or design decision, or a change larger than a prompt fix.
 |---|--------|--------------|
 | 1 | Fixed | Every document-review cell declares `workItemJson` and renders it in `[work_item]`. Document Lifecycle passes the producer's work item to the review; Document Review hands it to the reviewers. |
 | 2 | Fixed by a split | `review-docs` stays the runner PR docs review. The document-review arm is a new cell, `tech_writer/review-prose`, which replies with a Review document. The two callers need different inputs (a diff vs a stored document) and different reply shapes, so one shared shape would break one of them. |
-| 3 | Fixed | `applyFix` runs `developer/implement-fix` with tools on and the template's inputs. Nothing in the flow commits the fix yet (unchanged). |
-| 4 | Fixed | A new Fetch Diff step reads the branch's per-file patches (GitHub and GitLab now return them) and sends a unified diff, capped at 80,000 characters with a marker listing the files left out. |
+| 3 | Fixed | `applyFix` runs `developer/implement-fix` with tools on and the template's inputs. The regression gate now counts only a run that ran and failed as a reproduction. Not fixed: the file tools write in the API's workspace and nothing commits to the branch, so the tests may run on an unchanged branch. |
+| 4 | Fixed (GitHub) | A new Fetch Diff step reads the branch's per-file patches against the PR's base branch and sends a unified diff, capped at 80,000 characters with a marker listing the files left out. GitLab has no branch file-changes read yet, so a GitLab review still gets an empty diff and its prompt says so. |
 | 5 | Fixed (wired) | The three help calls run `senior_developer/mentor-feedback` with the diagnosis, skill level and a help style (`hint`, `guidance`, `example`); the reply text is recorded in the blocker feedback. Mentorship does not yet read that feedback. |
-| 6, 15 | Fixed | Each task review goes through Review Single Reviewer (validated against the stored task-list document, with repair), without tools; `previousReviews` carries the earlier validated reviews. No task document id → `needsHuman`. |
+| 6, 15 | Fixed | Each task review goes through Review Single Reviewer (validated against the stored task-list document, with repair, recorded under the task list's issue id); `previousReviews` carries the earlier validated reviews. No task document id → `needsHuman`. The reviewers are asked for no tools. Not fixed: the agent runtime still hands its configured tools to a call with tools off (true for every such call, not only reviews). |
 | 7 | Fixed (truncate) | An input over 100,000 characters is cut there and ends with `[truncated: this input was N characters long; only the first 100000 are shown]`. |
 | 8 | Fixed | For a built-in action, a tenant's role system prompt override is used; else the shipped one. |
 | 9, 10 | Not fixed | Cells with no caller are kept as they are. |
 | 11 | Fixed | `BuildDiagnosisPrompt` sends only the signals. |
-| 12 | Fixed | On input the sanitizer removes only null bytes. HTML, injection markers and hidden characters are reported as warnings, so code reaches the model byte-exact. Output sanitizing is unchanged. |
+| 12 | Fixed | On input the sanitizer removes only null bytes. HTML, injection markers and hidden characters are reported as warnings, so code reaches the model byte-exact. Tool-call arguments also lose bidirectional control characters, since they become files and commands. Output sanitizing is unchanged. |
 | 13 | Fixed | `write-regression-test` and `generate-test-data` runs get their own runner instructions: reproduce, do not fix, leave the test failing. |
 | 14 | Not fixed | No tenant has overrides. |
 

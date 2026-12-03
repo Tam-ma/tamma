@@ -87,6 +87,8 @@ public class CodeReviewDiffTests
         var fc = WorkflowTestHelper.GetFlowchart(WorkflowTestHelper.BuildWorkflow(new CodeReviewWorkflow()));
 
         fc.Activities.Should().ContainSingle(a => a.Id == "FetchDiff" && a is FetchBranchDiffActivity);
+        var fetch = (FetchBranchDiffActivity)fc.Activities.Single(a => a.Id == "FetchDiff");
+        fetch.BaseBranch.Expression.Should().NotBeNull("the diff is taken against the PR's base, not the default branch");
         fc.Connections.Should().Contain(c => c.Source.Activity!.Id == "FetchDiff" && c.Target.Activity!.Id == "AnalyzeChanges");
         fc.Connections.Should().Contain(c => c.Source.Activity!.Id == "EmitIteration" && c.Target.Activity!.Id == "FetchDiff");
     }

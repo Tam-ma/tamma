@@ -83,6 +83,33 @@ public class PromptAuditRuntimeFixTests
             .Which.Should().ContainKeys("workItemJson", "currentTask", "issuesJson");
     }
 
+    [Test]
+    public void RegressionGate_OnlyARunThatRanAndFailed_IsAReproduction()
+    {
+        DebuggingWorkflow.RegressionRunReproduced(new Dictionary<string, object> { ["passed"] = false }).Should().BeTrue();
+        DebuggingWorkflow.RegressionRunReproduced(new Dictionary<string, object> { ["passed"] = true }).Should().BeFalse();
+        DebuggingWorkflow.RegressionRunReproduced(null).Should().BeFalse("no result is not a reproduction");
+        DebuggingWorkflow.RegressionRunReproduced(new Dictionary<string, object>()).Should().BeFalse();
+        DebuggingWorkflow.RegressionRunReproduced(
+                new Dictionary<string, object> { ["passed"] = false, ["ciUnsupported"] = true })
+            .Should().BeFalse("no test ran");
+    }
+
+    [Test]
+    public void TaskReview_IsRecordedUnderTheTaskListsIssueId()
+    {
+        TaskReviewWorkflow.TaskReviewIssueId("o/r", 42).Should().Be("o/r#42#task-creation");
+    }
+
+    [Test]
+    public void CreateTasks_PassesTheWorkItem_SoTheTaskListReviewersSeeIt()
+    {
+        var input = TaxonomyDriftBuildTests.MaterializeDispatchInput(nameof(SingleIssueCycleWorkflow), "CreateTasks");
+
+        input.Should().NotBeNull();
+        input!.Should().ContainKey("workItemJson");
+    }
+
     // ---------------- Task review ----------------
 
     [Test]

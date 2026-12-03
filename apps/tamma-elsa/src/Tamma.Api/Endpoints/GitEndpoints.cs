@@ -89,11 +89,11 @@ public static class GitEndpoints
     }
 
     public static async Task<IResult> GetFileChanges(
-        string owner, string repo, string? branch, string? correlationId,
+        string owner, string repo, string? branch, string? baseBranch, string? correlationId,
         ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
     {
         var result = await git.GetFileChangesAsync(
-            tenantContext.TenantId, Repo(owner, repo), branch ?? string.Empty, correlationId ?? string.Empty, ct).ConfigureAwait(false);
+            tenantContext.TenantId, Repo(owner, repo), branch ?? string.Empty, correlationId ?? string.Empty, ct, baseBranch).ConfigureAwait(false);
         return result.ToHttpResult();
     }
 

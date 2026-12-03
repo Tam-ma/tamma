@@ -282,6 +282,8 @@ public class CodeReviewWorkflow : WorkflowBase
             Name = "Fetch Branch Diff",
             Repository = Expr<string?>(ctx => repositoryUrl.Get(ctx)),
             Branch = Expr<string?>(ctx => branchName.Get(ctx)),
+            // The PR's base, so the diff is the PR's change, not the change against the default branch.
+            BaseBranch = Expr<string?>(ctx => baseBranch.Get(ctx)),
             TenantId = Expr<string?>(ctx => tenantId.Get(ctx)),
             Diff = new(branchDiff),
         };
