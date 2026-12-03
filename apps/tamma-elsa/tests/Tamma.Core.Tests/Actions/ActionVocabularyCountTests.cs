@@ -52,7 +52,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_95_members()
+    public void ExternalEffect_has_97_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -114,7 +114,8 @@ public class ActionVocabularyCountTests
         // 95 -> 96 (branch-sync: + effect:git.pull-request.sync-branch, born .Governs-bound).
         // 96 -> 97 (pr-review-feedback, 2026-12-02: + effect:git.pull-request.review-reply, the review-thread reply route).
         // 97 → 96: effect:deploy.uat retired.
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(96);
+        // 96 → 97 (release: + effect:release.run.start, the release start route — machinery).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(97);
     }
 
     [Test]
@@ -178,7 +179,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_275()
+    public void TotalCatalogMembers_is_276()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -231,7 +232,8 @@ public class ActionVocabularyCountTests
         // 273 → 275 (branch-sync: + agent-action:resolve-conflicts, + effect:git.pull-request.sync-branch).
         // 275 → 276 — effect 96 → 97 (pr-review-feedback, 2026-12-02: + effect:git.pull-request.review-reply).
         // 276 → 275: effect:deploy.uat retired.
-        ActionCatalog.All.Should().HaveCount(275);
-        ActionCatalog.ByKey.Should().HaveCount(275);
+        // 275 → 276 — effect 96 → 97 (release: + effect:release.run.start).
+        ActionCatalog.All.Should().HaveCount(276);
+        ActionCatalog.ByKey.Should().HaveCount(276);
     }
 }

@@ -41,6 +41,9 @@ public static class SchedulableDefinitions
         // dependency-updates — update dependencies in one tested pull request (weekly
         // by default; input_json carries {"repository":"owner/name"}).
         "dependency-updates",
+        // release — cut a release on a schedule (input_json carries
+        // {"repository":"owner/name","baseBranch":"main"}).
+        "release",
     };
 }
 

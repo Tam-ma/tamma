@@ -207,6 +207,71 @@ public class DeploymentPipelineStagedGateExecutionTests
         await ElsaRuntimeHarness.UntilAsync(() => DispatchedStages.Contains("dev"), "Dev deployed after the late approval");
     }
 
+    // ====================================================================
+    // Release deployment (no issue): the production gate is keyed on the release tag
+    // ====================================================================
+
+    private static GovernanceEvaluateResponse OnlyProdNeedsAPerson(string actionKey) => new(
+        Outcome: actionKey == "effect:deploy.prod"
+            ? GovernanceEvaluateResponse.OutcomeRequiresHuman
+            : GovernanceEvaluateResponse.OutcomeAutomated,
+        Action: actionKey, Enforced: true, Reason: "release run");
+
+    [Test]
+    public async Task ReleaseDeployment_ProdNeedsAPerson_SuspendsOnTheReleaseKey_AndApprovingByTagDeploys()
+    {
+        await using var provider = await BuildHostAsync(OnlyProdNeedsAPerson);
+        var instanceId = await StartPipelineAsync(provider, releaseTag: "v2.1.0");
+
+        var prod = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(Tenant, Repo, "v2.1.0", "production");
+        await WaitForBookmarkAsync(provider, prod);
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev", "staging" });
+
+        // The issue-shaped key cannot reach a release gate, and another tag misses too.
+        (await ResumeAsync(provider, "production", "approve")).Should().Be(StatusCodes.Status404NotFound);
+        (await ResumeAsync(provider, "production", "approve", releaseTag: "v2.0.0")).Should().Be(StatusCodes.Status404NotFound);
+
+        (await ResumeAsync(provider, "production", "approve", releaseTag: "v2.1.0")).Should().Be(StatusCodes.Status200OK);
+
+        var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+        finalState.Output["deploymentStatus"].Should().Be("success");
+        finalState.Output["releaseTag"].Should().Be("v2.1.0", "the release flow already cut it; no second release");
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev", "staging", "production" });
+    }
+
+    [Test]
+    public async Task ReleaseDeployment_RejectingByTag_FailsProdWithoutDeploying()
+    {
+        await using var provider = await BuildHostAsync(OnlyProdNeedsAPerson);
+        var instanceId = await StartPipelineAsync(provider, releaseTag: "v2.1.0");
+        await WaitForBookmarkAsync(provider,
+            WaitForDeploymentApprovalActivity.ReleaseBookmarkName(Tenant, Repo, "v2.1.0", "production"));
+
+        (await ResumeAsync(provider, "production", "reject", releaseTag: "v2.1.0")).Should().Be(StatusCodes.Status200OK);
+
+        var finalState = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId);
+        finalState.Output["deploymentStatus"].Should().Be("failed:production");
+        DispatchedStages.ToArray().Should().Equal(new[] { "dev", "staging" }, "a rejected release never reaches production");
+    }
+
+    [Test]
+    public async Task ReleaseDeployment_NobodyDecides_EscalatesAsNeedsHuman_AndKeepsTheReleaseGate()
+    {
+        await using var provider = await BuildHostAsync(OnlyProdNeedsAPerson);
+        var instanceId = await StartPipelineAsync(provider, releaseTag: "v2.1.0");
+        var prod = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(Tenant, Repo, "v2.1.0", "production");
+        await WaitForBookmarkAsync(provider, prod);
+
+        await ElsaRuntimeHarness.FireTimerAsync(provider, instanceId);
+        await ElsaRuntimeHarness.UntilAsync(async () =>
+            (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId)).Any(b => b.Name != prod), "the next reminder is armed");
+
+        (await ElsaRuntimeHarness.BookmarksAsync(provider, instanceId, prod)).Should().ContainSingle("the release gate is still answerable");
+        (await ResumeAsync(provider, "production", WaitForDeploymentApprovalActivity.DecisionCancel, releaseTag: "v2.1.0"))
+            .Should().Be(StatusCodes.Status200OK);
+        (await ElsaRuntimeHarness.WaitForFinishedAsync(provider, instanceId)).Output["deploymentStatus"].Should().Be("failed:production");
+    }
+
     [Test]
     public async Task DevGateDenied_HardStopsImmediately_NeverSuspendsOrDeploys()
     {
@@ -262,11 +327,11 @@ public class DeploymentPipelineStagedGateExecutionTests
         return provider;
     }
 
-    private static async Task<string> StartPipelineAsync(IServiceProvider provider)
+    private static async Task<string> StartPipelineAsync(IServiceProvider provider, string? releaseTag = null)
     {
         var runtime = provider.GetRequiredService<IWorkflowRuntime>();
         var client = await runtime.CreateClientAsync();
-        await client.CreateAndRunInstanceAsync(new CreateAndRunWorkflowInstanceRequest
+        var request = new CreateAndRunWorkflowInstanceRequest
         {
             WorkflowDefinitionHandle = WorkflowDefinitionHandle.ByDefinitionId("deployment-pipeline"),
             Input = new Dictionary<string, object>
@@ -279,7 +344,14 @@ public class DeploymentPipelineStagedGateExecutionTests
                 ["tenantId"] = Tenant,
                 ["requireProdApproval"] = false,
             },
-        });
+        };
+        if (releaseTag is not null)
+        {
+            // The release flow's shape: no issue, the tag it already cut.
+            request.Input!["issueNumber"] = 0;
+            request.Input!["releaseTag"] = releaseTag;
+        }
+        await client.CreateAndRunInstanceAsync(request);
         return client.WorkflowInstanceId;
     }
 
@@ -293,17 +365,19 @@ public class DeploymentPipelineStagedGateExecutionTests
         }, $"bookmark '{bookmarkName}'");
     }
 
-    private static async Task<int> ResumeAsync(IServiceProvider provider, string? stage, string decision)
+    private static async Task<int> ResumeAsync(
+        IServiceProvider provider, string? stage, string decision, string? releaseTag = null)
     {
         var req = new DeploymentApprovalResumeEndpoint.ResumeRequest(
-            IssueNumber: Issue,
+            IssueNumber: releaseTag is null ? Issue : 0,
             Decision: decision,
             Feedback: $"test {decision} {stage ?? "default"}",
             Approver: "test-operator@acme.test",
             TenantId: Tenant,
             Repository: Repo,
-            MergeSha: MergeSha,
-            Stage: stage);
+            MergeSha: releaseTag is null ? MergeSha : null,
+            Stage: stage,
+            ReleaseTag: releaseTag);
 
         var result = await DeploymentApprovalResumeEndpoint.Resume(
             req,

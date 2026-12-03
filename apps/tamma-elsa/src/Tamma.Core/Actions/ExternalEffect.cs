@@ -556,6 +556,10 @@ public enum ExternalEffect
     /// <summary><c>POST /api/admin/pricing/backfill</c> — <c>AdminPricingBackfillEndpoint.Run</c>.</summary>
     [Wire("pricing.backfill.run")] PricingBackfillRun,
 
+    // ── release — start the release workflow on command (machinery) ──
+    /// <summary><c>POST /api/releases/start</c> — <c>ReleaseEndpoints.Start</c>.</summary>
+    [Wire("release.run.start")] ReleaseRunStart,
+
     [Wire("billing.webhook.receive")] BillingWebhookReceive,
     [Wire("billing.webhook.replay")] BillingWebhookReplay,
     [Wire("billing.subscription.checkout")] BillingSubscriptionCheckout,

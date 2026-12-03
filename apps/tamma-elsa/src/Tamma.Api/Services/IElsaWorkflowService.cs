@@ -61,7 +61,7 @@ public interface IElsaWorkflowService
     /// </summary>
     Task<ApprovalGateLocation> LocateDeploymentApprovalGateAsync(
         int issueNumber, string? tenantId, string? repository, string? mergeSha,
-        string? stage = null);
+        string? stage = null, string? releaseTag = null);
 
     /// <summary>
     /// Completeness audit P0 item 3 / Story 43-19 — resume the <c>deployment-pipeline</c>
@@ -77,11 +77,15 @@ public interface IElsaWorkflowService
     /// <paramref name="stage"/> scope the bookmark lookup, so a dev approval can never
     /// resume staging or production and a cross-tenant attempt resolves no bookmark
     /// (GateNotFound).</para>
+    ///
+    /// <para>A release deployment has no issue: pass <paramref name="releaseTag"/> and the
+    /// engine looks up <c>adl-deploy-{stage}-approval-{tenant}-{repo}-release-{tag}</c>
+    /// instead (issue number and SHA are then ignored).</para>
     /// </summary>
     Task<MergeApprovalResumeResult> ResumeDeploymentApprovalAsync(
         int issueNumber, string? tenantId, string? repository, string? mergeSha,
         string decision, string? feedback, string? approver,
-        string? stage = null);
+        string? stage = null, string? releaseTag = null);
 
     /// <summary>
     /// Follow-up #15 — resume the <c>blocker-diagnosis</c> progressive resolution ladder

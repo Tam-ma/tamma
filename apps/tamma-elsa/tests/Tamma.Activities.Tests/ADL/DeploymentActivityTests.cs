@@ -83,6 +83,40 @@ public class DeploymentActivityTests
     }
 
     [Test]
+    public void ReleaseBookmarkName_IsKeyedOnTheTag_AndDistinctFromTheIssueKey()
+    {
+        var release = WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/app", "v1.2.3", "production");
+        release.Should().StartWith("adl-deploy-prod-approval-t-acme_app-release-v1.2.3-");
+        WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "ACME/App", "v1.2.3", "production")
+            .Should().Be(release, "repository names are case-insensitive on the platforms");
+        WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/pay-api", "v0.1.0", "production")
+            .Should().NotBe(WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/pay_api", "v0.1.0", "production"),
+                "two repos that normalize to the same segment must not share a release gate");
+        WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/app", "v1.2.4", "production")
+            .Should().NotBe(release, "each release has its own gate");
+        WaitForDeploymentApprovalActivity.ReleaseBookmarkName("t", "acme/app", "v1.2.3", "staging")
+            .Should().NotBe(release, "a staging answer never reaches production");
+
+        // The shared builder picks the release key whenever a tag is present, the issue key otherwise.
+        WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 0, "sha", "production", "v1.2.3")
+            .Should().Be(release);
+        WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 7, "sha", "production", "  ")
+            .Should().Be(WaitForDeploymentApprovalActivity.BookmarkName("t", "acme/app", 7, "sha", "production"));
+    }
+
+    [Test]
+    public void EscalationEvent_ForARelease_NamesTheTagToAnswerWith()
+    {
+        var e = WaitForDeploymentApprovalActivity.BuildEscalationEvent("production", 0, "acme/app", "sha", null, 1, "v1.2.3");
+        e.Data["releaseTag"].Should().Be("v1.2.3");
+        e.Tags["releaseTag"].Should().Be("v1.2.3");
+        e.Data["needsHuman"].Should().Be(true);
+
+        WaitForDeploymentApprovalActivity.BuildEscalationEvent("production", 42, "acme/app", "sha", null, 1)
+            .Data.Should().NotContainKey("releaseTag");
+    }
+
+    [Test]
     public void BookmarkName_MatchesEngineEndpointBuilder()
     {
         // Suspend-side and resume-side must compute the SAME name byte-for-byte for every stage.

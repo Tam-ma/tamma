@@ -100,9 +100,12 @@ namespace Tamma.ElsaServer.Workflows;
 ///     └─ No → Dev FAILED → SetDevFailed
 ///   (each SetXxxFailed → PIPELINE.FAILED → Output → Finish)
 ///
-/// Inputs: repository, mergeSha, issueNumber, branchName, tenantId, requireProdApproval
+/// Inputs: repository, mergeSha, issueNumber, branchName, tenantId, requireProdApproval,
+///         releaseTag (optional: the release flow already cut this release, so the pipeline
+///         does not cut one), skipRelease (optional: the repo uses the release flow, so a
+///         per-issue deploy cuts no release)
 /// Outputs: deploymentStatus (success/failed:&lt;stage&gt;), completedStages (JSON array),
-///          releaseTag, releaseStatus (created|failed), releaseUrl, rollbackStatus
+///          releaseTag, releaseStatus (created|failed|skipped), releaseUrl, rollbackStatus
 /// </summary>
 public class DeploymentPipelineWorkflow : WorkflowBase
 {
@@ -152,6 +155,10 @@ public class DeploymentPipelineWorkflow : WorkflowBase
         // releaseStatus="failed" + the loud RELEASE.CREATED.FAILED event, never as the
         // success event's reason (which stays reserved for genuine stage failures).
         var releaseError = builder.WithVariable<string>("ReleaseError", "").Persisted();
+        // release flow — a tag the release flow already cut, or "this repo uses the release
+        // flow": either way the pipeline cuts no release of its own.
+        var givenReleaseTag = builder.WithVariable<string>("GivenReleaseTag", "").Persisted();
+        var skipRelease = builder.WithVariable<bool>("SkipRelease", false).Persisted();
 
         var decisionVar = builder.WithVariable<string>("Decision", "").Persisted();
         var feedbackVar = builder.WithVariable<string>("Feedback", "").Persisted();
@@ -179,6 +186,8 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 branchName.Set(ctx, ctx.GetInput<string>("branchName") ?? "");
                 tenantId.Set(ctx, Tamma.Activities.Core.TenantRunScope.Require(ctx.GetInput<string>("tenantId")).ToString("D"));
                 requireProdApproval.Set(ctx, ctx.GetInput<bool>("requireProdApproval"));
+                givenReleaseTag.Set(ctx, (ctx.GetInput<string>("releaseTag") ?? "").Trim());
+                skipRelease.Set(ctx, ctx.GetInput<bool>("skipRelease"));
                 completedStages.Set(ctx, "[]");
                 // Fail-closed: status stays "failed" until a terminal explicitly sets it.
                 deploymentStatus.Set(ctx, "failed");
@@ -232,6 +241,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             MergeSha = new Input<string?>(ctx => mergeSha.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            ReleaseTag = new Input<string?>(ctx => givenReleaseTag.Get(ctx)),
             Decision = new Output<string?>(decisionVar),
             Feedback = new Output<string?>(feedbackVar),
             Approver = new Output<string?>(approverVar),
@@ -319,6 +329,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             MergeSha = new Input<string?>(ctx => mergeSha.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            ReleaseTag = new Input<string?>(ctx => givenReleaseTag.Get(ctx)),
             Decision = new Output<string?>(decisionVar),
             Feedback = new Output<string?>(feedbackVar),
             Approver = new Output<string?>(approverVar),
@@ -490,6 +501,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             MergeSha = new Input<string?>(ctx => mergeSha.Get(ctx)),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Repository = new Input<string?>(ctx => repository.Get(ctx)),
+            ReleaseTag = new Input<string?>(ctx => givenReleaseTag.Get(ctx)),
             Decision = new Output<string?>(decisionVar),
             Feedback = new Output<string?>(feedbackVar),
             Approver = new Output<string?>(approverVar),
@@ -579,12 +591,29 @@ public class DeploymentPipelineWorkflow : WorkflowBase
             // the real git-platform release from it via the mediated integration seam.
             Value = new Input<object?>(ctx =>
             {
+                var given = givenReleaseTag.Get(ctx) ?? "";
+                if (given.Length > 0) return (object)given;
                 var sha = mergeSha.Get(ctx) ?? "";
                 var shortSha = sha.Length >= 7 ? sha[..7] : sha;
                 return (object)(string.IsNullOrEmpty(shortSha) ? "" : $"deploy-{shortSha}");
             })
         };
         setReleaseTag.SetDisplayText("Compute Release Tag");
+
+        // release flow — the release flow cut the release (releaseTag given), or the repo uses
+        // the release flow (skipRelease): the pipeline does not cut one.
+        var releaseHandledElsewhere = new FlowDecision(ctx =>
+            skipRelease.Get(ctx) || !string.IsNullOrEmpty(givenReleaseTag.Get(ctx)))
+        { Id = "ReleaseHandledElsewhere", Name = "Release Cut Elsewhere?" };
+        releaseHandledElsewhere.SetDisplayText("Release Cut Elsewhere?");
+
+        var setReleaseSkipped = new SetVariable
+        {
+            Id = "SetReleaseSkipped", Name = "Release Not Cut Here",
+            Variable = releaseStatus,
+            Value = new Input<object?>(ctx => (object)(string.IsNullOrEmpty(givenReleaseTag.Get(ctx)) ? "skipped" : "created"))
+        };
+        setReleaseSkipped.SetDisplayText("Release Not Cut Here");
 
         // Epic 38 follow-up #21 — the real release step. Cuts a git-platform release
         // for the shipped version through the MEDIATED integration seam (the engine
@@ -727,7 +756,7 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 emitRollbackStarted, rollbackCall, extractRollbackResult, rollbackOk,
                 emitRollbackSuccess, emitRollbackFailed,
                 // Success terminal (+ Epic 38 follow-up #21 release step)
-                setReleaseTag, createRelease, setReleaseCreated, setReleaseFailed,
+                setReleaseTag, releaseHandledElsewhere, setReleaseSkipped, createRelease, setReleaseCreated, setReleaseFailed,
                 setSuccess, emitPipelineSuccess,
                 // Failure terminals
                 setDevFailed, setStagingFailed, setProdFailed, emitPipelineFailed,
@@ -844,7 +873,10 @@ public class DeploymentPipelineWorkflow : WorkflowBase
                 // A release failure is surfaced (releaseStatus=failed + the loud
                 // RELEASE.CREATED.FAILED event) but does NOT undo the successful
                 // deploy — both outcomes proceed to the success terminal.
-                Connect(setReleaseTag, createRelease),
+                Connect(setReleaseTag, releaseHandledElsewhere),
+                ConnectOutcome(releaseHandledElsewhere, "True", setReleaseSkipped),
+                Connect(setReleaseSkipped, setSuccess),
+                ConnectOutcome(releaseHandledElsewhere, "False", createRelease),
                 ConnectOutcome(createRelease, "Created", setReleaseCreated),
                 ConnectOutcome(createRelease, "Error", setReleaseFailed),
                 Connect(setReleaseCreated, setSuccess),

@@ -86,6 +86,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
 
         // Conventions (loaded from repo config)
         var conventions = builder.WithVariable<string>("Conventions", "").Persisted();
+        // The repo's `release` config ("" when it does not use the release flow). A repo that
+        // uses the release flow gets its releases from there, so its per-issue deploy cuts none.
+        var releaseConfigJson = builder.WithVariable<string>("ReleaseConfigJson", "").Persisted();
 
         // Step outputs
         var contextIds = builder.WithVariable<string>("ContextIds", "").Persisted();
@@ -161,7 +164,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Id = "ReadRepoConventions",
             Name = "Read Repo Conventions",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Conventions = new Output<string>(conventions),
+            ReleaseConfigJson = new Output<string>(releaseConfigJson),
         };
         readConventions.SetDisplayText("Read Repo Conventions");
 
@@ -1929,6 +1934,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["branchName"] = branchName.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
                 ["requireProdApproval"] = requireProdApproval.Get(ctx),
+                ["skipRelease"] = !string.IsNullOrWhiteSpace(releaseConfigJson.Get(ctx)),
             }),
             WaitForCompletion = new(true), // wait — need deployment result before reporting
             Result = new(subResult),

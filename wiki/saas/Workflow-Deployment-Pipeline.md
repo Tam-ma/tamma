@@ -5,8 +5,8 @@
 | **Definition ID** | `deployment-pipeline` |
 | **Class** | `DeploymentPipelineWorkflow` |
 | **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DeploymentPipelineWorkflow.cs` |
-| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) after the PR is merged (`SingleIssueCycleWorkflow.cs:1746`), waits for completion |
-| **Waits** | `WaitForDeploymentApprovalActivity` at a stage gate when the autonomy dial does not automate it. No timeout. |
+| **Started by** | [Single Issue Cycle](Workflow-Single-Issue-Cycle) after the PR is merged (`SingleIssueCycleWorkflow.cs:1746`), and the [Release](Workflow-Release) flow after it publishes a release. Both wait for completion. |
+| **Waits** | `WaitForDeploymentApprovalActivity` at a stage gate when the autonomy dial does not automate it. It escalates after 24 hours and keeps waiting (see Known gaps). |
 
 Line references without a path point into the source file above.
 
@@ -33,16 +33,29 @@ Every deploy and rollback step is an [LLM Call](Workflow-LLM-Call) as `devops` /
 
 The API accepts `dev`, `staging` and `production` (alias `prod`) for approval. Each stage has its own bookmark. The QA environment has a reserved catalog key and no pipeline stage.
 
+## Answering an approval
+
+A person answers a waiting gate with `POST /api/adl/deploy-approval/resume` (`apps/tamma-elsa/src/Tamma.Api/Endpoints/AdlEndpoints.cs`). The body has `repository`, `decision` (`approve` or `reject`), an optional `feedback` and an optional `stage` (default `production`). It names the deployment one of two ways:
+
+| Deployment | Fields | Bookmark |
+|------------|--------|----------|
+| From an issue | `issueNumber` and `mergeSha` | `adl-deploy-{stage}-approval-{tenant}-{repo}-{issue}-{sha}` |
+| From a release (no issue) | `releaseTag`, for example `v1.4.0` | `adl-deploy-{stage}-approval-{tenant}-{repo}-release-{tag}-{hash}` |
+
+Give one or the other, not both: a release request with `mergeSha` or a nonzero `issueNumber` is refused. The release key ends with a hash of the exact repository and tag, because the readable part folds characters (`acme/pay-api` and `acme/pay_api` would otherwise share a key). The gate uses the release key whenever the run has a `releaseTag` input. The tenant comes from the caller, and the approver is the signed-in user. A release gate's escalation event carries `releaseTag`, so the person knows what to answer with.
+
 ## Inputs
 
 | Input | Type | Description |
 |-------|------|-------------|
 | `repository` | string | `owner/repo` |
 | `mergeSha` | string | Merged commit |
-| `issueNumber` | int | Issue |
+| `issueNumber` | int | Issue. `0` for a release deployment. |
 | `branchName` | string | Source branch |
 | `tenantId` | string | Required tenant GUID |
 | `requireProdApproval` | bool | Force a human production approval |
+| `releaseTag` | string | Set by the [Release](Workflow-Release) flow: the release is already cut, so this pipeline cuts none. Approval gates are then keyed on this tag. |
+| `skipRelease` | bool | The repo uses the Release flow: deploy without cutting a release |
 
 ## Outputs
 

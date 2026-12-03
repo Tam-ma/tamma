@@ -139,6 +139,10 @@ public sealed class GitMediationService : IGitMediationService
         => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.BranchCleanupScanOperation, GitEventTypes.BranchCleanupScanFailed, correlationId, ct,
             () => ScanBranchesForCleanupCoreAsync(tenantId, repo, correlationId, ct));
 
+    public Task<GitMediationResult> GetReleaseChangesAsync(Guid? tenantId, string repo, string baseBranch, string correlationId, CancellationToken ct = default)
+        => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.ReleaseChangesReadOperation, GitEventTypes.ReleaseChangesReadFailed, correlationId, ct,
+            () => GetReleaseChangesCoreAsync(tenantId, repo, baseBranch, correlationId, ct));
+
     public Task<GitMediationResult> CreateReleaseAsync(Guid? tenantId, string repo, CreateReleaseRequest body, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(body);
@@ -1232,6 +1236,83 @@ public sealed class GitMediationService : IGitMediationService
         await EmitAsync(GitEventTypes.ReleaseCreatedSuccess, op, tenantId, repo, body.CorrelationId, cred.Source, null,
             new { tag = ok.ReleaseTag, releaseId }, ct).ConfigureAwait(false);
         return ok;
+    }
+
+    // ===================================================================
+    // release flow — the starting read
+    // ===================================================================
+
+    private async Task<GitMediationResult> GetReleaseChangesCoreAsync(Guid? tenantId, string repo, string baseBranch, string correlationId, CancellationToken ct)
+    {
+        var op = GitEventTypes.ReleaseChangesReadOperation;
+        var failed = GitEventTypes.ReleaseChangesReadFailed;
+
+        var gate = await GuardOrDenyAsync(tenantId, repo, op, failed, correlationId, ct).ConfigureAwait(false);
+        if (gate is not null) return gate;
+
+        var cred = await ResolveClientAsync(tenantId, ct).ConfigureAwait(false);
+        if (cred is null)
+            return await TokenUnavailableAsync(tenantId, repo, op, failed, correlationId, ct).ConfigureAwait(false);
+
+        var (owner, repoName) = GitRepoName.Split(repo);
+        var branch = string.IsNullOrWhiteSpace(baseBranch) ? "main" : baseBranch.Trim();
+
+        // No release yet is not a failure: every commit on the branch is new.
+        var lastTag = "";
+        DateTimeOffset? since = null;
+        var latest = await cred.Client.GetLatestReleaseAsync(owner, repoName, ct).ConfigureAwait(false);
+        switch (latest)
+        {
+            case PlatformResult<PModels.Release>.Ok ok:
+                lastTag = ok.Value.TagName;
+                since = ok.Value.PublishedAt;
+                break;
+            case PlatformResult<PModels.Release>.Failed { Error: PlatformError.NotFound }:
+                break;
+            default:
+                return await ReadFailAsync(tenantId, repo, op, failed, correlationId, cred.Source, Describe(latest), new { step = "latest_release" }, ct).ConfigureAwait(false);
+        }
+
+        var commits = await cred.Client.ListCommitsAsync(new PModels.ListCommitsRequest(owner, repoName, branch, since), ct).ConfigureAwait(false);
+        if (commits is not PlatformResult<IReadOnlyList<PModels.Commit>>.Ok commitsOk)
+            return await ReadFailAsync(tenantId, repo, op, failed, correlationId, cred.Source, Describe(commits), new { step = "commits", branch }, ct).ConfigureAwait(false);
+
+        var blockerIssues = await cred.Client.ListIssuesAsync(
+            new PModels.ListIssuesRequest(owner, repoName, "open", new[] { Tamma.Core.Release.ReleasePlan.BlockerLabel }, PerPage: 100), ct).ConfigureAwait(false);
+        if (blockerIssues is not PlatformResult<IReadOnlyList<PModels.Issue>>.Ok blockersOk)
+            return await ReadFailAsync(tenantId, repo, op, failed, correlationId, cred.Source, Describe(blockerIssues), new { step = "blocker_issues" }, ct).ConfigureAwait(false);
+
+        var blockers = blockersOk.Value
+            .Select(i => $"#{i.Number} {i.Title}".Trim())
+            .ToList();
+        if (_mergeHold is not null && await _mergeHold.IsHeldAsync(tenantId, repo, 0, ct).ConfigureAwait(false))
+            blockers.Add("CI on the main branch is red");
+
+        var list = commitsOk.Value
+            .Select(c => new GitCommitDto
+            {
+                Sha = c.Sha,
+                Message = c.Message,
+                Author = c.AuthorName,
+                Timestamp = c.Timestamp.UtcDateTime,
+                Additions = 0,
+                Deletions = 0,
+                Files = new List<string>(),
+            })
+            .ToList();
+
+        await EmitAsync(GitEventTypes.ReleaseChangesReadSuccess, op, tenantId, repo, correlationId, cred.Source, null,
+            new { branch, lastTag, commitCount = list.Count, blockerCount = blockers.Count }, ct).ConfigureAwait(false);
+        return new GitMediationResult
+        {
+            Success = true,
+            CredentialSource = cred.Source,
+            Outcome = "Done",
+            LastReleaseTag = lastTag,
+            Commits = list,
+            ReleaseBlockers = blockers,
+            CorrelationId = correlationId,
+        };
     }
 
     /// <summary>Shared typed-failure path for the read / delete / lifecycle ops —

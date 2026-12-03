@@ -341,6 +341,10 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.PricingBackfillRun] = new(SiteKind.RouteOnly, null,
                 "POST /api/admin/pricing/backfill — platform-owner pricing backfill re-run trigger (machinery member), no TammaApiClient method"),
 
+            // release: start the release workflow on command (machinery member).
+            [ExternalEffect.ReleaseRunStart] = new(SiteKind.RouteOnly, null,
+                "POST /api/releases/start — a tenant member starts the release workflow (machinery member), no TammaApiClient method"),
+
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
             [ExternalEffect.BillingWebhookReplay] = new(SiteKind.RouteOnly, null,
@@ -694,15 +698,25 @@ public class MediationClientEffectSweepTests
             + "GetClarificationAnswersAsync direction: gating the check on the reply's governance would "
             + "require clearing the reply gate to learn whether a reply is needed, so a denial would "
             + "deadlock the run at its first step instead of ending it cleanly."),
+
+        new("GetReleaseChangesAsync", "2026-12-02", "release",
+            "read-only: the release flow's CHECK STEP (GET /api/v1/git/{owner}/{repo}/release-changes). "
+            + "It ASKS for the last release, the commits since it and the open release blockers, so the "
+            + "workflow can decide whether there is anything to release BEFORE any write runs, and it "
+            + "changes nothing outside Tamma; the actions it decides about (effect:git.release.create, the "
+            + "branch and pull-request writes) are separately catalogued and bound. Mapping the read to an "
+            + "ExternalEffect would be circular in the GetClarificationAnswersAsync direction: gating the "
+            + "check on the release's governance would require clearing the release gate to learn whether "
+            + "a release is needed, so a denial would stop the run before it could say nothing is new."),
     ];
 
     /// <summary>The exception set's own count pin — RE-SEEDED 2026-11-26 (Story 35-6)
     /// at 3 when GetTokenQuotaAsync was admitted, and 2026-12-01 (PR #591) at 4 when
     /// GetClarificationAnswersAsync was admitted, and 2026-12-02 (branch-cleanup) at 5 when
-    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6; a re-seed is a two-file edit (this
+    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6, and GetReleaseChangesAsync (release) at 7; a re-seed is a two-file edit (this
     /// seed + the RatchetDisciplineTests registry) made deliberately visible in the
     /// diff, per the D17 admission rule.</summary>
-    internal static readonly int[] NonEffectExceptionPinHistory = [6];
+    internal static readonly int[] NonEffectExceptionPinHistory = [7];
 
     /// <summary>
     /// The value <see cref="NonEffectExceptionPinHistory"/> was SEEDED at, and the
@@ -711,7 +725,7 @@ public class MediationClientEffectSweepTests
     /// named seed rather than an invisible edit to the array's first element
     /// (review F3).
     /// </summary>
-    internal const int NonEffectExceptionPinSeed = 6;
+    internal const int NonEffectExceptionPinSeed = 7;
 
     /// <summary>See <see cref="NonEffectExceptionPinSeed"/>.</summary>
     internal const int NonEffectPinSeed = 19;
@@ -926,9 +940,11 @@ public class MediationClientEffectSweepTests
         // (effect:git.pull-request.sync-branch).
         // 49 → 51 (pr-review-feedback, 2026-12-02): + ReplyToReviewThreadAsync (governed effect
         // git.pull-request.review-reply) and GetReviewThreadsAsync (a sixth D17 reviewed exception).
-        discovered.Should().HaveCount(51,
+        // 51 → 52 (release, 2026-12-02): + GetReleaseChangesAsync, the release flow's check
+        // step's read. Accounted for by a seventh D17 reviewed exception.
+        discovered.Should().HaveCount(52,
             "the mediation surface is pinned exactly: 26 effect-performing + 19 baselined "
-            + "non-effect + 6 reviewed-exception methods. A change here is a new (or removed) "
+            + "non-effect + 7 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
     }
@@ -1116,12 +1132,12 @@ public class MediationClientEffectSweepTests
         // the MEMBERSHIP makes admitting a method a sentence a reviewer reads.
         ReviewedNonEffectExceptions.Select(e => e.Method)
             .Should().BeEquivalentTo(
-                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync" },
+                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync", "GetReleaseChangesAsync" },
                 "these methods, and only these methods, are D17 reviewed exceptions "
                 + "(EvaluateGovernanceAsync: Story 43-9; GetGitPlatformCapabilitiesAsync: Epic 31 "
                 + "P2's §4 capability probe; GetTokenQuotaAsync: Story 35-6's pre-flight plan "
                 + "token-quota probe; GetClarificationAnswersAsync: PR #591's clarification re-entry "
-                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step). Admitting another is a governance decision: name it "
+                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step; GetReleaseChangesAsync: the release flow's check step). Admitting another is a governance decision: name it "
                 + "here, argue the circularity in its justification, and do NOT pay for it by "
                 + "dropping the baseline pin.");
     }

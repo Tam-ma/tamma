@@ -167,14 +167,19 @@ public static class AdlEndpoints
     /// callers remain unchanged; <c>"dev"</c>, <c>"staging"</c>, and <c>"production"</c>
     /// (alias <c>"prod"</c>) are accepted. <c>Approver</c> is intentionally absent —
     /// derived from the authenticated caller (I2), never trusted from the client.
+    ///
+    /// <para>Name the deployment one of two ways: <c>IssueNumber</c> + <c>MergeSha</c> for an
+    /// issue deployment, or <c>ReleaseTag</c> (for example <c>v1.4.0</c>) for a release
+    /// deployment, which has no issue.</para>
     /// </summary>
     public sealed record DeployApprovalDecisionRequest(
         int IssueNumber,
         string Repository,
-        string MergeSha,
+        string? MergeSha,
         string Decision,
         string? Feedback,
-        string? Stage = null);
+        string? Stage = null,
+        string? ReleaseTag = null);
 
     /// <summary>
     /// Resume a stage-scoped deploy-approval gate (Dev, Staging, or Production) for an
@@ -197,12 +202,23 @@ public static class AdlEndpoints
             return Results.BadRequest(new { error = "decision must be one of: approve, reject" });
         if (!Tamma.Activities.ADL.WaitForDeploymentApprovalActivity.TryNormalizeStage(req.Stage, out var stage))
             return Results.BadRequest(new { error = $"stage must be one of: {string.Join(", ", Tamma.Activities.ADL.WaitForDeploymentApprovalActivity.SupportedStages)}" });
-        if (req.IssueNumber <= 0)
-            return Results.BadRequest(new { error = "issueNumber is required (> 0)" });
         if (string.IsNullOrWhiteSpace(req.Repository))
             return Results.BadRequest(new { error = "repository is required (owner/repo)" });
-        if (string.IsNullOrWhiteSpace(req.MergeSha))
-            return Results.BadRequest(new { error = "mergeSha is required" });
+        var releaseTag = string.IsNullOrWhiteSpace(req.ReleaseTag) ? null : req.ReleaseTag.Trim();
+        if (releaseTag is not null)
+        {
+            // A release deployment has no issue: the tag names it. Refuse a mixed request so
+            // it is always clear which gate the decision answers.
+            if (req.IssueNumber != 0 || !string.IsNullOrWhiteSpace(req.MergeSha))
+                return Results.BadRequest(new { error = "give either issueNumber + mergeSha or releaseTag, not both" });
+        }
+        else
+        {
+            if (req.IssueNumber <= 0)
+                return Results.BadRequest(new { error = "issueNumber (> 0) or releaseTag is required" });
+            if (string.IsNullOrWhiteSpace(req.MergeSha))
+                return Results.BadRequest(new { error = "mergeSha is required" });
+        }
 
         // Scope the resume to the caller's ambient tenant + stage — the engine folds
         // both into the bookmark name so a caller can only resolve the targeted stage
@@ -224,7 +240,7 @@ public static class AdlEndpoints
                 && string.Equals(req.Decision.Trim(), "approve", StringComparison.OrdinalIgnoreCase))
             {
                 var located = await elsa.LocateDeploymentApprovalGateAsync(
-                    req.IssueNumber, tenantId, req.Repository, req.MergeSha, stage);
+                    req.IssueNumber, tenantId, req.Repository, req.MergeSha, stage, releaseTag);
                 if (located.Found && !string.IsNullOrWhiteSpace(located.CorrelationId))
                 {
                     await grantMinter.MintForChainAsync(
@@ -237,7 +253,7 @@ public static class AdlEndpoints
 
             var result = await elsa.ResumeDeploymentApprovalAsync(
                 req.IssueNumber, tenantId, req.Repository, req.MergeSha,
-                req.Decision, req.Feedback, approver, stage);
+                req.Decision, req.Feedback, approver, stage, releaseTag);
 
             if (result.GateNotFound)
             {
@@ -245,18 +261,21 @@ public static class AdlEndpoints
                 {
                     error = "gate_not_waiting",
                     stage,
-                    detail = $"No {stage} deploy approval gate is currently suspended for this issue/SHA.",
+                    detail = releaseTag is null
+                        ? $"No {stage} deploy approval gate is currently suspended for this issue/SHA."
+                        : $"No {stage} deploy approval gate is currently suspended for release {releaseTag}.",
                 });
             }
 
             logger.LogInformation(
-                "Drove {Stage} deploy-approval gate for issue #{Issue} with decision {Decision} (approver {Approver})",
-                stage, req.IssueNumber, LogSanitizer.Clean(req.Decision), LogSanitizer.Clean(approver));
+                "Drove {Stage} deploy-approval gate for issue #{Issue} release {Release} with decision {Decision} (approver {Approver})",
+                stage, req.IssueNumber, LogSanitizer.Clean(releaseTag ?? "none"), LogSanitizer.Clean(req.Decision), LogSanitizer.Clean(approver));
 
             return Results.Ok(new
             {
                 resumed = result.Resumed,
                 stage,
+                releaseTag,
                 workflowInstanceId = result.WorkflowInstanceId,
                 decision = req.Decision,
             });

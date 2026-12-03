@@ -343,7 +343,8 @@ public class ActionCatalogLevelTests
         // 69 → 70 (Story 35-8: + platform-task:billing.dunning.advance — machinery).
         // 70 → 71 (Story 34-10: + effect:pricing.backfill.run — machinery).
         // 76 → 77 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(77);
+        // 77 → 78 (release: + effect:release.run.start — machinery).
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(78);
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));
     }

@@ -775,6 +775,11 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.PricingBackfillRun, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Run pricing backfill", "Run the idempotent pricing catalog and tenant-plan-assignment backfill (Story 34-10).",
             "POST /api/admin/pricing/backfill — AdminPricingBackfillEndpoint.Run", machinery: true),
 
+        // release — a tenant member starts the release workflow. Machinery: a person's command;
+        // publishing the release is gated separately by git.release.create.
+        Effect(ExternalEffect.ReleaseRunStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start a release", "Start the release workflow for one repository.",
+            "POST /api/releases/start — ReleaseEndpoints.Start", machinery: true),
+
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),
         Effect(ExternalEffect.BillingWebhookReplay, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Replay billing event", "Replay a stored billing event as a platform operator.",

@@ -63,6 +63,7 @@ const saasWorkflowPages = [
   'Branch-Cleanup',
   'CI-Health',
   'Dependency-Updates',
+  'Release',
   'Docs-Task',
 ].map((name) => `saas/Workflow-${name}`);
 
