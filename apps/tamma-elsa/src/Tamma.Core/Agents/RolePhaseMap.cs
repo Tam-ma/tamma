@@ -119,6 +119,8 @@ public static class RolePhaseMap
                 AgentAction.TriageContextScan,
                 // branch-sync — resolve merge conflicts with the base branch.
                 AgentAction.ResolveConflicts,
+                // user-data-access — approved, scoped access to real user data.
+                AgentAction.AccessUserData,
                 // db flow — database steps and migrations.
                 AgentAction.QueryData,
                 AgentAction.WriteMigration,
@@ -173,6 +175,8 @@ public static class RolePhaseMap
                 AgentAction.IncidentRootcause,
                 // debug-by-environment — read logs, metrics and traces.
                 AgentAction.CollectTelemetry,
+                // server-access — a short shell session on a server.
+                AgentAction.AccessServer,
                 // prod-logging-setup — plan production observability.
                 AgentAction.PlanObservability),
 

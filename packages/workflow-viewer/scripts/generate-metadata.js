@@ -822,6 +822,10 @@ function main() {
       source: 'desktop-issue-cycle', name: 'Desktop Subtask',
       description: 'tamma-brain cell sub-workflow: implement, verify and repair one fanned-out part, one client step at a time',
     },
+    'user-data-access': {
+      source: 'server-access', name: 'User Data Access',
+      description: 'Break-glass: approved, scoped, short-lived access to real user data; counts only come back',
+    },
     'repo-hygiene': {
       source: 'git-commit-push', name: 'Repo Hygiene',
       description: 'Check the repository, propose fixes, and apply them after approval.',
