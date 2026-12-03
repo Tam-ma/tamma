@@ -128,6 +128,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
         [DesktopCyclePolicy.RootWorkflowId] = DesktopIssueCycleWorkflow.WorkflowDefinitionId,
         [DesktopTriagePolicy.WorkflowId] = DesktopTriageWorkflow.WorkflowDefinitionId,
         [DesktopRequirementsPolicy.WorkflowId] = DesktopRequirementsWorkflow.WorkflowDefinitionId,
+        [DesktopDebugPolicy.WorkflowId] = DesktopDebugWorkflow.WorkflowDefinitionId,
         [RepoGitPolicy.GitCommitPushId] = GitCommitPushWorkflow.WorkflowDefinitionId,
         [RepoGitPolicy.RepoHygieneId] = RepoHygieneWorkflow.WorkflowDefinitionId,
     };
@@ -136,6 +137,15 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     public static readonly IReadOnlySet<string> DesktopOnlyRoots = new HashSet<string>(StringComparer.Ordinal)
     {
         DesktopRequirementsPolicy.WorkflowId,
+        DesktopDebugPolicy.WorkflowId,
+    };
+
+    /// <summary>Roots that keep the request on the computer: the cell never stores the text of an answer to their waits.</summary>
+    public static readonly IReadOnlySet<string> RequestOnDeviceRoots = new HashSet<string>(StringComparer.Ordinal)
+    {
+        DesktopTriagePolicy.WorkflowId,
+        DesktopRequirementsPolicy.WorkflowId,
+        DesktopDebugPolicy.WorkflowId,
     };
 
     /// <summary>Brain workflow id → Elsa definition id, for workflows only a fan-out may start.</summary>
@@ -208,10 +218,10 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, "invalid_issue");
         if (request.RunContext is not null && !RunContextRules.IsValid(request.RunContext))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, RunContextRules.InvalidCode);
-        var isRequirements = request.WorkflowId == DesktopRequirementsPolicy.WorkflowId;
-        if (isRequirements && request.RunContext is null)
+        var needsContext = request.WorkflowId is DesktopRequirementsPolicy.WorkflowId or DesktopDebugPolicy.WorkflowId;
+        if (needsContext && request.RunContext is null)
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(400, RunContextRules.InvalidCode);
-        if (isRequirements && !string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase))
+        if (needsContext && !string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase))
             return BrainCellResult<InternalCellDirectiveResponse>.Fail(422, "protocol_v2_required");
         if (RepoGitPolicy.IsRepoWorkflow(request.WorkflowId)
             && !string.Equals(request.ProtocolVersion, "v2", StringComparison.OrdinalIgnoreCase))
@@ -245,6 +255,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             {
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.SafeIssueJson(request.Issue),
                 DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.SafeIssueJson(),
+                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.SafeIssueJson(),
                 _ => BrainCellWire.Serialize(request.Issue),
             };
             var input = new Dictionary<string, object>
@@ -330,6 +341,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
             var receiptJson = workflowId switch
             {
                 DesktopRequirementsPolicy.WorkflowId => DesktopRequirementsPolicy.ReceiptJsonFor(request.Receipt),
+                DesktopDebugPolicy.WorkflowId => DesktopDebugPolicy.ReceiptJsonFor(request.Receipt),
                 _ when directive.StageId == DesktopCyclePolicy.Accept => DesktopCyclePolicy.AcceptanceReceiptJson(request.Receipt),
                 DesktopTriagePolicy.WorkflowId => DesktopTriagePolicy.ReceiptJsonFor(request.Receipt),
                 var id when RepoGitPolicy.IsRepoWorkflow(id) => RepoGitPolicy.ReceiptJsonFor(directive.StageId!, request.Receipt),
@@ -480,9 +492,9 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 [DesktopStepMailbox.InputHumanChoice] = choice,
                 [DesktopStepMailbox.InputHumanAnsweredBy] = request.AnsweredBy == AnsweredBy.Auto ? "auto" : "user",
             };
-            // Triage and requirements answers stay on the computer; the cell keeps only the choice.
+            // Triage, requirements and debug answers stay on the computer; the cell keeps only the choice.
             if (directive.StageId != DesktopCyclePolicy.Accept && request.Answer is not null
-                && PropString(state, PropWorkflowId) is not (DesktopTriagePolicy.WorkflowId or DesktopRequirementsPolicy.WorkflowId))
+                && !RequestOnDeviceRoots.Contains(PropString(state, PropWorkflowId) ?? string.Empty))
                 input[DesktopStepMailbox.InputHumanAnswer] = request.Answer;
 
             var resumed = await ResumeAsync(client!, state, directive.BookmarkId, input, ct).ConfigureAwait(false);
@@ -686,6 +698,8 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     {
         if (workflowId == DesktopRequirementsPolicy.WorkflowId)
             return DesktopRequirementsPolicy.StageLabel(stageId, waitingForHuman);
+        if (workflowId == DesktopDebugPolicy.WorkflowId)
+            return DesktopDebugPolicy.StageLabel(stageId, waitingForHuman);
         if (waitingForHuman) return "Waiting for you";
         return stageId switch
         {
@@ -889,21 +903,31 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
                 : null,
         });
 
-    /// <summary>Only a run that finished with a document (desktop-requirements) gets a complete body.</summary>
+    /// <summary>
+    /// Only a run that finished with a document (desktop-requirements, desktop-debug) or that names
+    /// the next workflow (desktop-triage routing a bug to desktop-debug) gets a complete body.
+    /// </summary>
     private static CompleteBody? CompleteBodyOf(DesktopStepDirective directive)
-        => directive.Document is not { } doc
+        => directive.Document is null && directive.NextWorkflowId is null
             ? null
             : new CompleteBody
             {
                 StageId = directive.StageId,
-                Document = new DocumentSummary
-                {
-                    Kind = JsonSerializer.Deserialize<DocumentKind>($"\"{doc.Kind}\"", BrainCellWire.Options),
-                    Sha256 = doc.Sha256,
-                    ByteLen = doc.ByteLen,
-                },
+                Document = SummaryOf(directive.Document),
                 Assumed = directive.Assumed == true,
                 NextWorkflowId = directive.NextWorkflowId,
+                Fix = SummaryOf(directive.Fix),
+                RegressionTest = SummaryOf(directive.RegressionTest),
+            };
+
+    private static DocumentSummary? SummaryOf(DesktopDocumentRef? doc)
+        => doc is null
+            ? null
+            : new DocumentSummary
+            {
+                Kind = JsonSerializer.Deserialize<DocumentKind>($"\"{doc.Kind}\"", BrainCellWire.Options),
+                Sha256 = doc.Sha256,
+                ByteLen = doc.ByteLen,
             };
 
     private async Task<BrainCellResult<InternalCellDirectiveResponse>> SpawnAsync(

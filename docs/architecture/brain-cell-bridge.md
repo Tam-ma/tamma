@@ -76,6 +76,7 @@ is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate
 | `desktop-subtask` | `DesktopSubtaskWorkflow` | Child only. `implement → verify ⇄ repair → complete` |
 | `desktop-triage` | `DesktopTriageWorkflow` | Labels or splits an issue. Never starts work. |
 | `desktop-requirements` | `DesktopRequirementsWorkflow` | Desktop pool only. `assess → ask ⇄ incorporate → write → approve → complete`. Needs v2 and a `run_context`. |
+| `desktop-debug` | `DesktopDebugWorkflow` | Desktop pool only. `intake → gather ⇄ instrument → reproduce → hypothesize ⇄ experiment → root_cause → root_cause_review → fix → verify → review → complete`. Needs v2 and a `run_context`. See [the `debug` receipt](#the-debug-receipt-desktop-debug). |
 
 Label an issue `fanout`, `epic` or `fanout:N` (2–8) to fan the implement stage out to N
 `desktop-subtask` children. Each stage retries while its budget lasts, then escalates.
@@ -87,7 +88,7 @@ Label an issue `fanout`, `epic` or `fanout:N` (2–8) to fan the implement stage
 ### `run_context` on `start`
 
 `POST /workflows/start` takes an optional `run_context`. It is **required** for
-`desktop-requirements` and optional for every other root. The cell stores it on the instance,
+`desktop-requirements` and `desktop-debug`, and optional for every other root. The cell stores it on the instance,
 copies it to fan-out children, and returns it on every directive (`run_context` next to
 `decision`) and on `/workflows/events`.
 
@@ -175,7 +176,8 @@ The three filters are optional and only narrow the list. Response (newest first,
 - `waiting_for` is `human` (`decision` is `await_human`), `step` (`decision` is `execute`, the
   step to run) or `children` (no `decision`; `child_instance_ids` plus `children`, one entry
   per unfinished child in the same shape, each with its own step and `bookmark_token`).
-- `round` is the number of question rounds (`desktop-requirements`); 0 for other workflows.
+- `round` is the number of question rounds (`desktop-requirements`) or hypothesis rounds
+  (`desktop-debug`); 0 for other workflows.
 - Only unfinished root runs of the caller's tenant **and** seat in this pool are listed. Anyone
   else gets `{"runs": []}`, never an error. Nothing is resumed: the client answers with the
   normal `respond` / `next-step` calls, using the `bookmark_token` from this list.
@@ -206,8 +208,9 @@ seats were recorded included); a finished run is
 
 ### `complete` with a body
 
-`desktop-requirements` finishes with a body on `complete`; every other workflow still sends the
-unit form `{"kind":"complete"}`:
+`desktop-requirements` and `desktop-debug` finish with a body on `complete`. `desktop-triage`
+sends one only to name `desktop-debug`. Every other workflow still sends the unit form
+`{"kind":"complete"}`. Requirements:
 
 ```json
 {
@@ -221,8 +224,84 @@ unit form `{"kind":"complete"}`:
 }
 ```
 
-The document stays on the computer; the cell keeps its hash. The client hands it to planning by
-starting `next_workflow_id` itself with the same `run_context`.
+`next_workflow_id` is `desktop-debug` when the last `assess` receipt reported
+`requirements.cause_unknown: true` (a bug report whose cause is not known), otherwise
+`desktop-issue-cycle`. `desktop-triage` reports `triage.cause_unknown` on `decision.draft`; when it is
+true and the kind is a bug kind, its v2 `complete` is `{"kind":"complete","body":{"stage_id":"done","assumed":false,"next_workflow_id":"desktop-debug"}}`.
+
+The document stays on the computer; the cell keeps its hash. The client starts
+`next_workflow_id` itself with the same `run_context`.
+
+`desktop-debug`:
+
+```json
+{
+  "kind": "complete",
+  "body": {
+    "stage_id": "complete",
+    "document": { "kind": "summary", "sha256": "…", "byte_len": 2210, "summary": "" },
+    "assumed": false,
+    "fix": { "kind": "patch", "sha256": "…", "byte_len": 940, "summary": "" },
+    "regression_test": { "kind": "test_report", "sha256": "…", "byte_len": 610, "summary": "" }
+  }
+}
+```
+
+`document` is the reviewed root-cause document. `regression_test` is the reproduction's test
+report; it is absent when the user chose to go on without a reproduction.
+
+### The `debug` receipt (`desktop-debug`)
+
+Every `desktop-debug` step receipt may carry a `debug` object. The cell keeps only these closed
+values, ids, counts and the document hashes; `notes` and document summaries are dropped. An
+unknown value is `400 invalid_receipt`.
+
+```json
+{
+  "status": "succeeded",
+  "documents": [ { "kind": "other", "sha256": "…", "byte_len": 1200 } ],
+  "tests_passed": true,
+  "review_approved": true,
+  "debug": {
+    "verdict": "ready",
+    "environment": "target_runtime",
+    "questions": [ { "text": "…", "options": ["…"] } ],
+    "evidence": "enough",
+    "checks": [ { "check": "logs", "status": "done", "commands": 2 } ],
+    "instrumentation_added": true,
+    "reproduced": true,
+    "hypotheses": [ { "id": "h1", "rank": 1 } ],
+    "results": [ { "id": "h1", "result": "confirmed", "predicted": true, "variables": 1 } ],
+    "sections": ["cause", "evidence", "ruled_out", "blast_radius", "instrumentation", "observability_followups"],
+    "instrumentation": "removed",
+    "repro_passed": true,
+    "masking": [],
+    "matches_root_cause": true
+  }
+}
+```
+
+| Field | Stage | Values |
+|---|---|---|
+| `verdict`, `environment`, `questions` | `intake` | `ready` \| `clarify`; `local` \| `target_runtime` \| `staging` \| `prod`; 1–5 questions (same limits as requirements) |
+| `evidence` | `gather` | `enough` \| `thin` (thin → `instrument`) |
+| `checks` | `gather`, `instrument`, `reproduce`, `fix`, `verify` | `check`: `logs`, `data`, `config`, `changes`, `traces`, `instrumentation`, `request_ids`, `repro`, `error_handling`, `logging`, `tracing`, `regression_test`, `failure_path_tests`; `status`: `done` \| `failed` \| `unavailable` \| `not_applicable`; `commands` ≥ 1 when it ran |
+| `instrumentation_added` | `instrument`, `experiment` | bool |
+| `reproduced` | `reproduce` | bool |
+| `hypotheses` | `hypothesize` | up to 5, unique opaque `id` (`^h[0-9]{1,2}$`) and `rank` (1–5) |
+| `results` | `experiment` | `confirmed` \| `ruled_out` \| `inconclusive`; `predicted` must be true and `variables` 1 |
+| `sections` | `root_cause` | all six codes above |
+| `instrumentation` | `fix` | `removed` \| `kept` (required when the hunt added instrumentation) |
+| `repro_passed`, `masking`, `matches_root_cause` | `fix`, `verify` | `masking`: `catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed` |
+
+The investigation, fix and verify stages must also carry at least one non-empty document (the
+commands and their summarized output); `reproduce` needs a `test_report`, `fix` a `patch` plus a
+separate evidence document. `tests_passed`, `lint_passed` and `review_approved` are kept. A
+`succeeded` receipt with one of them `false` is the step's answer (a rejected root cause or fix),
+not a failed step. Which checks each stage must report, and which must have run, is in
+`DesktopDebugPolicy.RequiredChecks`. A receipt missing any of it is sent back as a revision with
+the missing codes in the next brief; after 3 tries the run escalates with `evidence_missing`.
+Answers to `desktop-debug` waits stay on the computer, like requirements and triage.
 
 ## Data retention (Desktop pool)
 

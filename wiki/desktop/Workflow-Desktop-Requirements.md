@@ -21,7 +21,7 @@ The cell holds the steps, the counters and the open questions. The user's comput
 
 | Stage | Prompt (product_owner) | What happens |
 |---|---|---|
-| `assess` | `score-ambiguity` | The computer reports `requirements.verdict`: `proceed`, `clarify` or `escalate`. |
+| `assess` | `score-ambiguity` | The computer reports `requirements.verdict`: `proceed`, `clarify` or `escalate`, and `requirements.cause_unknown` (a bug report whose cause is not known). |
 | `ask` | `clarify-requirements` | The computer reports 1–5 plain questions, each with suggested answers. The cell then waits for the user. |
 | `incorporate` | `incorporate-answers` | The computer folds the answers (or a requested change) into the requirement, and reports `new_questions`. Then `assess` runs again. |
 | `write` | `define-acceptance-criteria` | The computer writes the requirements document: what is being built, acceptance criteria, out of scope, assumptions. It reports the document's hash. |
@@ -50,14 +50,14 @@ On the `Init Requirements` activity:
 
 | End | Directive | When |
 |---|---|---|
-| Complete | `complete` with a body | The user approved. The body carries the document's kind, sha256 and size, `assumed`, and `next_workflow_id = desktop-issue-cycle`. The client starts planning with it. |
+| Complete | `complete` with a body | The user approved. The body carries the document's kind, sha256 and size, `assumed`, and `next_workflow_id`: `desktop-debug` when the latest `assess` reported `cause_unknown`, otherwise `desktop-issue-cycle`. The client starts that workflow with it. |
 | Escalate | `escalate` (`needs_person`) | `assess` said escalate, or the user chose escalate. |
 | Escalate | `escalate` (`step_failed`, `blocked`) | A step failed 3 times, or was blocked. |
 | Halt | `halt` (`wait_expired`) | A wait or a step expired. |
 | Halt | `halt` (`step_budget_exhausted`) | More than 40 steps. |
 | Halt | `halt` (`cancelled`) | The owning seat called `POST /workflows/cancel`. |
 
-The workflow does not start `desktop-issue-cycle` itself. Fan-out children must finish before their parent does, which would keep this run open for the whole build. The client starts the next workflow with the same `run_context`.
+The workflow does not start `desktop-issue-cycle` or [`desktop-debug`](Workflow-Desktop-Debug) itself. Fan-out children must finish before their parent does, which would keep this run open for the whole build. The client starts the next workflow with the same `run_context`.
 
 ## Resume after a restart
 
