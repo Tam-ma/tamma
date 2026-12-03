@@ -1656,7 +1656,8 @@ public sealed class GitHubPlatformClient : IGitPlatformClient
             Path: dto.Filename ?? string.Empty,
             Status: status,
             Additions: dto.Additions,
-            Deletions: dto.Deletions);
+            Deletions: dto.Deletions,
+            Patch: dto.Patch);
     }
 
     internal static IssueComment MapIssueComment(GitHubCommentDto dto) => new(

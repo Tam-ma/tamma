@@ -127,9 +127,9 @@ public sealed class GitMediationService : IGitMediationService
         => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.CommitsReadOperation, GitEventTypes.CommitsReadFailed, correlationId, ct,
             () => GetCommitsCoreAsync(tenantId, repo, branch, since, correlationId, ct));
 
-    public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default)
+    public Task<GitMediationResult> GetFileChangesAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct = default, string? baseBranch = null)
         => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.FileChangesReadOperation, GitEventTypes.FileChangesReadFailed, correlationId, ct,
-            () => GetFileChangesCoreAsync(tenantId, repo, branch, correlationId, ct));
+            () => GetFileChangesCoreAsync(tenantId, repo, branch, baseBranch, correlationId, ct));
 
     public Task<GitMediationResult> DeleteBranchAsync(Guid? tenantId, string repo, string branchName, string correlationId, CancellationToken ct = default)
         => ExecuteGuardedAsync(tenantId, repo, GitEventTypes.BranchDeleteOperation, GitEventTypes.BranchDeletedFailed, correlationId, ct,
@@ -1011,7 +1011,7 @@ public sealed class GitMediationService : IGitMediationService
         return ok;
     }
 
-    private async Task<GitMediationResult> GetFileChangesCoreAsync(Guid? tenantId, string repo, string branch, string correlationId, CancellationToken ct)
+    private async Task<GitMediationResult> GetFileChangesCoreAsync(Guid? tenantId, string repo, string branch, string? baseBranch, string correlationId, CancellationToken ct)
     {
         var op = GitEventTypes.FileChangesReadOperation;
 
@@ -1024,7 +1024,7 @@ public sealed class GitMediationService : IGitMediationService
 
         var (owner, repoName) = GitRepoName.Split(repo);
         var res = await cred.Client.ListBranchFileChangesAsync(
-            new PModels.ListBranchFileChangesRequest(owner, repoName, branch), ct).ConfigureAwait(false);
+            new PModels.ListBranchFileChangesRequest(owner, repoName, branch, string.IsNullOrWhiteSpace(baseBranch) ? null : baseBranch), ct).ConfigureAwait(false);
 
         if (res is not PlatformResult<IReadOnlyList<PModels.PrFile>>.Ok resOk)
             return await ReadFailAsync(tenantId, repo, op, GitEventTypes.FileChangesReadFailed, correlationId, cred.Source, Describe(res), new { branch }, ct).ConfigureAwait(false);
@@ -1036,6 +1036,7 @@ public sealed class GitMediationService : IGitMediationService
                 ChangeType = FileStatusWire(f.Status),
                 Additions = f.Additions,
                 Deletions = f.Deletions,
+                Patch = f.Patch,
             })
             .ToList();
 

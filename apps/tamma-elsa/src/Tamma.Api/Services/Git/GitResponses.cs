@@ -173,6 +173,8 @@ public sealed record GitFileChangeDto
     public string ChangeType { get; init; } = string.Empty;
     public int Additions { get; init; }
     public int Deletions { get; init; }
+    /// <summary>The file's unified diff hunks when the platform returns them; null otherwise.</summary>
+    public string? Patch { get; init; }
 }
 
 /// <summary>

@@ -136,6 +136,7 @@ public static class ScriptedCycleLibrary
             ["devops/review-operability@review"] = CanonicalReviewApprove,
             ["product_owner/review-scope@review"] = CanonicalReviewApprove,
             ["tech_writer/review-docs@review"] = CanonicalReviewApprove,
+            ["tech_writer/review-prose@review"] = CanonicalReviewApprove,
             ["ux_designer/review-design@review"] = CanonicalReviewApprove,
 
             ["architect/plan-review"] = ApproveReviewVerdict,
@@ -146,6 +147,7 @@ public static class ScriptedCycleLibrary
             ["devops/review-operability"] = ApproveReviewVerdict,
             ["product_owner/review-scope"] = ApproveReviewVerdict,
             ["tech_writer/review-docs"] = ApproveReviewVerdict,
+            ["tech_writer/review-prose"] = ApproveReviewVerdict,
             ["ux_designer/review-design"] = ApproveReviewVerdict,
 
             // ── TDD single-shot cells (MediatedLlmText, action threaded) ──

@@ -483,6 +483,9 @@ public class DocumentLifecycleWorkflow : WorkflowBase
             Input = new(ctx => new Dictionary<string, object>
             {
                 ["documentJson"] = currentDocJson.Get(ctx) ?? "",
+                // The work item the document answers, so the reviewers judge the document
+                // against it (prompt audit 2026-12). Read from the producer's variables.
+                ["workItemJson"] = DocumentLifecycleHelper.ReadWorkItem(producerVariablesJson.Get(ctx)),
                 ["documentType"] = documentType.Get(ctx) ?? "",
                 ["issueId"] = issueId.Get(ctx) ?? "",
                 ["correlationId"] = correlationId.Get(ctx) ?? "",

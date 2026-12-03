@@ -92,8 +92,18 @@ public sealed record UpsertPromptInput(
 /// </summary>
 public sealed class PromptStoreService
 {
-    /// <summary>Maximum size of a single variable value (100 KB).</summary>
+    /// <summary>
+    /// Maximum size of a single variable value (100,000 characters). A longer value is
+    /// cut to this length and ends with a <see cref="TruncationMarker"/> line, so the
+    /// model sees the start of the input and knows the rest is missing.
+    /// </summary>
     public const int MaxVariableValueLength = 100_000;
+
+    /// <summary>
+    /// The line appended to a variable value cut at <see cref="MaxVariableValueLength"/>.
+    /// <c>{0}</c> is the original length, <c>{1}</c> the number of characters kept.
+    /// </summary>
+    public const string TruncationMarker = "\n[truncated: this input was {0} characters long; only the first {1} are shown]";
 
     /// <summary>Maximum size of the rendered template (1 MB).</summary>
     public const int MaxTemplateLength = 1_000_000;
@@ -372,15 +382,17 @@ public sealed class PromptStoreService
                 : resolved;
         }
 
-        // Layer 2: system default role+action
+        // Layer 2: system default role+action. The system prompt follows its own
+        // resolution order: the tenant's role system prompt override, else the shipped one.
         var systemRoleAction = SystemPrompts.GetRoleAction(role, action);
         if (systemRoleAction is not null)
         {
+            var tenantSystem = await _repository.GetByTenantAsync(tenantId, "role-system", role, null);
             return new ResolvedPrompt(
                 Role: role,
                 Action: action,
                 Template: systemRoleAction.Template,
-                SystemPrompt: systemRoleAction.SystemPrompt,
+                SystemPrompt: string.IsNullOrWhiteSpace(tenantSystem?.Template) ? systemRoleAction.SystemPrompt : tenantSystem.Template,
                 Variables: systemRoleAction.Variables,
                 EnableTools: systemRoleAction.EnableTools,
                 MaxTokens: systemRoleAction.MaxTokens,
@@ -555,8 +567,10 @@ public sealed class PromptStoreService
 
     /// <summary>
     /// Render a single template by single-pass {{variable}} substitution.
-    /// Values larger than <see cref="MaxVariableValueLength"/> are treated as
-    /// unresolved. The resulting text is truncated at <see cref="MaxTemplateLength"/>.
+    /// A value longer than <see cref="MaxVariableValueLength"/> is cut to that length
+    /// and ends with a <see cref="TruncationMarker"/> line (see <see cref="TruncateValue"/>);
+    /// it is never left as a literal placeholder. The resulting text is truncated at
+    /// <see cref="MaxTemplateLength"/>.
     /// </summary>
     public static RenderResult Render(string template, IReadOnlyDictionary<string, string> variables)
     {
@@ -575,12 +589,7 @@ public sealed class PromptStoreService
                 unresolved.Add(key);
                 return match.Value;
             }
-            if (value.Length > MaxVariableValueLength)
-            {
-                unresolved.Add(key);
-                return match.Value;
-            }
-            return value;
+            return TruncateValue(value);
         });
 
         if (replaced.Length > MaxTemplateLength)
@@ -589,6 +598,21 @@ public sealed class PromptStoreService
         }
 
         return new RenderResult(replaced, unresolved.ToArray());
+    }
+
+    /// <summary>
+    /// A variable value as it goes into a prompt: unchanged up to
+    /// <see cref="MaxVariableValueLength"/> characters; past that, the first
+    /// <see cref="MaxVariableValueLength"/> characters (one fewer when the cut would split
+    /// a surrogate pair) followed by the <see cref="TruncationMarker"/> line. Pure.
+    /// </summary>
+    public static string TruncateValue(string value)
+    {
+        if (value.Length <= MaxVariableValueLength) return value;
+        var keep = MaxVariableValueLength;
+        if (char.IsHighSurrogate(value[keep - 1])) keep--;
+        return value[..keep] + string.Format(
+            System.Globalization.CultureInfo.InvariantCulture, TruncationMarker, value.Length, keep);
     }
 
     /// <summary>

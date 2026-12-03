@@ -82,7 +82,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void ReviewAndAcceptance_has_the_18_agent_plus_17_document_members()
+    public void ReviewAndAcceptance_has_the_19_agent_plus_17_document_members()
     {
         // 16 → 17 agent members (Story 41-1a: + review-design); 10 → 16 document
         // members (Story 41-1b: + acceptance-criteria, backlog-ordering,
@@ -99,6 +99,8 @@ public class ActionGroupMembershipTests
             "agent-action:review-design",
             // 17 → 18 agent members (db flow): + review-migration.
             "agent-action:review-migration",
+            // 18 → 19 (prompt audit 2026-12): + review-prose.
+            "agent-action:review-prose",
             "document-type:findings", "document-type:ambiguity-assessment", "document-type:clarification",
             "document-type:decomposition", "document-type:plan", "document-type:design",
             "document-type:review", "document-type:triage-decision", "document-type:diagnosis",
@@ -403,7 +405,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_307()
+    public void The_per_group_counts_sum_to_308()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -439,7 +441,7 @@ public class ActionGroupMembershipTests
             [ActionGroup.PlanningAndAnalysis] = 41,
             // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
             [ActionGroup.Authoring] = 27,
-            [ActionGroup.ReviewAndAcceptance] = 35, // 34 → 35 (db flow: + review-migration)
+            [ActionGroup.ReviewAndAcceptance] = 36, // 34 → 35 (db flow: + review-migration); 35 → 36 (+ review-prose)
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 10,
             [ActionGroup.CodeWrite] = 1,
@@ -508,7 +510,8 @@ public class ActionGroupMembershipTests
         // 300 → 302 (hosting): deploy-control 19 → 20 (+effect:hosting.change), planning-and-analysis 39 → 40 (+check-hosting).
         // 302 → 306 (project-setup): source-control-write +1, platform-automation +2, planning-and-analysis +1.
         // 306 → 307 (desktop-coding): ci-and-test +1 (verify-change).
-        counts.Values.Sum().Should().Be(307);
+        // 307 → 308: review-and-acceptance +1 (review-prose).
+        counts.Values.Sum().Should().Be(308);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

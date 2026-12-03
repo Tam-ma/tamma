@@ -597,12 +597,8 @@ public class DebuggingWorkflow : WorkflowBase
             var require = !bool.TryParse(requireRaw, out var r) || r; // default true
             if (!require) return true; // guard disabled -> proceed to fix
 
-            // The regression test must reproduce the bug == the pipeline must NOT pass.
-            var output = regressionRunOutput.Get(ctx);
-            var passed = output != null
-                && output.TryGetValue("passed", out var p) && p is bool b && b;
-            // Fails-as-expected when the run did NOT pass.
-            return !passed;
+            // The regression test must reproduce the bug == the pipeline ran and did NOT pass.
+            return RegressionRunReproduced(regressionRunOutput.Get(ctx));
         })
         { Id = "regressionFailsAsExpected", Name = "Regression Fails As Expected?" };
         regressionFailsAsExpected.SetDisplayText("Regression Fails As Expected?");
@@ -631,7 +627,8 @@ public class DebuggingWorkflow : WorkflowBase
         };
         emitRegressionInvalid.SetDisplayText("Emit DEBUG.REGRESSION_TEST.INVALID");
 
-        // 11. Apply fix via LLM call sub-workflow (mediated, tenant-scoped)
+        // 11. Apply fix via LLM call sub-workflow (mediated, tenant-scoped). The fix is
+        // developer/implement-fix (it edits code); developer/debug only diagnoses.
         var applyFix = new DispatchWorkflow
         {
             Id = "applyFix",
@@ -640,14 +637,12 @@ public class DebuggingWorkflow : WorkflowBase
             Input = new(ctx => new Dictionary<string, object>
             {
                 ["agentRole"] = AgentRole.Developer.ToWire(),
-                ["action"] = AgentAction.Debug.ToWire(),
-                ["taskPrompt"] = $"Apply fix for hypothesis: {SecurityHelpers.SanitizeForPrompt(selectedHypothesisJson.Get(ctx) ?? "unknown")} (mode: {debugContextMode.Get(ctx)}, iteration: {currentIteration.Get(ctx)})",
-                // llm-call drops "taskPrompt" when an action is set, so the hypothesis also
-                // goes in a variable the debug template renders.
-                ["variables"] = new Dictionary<string, object>
-                {
-                    ["errorContext"] = $"Apply the fix for this hypothesis: {SecurityHelpers.SanitizeForPrompt(selectedHypothesisJson.Get(ctx) ?? "unknown")} (mode: {debugContextMode.Get(ctx)}, iteration: {currentIteration.Get(ctx)})",
-                },
+                ["action"] = AgentAction.ImplementFix.ToWire(),
+                ["variables"] = BuildApplyFixVariables(
+                    issueDescription.Get(ctx), selectedHypothesisVar.Get(ctx), selectedHypothesisJson.Get(ctx),
+                    errorMessages.Get(ctx), testResults.Get(ctx), debugContextMode.Get(ctx),
+                    repositoryUrl.Get(ctx), branchName.Get(ctx), currentIteration.Get(ctx)),
+                ["enableTools"] = true,
                 ["sessionId"] = sessionId.Get(ctx).ToString(),
                 ["tenantId"] = tenantId.Get(ctx) ?? ""
             }),
@@ -1160,6 +1155,65 @@ public class DebuggingWorkflow : WorkflowBase
     // ====================================================================
     // Pure helpers (no Elsa context) — file/attempt/result building.
     // ====================================================================
+
+    /// <summary>
+    /// The <c>developer/implement-fix</c> variables for applying the selected hypothesis:
+    /// the issue as the work item, the hypothesis (root cause, suggested fix, affected files)
+    /// as the current task, the collected errors and test results as the failures, and the
+    /// repository, branch and attempt. Pure.
+    /// </summary>
+    public static Dictionary<string, object> BuildApplyFixVariables(
+        string? issueDescription, Hypothesis? hypothesis, string? hypothesisJson,
+        string? errorMessages, string? testResults, string? debugMode,
+        string? repository, string? branch, int iteration)
+    {
+        var task = new System.Text.StringBuilder();
+        task.Append("Fix the defect this debugging hypothesis identifies");
+        if (!string.IsNullOrWhiteSpace(debugMode)) task.Append(" (debug mode: ").Append(debugMode).Append(')');
+        task.Append(".\n");
+        if (hypothesis is not null && !string.IsNullOrWhiteSpace(hypothesis.Description))
+        {
+            task.Append("Root cause: ").Append(hypothesis.Description).Append('\n');
+            if (!string.IsNullOrWhiteSpace(hypothesis.SuggestedFix))
+                task.Append("Suggested fix: ").Append(hypothesis.SuggestedFix).Append('\n');
+            if (hypothesis.AffectedFiles is { Count: > 0 })
+                task.Append("Affected files: ").Append(string.Join(", ", hypothesis.AffectedFiles)).Append('\n');
+        }
+        else if (!string.IsNullOrWhiteSpace(hypothesisJson))
+        {
+            task.Append("Hypothesis: ").Append(hypothesisJson).Append('\n');
+        }
+
+        var failures = new System.Text.StringBuilder();
+        if (!string.IsNullOrWhiteSpace(errorMessages)) failures.Append("Errors:\n").Append(errorMessages).Append('\n');
+        if (!string.IsNullOrWhiteSpace(testResults)) failures.Append("Test results:\n").Append(testResults).Append('\n');
+
+        return new Dictionary<string, object>
+        {
+            ["workItemJson"] = issueDescription ?? "",
+            ["currentTask"] = task.ToString(),
+            ["issuesJson"] = failures.ToString(),
+            ["evaluationSummary"] = "",
+            ["repository"] = repository ?? "",
+            ["branch"] = branch ?? "",
+            ["attemptNumber"] = Math.Max(1, iteration),
+        };
+    }
+
+    /// <summary>
+    /// Whether the regression run reproduced the bug: the pipeline ran and did not pass.
+    /// No result, or a platform that cannot run CI, is not a reproduction (the run escalates
+    /// instead of applying a fix nothing was checked against). Pure.
+    /// </summary>
+    public static bool RegressionRunReproduced(IDictionary<string, object>? output)
+    {
+        if (output is null) return false;
+        if (output.TryGetValue("ciUnsupported", out var u) && IsTrue(u)) return false;
+        if (!output.TryGetValue("passed", out var p)) return false;
+        return !IsTrue(p);
+
+        static bool IsTrue(object? v) => v is true || (v is string s && bool.TryParse(s, out var b) && b);
+    }
 
     private static string? DescribeHypothesis(Hypothesis? h)
         => string.IsNullOrEmpty(h?.Description) ? null : h!.Description;

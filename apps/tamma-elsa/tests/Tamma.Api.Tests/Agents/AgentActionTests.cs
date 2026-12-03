@@ -47,7 +47,8 @@ public class AgentActionTests
         // hosting — 106 → 107: devops check-hosting.
         // project-setup — 107 → 108: devops check-project-setup.
         // desktop-coding — 108 → 109: tester verify-change.
-        Enum.GetValues<AgentAction>().Length.Should().Be(109);
+        // prompt audit 2026-12 — 109 → 110: tech_writer review-prose.
+        Enum.GetValues<AgentAction>().Length.Should().Be(110);
     }
 
     [TestCase("context-scan", AgentAction.ContextScan)]

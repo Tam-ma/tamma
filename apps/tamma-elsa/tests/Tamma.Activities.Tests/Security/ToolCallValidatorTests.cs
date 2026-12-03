@@ -221,29 +221,44 @@ public class ToolCallValidatorTests
     }
 
     [Test]
-    public void Validate_StringValuesAreSanitized()
+    public void Validate_StringValuesKeepCodeIntact()
     {
-        // String arguments should have HTML stripped and null bytes removed
-        var args = JsonSerializer.Serialize(new { content = "<script>alert('xss')</script>clean text" });
+        // A file the model writes must land byte-exact: markup and generics are kept.
+        const string content = "<script>alert('xss')</script>\nvar xs = new List<string>(); if (a < b && c > d) {}";
+        var args = JsonSerializer.Serialize(new { content });
         var result = _validator.Validate(
             MakeToolCall("write_file", args),
             new List<string> { "write_file" });
 
         result.IsValid.Should().BeTrue();
         result.SanitizedArgumentsJson.Should().NotBeNull();
-        result.SanitizedArgumentsJson.Should().NotContain("<script>");
-        result.SanitizedArgumentsJson.Should().Contain("clean text");
+        using var doc = JsonDocument.Parse(result.SanitizedArgumentsJson!);
+        doc.RootElement.GetProperty("content").GetString().Should().Be(content);
     }
 
     [Test]
-    public void Validate_NestedObjectStringsSanitized()
+    public void Validate_RemovesBidiControls_FromToolArguments_ButKeepsEmojiJoiners()
+    {
+        // "Trojan Source": a right-to-left override hides code in a file the tool writes.
+        var content = "if (isAdmin \u202E } \u2066// check\u2069 {\n// family: \U0001F468\u200D\U0001F469";
+        var args = JsonSerializer.Serialize(new { content });
+        var result = _validator.Validate(MakeToolCall("write_file", args), new List<string> { "write_file" });
+
+        result.IsValid.Should().BeTrue();
+        using var doc = JsonDocument.Parse(result.SanitizedArgumentsJson!);
+        doc.RootElement.GetProperty("content").GetString().Should()
+            .Be("if (isAdmin  } // check {\n// family: \U0001F468\u200D\U0001F469");
+    }
+
+    [Test]
+    public void Validate_NestedObjectStringsKeptIntact()
     {
         var args = JsonSerializer.Serialize(new
         {
             file = new
             {
                 path = "/src/test.ts",
-                content = "<b>bold</b> normal"
+                content = "const m: Map<string, number[]> = new Map();"
             }
         });
 
@@ -252,16 +267,17 @@ public class ToolCallValidatorTests
             new List<string> { "write_file" });
 
         result.IsValid.Should().BeTrue();
-        result.SanitizedArgumentsJson.Should().NotContain("<b>");
-        result.SanitizedArgumentsJson.Should().Contain("bold normal");
+        using var doc = JsonDocument.Parse(result.SanitizedArgumentsJson!);
+        doc.RootElement.GetProperty("file").GetProperty("content").GetString()
+            .Should().Be("const m: Map<string, number[]> = new Map();");
     }
 
     [Test]
-    public void Validate_ArrayStringsSanitized()
+    public void Validate_ArrayStringsKeptIntact_NullBytesRemoved()
     {
         var args = JsonSerializer.Serialize(new
         {
-            items = new[] { "clean", "<script>evil</script>safe" }
+            items = new[] { "clean", "<b>kept</b>\0safe" }
         });
 
         var result = _validator.Validate(
@@ -269,8 +285,8 @@ public class ToolCallValidatorTests
             new List<string> { "write_file" });
 
         result.IsValid.Should().BeTrue();
-        result.SanitizedArgumentsJson.Should().NotContain("<script>");
-        result.SanitizedArgumentsJson.Should().Contain("safe");
+        using var doc = JsonDocument.Parse(result.SanitizedArgumentsJson!);
+        doc.RootElement.GetProperty("items")[1].GetString().Should().Be("<b>kept</b>safe");
     }
 
     [Test]

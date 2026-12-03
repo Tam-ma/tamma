@@ -11,6 +11,7 @@ using FlowEndpoint = Elsa.Workflows.Activities.Flowchart.Models.Endpoint;
 using FlowConnection = Elsa.Workflows.Activities.Flowchart.Models.Connection;
 
 using Tamma.Api.Services.Agents;
+using Tamma.ElsaServer.Workflows.Helpers;
 using static Tamma.ElsaServer.Workflows.ActivityDisplayTextExtensions;
 
 namespace Tamma.ElsaServer.Workflows;
@@ -20,13 +21,20 @@ namespace Tamma.ElsaServer.Workflows;
 /// Roles: Architect, Senior Developer, Developer, Tester.
 /// No discussion rounds (unlike PlanReview). All must approve for "approved".
 ///
+/// Each review runs through the single-reviewer producer (<c>review-single-reviewer</c>), the
+/// same path as every other document review: the reply is validated as a Review document,
+/// with the bounded repair ring, and the subject is the stored task-list document. Reviewers
+/// run in order and each one receives the reviews already given (<c>previousReviews</c>).
+///
 /// Flow:
-///   Init → Architect Review → Sr Dev Review → Dev Review → Tester Review
+///   Init → Has task document? ── No → Output (needsHuman)
+///     └─ Yes → Architect → Sr Dev → Dev → Tester (each: single-reviewer, then extract)
 ///   → Aggregate Verdicts → All Approve?
 ///     ├─ Yes → Output (approved)
 ///     └─ No  → Output (needsChanges + review notes)
 ///
-/// Inputs: repository, issueNumber, tasksJson, planJson
+/// Inputs: repository, issueNumber, tasksJson, planJson, tasksDocumentId, workItemJson,
+///         conventions, tenantId
 /// Outputs: decision (approved/needsChanges/needsHuman), tasksJson, reviewNotes
 /// </summary>
 public class TaskReviewWorkflow : WorkflowBase
@@ -53,6 +61,9 @@ public class TaskReviewWorkflow : WorkflowBase
         var issueNumber = builder.WithVariable<int>("IssueNumber", 0).Persisted();
         var tasksJson = builder.WithVariable<string>("TasksJson", "[]").Persisted();
         var planJson = builder.WithVariable<string>("PlanJson", "").Persisted();
+        var tasksDocumentId = builder.WithVariable<string>("TasksDocumentId", "").Persisted();
+        var workItemJson = builder.WithVariable<string>("WorkItemJson", "").Persisted();
+        var conventions = builder.WithVariable<string>("Conventions", "").Persisted();
 
         // Per-role review results
         var architectReview = builder.WithVariable<string>("ArchitectReview", "{}").Persisted();
@@ -95,37 +106,64 @@ public class TaskReviewWorkflow : WorkflowBase
                 issueNumber.Set(ctx, ctx.GetInput<int>("issueNumber"));
                 tasksJson.Set(ctx, ctx.GetInput<string>("tasksJson") ?? "[]");
                 planJson.Set(ctx, ctx.GetInput<string>("planJson") ?? "");
+                tasksDocumentId.Set(ctx, ctx.GetInput<string>("tasksDocumentId") ?? "");
+                workItemJson.Set(ctx, ctx.GetInput<string>("workItemJson") ?? "");
+                conventions.Set(ctx, ctx.GetInput<string>("conventions") ?? "");
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 return (object)repo;
             })
         };
         init.SetDisplayText("Initialize");
 
+        // A review is validated against its subject, which has to name the stored
+        // task-list document. Without one the reviews cannot be validated: hand over.
+        var hasTaskDocument = new FlowDecision(ctx => Guid.TryParse(tasksDocumentId.Get(ctx), out _))
+        { Id = "HasTaskDocument", Name = "Has Task Document?" };
+        hasTaskDocument.SetDisplayText("Has Task Document?");
+
+        var setNoDocument = new SetVariable
+        {
+            Id = "SetNoDocument", Name = "Set No Task Document",
+            Variable = decision,
+            Value = new Input<object?>(ctx =>
+            {
+                reviewNotes.Set(ctx, "The task list has no stored document id, so the task reviews could not run.");
+                return (object)"needsHuman";
+            })
+        };
+        setNoDocument.SetDisplayText("Set No Task Document");
+
         // ================================================================
-        // 2. Role Reviews — 4 sequential llm-call dispatches
+        // 2. Role Reviews — 4 sequential single-reviewer dispatches
         // ================================================================
+        var reviewInputs = new TaskReviewInputs(
+            repository, issueNumber, tasksJson, planJson, tasksDocumentId, workItemJson, conventions, tenantId);
+        var earlier = new List<(string Role, Variable<string> Review)>();
 
         // Architect review
         var archReviewCall = RoleReviewDispatch("ArchReview", "Architect Review", AgentRole.Architect,
-            repository, tasksJson, planJson, allReviewsJson, tenantId, llmResult);
+            reviewInputs, earlier.ToArray(), llmResult);
         var extractArch = ExtractReview(architectReview, llmResult,
             "ExtractArchReview", "Extract Architect Review");
+        earlier.Add(("architect", architectReview));
 
         // Senior Developer review
         var srDevReviewCall = RoleReviewDispatch("SrDevReview", "Sr Dev Review", AgentRole.SeniorDeveloper,
-            repository, tasksJson, planJson, allReviewsJson, tenantId, llmResult);
+            reviewInputs, earlier.ToArray(), llmResult);
         var extractSrDev = ExtractReview(seniorDevReview, llmResult,
             "ExtractSrDevReview", "Extract Sr Dev Review");
+        earlier.Add(("senior_developer", seniorDevReview));
 
         // Developer review
         var devReviewCall = RoleReviewDispatch("DevReview", "Developer Review", AgentRole.Developer,
-            repository, tasksJson, planJson, allReviewsJson, tenantId, llmResult);
+            reviewInputs, earlier.ToArray(), llmResult);
         var extractDev = ExtractReview(developerReview, llmResult,
             "ExtractDevReview", "Extract Developer Review");
+        earlier.Add(("developer", developerReview));
 
         // Tester review
         var testerReviewCall = RoleReviewDispatch("TesterReview", "Tester Review", AgentRole.Tester,
-            repository, tasksJson, planJson, allReviewsJson, tenantId, llmResult);
+            reviewInputs, earlier.ToArray(), llmResult);
         var extractTester = ExtractReview(testerReview, llmResult,
             "ExtractTesterReview", "Extract Tester Review");
 
@@ -235,7 +273,7 @@ public class TaskReviewWorkflow : WorkflowBase
             Start = init,
             Activities =
             {
-                init,
+                init, hasTaskDocument, setNoDocument,
 
                 // 4 role reviews (sequential)
                 archReviewCall, extractArch,
@@ -254,8 +292,11 @@ public class TaskReviewWorkflow : WorkflowBase
             },
             Connections =
             {
-                // Init → sequential role reviews
-                Connect(init, archReviewCall),
+                // Init → task document? → sequential role reviews
+                Connect(init, hasTaskDocument),
+                ConnectOutcome(hasTaskDocument, "True", archReviewCall),
+                ConnectOutcome(hasTaskDocument, "False", setNoDocument),
+                Connect(setNoDocument, setOutputs),
                 Connect(archReviewCall, extractArch),
                 Connect(extractArch, srDevReviewCall),
                 Connect(srDevReviewCall, extractSrDev),
@@ -282,33 +323,42 @@ public class TaskReviewWorkflow : WorkflowBase
         };
     }
 
+    /// <summary>The workflow variables a role review reads.</summary>
+    private sealed record TaskReviewInputs(
+        Variable<string> Repository, Variable<int> IssueNumber, Variable<string> TasksJson,
+        Variable<string> PlanJson, Variable<string> TasksDocumentId, Variable<string> WorkItemJson,
+        Variable<string> Conventions, Variable<string> TenantId);
+
     // ================================================================
-    // Helper: Create a DispatchWorkflow for a role review
+    // Helper: Create a single-reviewer dispatch for a role review
     // ================================================================
     private static DispatchWorkflow RoleReviewDispatch(
-        string id, string displayName, AgentRole role,
-        Variable<string> repository, Variable<string> tasksJson,
-        Variable<string> planJson, Variable<string> allReviewsJson,
-        Variable<string> tenantId,
+        string id, string displayName, AgentRole role, TaskReviewInputs inputs,
+        (string Role, Variable<string> Review)[] earlierReviews,
         Variable<IDictionary<string, object>?> result)
     {
         var dispatch = new DispatchWorkflow
         {
             Id = id, Name = displayName,
-            WorkflowDefinitionId = new("llm-call"),
-            Input = new(ctx => new Dictionary<string, object>
+            WorkflowDefinitionId = new(SingleReviewerWorkflow.ReviewSingleReviewerDefinitionId),
+            Input = new(ctx =>
             {
-                ["role"] = role.ToWire(),
-                ["action"] = RolePhaseMap.GetReviewActionForRole(role).ToWire(),
-                ["tenantId"] = tenantId.Get(ctx),
-                ["variables"] = new Dictionary<string, object>
+                var issueId = TaskReviewIssueId(inputs.Repository.Get(ctx), inputs.IssueNumber.Get(ctx));
+                return new Dictionary<string, object>
                 {
-                    ["subjectJson"] = TaskReviewSubjectJson,
-                    ["tasksJson"] = tasksJson.Get(ctx),
-                    ["planJson"] = planJson.Get(ctx),
-                    ["previousReviews"] = allReviewsJson.Get(ctx),
-                },
-                ["enableTools"] = true,
+                    // The single reviewer resolves the action from the role
+                    // (RolePhaseMap.GetReviewActionForRole) and runs it without tools.
+                    ["reviewerRole"] = role.ToWire(),
+                    ["subjectJson"] = BuildTaskReviewSubjectJson(inputs.TasksDocumentId.Get(ctx)),
+                    ["variablesJson"] = BuildReviewVariablesJson(
+                        inputs.TasksJson.Get(ctx), inputs.PlanJson.Get(ctx), inputs.WorkItemJson.Get(ctx),
+                        inputs.Conventions.Get(ctx),
+                        earlierReviews.Select(e => (e.Role, e.Review.Get(ctx))).ToArray()),
+                    ["documentTypeKey"] = TaskReviewDocumentType,
+                    ["issueId"] = issueId,
+                    ["correlationId"] = issueId,
+                    ["tenantId"] = inputs.TenantId.Get(ctx) ?? "",
+                };
             }),
             WaitForCompletion = new(true),
             Result = new(result),
@@ -317,11 +367,59 @@ public class TaskReviewWorkflow : WorkflowBase
         return dispatch;
     }
 
+    /// <summary>The document type of the task list under review (task-creation produces a plan).</summary>
+    public const string TaskReviewDocumentType = "plan";
+
     /// <summary>
-    /// The subject the reviewers copy into their reply. A task review has no stored
-    /// document, so the subject names only what is reviewed.
+    /// The issue id the reviews are recorded under: the one the task-list document is stored
+    /// under (<c>owner/repo#n#task-creation</c>), so the reviews sit in the same lineage.
     /// </summary>
-    public const string TaskReviewSubjectJson = """{"kind":"document","documentType":"plan"}""";
+    public static string TaskReviewIssueId(string? repository, int issueNumber)
+        => CreationBindingHelper.ScopeIssueId(
+            CreationBindingHelper.DeriveIssueId(repository ?? "", issueNumber), TaskCreationWorkflow.ProducerScope);
+
+    /// <summary>
+    /// The subject the reviewers copy into their reply: the stored task-list document.
+    /// </summary>
+    public static string BuildTaskReviewSubjectJson(string? tasksDocumentId)
+        => JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["kind"] = "document",
+            ["documentId"] = Guid.TryParse(tasksDocumentId, out var id) ? id : null,
+            ["documentType"] = TaskReviewDocumentType,
+        });
+
+    /// <summary>
+    /// The variables one reviewer receives: the tasks, the plan they come from, the work
+    /// item, the conventions, and the reviews the reviewers before it gave
+    /// (<c>previousReviews</c>, a JSON array of <c>{role, review}</c>; <c>[]</c> for the
+    /// first reviewer). A review that is not JSON is passed as text. Pure.
+    /// </summary>
+    public static string BuildReviewVariablesJson(
+        string? tasksJson, string? planJson, string? workItemJson, string? conventions,
+        IReadOnlyList<(string Role, string? ReviewJson)> earlierReviews)
+    {
+        var previous = new List<Dictionary<string, object?>>();
+        foreach (var (role, review) in earlierReviews)
+        {
+            object? body = review;
+            if (!string.IsNullOrWhiteSpace(review))
+            {
+                try { body = JsonDocument.Parse(review).RootElement.Clone(); }
+                catch (JsonException) { /* keep the text */ }
+            }
+            previous.Add(new Dictionary<string, object?> { ["role"] = role, ["review"] = body });
+        }
+
+        return JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            ["tasksJson"] = tasksJson ?? "[]",
+            ["planJson"] = planJson ?? "",
+            ["workItemJson"] = workItemJson ?? "",
+            ["conventions"] = conventions ?? "",
+            ["previousReviews"] = JsonSerializer.Serialize(previous),
+        });
+    }
 
     /// <summary>
     /// Read one reviewer's reply. The review prompts reply with
@@ -392,50 +490,43 @@ public class TaskReviewWorkflow : WorkflowBase
         obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     // ================================================================
-    // Helper: Extract a role's review from llmResult
+    // Helper: Extract a role's review from the single-reviewer result
     // ================================================================
     private static SetVariable ExtractReview(
         Variable<string> target,
-        Variable<IDictionary<string, object>?> llmResult,
+        Variable<IDictionary<string, object>?> reviewerResult,
         string id, string displayName)
     {
         var sv = new SetVariable
         {
             Id = id, Name = displayName,
             Variable = target,
-            Value = new Input<object?>(ctx =>
-            {
-                var result = llmResult.Get(ctx);
-                if (result != null && result.TryGetValue("llmResponse", out var r))
-                {
-                    var output = r?.ToString() ?? "{}";
-
-                    var jsonStart = output.IndexOf('{');
-                    var jsonEnd = output.LastIndexOf('}');
-                    if (jsonStart >= 0 && jsonEnd > jsonStart)
-                    {
-                        var jsonCandidate = output[jsonStart..(jsonEnd + 1)];
-                        try
-                        {
-                            JsonDocument.Parse(jsonCandidate);
-                            return (object)jsonCandidate;
-                        }
-                        catch { /* not valid JSON */ }
-                    }
-
-                    // Fallback: wrap raw text as a concerns review
-                    return (object)JsonSerializer.Serialize(new Dictionary<string, string>
-                    {
-                        ["verdict"] = "concerns",
-                        ["comments"] = output,
-                        ["suggestedChanges"] = "",
-                    });
-                }
-                return (object)"{}";
-            })
+            Value = new Input<object?>(ctx => (object)ReadReviewerResult(reviewerResult.Get(ctx)))
         };
         sv.SetDisplayText(displayName);
         return sv;
+    }
+
+    /// <summary>
+    /// The validated review from a single-reviewer result, or a <c>concerns</c> review that
+    /// says why there is none (the reviewer failed, or its reply never passed validation).
+    /// Pure.
+    /// </summary>
+    public static string ReadReviewerResult(IDictionary<string, object>? result)
+    {
+        var success = result != null && result.TryGetValue("success", out var s)
+            && (s is true || (s is string str && bool.TryParse(str, out var b) && b));
+        var review = result != null && result.TryGetValue("reviewJson", out var r) ? r?.ToString() : null;
+        if (success && !string.IsNullOrWhiteSpace(review))
+            return review!;
+
+        var kind = result != null && result.TryGetValue("failureKind", out var k) ? k?.ToString() : null;
+        return JsonSerializer.Serialize(new Dictionary<string, string>
+        {
+            ["verdict"] = "concerns",
+            ["comments"] = $"The review did not produce a valid Review document ({(string.IsNullOrWhiteSpace(kind) ? "no result" : kind)}).",
+            ["suggestedChanges"] = "",
+        });
     }
 
     private static FlowConnection Connect(IActivity source, IActivity target)

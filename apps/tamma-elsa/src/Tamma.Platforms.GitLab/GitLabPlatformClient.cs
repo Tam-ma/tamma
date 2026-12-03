@@ -452,7 +452,8 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
                             Path: change.NewPath ?? change.OldPath ?? string.Empty,
                             Status: MrToPullRequestMapper.MapFileStatus(change),
                             Additions: add,
-                            Deletions: del));
+                            Deletions: del,
+                            Patch: change.Diff));
                     }
                 }
                 return PlatformResult<IReadOnlyList<PrFile>>.FromOk(list);

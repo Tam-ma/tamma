@@ -97,6 +97,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var reviewDecision = builder.WithVariable<string>("ReviewDecision", "").Persisted();
         var tasksJson = builder.WithVariable<string>("TasksJson", "").Persisted();
         var taskReviewDecision = builder.WithVariable<string>("TaskReviewDecision", "").Persisted();
+        // The stored task-list document task-creation produced; the task reviews name it as their subject.
+        var tasksDocumentId = builder.WithVariable<string>("TasksDocumentId", "").Persisted();
         var branchName = builder.WithVariable<string>("BranchName", "").Persisted();
         // Branch-creation gating (IMPORTANT-5): the cycle must NOT proceed to
         // createPR on a failed branch (empty head → doomed PR + false "branch
@@ -773,6 +775,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["planJson"] = planJson.Get(ctx),
                 ["contextIds"] = contextIds.Get(ctx),
                 ["conventions"] = conventions.Get(ctx),
+                // The task-list reviewers judge the tasks against the issue.
+                ["workItemJson"] = workItemJson.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
             }),
             WaitForCompletion = new(true),
@@ -783,6 +787,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var extractTasks = Assign(tasksJson, ctx =>
         {
             var result = subResult.Get(ctx);
+            tasksDocumentId.Set(ctx, result != null && result.TryGetValue("documentId", out var id) ? id?.ToString() ?? "" : "");
             if (result != null && result.TryGetValue("tasksJson", out var t))
                 return (object)(t?.ToString() ?? "");
             return (object)"";
@@ -802,6 +807,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["tasksJson"] = tasksJson.Get(ctx),
                 ["planJson"] = planJson.Get(ctx),
+                ["tasksDocumentId"] = tasksDocumentId.Get(ctx),
+                ["workItemJson"] = workItemJson.Get(ctx),
                 ["conventions"] = conventions.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
             }),

@@ -1331,6 +1331,8 @@ public class AgentDispatchMediationServiceTests
             .ReturnsAsync(new PromptOverride { Template = "Tenant override for {{role}}.", SystemPrompt = "Tenant preamble." });
         repo.Setup(r => r.GetByTenantAsync(tenantWithoutOverride, "role-action", "developer", "implement-feature"))
             .ReturnsAsync((PromptOverride?)null);
+        repo.Setup(r => r.GetByTenantAsync(tenantWithoutOverride, "role-system", "developer", null))
+            .ReturnsAsync((PromptOverride?)null);
         var renderer = new PromptStoreAgentRunPromptRenderer(new PromptStoreService(repo.Object));
         var variables = AgentRunRolePrompt.Variables("developer", null, null);
 

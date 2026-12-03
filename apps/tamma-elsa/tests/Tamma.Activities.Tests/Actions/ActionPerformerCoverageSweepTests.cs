@@ -145,6 +145,10 @@ public class ActionPerformerCoverageSweepTests
             ["agent-action:report-status"] = new("Awaiting status reporting workflow.", "41-5"),
             ["agent-action:review-design"] = new("Awaiting design review workflow.", "41-28"),
             ["agent-action:review-docs"] = new("Awaiting docs review workflow (tech_writer reviewer arm).", "41-24/41-25"),
+            ["agent-action:review-prose"] = new("Document-review arm: performed through review-single-reviewer / review-panel, which pick the action from the role; the dispatch plane sees no literal token.", "document-review"),
+            ["agent-action:plan-review"] = new("Performed through review-single-reviewer (TaskReviewWorkflow, document review); the action is picked from the role, so the dispatch plane sees no literal token.", "task-review"),
+            ["agent-action:review-feasibility"] = new("Performed through review-single-reviewer (TaskReviewWorkflow developer review); role-selected action.", "task-review"),
+            ["agent-action:review-testability"] = new("Performed through review-single-reviewer (TaskReviewWorkflow tester review); role-selected action.", "task-review"),
             ["agent-action:review-operability"] = new("Awaiting runbook/operability review workflow.", "41-26"),
             ["agent-action:synthesize-standup"] = new("Awaiting standup synthesis workflow.", "41-7"),
             ["agent-action:threat-model"] = new("Awaiting threat modeling workflow.", "41-19"),
@@ -166,11 +170,12 @@ public class ActionPerformerCoverageSweepTests
             // story or retire from ActionCatalog via a 43-11 amendment.
             // (Re-derived from the live tree: agent-action:refactor is performed
             // by ApplyRefactoringActivity.cs:95; review-feasibility and
-            // review-testability are performed by TaskReviewWorkflow.DevReview
-            // and TaskReviewWorkflow.TesterReview; review-acceptance by
+            // review-testability are performed through review-single-reviewer by
+            // TaskReviewWorkflow (reserved above, owner task-review); review-acceptance by
             // FinalAcceptanceWorkflow.ReviewAcceptance; plan-debugging by DebugWithoutDataWorkflow — leaving 17 unowned rows;
             // implement-infrastructure is now performed by prod-logging-setup — 16; plan-deployment by HostingWorkflow — 15.)
             ["agent-action:configure-cicd"] = new("No dispatcher and no owning story.", "none"),
+            ["agent-action:debug"] = new("No dispatcher: DebuggingWorkflow applies fixes with implement-fix and diagnoses through debug-diagnosis (prompt audit 2026-12).", "none"),
             ["agent-action:design-api-contract"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-data-model"] = new("No dispatcher and no owning story.", "none"),
             ["agent-action:design-integration"] = new("No dispatcher and no owning story.", "none"),
@@ -951,13 +956,14 @@ public class ActionPerformerCoverageSweepTests
         }
 
         // Exact pin of the unowned list so product-owner retirement or assignment is
-        // always a visible, reviewed diff (15 rows — plan-deployment graduated via HostingWorkflow; plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
+        // always a visible, reviewed diff (16 rows — debug lost its only dispatcher, 15 → 16; plan-deployment graduated via HostingWorkflow; plan-debugging graduated via DebugWithoutDataWorkflow; review-acceptance graduated via
         // FinalAcceptanceWorkflow.ReviewAcceptance; refactor graduated via
         // ApplyRefactoringActivity.cs:95; review-feasibility and review-testability
         // graduated via TaskReviewWorkflow.DevReview / TesterReview; 17 → 16:
         // implement-infrastructure graduated via ProdLoggingSetupWorkflow).
         unowned.Should().Equal(
             "agent-action:configure-cicd",
+            "agent-action:debug",
             "agent-action:design-api-contract",
             "agent-action:design-data-model",
             "agent-action:design-integration",

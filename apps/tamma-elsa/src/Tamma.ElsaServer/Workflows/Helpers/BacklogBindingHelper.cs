@@ -142,9 +142,9 @@ public static class BacklogBindingHelper
     /// <summary>
     /// The composed evidence value's hard budget, kept well BELOW
     /// <c>PromptStoreService.MaxVariableValueLength</c> (100 000,
-    /// <c>Tamma.Api/Services/PromptStore/PromptStoreService.cs:96</c>). A longer value is treated
-    /// as UNRESOLVED by <c>PromptStoreService.Render</c>, which then ships the literal
-    /// <c>{{evidence}}</c> in the prompt — a silently broken produce. The headroom is not
+    /// <c>Tamma.Api/Services/PromptStore/PromptStoreService.cs:96</c>). A longer value is cut by
+    /// <c>PromptStoreService.Render</c> (with a truncation marker), so the end of the
+    /// evidence would be lost. The headroom is not
     /// decoration: the lifecycle APPENDS repair/revise notes into this same declared carrier
     /// (<c>DocumentLifecycleHelper.BuildRevisionVariables</c> → <c>AppendToFeedbackVariables</c>),
     /// so the accumulator must leave room for them. Tamma.ElsaServer does not reference Tamma.Api,

@@ -83,6 +83,7 @@ public class DocumentReviewWorkflow : WorkflowBase
                 var tenant = ctx.GetInput<string>("tenantId") ?? "";
                 var rulesInput = ctx.GetInput<string>("acceptanceRulesJson") ?? "";
                 var suppliedSubject = ctx.GetInput<string>("subjectJson");
+                var workItem = ctx.GetInput<string>("workItemJson") ?? "";
 
                 var rules = string.IsNullOrWhiteSpace(rulesInput) ? AcceptanceDefaults.Rules : AcceptanceRulesJson.Deserialize(rulesInput);
                 var panel = rules.ReviewerSelection.Mode == ReviewerMode.Panel;
@@ -99,7 +100,7 @@ public class DocumentReviewWorkflow : WorkflowBase
                 reviewerRole.Set(ctx, rules.ReviewerSelection.ReviewerRole ?? "");
                 subjectJson.Set(ctx, subject);
                 contentJson.Set(ctx, ExtractPayload(docJson));
-                variablesJson.Set(ctx, BuildReviewerVariables(docJson));
+                variablesJson.Set(ctx, BuildReviewerVariables(docJson, workItem));
 
                 return panel;
             })
@@ -253,13 +254,19 @@ public class DocumentReviewWorkflow : WorkflowBase
         return documentJson;
     }
 
-    private static string BuildReviewerVariables(string documentJson)
+    /// <summary>
+    /// The reviewer variables: the document's payload as <c>planJson</c>, the whole envelope as
+    /// <c>documentJson</c>, and the work item the document answers as <c>workItemJson</c>
+    /// (empty when the caller has none). Pure.
+    /// </summary>
+    public static string BuildReviewerVariables(string documentJson, string? workItemJson = null)
     {
         var payload = ExtractPayload(documentJson);
         var vars = new Dictionary<string, object?>
         {
             ["planJson"] = payload,
             ["documentJson"] = documentJson ?? "",
+            ["workItemJson"] = workItemJson ?? "",
         };
         return JsonSerializer.Serialize(vars);
     }

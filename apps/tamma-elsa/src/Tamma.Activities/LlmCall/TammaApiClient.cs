@@ -522,9 +522,12 @@ public class TammaApiClient
     /// <summary>Story 38 (Phase 1) — read the file changes on a branch via
     /// <c>GET /api/v1/git/{owner}/{repo}/file-changes?branch=&amp;correlationId=</c>.</summary>
     public virtual Task<GitCallResponse?> GetFileChangesAsync(
-        string repo, string branch, string? correlationId = null, string? tenantId = null, CancellationToken ct = default)
+        string repo, string branch, string? correlationId = null, string? tenantId = null, CancellationToken ct = default,
+        string? baseBranch = null)
     {
         var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/file-changes?branch={Uri.EscapeDataString(branch ?? string.Empty)}";
+        if (!string.IsNullOrWhiteSpace(baseBranch))
+            url += $"&baseBranch={Uri.EscapeDataString(baseBranch)}";
         if (!string.IsNullOrWhiteSpace(correlationId))
             url += $"&correlationId={Uri.EscapeDataString(correlationId)}";
         return GetAsync<GitCallResponse>(url, tenantId, ct);

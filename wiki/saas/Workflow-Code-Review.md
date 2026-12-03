@@ -16,20 +16,22 @@ The mentorship review loop for a junior developer's branch: open a PR, ask revie
 
 ## Steps
 
-1. **Bind Inputs** (line 109) and **Bind Config** (line 139). Config order is input, then `CodeReview:*`, then default: 5 iterations, `squash`, 24 h review timeout, 60 min fix timeout, verify CI before merge, delete branch after merge (`apps/tamma-elsa/src/Tamma.Activities/Review/BindCodeReviewConfigActivity.cs:100`).
-2. **Validate Inputs** (line 157). Needs `storyId`, `repositoryUrl`, `juniorId` and at least one reviewer (from `reviewerIds` or `CodeReview:ReviewerPool`). Invalid → failed result.
-3. **Create PR** (line 173) with labels `mentorship` and `code-review` → `CODE_REVIEW.PR_CREATED.SUCCESS` or `.FAILED` (failed result).
-4. **Request Review** (line 219) → **Monitor Review** (line 234).
+1. **Bind Inputs** (line 110) and **Bind Config** (line 140). Config order is input, then `CodeReview:*`, then default: 5 iterations, `squash`, 24 h review timeout, 60 min fix timeout, verify CI before merge, delete branch after merge (`apps/tamma-elsa/src/Tamma.Activities/Review/BindCodeReviewConfigActivity.cs:100`).
+2. **Validate Inputs** (line 158). Needs `storyId`, `repositoryUrl`, `juniorId` and at least one reviewer (from `reviewerIds` or `CodeReview:ReviewerPool`). Invalid → failed result.
+3. **Create PR** (line 174) with labels `mentorship` and `code-review` → `CODE_REVIEW.PR_CREATED.SUCCESS` or `.FAILED` (failed result).
+4. **Request Review** (line 220) → **Monitor Review** (line 235).
    - `Approved` → merge (step 6).
    - `TimedOut` → escalate.
    - `ChangesRequested` → iteration + 1 → `CODE_REVIEW.ITERATION.STARTED` → step 5.
 5. **Fix loop.**
-   - **Analyze Changes** (line 278) and **Generate Guidance** (line 313): [LLM Call](Workflow-LLM-Call) as `senior_developer` / `code-review`, tools off.
-   - **Deliver Guidance** (line 349). Failed → escalate.
-   - **Wait For Fixes** (line 372). Timeout → escalate.
-   - **Re-Request Review** (line 384). Over max iterations → escalate; else back to Monitor Review.
-6. **Merge And Complete** (line 403). Merged → `CODE_REVIEW.MERGED.SUCCESS` → success result. Failed → `CODE_REVIEW.MERGED.FAILED` → escalate.
-7. **Escalate** (lines 445-498). The senior's answer:
+   - **Fetch Diff** (line 281): reads the branch's changes against the PR's base branch through the git-mediation file-changes endpoint and joins the per-file patches into one unified diff (`apps/tamma-elsa/src/Tamma.Activities/Review/FetchBranchDiffActivity.cs`). Whole files are kept up to 80,000 characters; the files that do not fit are listed by name under a `[diff truncated: ...]` marker. A failed read gives an empty diff (the review prompt then says it did not see one); the run does not fail.
+   - **Analyze Changes** (line 292): [LLM Call](Workflow-LLM-Call) as `senior_developer` / `code-review`, tools off, with the diff, the reviewers' comments and the PR description (`BuildAnalyzeVariables`).
+   - **Generate Guidance** (line 326): [LLM Call](Workflow-LLM-Call), tools off.
+   - **Deliver Guidance** (line 362). Failed → escalate.
+   - **Wait For Fixes** (line 385). Timeout → escalate.
+   - **Re-Request Review** (line 397). Over max iterations → escalate; else back to Monitor Review.
+6. **Merge And Complete** (line 416). Merged → `CODE_REVIEW.MERGED.SUCCESS` → success result. Failed → `CODE_REVIEW.MERGED.FAILED` → escalate.
+7. **Escalate** (lines 458-529). The senior's answer:
    - `Resolved` → `CODE_REVIEW.ESCALATION_RESOLVED` → merge. After a merge failure this loop runs at most twice (line 47), then ends rejected.
    - `Rejected` → rejected result.
    - `TimedOut` → failed result.
@@ -67,6 +69,7 @@ Read in PascalCase or camelCase (lines 114-128).
 ## Known gaps
 
 - [Mentorship](Workflow-Mentorship) supplies no `repositoryUrl`, so its dispatch ends at input validation (`apps/tamma-elsa/src/Tamma.Activities/Review/ValidateCodeReviewInputsActivity.cs:108`).
+- On GitLab the branch file-changes read is not supported, so Fetch Diff gives an empty diff and the review prompt says it saw none.
 - If it did run from Single Issue Cycle, it would open a second PR and merge it itself, outside [Merge Approval](Workflow-Merge-Approval).
 
 ---

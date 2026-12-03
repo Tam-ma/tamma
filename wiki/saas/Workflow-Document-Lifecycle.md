@@ -31,7 +31,7 @@ See [How work documents are reviewed](Document-Lifecycle) for the idea behind it
    - Invalid and repair budget left → **Dispatch Repair** (line 427, LLM Call with the violations in the feedback variable) → validate again.
    - Invalid and no budget left → escalate `validation-exhausted`.
 5. **Ambiguity Check** (line 455). If the document is an ambiguity assessment, or the caller passed `ambiguityScore`, a score at or above the threshold (default 0.7) escalates `ambiguity-above-threshold`.
-6. **Review**. Emits `DOCUMENT.REVIEW_REQUESTED`, dispatches the review workflow (default [Document Review](Workflow-Document-Review), line 481), then emits `DOCUMENT.REVIEWED`. The review routes:
+6. **Review**. Emits `DOCUMENT.REVIEW_REQUESTED`, dispatches the review workflow (default [Document Review](Workflow-Document-Review), line 481) with the work item the producer was given (`workItemJson`, else `itemJson`; `DocumentLifecycleHelper.ReadWorkItem`), then emits `DOCUMENT.REVIEWED`. The review routes:
    - `Approve` → accept stage;
    - `RequestChanges` or `NeedsDiscussion` with rounds left → **Revise** (emit `DOCUMENT.REVISION_STARTED`, dispatch LLM Call, line 578) → validate again;
    - no rounds left → escalate `rounds-exhausted`;
