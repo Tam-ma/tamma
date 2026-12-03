@@ -159,7 +159,7 @@ public sealed record DesktopStepDirective
     public long? ExpiresAtMs { get; init; }
     public IReadOnlyList<DesktopWaitQuestion>? Questions { get; init; }
 
-    /// <summary>Complete: the accepted document (<c>desktop-requirements</c>).</summary>
+    /// <summary>Complete: the accepted document (<c>desktop-requirements</c>), or the root-cause document (<c>desktop-debug</c>).</summary>
     public DesktopDocumentRef? Document { get; init; }
 
     /// <summary>Complete: the document went ahead on stated assumptions.</summary>
@@ -167,6 +167,14 @@ public sealed record DesktopStepDirective
 
     /// <summary>Complete: the workflow the client should start next with the document.</summary>
     public string? NextWorkflowId { get; init; }
+
+    /// <summary>Complete: the wire <c>CodingResult</c> JSON (<c>desktop-coding</c>).</summary>
+    public string? CodingResultJson { get; init; }
+    /// <summary>Complete (<c>desktop-debug</c>): the fix.</summary>
+    public DesktopDocumentRef? Fix { get; init; }
+
+    /// <summary>Complete (<c>desktop-debug</c>): the regression test that reproduced the bug.</summary>
+    public DesktopDocumentRef? RegressionTest { get; init; }
 
     /// <summary>Escalate / halt.</summary>
     public string? ReasonCode { get; init; }

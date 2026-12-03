@@ -188,6 +188,8 @@ public static partial class ActionCatalog
         // debug-without-data — commits fake fixtures built from a data shape (never prod values). Level 25: write code on a branch.
         Agent(AgentAction.GenerateTestData, ActionGroup.Authoring, ActionRisk.Mutating, "Generate test data", "Build fake fixtures from a data shape and replay a failure locally; never copies prod values.", min: 25),
         Agent(AgentAction.ExploratoryTest, ActionGroup.CiAndTest, ActionRisk.Command, "Exploratory test", "Execute exploratory testing against the system (executing, not writing tests).", min: 30),
+        // desktop-coding verify — runs the project's own commands and the change itself; reads logs, traces and data.
+        Agent(AgentAction.VerifyChange, ActionGroup.CiAndTest, ActionRisk.Command, "Verify change", "Run the change and check its real output, logs, traces and data, not only the tests.", min: 30),
         Agent(AgentAction.VerifyAcceptance, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Verify acceptance", "Verify delivered work against its acceptance criteria.", min: 40),
         Agent(AgentAction.CodeReviewCoverage, ActionGroup.ReviewAndAcceptance, ActionRisk.Mutating, "Coverage review", "Coverage-focused review verdict on a change.", min: 40),
         Agent(AgentAction.TriageDefect, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Triage defect", "Classify and route a reported defect.", min: 5),

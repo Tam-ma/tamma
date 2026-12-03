@@ -58,6 +58,8 @@ public static class DesktopRunRetention
         DesktopSubtaskWorkflow.WorkflowDefinitionId,
         DesktopTriageWorkflow.WorkflowDefinitionId,
         DesktopRequirementsWorkflow.WorkflowDefinitionId,
+        DesktopCodingWorkflow.WorkflowDefinitionId,
+        DesktopDebugWorkflow.WorkflowDefinitionId,
     };
 
     /// <summary>Both cutoffs for a sweep at <paramref name="now"/>.</summary>

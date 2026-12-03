@@ -136,6 +136,8 @@ public static class RolePhaseMap
                 AgentAction.WriteRegressionTest,
                 AgentAction.ExploratoryTest,
                 AgentAction.VerifyAcceptance,
+                // desktop-coding verify — run the change, check output, logs, traces and data.
+                AgentAction.VerifyChange,
                 AgentAction.CodeReviewCoverage,
                 AgentAction.TriageDefect,
                 AgentAction.ReviewTestability,

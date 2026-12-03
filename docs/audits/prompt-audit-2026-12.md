@@ -227,3 +227,15 @@ These need a product or design decision, or a change larger than a prompt fix.
 ## Independent review
 
 A second model reviewed the pull request. Its findings led to these changes: square-bracket blocks in place of `<name>` tags (finding 12 above); the stricter task-review approval; `write-regression-test` telling the model its new test stays failing; the checkout-change cells telling the model to write a report file when the task asks for one, and `implement-fix` putting a one-line summary first because the testing flow uses it as the commit description; `verify-acceptance` covering the split-parent case, where there is no diff. Items 13 to 15 above came from the same review and were left open.
+
+## Follow-up: `desktop-debug`
+
+The Desktop debugging flow (`desktop-debug`) runs these cells on the computer and needed new sections, so a debugging step works the way a senior engineer does:
+
+| Cell | Change | Version |
+|---|---|---|
+| `developer/implement-fix.md` | Fix at the cause: make the failure loud and handled, add the log line that would have shown the defect, add a trace or metric when the path needed one, add the regression test and failure-path tests | v2 → v3 |
+| `developer/debug.md` | Look at the logs, the data, the config and what changed first; run experiments one variable at a time, with the prediction written first and the command and output recorded | v2 → v3 |
+| `developer/add-observability.md` | Temporary instrumentation for a defect hunt: request ids, marked temporary, no emission test; the fix removes it or keeps it with a test | v2 → v3 |
+
+No variable changed, so the existing SaaS callers are unaffected.

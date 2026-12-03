@@ -78,8 +78,9 @@ public class RolePhaseMapTests
         // access flows — 104 → 106: devops access-server, developer access-user-data.
         // hosting — 106 → 107: devops check-hosting.
         // project-setup — 107 → 108: devops check-project-setup.
-        // prompt audit 2026-12 — 108 → 109: tech_writer review-prose.
-        RolePhaseMap.ValidActions.Should().HaveCount(109);
+        // desktop-coding — 108 → 109: tester verify-change.
+        // prompt audit 2026-12 — 109 → 110: tech_writer review-prose.
+        RolePhaseMap.ValidActions.Should().HaveCount(110);
     }
 
     [Test]

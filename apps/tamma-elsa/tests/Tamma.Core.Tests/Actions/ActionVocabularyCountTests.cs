@@ -24,7 +24,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void AgentAction_plane_has_109_members()
+    public void AgentAction_plane_has_110_members()
     {
         // Derivation: grep -c '\[Wire(' src/Tamma.Core/Agents/AgentAction.cs → 96.
         // 80 → 96 (Story 41-1a): the 16 Epic 41 tokens (incl. the 41-8 Phase B
@@ -36,8 +36,9 @@ public class ActionVocabularyCountTests
         // 104 → 106 (access flows): + devops access-server, + developer access-user-data.
         // 106 → 107 (hosting): + check-hosting.
         // 107 → 108 (project-setup): + devops check-project-setup.
-        // 108 → 109 (prompt audit 2026-12): + tech_writer review-prose.
-        Enum.GetValues<AgentAction>().Should().HaveCount(109);
+        // 108 → 109 (desktop-coding): + tester verify-change.
+        // 109 → 110 (prompt audit 2026-12): + tech_writer review-prose.
+        Enum.GetValues<AgentAction>().Should().HaveCount(110);
     }
 
     [Test]
@@ -192,7 +193,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_307()
+    public void TotalCatalogMembers_is_308()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -253,8 +254,9 @@ public class ActionVocabularyCountTests
         // 299 → 300 (+ effect:workflow.tenant.start).
         // 300 → 302 — effect 112 → 113, agent-action 106 → 107 (hosting: + effect:hosting.change, + agent-action:check-hosting).
         // 302 → 306 — effect 113 → 116, agent-action 107 → 108 (project-setup).
-        // 306 → 307 (+ agent-action:review-prose).
-        ActionCatalog.All.Should().HaveCount(307);
-        ActionCatalog.ByKey.Should().HaveCount(307);
+        // 306 → 307 — agent-action 108 → 109 (desktop-coding: verify-change).
+        // 307 → 308 (+ agent-action:review-prose).
+        ActionCatalog.All.Should().HaveCount(308);
+        ActionCatalog.ByKey.Should().HaveCount(308);
     }
 }

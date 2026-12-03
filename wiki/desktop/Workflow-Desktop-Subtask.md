@@ -13,7 +13,7 @@ Line references without a path point into the source file above.
 
 ## Purpose
 
-One part of a fanned-out issue. It runs the same Elsa shell as the issue cycle with a shorter stage list:
+One part of a fanned-out **non-code** issue (docs, chore and the other non-code kinds). The parts of a code issue run [Desktop Coding](Workflow-Desktop-Coding) instead, so coding always goes through the coding workflow, with no nested children. This workflow runs the same Elsa shell as the issue cycle with a shorter stage list:
 
 `implement → verify ⇄ repair → complete`
 

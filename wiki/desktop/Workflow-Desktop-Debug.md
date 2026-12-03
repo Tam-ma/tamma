@@ -1,0 +1,103 @@
+# Workflow: Desktop Debug
+
+| | |
+|---|---|
+| **Definition ID** | `desktop-debug` |
+| **Class** | `DesktopDebugWorkflow` |
+| **Source** | `apps/tamma-elsa/src/Tamma.ElsaServer/Workflows/DesktopDebugWorkflow.cs` |
+| **Rules** | `apps/tamma-elsa/src/Tamma.ElsaServer/BrainCell/DesktopDebugPolicy.cs` |
+| **Started by** | `POST /internal/brain/v1/workflows/start` with `workflow_id = desktop-debug`, protocol v2 and a `run_context`. Usually started after [Desktop Requirements](Workflow-Desktop-Requirements) or [Desktop Triage](Workflow-Desktop-Triage) names it. Desktop pool only: a SaaS cell answers `404`. |
+| **Waits** | Durable bookmarks for step receipts and for the user's choices. |
+
+## Purpose
+
+Investigates a bug whose cause is not known, for example "works locally, broken after deploying to Cloudflare Workers". It works the way a senior engineer does: gather the evidence first, reproduce the bug where it happens, test one hypothesis at a time until one cause is confirmed, write down the cause, and fix it at the cause. A fix that hides the symptom is rejected.
+
+The cell holds the steps, the counters, the hypothesis ids and the document hashes. The user's computer runs every step and keeps the bug report, the logs, the data samples, the hypotheses and every document. The flow names what to check; the agent uses the project's own tools and the runtime's (for Cloudflare Workers, `wrangler dev` and its output).
+
+## Steps
+
+`intake → gather ⇄ instrument → reproduce → (hypothesize → experiment)* → root_cause → root_cause_review → fix → verify → review → complete`
+
+| Stage | Prompt (role / action) | What happens |
+|---|---|---|
+| `intake` | product_owner / `triage-intake` | Writes the bug report: the symptom, where it happens (`local`, `target_runtime`, `staging` or `prod`), what changed, and the evidence. Reports `ready`, or `clarify` with questions. |
+| `gather` | devops / `collect-telemetry` | Checks the logs (app and runtime), the data (stored state, requests and responses), the config, env and bindings, what changed between working and broken, and the existing traces. Changes no code. Reports `enough` or `thin`. |
+| `instrument` | developer / `add-observability` | Only when the evidence is thin. Adds temporary traces or log lines at the suspect boundaries and request ids, then `gather` runs again. At most 2 rounds. |
+| `reproduce` | tester / `write-regression-test` | Reproduces the bug in the stated runtime and writes a failing test or script. Reports the command and its failing output as a test report. |
+| `hypothesize` | senior_developer / `debug-rootcause` | Writes ranked hypotheses, each with the evidence for and against it and a cheap experiment. Changes no file. |
+| `experiment` | developer / `debug` | Runs the experiments one hypothesis at a time. Each changes one variable and has its prediction written first. Each result is `confirmed`, `ruled_out` or `inconclusive`. |
+| `root_cause` | senior_developer / `summarize-technical` | Writes the root-cause document with six sections: cause, evidence (redacted log excerpts and data samples), ruled out, blast radius, instrumentation, observability follow-ups. |
+| `root_cause_review` | senior_developer / `plan-review` | An independent reviewer approves the cause or sends it back. The reviewer role gets a different provider when one is available. |
+| `fix` | developer / `implement-fix` | Fixes the cause. Makes the failure loud and handled, adds the logging that would have shown the bug, adds a trace or metric if needed, and adds the regression test and failure-path tests. Says whether the hunt's instrumentation was removed or kept, and why. |
+| `verify` | tester / `verify-acceptance` | Runs the reproduction in the target runtime and the full suite. Checks the logs again (error gone, no new noise, no secrets), the data (no corrupted records left) and the traces (the fixed path shows). Reads the diff against the root-cause document. |
+| `review` | senior_developer / `code-review` | Reviews the fix against the root-cause document and the regression test. |
+
+### Evidence on every receipt
+
+The `intake`, `gather`, `instrument`, `reproduce`, `hypothesize`, `experiment`, `root_cause`, `fix` and `verify` receipts must carry a non-empty evidence document: the commands that ran and a summary of their output. A reproduction also needs a `test_report` document. A fix needs a `patch` document and a separate evidence document, its own checks must not be `failed`, and its tests must pass. Every experiment receipt reports `instrumentation_added`. The document stays on the computer; the cell keeps its hash. These stages must also report their checks as `debug.checks`, each with a status and the number of commands:
+
+| Stage | Checks to report | Must run |
+|---|---|---|
+| `gather` | `logs`, `data`, `config`, `changes`, `traces` | `logs`, `changes` |
+| `instrument` | `instrumentation`, `request_ids` | `instrumentation` |
+| `reproduce` | `repro` | `repro` |
+| `fix` | `error_handling`, `logging`, `tracing`, `regression_test`, `failure_path_tests` | all but `tracing` |
+| `verify` | `repro`, `logs`, `data`, `traces` | `repro` (unless there is no reproduction), `logs` |
+
+A status is `done`, `failed`, `unavailable` or `not_applicable`. A check that ran needs at least one command. A receipt that misses anything is sent back with the missing codes (for example `check:data` or `evidence_document`). After 3 tries in a row the run escalates with `evidence_missing`. The count resets when the stage makes progress.
+
+A reviewer's "no" (`review_approved: false`) and a verify receipt with failing tests or lint are answers, not failed steps: they reopen the investigation or send the fix back. Hypothesis ids are opaque (`h1`…`h99`), so no text rides in them.
+
+### Loops and caps
+
+- **Reproduce.** If the bug does not reproduce, the stage runs again with a different approach. After 2 tries (`MaxReproAttempts`) the user picks: **more_info** (try again), **no_repro** (go on without a reproduction) or **escalate**.
+- **Hypothesize ⇄ experiment.** A confirmed hypothesis, with its evidence, goes to `root_cause`. If none is confirmed, a new round starts. After 4 rounds (`MaxRounds`) the user picks **more_info** (one more round) or **escalate**. A rejected root cause also starts a new round.
+- **Fix ⇄ verify ⇄ review.** Verify sends the fix back when it masks the symptom (`catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed`), does not change what the root-cause document names, fails the reproduction, the suite or lint, or a repro, log, data or trace check fails. Review can send it back too. After 3 sends (`MaxFixRounds`) the run escalates (`fix_masks_symptom` or `fix_rejected`).
+- **Intake questions.** At most 2 rounds, same shape as [Desktop Requirements](Workflow-Desktop-Requirements): **answer**, **proceed** or **escalate**.
+
+## Settings (editable in Studio)
+
+On the `Init Debug` activity:
+
+| Input | Default | Meaning |
+|---|---|---|
+| `MaxReproAttempts` | 2 | Tries before the user is asked (1–5). |
+| `MaxRounds` | 4 | Hypothesis rounds before the user is asked (1–10). |
+| `MaxFixRounds` | 3 | Times the fix may be sent back (1–10). |
+| `MaxInstrumentRounds` | 2 | Instrumentation rounds for thin evidence (0–5). |
+| `WaitTimeoutSeconds` | 86400 | How long a wait stays open (60–86400). |
+
+## How it ends
+
+| End | Directive | When |
+|---|---|---|
+| Complete | `complete` with a body | Review approved. The body carries the root-cause document (`document`), the fix (`fix`) and the regression test (`regression_test`, absent without a reproduction), each as kind, sha256 and size. |
+| Escalate | `escalate` (`needs_person`) | The user chose escalate. |
+| Escalate | `escalate` (`fix_masks_symptom`, `fix_rejected`) | The fix kept being sent back. |
+| Escalate | `escalate` (`step_failed`, `evidence_missing`, `blocked`) | A step failed 3 times, kept missing its evidence, or was blocked. |
+| Halt | `halt` (`wait_expired`) | A wait or a step expired. |
+| Halt | `halt` (`step_budget_exhausted`) | More than 60 steps. |
+| Halt | `halt` (`cancelled`) | The owning seat called `POST /workflows/cancel`. |
+
+## Resume after a restart
+
+Same as every Desktop root: `POST /internal/brain/v1/workflows/active` lists the run with its stage, a plain label (for example "Testing the causes" or "Could not reproduce: waiting for you"), what it waits for, the hypothesis round (`round`) and the bookmark token. See `docs/architecture/brain-cell-bridge.md`.
+
+## How a run gets here
+
+- **Requirements.** `assess` reports `requirements.cause_unknown`. When it is true, the `complete` body names `next_workflow_id = desktop-debug`; otherwise `desktop-issue-cycle`.
+- **Triage.** `decision.draft` reports `triage.cause_unknown`. Triage never starts work; when the decision is a bug kind (`ui-bug`, `backend-bug`, `security-bug`, `investigation`) with an unknown cause, its `complete` body names `next_workflow_id = desktop-debug` for whoever starts work on the issue. Protocol v1 clients keep the unit `complete`.
+
+The client starts `desktop-debug` itself with the same `run_context`.
+
+## Known gaps
+
+- Delivery (push, pull request, merge) is not part of this flow. The fix is committed on the computer; the client delivers it the same way it delivers a cycle.
+- The cell checks that each check was reported and ran, not what the evidence says. The reviewer stages read the documents.
+- The intake questions are kept by the cell (as in requirements) so a restarted Desktop can show them again. A question should not quote secrets from the report.
+- The brief names the prompt cell (for example `devops/collect-telemetry`) in text. The step has no structured prompt reference yet, so Desktop has to resolve the cell itself.
+
+---
+
+_See also: [Desktop Requirements](Workflow-Desktop-Requirements) | [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle) | [Workflows Index](Workflows)_

@@ -55,6 +55,13 @@ public sealed record DesktopCycleState
     /// <summary>The fan-out already ran once; a review revision re-implements in this instance.</summary>
     public bool FannedOut { get; init; }
 
+    /// <summary>
+    /// The task is code (root only): every implement pass runs <c>desktop-coding</c> as a child
+    /// (one per fan-out part on the first pass, one with the revision notes after that).
+    /// Docs, chore and other non-code tasks keep the single implement step.
+    /// </summary>
+    public bool DelegatesCoding { get; init; }
+
     /// <summary>Notes of the previous receipt or user answer, quoted into a revision brief.</summary>
     public string? LastNotes { get; init; }
 
@@ -175,6 +182,7 @@ public static class DesktopCyclePolicy
             IsChild = isChild,
             IssueJson = BrainCellWire.Serialize(issue),
             FanOutWidth = isChild ? 0 : FanOutWidthFor(issue.Labels),
+            DelegatesCoding = !isChild && DesktopCodingPolicy.IsCodeTask(issue.Labels),
             HumanWaitTimeoutSeconds = labelTimeout ?? defaultTimeout,
             ProtocolVersion = normalizedProtocol,
         };
@@ -231,15 +239,21 @@ public static class DesktopCyclePolicy
 
     // ── What the current stage hands out ────────────────────────────────
 
-    /// <summary>True when the current stage is the fan-out (root implement, first pass, opted in).</summary>
+    /// <summary>
+    /// True when the current stage is the fan-out: root implement of a code task (every pass), or
+    /// root implement, first pass, opted in to fan-out.
+    /// </summary>
     public static bool IsFanOutStage(DesktopCycleState s)
-        => !s.IsChild && s.Stage == Implement && s.FanOutWidth > 0 && !s.FannedOut && s.PendingWait is null;
+        => !s.IsChild && s.Stage == Implement && s.PendingWait is null
+           && (s.DelegatesCoding || (s.FanOutWidth > 0 && !s.FannedOut));
 
     /// <summary>The child requests of a fan-out stage, as the mailbox JSON (null otherwise).</summary>
     public static string? FanOutJsonFor(DesktopCycleState s)
     {
         if (!IsFanOutStage(s)) return null;
         var issue = ParseIssue(s.IssueJson);
+        if (s.DelegatesCoding)
+            return JsonSerializer.Serialize(CodingRequests(s, issue), DesktopStepMailbox.Json);
         var requests = Enumerable.Range(1, s.FanOutWidth).Select(k =>
         {
             var childIssue = new IssueContext
@@ -255,6 +269,41 @@ public static class DesktopCyclePolicy
             return new DesktopChildRequest(ChildWorkflowId, "implementer", BrainCellWire.Serialize(childIssue));
         }).ToList();
         return JsonSerializer.Serialize(requests, DesktopStepMailbox.Json);
+    }
+
+    /// <summary>
+    /// The <c>desktop-coding</c> children of a code task's implement stage: one per fan-out part on
+    /// the first pass (one when not fanned out), and one carrying the revision notes after a
+    /// review or acceptance sent the work back. The task's kind labels go along; fan-out labels do not.
+    /// </summary>
+    private static List<DesktopChildRequest> CodingRequests(DesktopCycleState s, IssueContext issue)
+    {
+        var labels = issue.Labels.Where(l => FanOutWidthFor(new[] { l }) == 0).ToList();
+        DesktopChildRequest Request(string title, string summary, bool revision = false)
+            => new(DesktopCodingPolicy.WorkflowId, "planner", BrainCellWire.Serialize(new IssueContext
+            {
+                Title = Truncate(title, 256),
+                Summary = Truncate(summary, 4_000),
+                Labels = revision ? labels.Append(DesktopCodingPolicy.RevisionLabel).ToList() : labels,
+                Language = issue.Language,
+            }));
+
+        if (s.FannedOut || s.IsRevision)
+        {
+            var notes = string.IsNullOrWhiteSpace(s.LastNotes) ? string.Empty : "\n\nFindings to address:\n\n> " + s.LastNotes.Replace("\n", "\n> ");
+            return new List<DesktopChildRequest>
+            {
+                Request($"Revise: {issue.Title}",
+                    "The previous change was not accepted. Fix every finding below, with tests where the finding changes behaviour, and change nothing else."
+                    + notes + "\n\n" + issue.Summary, revision: true),
+            };
+        }
+        if (s.FanOutWidth == 0)
+            return new List<DesktopChildRequest> { Request(issue.Title, issue.Summary) };
+        return Enumerable.Range(1, s.FanOutWidth).Select(k => Request(
+            $"Part {k}/{s.FanOutWidth}: {issue.Title}",
+            $"Implement part {k} of {s.FanOutWidth} of the accepted plan for this issue. "
+            + "Change only what this part needs and keep the other parts' work intact.\n\n" + issue.Summary)).ToList();
     }
 
     /// <summary>The wire <c>InternalStep</c> JSON for the current stage (null for fan-out / wait / terminal).</summary>

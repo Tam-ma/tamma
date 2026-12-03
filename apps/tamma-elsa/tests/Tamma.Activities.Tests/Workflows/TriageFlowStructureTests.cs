@@ -80,4 +80,26 @@ public class TriageFlowStructureTests
             .Should().NotContain(w => w is DesktopRequirementsWorkflow);
         Tamma.ElsaServer.WorkflowSeeder.CodeSeededWorkflowTypes.Should().Contain(typeof(DesktopRequirementsWorkflow));
     }
+
+    [Test]
+    public void Desktop_debug_has_the_step_and_wait_loop_and_is_registered_in_the_desktop_pool_only()
+    {
+        var f = Chart(new DesktopDebugWorkflow());
+        HasEdge(f, "InitDebug", null, "PrepareStep").Should().BeTrue();
+        HasEdge(f, "PrepareStep", "ExecuteStep", "WaitForDesktopStep").Should().BeTrue();
+        HasEdge(f, "PrepareStep", "AwaitHuman", "WaitForHumanResponse").Should().BeTrue();
+        HasEdge(f, "PrepareStep", "Terminal", "FinishDebug").Should().BeTrue();
+        HasEdge(f, "AdvanceDebug", null, "PrepareStep").Should().BeTrue();
+        HasEdge(f, "WaitForHumanResponse", "Expired", "ApplyHumanResponse").Should().BeTrue();
+        HasEdge(f, "ApplyHumanResponse", null, "PrepareStep").Should().BeTrue();
+
+        Tamma.ElsaServer.BrainCell.ElsaBrainCellBridgeService.RootWorkflows.Should().ContainKey("desktop-debug");
+        Tamma.ElsaServer.BrainCell.ElsaBrainCellBridgeService.DesktopOnlyRoots.Should().Contain("desktop-debug");
+        Tamma.ElsaServer.BrainCell.ElsaBrainCellBridgeService.ChildWorkflows.Should().NotContainKey("desktop-debug");
+        Tamma.ElsaServer.WorkflowSeeder.SeededWorkflowsFor(desktopCell: true)
+            .Should().ContainSingle(w => w is DesktopDebugWorkflow);
+        Tamma.ElsaServer.WorkflowSeeder.SeededWorkflowsFor(desktopCell: false)
+            .Should().NotContain(w => w is DesktopDebugWorkflow);
+        Tamma.ElsaServer.WorkflowSeeder.CodeSeededWorkflowTypes.Should().Contain(typeof(DesktopDebugWorkflow));
+    }
 }
