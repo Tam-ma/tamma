@@ -181,6 +181,21 @@ public class CiWaitEndpointsTests
             It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Test]
+    public async Task Resume_ForwardsTheCommitTheRunRanOn()
+    {
+        StoreHasBookmarkById("bm-1", Bookmark("bm-1", "wf-1",
+            new CIResultBookmarkPayload(Guid.NewGuid(), "42", "acme/widgets")));
+
+        await CiWaitEndpoints.Resume(
+            new CiWaitEndpoints.ResumeRequest("bm-1", "42", "success", BuildPassed: true, HeadSha: "abc123"),
+            _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
+
+        _client.Verify(c => c.RunInstanceAsync(
+            It.Is<RunWorkflowInstanceRequest>(r => (string)r.Input!["HeadSha"] == "abc123"),
+            It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     // ================================================================
     // Concurrent-resume serialization (Epic 31 review, F-critical):
     // the bookmark row is claimed ATOMICALLY before running, so of N

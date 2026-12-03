@@ -48,6 +48,10 @@ public class CIResultsPayload
     public DateTime CompletedAt { get; set; }
     public TimeSpan Duration { get; set; }
     public string? ArtifactUrl { get; set; }
+
+    /// <summary>The commit the CI run ran on, when the platform reports it. The debugging
+    /// workflow checks it is the fix commit.</summary>
+    public string? HeadSha { get; set; }
 }
 
 /// <summary>

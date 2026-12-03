@@ -287,7 +287,8 @@ public sealed class GiteaActionsPlatformClient : IGitPlatformActionsClient
             CompletedAt: dto.CompletedAt,
             RawMetadata: null,
             WorkflowPath: string.IsNullOrEmpty(dto.Path) ? null : dto.Path,
-            Event: string.IsNullOrEmpty(dto.Event) ? null : dto.Event);
+            Event: string.IsNullOrEmpty(dto.Event) ? null : dto.Event,
+            HeadSha: string.IsNullOrEmpty(dto.HeadSha) ? null : dto.HeadSha);
     }
 
     private static string Encode(string s) => Uri.EscapeDataString(s);

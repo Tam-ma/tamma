@@ -212,7 +212,7 @@ These need a product or design decision, or a change larger than a prompt fix.
 |---|--------|--------------|
 | 1 | Fixed | Every document-review cell declares `workItemJson` and renders it in `[work_item]`. Document Lifecycle passes the producer's work item to the review; Document Review hands it to the reviewers. |
 | 2 | Fixed by a split | `review-docs` stays the runner PR docs review. The document-review arm is a new cell, `tech_writer/review-prose`, which replies with a Review document. The two callers need different inputs (a diff vs a stored document) and different reply shapes, so one shared shape would break one of them. |
-| 3 | Fixed | `applyFix` runs `developer/implement-fix` with tools on and the template's inputs. The regression gate now counts only a run that ran and failed as a reproduction. Not fixed: the file tools write in the API's workspace and nothing commits to the branch, so the tests may run on an unchanged branch. |
+| 3 | Fixed | `applyFix` runs `developer/implement-fix` with tools on and the template's inputs. The regression gate now counts only a run that ran and failed as a reproduction. The workspace gap was fixed in a second follow-up (see "Follow-up: debugging fixes land on the branch" below). |
 | 4 | Fixed (GitHub) | A new Fetch Diff step reads the branch's per-file patches against the PR's base branch and sends a unified diff, capped at 80,000 characters with a marker listing the files left out. GitLab has no branch file-changes read yet, so a GitLab review still gets an empty diff and its prompt says so. |
 | 5 | Fixed (wired) | The three help calls run `senior_developer/mentor-feedback` with the diagnosis, skill level and a help style (`hint`, `guidance`, `example`); the reply text is recorded in the blocker feedback. Mentorship does not yet read that feedback. |
 | 6, 15 | Fixed | Each task review goes through Review Single Reviewer (validated against the stored task-list document, with repair, recorded under the task list's issue id); `previousReviews` carries the earlier validated reviews. No task document id → `needsHuman`. The reviewers are asked for no tools. Not fixed: the agent runtime still hands its configured tools to a call with tools off (true for every such call, not only reviews). |
@@ -239,3 +239,16 @@ The Desktop debugging flow (`desktop-debug`) runs these cells on the computer an
 | `developer/add-observability.md` | Temporary instrumentation for a defect hunt: request ids, marked temporary, no emission test; the fix removes it or keeps it with a test | v2 → v3 |
 
 No variable changed, so the existing SaaS callers are unaffected.
+
+## Follow-up: debugging fixes land on the branch
+
+After the fix to item 3, `debugging` still ran `implement-fix` in the API's workspace, and nothing committed the edits. The tests could run on the unchanged branch, and a "resolved" session could ship nothing. Now:
+
+- The regression test (`tester/write-regression-test`) and the fix (`developer/implement-fix`) are runner runs (`WaitForAgentRunActivity`, task `fix`) that commit and push to the PR branch. The API workspace is not used.
+- The fix run gets the senior-engineer checklist (`DebugChecklist`, shared with `desktop-debug`) and must write a receipt with evidence for each check. No commit, no changed files, no receipt, a masking fix or a missing must-run check → not resolved, with a reason code (`DebugFixRun`).
+- CI reports the commit it ran on (`headSha`, from GitHub, Gitea and GitLab, through the poller and the CI webhook) and its own conclusion. The session is resolved only when CI concluded `success` on the fix commit; any other commit escalates `ci-sha-mismatch`. The regression test counts only when CI concluded as a failure on its commit (a cancelled run does not count).
+- The runner fails a fix run that deleted the regression test, and pushes nothing.
+- `ci-with-debug-retry` and `tdd-with-debug-retry` read the real result: an escalated session stops the retry with the debugger's reason.
+- `debug-by-environment` hands the failing test its reproduction already committed (and `debug-without-data`'s) to `debugging`, which reuses it.
+
+Still open: `testing-pipeline`'s own auto-fix (an llm-call plus `CommitFixActivity`) has the same gap. `debugging` turns it off (`maxRetries` 1). Also open: the CI wait carries no coverage numbers, so `testing-pipeline`'s quality gate reads 0% coverage and fails a green run for every caller; `debugging` now reads CI's own conclusion instead.

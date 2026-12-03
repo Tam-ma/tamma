@@ -742,11 +742,39 @@ public class RunnerContractTests
         var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
         var start = yaml.IndexOf("if [ \"$AGENT_ACTION\" = \"write-regression-test\" ] || [ \"$AGENT_ACTION\" = \"generate-test-data\" ]; then", StringComparison.Ordinal);
         start.Should().BeGreaterThan(0, "the reproduction actions are matched in the instructions step");
-        var elseAt = yaml.IndexOf("\n                else\n", start, StringComparison.Ordinal);
+        var elseAt = yaml.IndexOf("\n                el", start, StringComparison.Ordinal);
         var branch = yaml[start..elseAt];
 
         branch.Should().Contain("Leave it failing").And.Contain("Do not make it pass").And.Contain("Do not fix it");
         branch.Should().NotContain("make them pass");
         yaml[elseAt..].Should().Contain("Run the repo's tests and make them pass.", "other write runs keep the generic step");
+    }
+
+    [Test]
+    public void DebugFixRuns_GetTheChecklistAndReceiptInstructions()
+    {
+        // The SaaS debugging fix (developer / implement-fix, plan kind debug-fix) runs in the
+        // runner, which commits; it must record the checklist evidence in .tamma/report.json.
+        var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
+        var start = yaml.IndexOf("elif [ \"$AGENT_ACTION\" = \"implement-fix\" ] && [ \"$(jq -r '.kind // \"\"' \"$PLAN_SLICE\" 2>/dev/null)\" = \"debug-fix\" ]; then", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0, "debug-fix runs are matched in the instructions step");
+        var elseAt = yaml.IndexOf("\n                else\n", start, StringComparison.Ordinal);
+        var branch = yaml[start..elseAt];
+
+        branch.Should().Contain("root cause").And.Contain("checklist").And.Contain("afterTheFix")
+            .And.Contain(".tamma/report.json").And.Contain("regression test").And.Contain("the runner does that");
+        Tamma.Core.Debugging.DebugFixRun.FixPlanKind.Should().Be("debug-fix");
+    }
+
+    [Test]
+    public void ADebugFixThatDeletesTheRegressionTest_FailsTheRunAndPushesNothing()
+    {
+        // A fix that removed the regression test would turn CI green without fixing anything.
+        var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
+        var agentStep = yaml[yaml.IndexOf("- name: Run coding agent", StringComparison.Ordinal)..yaml.IndexOf("- name: Commit and push", StringComparison.Ordinal)];
+        agentStep.Should().Contain("= \"debug-fix\" ]; then")
+            .And.Contain(".regressionTestFiles // [] | .[] | strings")
+            .And.Contain("regression-test-removed:")
+            .And.Contain("exit 1");
     }
 }

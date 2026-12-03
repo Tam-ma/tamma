@@ -41,7 +41,7 @@ Triggers CI on a branch, waits for the result, and runs the quality gate (covera
 | `SessionId` | Guid | Session |
 | `SkillLevel` | int | Default 3; sets gate thresholds |
 | `tenantId` | string | Tenant scope for the CI trigger and the CI wait |
-| `maxRetries` | int | Optional; default 3 fix attempts |
+| `maxRetries` | int | Optional; default 3 fix attempts. `1` turns the auto-fix off ([Debugging](Workflow-Debugging) does this; its fix is a runner run) |
 
 ## Outputs
 
@@ -53,6 +53,8 @@ Triggers CI on a branch, waits for the result, and runs the quality gate (covera
 | `escalated` | `true` on an escalation |
 | `escalationReason` | `critical-quality-failure`, `retry-budget-exhausted`, `ci-timeout`, `ci-trigger-failed` or `autofix-no-op` |
 | `ciUnsupported` | `true` when the platform cannot dispatch CI |
+| `headSha` | The commit the CI run ran on, as the platform reports it through the poller or the CI webhook (empty when unknown). [Debugging](Workflow-Debugging) checks it is the fix commit |
+| `ciConclusion` | The platform's own verdict for the run (`success`, `failure`, `cancelled`, ...). [Debugging](Workflow-Debugging) judges its fix and its regression test by it |
 
 ## Dispatches
 

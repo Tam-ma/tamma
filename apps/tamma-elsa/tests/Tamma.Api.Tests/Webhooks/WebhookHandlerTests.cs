@@ -203,7 +203,7 @@ public class WebhookHandlerTests
         var handler = BuildCiHandler(PlatformKind.GitHub, "workflow_run.completed");
 
         var evt = Event(PlatformKind.GitHub, "workflow_run", "completed",
-            """{"action":"completed","workflow_run":{"id":42,"status":"completed","conclusion":"success"},"repository":{"full_name":"acme/widgets"}}""",
+            """{"action":"completed","workflow_run":{"id":42,"status":"completed","conclusion":"success","head_sha":"abc123"},"repository":{"full_name":"acme/widgets"}}""",
             tenantId: Tenant, repoFullName: "acme/widgets");
         await handler.HandleAsync(evt);
 
@@ -212,6 +212,7 @@ public class WebhookHandlerTests
         body.GetProperty("bookmarkId").GetString().Should().Be("bm-1");
         body.GetProperty("status").GetString().Should().Be("success");
         body.GetProperty("buildPassed").GetBoolean().Should().BeTrue();
+        body.GetProperty("headSha").GetString().Should().Be("abc123", "debugging checks CI ran on the fix commit");
 
         _events.Appended.Should().ContainSingle()
             .Which.Type.Should().Be("CI.WAIT.RESUMED");
@@ -272,7 +273,7 @@ public class WebhookHandlerTests
         var handler = BuildCiHandler(PlatformKind.GitLab, "pipeline");
 
         var evt = Event(PlatformKind.GitLab, "pipeline", null,
-            """{"object_attributes":{"id":9001,"status":"success"},"project":{"path_with_namespace":"group/app"}}""",
+            """{"object_attributes":{"id":9001,"status":"success","sha":"def456"},"project":{"path_with_namespace":"group/app"}}""",
             tenantId: Tenant, repoFullName: "group/app");
         await handler.HandleAsync(evt);
 
@@ -280,6 +281,7 @@ public class WebhookHandlerTests
         var body = JsonDocument.Parse(_engine.Posts.Single().Body).RootElement;
         body.GetProperty("runId").GetString().Should().Be("9001");
         body.GetProperty("buildPassed").GetBoolean().Should().BeTrue();
+        body.GetProperty("headSha").GetString().Should().Be("def456");
     }
 
     [Test]

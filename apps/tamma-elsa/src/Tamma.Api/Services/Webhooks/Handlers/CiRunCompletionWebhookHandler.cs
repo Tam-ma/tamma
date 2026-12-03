@@ -77,7 +77,7 @@ public sealed class CiRunCompletionWebhookHandler : IWebhookHandler
     {
         ArgumentNullException.ThrowIfNull(evt);
 
-        if (!TryExtractTerminalRun(evt, out var runId, out var conclusion))
+        if (!TryExtractTerminalRun(evt, out var runId, out var conclusion, out var headSha))
         {
             // In-flight update (queued / in_progress) or unparseable payload —
             // nothing to wake. The poller/timeout SLA still owns the wait.
@@ -142,6 +142,8 @@ public sealed class CiRunCompletionWebhookHandler : IWebhookHandler
                     runId = wait.RunId,
                     status = conclusion,
                     buildPassed,
+                    // The commit the run ran on: the debugging workflow checks it is the fix commit.
+                    headSha,
                 },
                 Json, ct).ConfigureAwait(false);
 
@@ -192,10 +194,11 @@ public sealed class CiRunCompletionWebhookHandler : IWebhookHandler
     /// Returns false for non-terminal updates and unparseable bodies.
     /// </summary>
     internal static bool TryExtractTerminalRun(
-        PlatformWebhookEvent evt, out string runId, out string conclusion)
+        PlatformWebhookEvent evt, out string runId, out string conclusion, out string headSha)
     {
         runId = "";
         conclusion = "";
+        headSha = "";
         var root = evt.ParsedJson;
         if (root.ValueKind != JsonValueKind.Object) return false;
 
@@ -227,6 +230,8 @@ public sealed class CiRunCompletionWebhookHandler : IWebhookHandler
                     : null;
                 if (string.IsNullOrEmpty(concl)) return false; // still running
                 conclusion = concl;
+                headSha = run.TryGetProperty("head_sha", out var sha) && sha.ValueKind == JsonValueKind.String
+                    ? sha.GetString() ?? "" : "";
                 return true;
             }
 
@@ -257,6 +262,8 @@ public sealed class CiRunCompletionWebhookHandler : IWebhookHandler
                     return false; // running / pending — not a wake
                 }
                 conclusion = status;
+                headSha = attrs.TryGetProperty("sha", out var sha) && sha.ValueKind == JsonValueKind.String
+                    ? sha.GetString() ?? "" : "";
                 return true;
             }
 

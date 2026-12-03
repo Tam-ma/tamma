@@ -205,7 +205,7 @@ public sealed class GitHubActionsPlatformClientTests
             """
             { "id": 900, "status": "completed", "conclusion": "success", "html_url": "u",
               "created_at": "2026-08-07T10:00:00Z", "updated_at": "2026-08-07T10:09:00Z",
-              "run_started_at": "2026-08-07T10:00:30Z" }
+              "run_started_at": "2026-08-07T10:00:30Z", "head_sha": "abc123" }
             """);
 
         var result = await client.GetRunStatusAsync("o", "r", "900");
@@ -214,6 +214,7 @@ public sealed class GitHubActionsPlatformClientTests
         run.Status.Should().Be("completed");
         run.Conclusion.Should().Be("success");
         run.CompletedAt.Should().NotBeNull();
+        run.HeadSha.Should().Be("abc123", "debugging checks CI ran on the fix commit");
     }
 
     [Test]

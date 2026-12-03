@@ -82,6 +82,10 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
         var runError = builder.WithVariable<string>("RunError", "").Persisted();
         var runReport = builder.WithVariable<string>("RunReport", "").Persisted();
         var runCommit = builder.WithVariable<string>("RunCommit", "").Persisted();
+        var runFiles = builder.WithVariable<string>("RunFiles", "").Persisted();
+        // The failing test the reproduction committed: debugging runs CI on it and fixes on top.
+        var reproCommit = builder.WithVariable<string>("ReproCommit", "").Persisted();
+        var reproFilesJson = builder.WithVariable<string>("ReproFilesJson", "[]").Persisted();
         var telemetryStep = builder.WithVariable<string>("TelemetryStep", "").Persisted();
         var evidence = builder.WithVariable<string>("Evidence", "").Persisted();
         var missingSignal = builder.WithVariable<string>("MissingSignal", "").Persisted();
@@ -338,6 +342,9 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
             var r = withoutDataResult.Get(ctx);
             childFinding.Set(ctx, ReadInt(r, "findingIssue"));
             reproduction.Set(ctx, ReadString(r, "reproduction"));
+            reproCommit.Set(ctx, ReadString(r, "regressionCommitSha"));
+            var childFiles = ReadString(r, "regressionTestFilesJson");
+            reproFilesJson.Set(ctx, string.IsNullOrWhiteSpace(childFiles) ? "[]" : childFiles);
             return ReadFlag(r, "success");
         }) { Id = "WithoutDataOk", Name = "Reproduced Locally?" };
         withoutDataOk.SetDisplayText("Reproduced Locally?");
@@ -366,6 +373,7 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
             ErrorMessage = new Output<string?>(runError),
             ReportJson = new Output<string?>(runReport),
             CommitSha = new Output<string>(runCommit),
+            FilesChangedJson = new Output<string>(runFiles),
         };
         reproduceRun.SetDisplayText("Reproduce Locally (agent run)");
 
@@ -382,7 +390,13 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
                     ? (string.IsNullOrWhiteSpace(runError.Get(ctx)) ? "the run gave no readable report" : runError.Get(ctx)!)
                     : r.How);
                 // Reproduced means a failing test was committed; a run that committed nothing is not one.
-                var committed = !string.IsNullOrWhiteSpace(runCommit.Get(ctx));
+                var files = DebugFixRun.ParseFiles(runFiles.Get(ctx));
+                var committed = !string.IsNullOrWhiteSpace(runCommit.Get(ctx)) && files.Count > 0;
+                if (r?.Reproduced == true && committed)
+                {
+                    reproCommit.Set(ctx, runCommit.Get(ctx)!.Trim());
+                    reproFilesJson.Set(ctx, System.Text.Json.JsonSerializer.Serialize(files));
+                }
                 runCommit.Set(ctx, "");
                 return (object)(r?.Reproduced == true && committed);
             }),
@@ -430,13 +444,29 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
                 ["branchName"] = branchName.Get(ctx),
                 ["skillLevel"] = 5,
                 ["tenantId"] = tenantId.Get(ctx),
+                // The fix is an agent run on this branch, filed against this issue.
+                ["issueNumber"] = issueNumber.Get(ctx),
+                ["issueTitle"] = issueTitle.Get(ctx),
+                ["conventions"] = conventions.Get(ctx),
+                // The failing test already committed (local or prod path); empty on dev/qa/staging,
+                // where debugging writes and commits one itself.
+                ["regressionTestFilesJson"] = reproFilesJson.Get(ctx) ?? "[]",
+                ["regressionCommitSha"] = reproCommit.Get(ctx) ?? "",
             }),
             WaitForCompletion = new(true),
             Result = new(debugResult),
         };
         diagnose.SetDisplayText("Diagnose And Fix (debugging)");
 
-        var debugOk = new FlowDecision(ctx => ReadFlag(debugResult.Get(ctx), "success")) { Id = "DebuggingResolved", Name = "Resolved?" };
+        // Resolved only when debugging committed a fix and CI passed on that commit; otherwise
+        // its reason (no commit, CI on another commit, missing evidence...) goes into the detail.
+        var debugWhy = builder.WithVariable<string>("DebugWhy", "").Persisted();
+        var debugOk = new FlowDecision(ctx =>
+        {
+            var resolved = DebuggingWorkflow.IsResolved(debugResult.Get(ctx));
+            debugWhy.Set(ctx, resolved ? "" : DebuggingWorkflow.DescribeEscalation(debugResult.Get(ctx)));
+            return resolved;
+        }) { Id = "DebuggingResolved", Name = "Resolved?" };
         debugOk.SetDisplayText("Resolved?");
         // A missing signal the telemetry run named becomes a finding either way.
         var setResolved = End("SetResolved", "Resolved", DebugFlows.Status.Resolved, Reason.Resolved, BlindSpot);
@@ -480,6 +510,14 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
             return own > 0 ? own : childFinding.Get(ctx);
         }
 
+        string Detail(ExpressionExecutionContext ctx)
+        {
+            var d = DetailFor(reason.Get(ctx) ?? "", environment.Get(ctx));
+            return reason.Get(ctx) == Reason.Escalated && !string.IsNullOrWhiteSpace(debugWhy.Get(ctx))
+                ? $"{d}: {debugWhy.Get(ctx)}"
+                : d;
+        }
+
         var outputs = new Sequence
         {
             Id = "SetDebugByEnvironmentOutputs",
@@ -490,8 +528,8 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "SetDbeStatus", OutputName = new("status"), OutputValue = new(ctx => (object)status.Get(ctx)) }, "Set Status"),
                 WithLabel(new SetOutput { Id = "SetDbeEnvironment", OutputName = new("environment"), OutputValue = new(ctx => (object)environment.Get(ctx)) }, "Set Environment"),
                 WithLabel(new SetOutput { Id = "SetDbeFinding", OutputName = new("findingIssue"), OutputValue = new(ctx => (object)FindingIssue(ctx)) }, "Set Finding Issue"),
-                WithLabel(new SetOutput { Id = "SetDbeDetail", OutputName = new("detail"), OutputValue = new(ctx => (object)DetailFor(reason.Get(ctx) ?? "", environment.Get(ctx))) }, "Set Detail"),
-                WithLabel(new SetOutput { Id = "SetDbeError", OutputName = new("error"), OutputValue = new(ctx => (object)(status.Get(ctx) == DebugFlows.Status.Resolved ? "" : DetailFor(reason.Get(ctx) ?? "", environment.Get(ctx)))) }, "Set Error"),
+                WithLabel(new SetOutput { Id = "SetDbeDetail", OutputName = new("detail"), OutputValue = new(ctx => (object)Detail(ctx)) }, "Set Detail"),
+                WithLabel(new SetOutput { Id = "SetDbeError", OutputName = new("error"), OutputValue = new(ctx => (object)(status.Get(ctx) == DebugFlows.Status.Resolved ? "" : Detail(ctx))) }, "Set Error"),
             },
         };
         outputs.SetDisplayText("Set Outputs");

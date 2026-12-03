@@ -45,7 +45,8 @@ namespace Tamma.ElsaServer.Workflows;
 /// <para>Inputs: <c>repository, issueNumber, issueTitle, branchName, baseBranch, symptom,
 /// evidence, environment, conventions, tenantId</c>. Outputs: <c>success</c>,
 /// <c>status</c> (reproduced | not-reproduced | leak | failed), <c>reproduction</c>,
-/// <c>findingIssue</c>, <c>detail</c>, <c>error</c>.</para>
+/// <c>regressionCommitSha</c> and <c>regressionTestFilesJson</c> (the committed failing test,
+/// when reproduced), <c>findingIssue</c>, <c>detail</c>, <c>error</c>.</para>
 /// </summary>
 [ResumeBehavior(ResumeMode.BookmarkSuspend, SuspendActivities = new[] { typeof(WaitForAgentRunActivity) })]
 public class DebugWithoutDataWorkflow : WorkflowBase
@@ -75,6 +76,7 @@ public class DebugWithoutDataWorkflow : WorkflowBase
         var runError = builder.WithVariable<string>("RunError", "").Persisted();
         var runReport = builder.WithVariable<string>("RunReport", "").Persisted();
         var runCommit = builder.WithVariable<string>("RunCommit", "").Persisted();
+        var runFiles = builder.WithVariable<string>("RunFiles", "").Persisted();
         var rebuildJson = builder.WithVariable<string>("RebuildJson", "").Persisted();
         var tries = builder.WithVariable<int>("Tries", 0).Persisted();
         var reproNotes = builder.WithVariable<string>("ReproNotes", "").Persisted();
@@ -156,6 +158,7 @@ public class DebugWithoutDataWorkflow : WorkflowBase
                 ErrorMessage = new Output<string?>(runError),
                 ReportJson = new Output<string?>(runReport),
                 CommitSha = new Output<string>(runCommit),
+                FilesChangedJson = new Output<string>(runFiles),
             };
             run.SetDisplayText(name);
             return run;
@@ -293,7 +296,8 @@ public class DebugWithoutDataWorkflow : WorkflowBase
             AgentRole.Tester.ToWire(), AgentAction.WriteRegressionTest.ToWire(),
             ctx => branchName.Get(ctx), ctx => DebugFlows.RegressionPlanJson(symptom.Get(ctx), reproNotes.Get(ctx)), "test");
         // A run that committed nothing wrote no test, so it is not a pass.
-        var regressionOk = new FlowDecision(ctx => runOk.Get(ctx) && !string.IsNullOrWhiteSpace(runCommit.Get(ctx)))
+        var regressionOk = new FlowDecision(ctx => runOk.Get(ctx) && !string.IsNullOrWhiteSpace(runCommit.Get(ctx))
+                                                   && DebugFixRun.ParseFiles(runFiles.Get(ctx)).Count > 0)
             { Id = "RegressionTestOk", Name = "Test Written?" };
         regressionOk.SetDisplayText("Test Written?");
 
@@ -338,6 +342,9 @@ public class DebugWithoutDataWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "SetDwdSuccess", OutputName = new("success"), OutputValue = new(ctx => (object)(status.Get(ctx) == DebugFlows.ReproStatus.Reproduced)) }, "Set Success"),
                 WithLabel(new SetOutput { Id = "SetDwdStatus", OutputName = new("status"), OutputValue = new(ctx => (object)status.Get(ctx)) }, "Set Status"),
                 WithLabel(new SetOutput { Id = "SetDwdReproduction", OutputName = new("reproduction"), OutputValue = new(ctx => (object)(status.Get(ctx) == DebugFlows.ReproStatus.Reproduced ? reproNotes.Get(ctx) ?? "" : "")) }, "Set Reproduction"),
+                // The committed regression test, so debugging runs CI on it instead of writing another.
+                WithLabel(new SetOutput { Id = "SetDwdRegressionCommit", OutputName = new("regressionCommitSha"), OutputValue = new(ctx => (object)(status.Get(ctx) == DebugFlows.ReproStatus.Reproduced ? runCommit.Get(ctx) ?? "" : "")) }, "Set Regression Commit"),
+                WithLabel(new SetOutput { Id = "SetDwdRegressionFiles", OutputName = new("regressionTestFilesJson"), OutputValue = new(ctx => (object)(status.Get(ctx) == DebugFlows.ReproStatus.Reproduced ? System.Text.Json.JsonSerializer.Serialize(DebugFixRun.ParseFiles(runFiles.Get(ctx))) : "[]")) }, "Set Regression Test Files"),
                 WithLabel(new SetOutput { Id = "SetDwdFinding", OutputName = new("findingIssue"), OutputValue = new(ctx => (object)CiHealthPlan.FirstIssueNumber(findingNumbersJson.Get(ctx))) }, "Set Finding Issue"),
                 WithLabel(new SetOutput { Id = "SetDwdDetail", OutputName = new("detail"), OutputValue = new(ctx => (object)(detail.Get(ctx) ?? "")) }, "Set Detail"),
                 WithLabel(new SetOutput { Id = "SetDwdError", OutputName = new("error"), OutputValue = new(ctx => (object)(status.Get(ctx) == DebugFlows.ReproStatus.Reproduced ? "" : detail.Get(ctx) ?? "")) }, "Set Error"),
