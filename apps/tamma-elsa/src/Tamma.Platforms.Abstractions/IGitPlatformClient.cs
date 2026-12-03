@@ -417,6 +417,12 @@ public interface IGitPlatformClient
         string owner, string repoName, string prNumber, CancellationToken ct = default)
         => Task.FromResult(PlatformResult<IReadOnlyList<PullRequestReview>>.FromError(Unsupported("review listing")));
 
+    /// <summary>List the names in one directory of a repository at a ref (project-setup's stack
+    /// suggestion reads the root). Drivers without it answer <c>capability_unsupported</c>.</summary>
+    Task<PlatformResult<IReadOnlyList<RepoEntry>>> ListDirectoryAsync(
+        string owner, string repoName, string path, string @ref, CancellationToken ct = default)
+        => Task.FromResult(PlatformResult<IReadOnlyList<RepoEntry>>.FromError(Unsupported("directory listing")));
+
     /// <summary>Upper bound on comment pages a paging driver reads for one issue (100 per page
     /// on GitHub and GitLab). A thread longer than that fails loudly rather than being read
     /// partially. Gitea/Forgejo return the whole thread in one response and do not page.</summary>
