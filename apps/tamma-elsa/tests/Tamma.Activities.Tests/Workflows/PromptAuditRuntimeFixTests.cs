@@ -41,46 +41,15 @@ public class PromptAuditRuntimeFixTests
     }
 
     // ---------------- Debugging applies the fix with implement-fix ----------------
+    // (in the customer's runner, which commits to the branch: see DebuggingWorkflowTests)
 
     [Test]
-    public void ApplyFix_Variables_CoverTheImplementFixTemplate()
+    public void ApplyFix_RunsImplementFix_InTheRunner_NotTheApiWorkspace()
     {
+        TaxonomyDriftBuildTests.MaterializeDispatchInput(nameof(DebuggingWorkflow), "applyFix")
+            .Should().BeNull("applyFix is no longer an llm-call dispatch with file tools in the API's workspace");
         var cell = SystemPrompts.GetRoleAction("developer", "implement-fix")!;
-        var vars = DebuggingWorkflow.BuildApplyFixVariables(null, null, null, null, null, null, null, null, 0);
-
-        cell.Variables.Except(new[] { "conventions" }).Should().BeSubsetOf(vars.Keys);
-        vars["attemptNumber"].Should().Be(1);
-    }
-
-    [Test]
-    public void ApplyFix_Variables_CarryTheHypothesisAndTheFailures()
-    {
-        var h = new Hypothesis
-        {
-            Description = "off-by-one in the page loop", SuggestedFix = "use < instead of <=",
-            AffectedFiles = new() { "src/Pager.cs" },
-        };
-        var vars = DebuggingWorkflow.BuildApplyFixVariables(
-            "Issue: pages repeat", h, null, "IndexOutOfRange", "1 failed", "standard", "o/r", "fix/x", 2);
-
-        vars["workItemJson"].Should().Be("Issue: pages repeat");
-        vars["currentTask"].ToString().Should().Contain("off-by-one in the page loop")
-            .And.Contain("use < instead of <=").And.Contain("src/Pager.cs");
-        vars["issuesJson"].ToString().Should().Contain("IndexOutOfRange").And.Contain("1 failed");
-        vars["branch"].Should().Be("fix/x");
-        vars["attemptNumber"].Should().Be(2);
-    }
-
-    [Test]
-    public void ApplyFix_DispatchesImplementFix_WithTools()
-    {
-        var input = TaxonomyDriftBuildTests.MaterializeDispatchInput(nameof(DebuggingWorkflow), "applyFix");
-
-        input.Should().NotBeNull();
-        input!["action"].Should().Be(AgentAction.ImplementFix.ToWire());
-        input["enableTools"].Should().Be(true);
-        input["variables"].Should().BeAssignableTo<IDictionary<string, object>>()
-            .Which.Should().ContainKeys("workItemJson", "currentTask", "issuesJson");
+        cell.Template.Should().Contain(".tamma/report.json", "the cell tells the run to write the receipt the plan asks for");
     }
 
     [Test]

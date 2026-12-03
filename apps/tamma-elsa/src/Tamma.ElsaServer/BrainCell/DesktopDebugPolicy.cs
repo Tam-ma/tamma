@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Tamma.Activities.BrainCell;
+using Tamma.Core.Debugging;
 
 namespace Tamma.ElsaServer.BrainCell;
 
@@ -173,24 +174,18 @@ public static partial class DesktopDebugPolicy
     public const string Removed = "removed";
     public const string Kept = "kept";
 
-    public const string CheckDone = "done";
-    public const string CheckFailed = "failed";
-    public const string CheckUnavailable = "unavailable";
-    public const string CheckNotApplicable = "not_applicable";
+    public const string CheckDone = DebugChecklist.Done;
+    public const string CheckFailed = DebugChecklist.Failed;
+    public const string CheckUnavailable = DebugChecklist.Unavailable;
+    public const string CheckNotApplicable = DebugChecklist.NotApplicable;
 
     public const string Confirmed = "confirmed";
     public const string RuledOutResult = "ruled_out";
     public const string Inconclusive = "inconclusive";
 
-    /// <summary>Ways a fix hides the symptom instead of removing its cause. Any one rejects the fix.</summary>
-    public static readonly IReadOnlySet<string> MaskingCodes = new HashSet<string>(StringComparer.Ordinal)
-    {
-        "catch_all",          // a broad catch / error swallow around the failing path
-        "disabled_feature",   // the feature, route or flag that fails is turned off
-        "skipped_test",       // a test is skipped, deleted or excluded
-        "weakened_test",      // an assertion is loosened so it no longer checks the behaviour
-        "symptom_suppressed", // the error, log or status is hidden without fixing the cause
-    };
+    /// <summary>Ways a fix hides the symptom instead of removing its cause. Any one rejects the fix.
+    /// Shared with the SaaS <c>debugging</c> fix run (<see cref="DebugChecklist"/>).</summary>
+    public static readonly IReadOnlySet<string> MaskingCodes = DebugChecklist.MaskingCodes;
 
     /// <summary>
     /// The checks each stage must report, and which of them must have run (<c>done</c> or
@@ -206,13 +201,9 @@ public static partial class DesktopDebugPolicy
             // temporary traces or log lines at the suspect boundaries; request ids to correlate
             [Instrument] = (new[] { "instrumentation", "request_ids" }, new[] { "instrumentation" }),
             [Reproduce] = (new[] { "repro" }, new[] { "repro" }),
-            // loud, handled failure at the root cause; the logging that would have shown the bug;
-            // a trace or metric if the path needed one; the regression test; failure-path tests
-            [Fix] = (new[] { "error_handling", "logging", "tracing", "regression_test", "failure_path_tests" },
-                     new[] { "error_handling", "logging", "regression_test", "failure_path_tests" }),
-            // the repro in the target runtime; the logs again (error gone, no new noise, no
-            // secrets); the data (no corrupted records left); the trace shows the fixed path
-            [Verify] = (new[] { "repro", "logs", "data", "traces" }, new[] { "repro", "logs" }),
+            // The fix and verify checklists are shared with the SaaS debugging fix run (DebugChecklist).
+            [Fix] = (DebugChecklist.FixReport.ToArray(), DebugChecklist.FixMustRun.ToArray()),
+            [Verify] = (DebugChecklist.VerifyReport.ToArray(), DebugChecklist.VerifyMustRun.ToArray()),
         };
 
     /// <summary>Every check code a receipt may name.</summary>

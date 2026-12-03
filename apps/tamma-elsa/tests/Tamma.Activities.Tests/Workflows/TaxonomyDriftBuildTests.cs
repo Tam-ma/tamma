@@ -133,7 +133,8 @@ public class TaxonomyDriftBuildTests
         "ClarifyingQuestionsWorkflow",  // Story 3.5: dispatches clarify-requirements (generate questions) + incorporate-answers
         "ContextGatheringWorkflow",
         "DebugDiagnosisWorkflow",        // Story 39-15: the (senior_developer, debug-rootcause) pair is dispatched via its document-lifecycle binding, discovered by the lifecycle-binding walk (D4)
-        "DebuggingWorkflow",             // dispatches (developer, implement-fix) via applyFix; AIDiagnosis migrated to the debug-diagnosis binding
+        // DebuggingWorkflow left this set: its regression test and fix are runner runs
+        // (WaitForAgentRunActivity) that commit to the branch, not llm-call dispatches.
         "DeploymentPipelineWorkflow",
         "IssueDecompositionWorkflow",   // Story 39-12: the pair is now dispatched via its document-lifecycle binding (producerRole/producerAction inputs), discovered by the lifecycle-binding walk (D5)
         // MentorshipWorkflow left this set: its plan now goes through plan-generation (the

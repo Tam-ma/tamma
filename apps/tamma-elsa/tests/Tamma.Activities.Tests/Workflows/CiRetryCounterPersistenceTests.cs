@@ -118,9 +118,13 @@ public class CiRetryCounterPersistenceTests
             c.Source.Activity.Id == "IncrCiRetry" &&
             c.Target.Activity.Id == "DispatchCiDebugging");
 
-        // DispatchCiDebugging -> DispatchTestingPipeline (loop back)
+        // DispatchCiDebugging -> CiDebuggerResolved True -> DispatchTestingPipeline (loop back)
         var loopBack = _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "DispatchCiDebugging" &&
+            c.Target.Activity.Id == "CiDebuggerResolved") &&
+            _flowchart.Connections.Any(c =>
+            c.Source.Activity.Id == "CiDebuggerResolved" &&
+            c.Source.Port == "True" &&
             c.Target.Activity.Id == "DispatchTestingPipeline");
 
         // CiRetryGuard False -> CiRetryFinishFail (exhausted)

@@ -345,7 +345,8 @@ internal sealed class GitLabActionsClient : IGitPlatformActionsClient
             HtmlUrl: pipeline.WebUrl ?? string.Empty,
             StartedAt: pipeline.CreatedAt,
             CompletedAt: pipeline.FinishedAt,
-            RawMetadata: metadata);
+            RawMetadata: metadata,
+            HeadSha: string.IsNullOrEmpty(pipeline.Sha) ? null : pipeline.Sha);
     }
 
     private static WorkflowJob MapJob(GitLabJob job)

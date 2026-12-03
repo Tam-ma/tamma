@@ -12,16 +12,17 @@ Line references without a path point into the source file above.
 
 ## Purpose
 
-Runs the [Testing Pipeline](Workflow-Testing-Pipeline). When it fails, [Debugging](Workflow-Debugging) gets the error and the pipeline runs again. Default budget: 3 debug rounds (line 67). The counter resets on every start.
+Runs the [Testing Pipeline](Workflow-Testing-Pipeline). When it fails, [Debugging](Workflow-Debugging) gets the error and the pipeline runs again. Default budget: 3 debug rounds (line 71). The counter resets on every start.
 
 ## Steps
 
-1. **Init Inputs** (line 79). Resets the retry count to 0.
-2. **Testing Pipeline** (line 110). A new session id each time; sends `tenantId`.
-3. **Tests Passed?** (line 139), reading the child's `passed`. Yes → pass outputs.
-4. **CI Dispatch Unsupported?** (line 156). The child returned `ciUnsupported = true` → finish with `ciUnsupported = true`. No retry, since the answer would be the same.
-5. **Retries left?** (line 177). No → failure outputs.
-6. Retry + 1 → **Debug CI Failure** (line 197, `debugContextMode = RuntimeError`, the test error output, the previous diagnosis id) → back to step 2.
+1. **Init Inputs** (line 82). Resets the retry count to 0.
+2. **Testing Pipeline** (line 113). A new session id each time; sends `tenantId`.
+3. **Tests Passed?** (line 142), reading the child's `passed`. Yes → pass outputs.
+4. **CI Dispatch Unsupported?** (line 159). The child returned `ciUnsupported = true` → finish with `ciUnsupported = true`. No retry, since the answer would be the same.
+5. **Retries left?** (line 180). No → failure outputs.
+6. Retry + 1 → **Debug CI Failure** (line 200, `debugContextMode = RuntimeError`, the test error output, the issue number, the previous diagnosis id). The fix is an agent run on this branch that commits; see [Debugging](Workflow-Debugging).
+7. **Debugger Resolved?** (line 231). Yes (the fix was committed and CI passed on that commit) → back to step 2. No → finish with `debugEscalated = true` and the debugger's reason in `errorMessage`, for example `CI debugging escalated: fix-no-commit: the fix run committed nothing to the branch`.
 
 ## Inputs
 
@@ -40,7 +41,8 @@ Runs the [Testing Pipeline](Workflow-Testing-Pipeline). When it fails, [Debuggin
 |--------|-------------|
 | `passed` | `true` only when the Testing Pipeline passed |
 | `ciUnsupported` | `true` when the platform cannot dispatch CI |
-| `errorMessage` | Empty on pass; otherwise a fixed message |
+| `errorMessage` | Empty on pass; the debugger's reason when it escalated; otherwise a fixed message |
+| `debugEscalated` | `true` when the debugger escalated (set only then) |
 | `ciRetryCount` | Debug rounds used |
 
 ## Dispatches
@@ -56,9 +58,8 @@ None of its own. The children emit theirs.
 
 ## Known gaps
 
-- The debugging result is not checked (line 197). Unlike [TDD With Debug Retry](Workflow-TDD-With-Debug-Retry), an escalated debug run still loops back to testing.
 - Every non-pass is retried, including a CI timeout or a critical gate failure.
-- The failure output is a fixed string, `CI debug retry limit reached (N attempts)`. The Testing Pipeline's `escalationReason` is not passed up.
+- When the retries run out, the failure output is a fixed string, `CI debug retry limit reached (N attempts)`. The Testing Pipeline's `escalationReason` is not passed up.
 
 ---
 

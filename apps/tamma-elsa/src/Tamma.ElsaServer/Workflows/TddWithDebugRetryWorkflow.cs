@@ -298,6 +298,8 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
                 ["branchName"] = branchName.Get(ctx),
                 ["skillLevel"] = skillLevel.Get(ctx),
                 ["tenantId"] = tenantId.Get(ctx),
+                // The fix is an agent run on the branch, filed against this issue.
+                ["issueNumber"] = issueNumber.Get(ctx),
                 // Story 39-15 (D4) — capture the prior attempt's typed diagnosis id (additive
                 // debugging output) so attempt N's Diagnosis supersedes N-1's (the time-travel
                 // lineage). Empty on the first attempt; carried from the previous debugResult after.
@@ -314,15 +316,9 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         // fix). True here => escalated => short-circuit to a loud failure instead of
         // looping back and burning a retry on a known-unfixable failure (cap. 9).
         // ================================================================
-        var debuggerEscalated = new FlowDecision(ctx =>
-        {
-            var result = debugResult.Get(ctx);
-            // Escalated when the debugger explicitly reported success=false.
-            if (result != null && result.TryGetValue("success", out var s))
-                return !(s is true || s?.ToString() == "True");
-            // No usable result => treat as escalated (don't loop on an unknown).
-            return result == null;
-        })
+        // Resolved only when the debugger reported success=true, which it sets only after CI
+        // passed on the commit its fix pushed. Anything else (including no result) escalates.
+        var debuggerEscalated = new FlowDecision(ctx => !DebuggingWorkflow.IsResolved(debugResult.Get(ctx)))
         { Id = "DebuggerEscalated", Name = "Debugger Escalated?" };
         debuggerEscalated.SetDisplayText("Debugger Escalated?");
 
@@ -330,7 +326,13 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
         {
             Id = "SetReasonEscalated", Name = "Set Reason Escalated",
             Variable = finishReason,
-            Value = new Input<object?>(_ => (object)TddDebugEvents.ReasonDebuggerEscalated)
+            Value = new Input<object?>(ctx =>
+            {
+                // The caller sees why the debugger did not resolve it (no commit, CI on another
+                // commit, missing evidence...), not only the TDD error that started it.
+                lastTddError.Set(ctx, BuildEscalationDetail(debugResult.Get(ctx), lastTddError.Get(ctx)));
+                return (object)TddDebugEvents.ReasonDebuggerEscalated;
+            })
         };
         setReasonEscalated.SetDisplayText("Set Reason Escalated");
 
@@ -511,6 +513,16 @@ public class TddWithDebugRetryWorkflow : WorkflowBase
     /// debugger escalation, and ALWAYS surfacing the underlying detail. Exposed for
     /// unit testing.
     /// </summary>
+    /// <summary>
+    /// The error a debugger escalation reports: the debugger's reason and detail, then the TDD
+    /// error that started it. Pure; exposed for unit testing.
+    /// </summary>
+    public static string BuildEscalationDetail(IDictionary<string, object>? debugResult, string? lastTddError)
+    {
+        var why = DebuggingWorkflow.DescribeEscalation(debugResult);
+        return string.IsNullOrWhiteSpace(lastTddError) ? why : $"{why}. Last TDD error: {lastTddError}";
+    }
+
     public static string BuildFailureMessage(string finishReason, int attempts, int maxRetries, string lastError)
     {
         var detail = string.IsNullOrWhiteSpace(lastError) ? "TDD cycle failed" : lastError;

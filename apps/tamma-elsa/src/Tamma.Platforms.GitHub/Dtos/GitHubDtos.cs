@@ -230,6 +230,7 @@ internal sealed class GitHubWorkflowRunDto
     [JsonPropertyName("path")] public string? Path { get; set; }
     [JsonPropertyName("display_title")] public string? DisplayTitle { get; set; }
     [JsonPropertyName("head_branch")] public string? HeadBranch { get; set; }
+    [JsonPropertyName("head_sha")] public string? HeadSha { get; set; }
     [JsonPropertyName("created_at")] public DateTimeOffset CreatedAt { get; set; }
     [JsonPropertyName("updated_at")] public DateTimeOffset UpdatedAt { get; set; }
     [JsonPropertyName("run_started_at")] public DateTimeOffset? RunStartedAt { get; set; }

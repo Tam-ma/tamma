@@ -445,7 +445,8 @@ public sealed class GitHubActionsPlatformClient : IGitPlatformActionsClient
         RawMetadata: null,
         WorkflowPath: string.IsNullOrEmpty(dto.Path) ? null : dto.Path,
         Event: string.IsNullOrEmpty(dto.Event) ? null : dto.Event,
-        DisplayTitle: string.IsNullOrEmpty(dto.DisplayTitle) ? null : dto.DisplayTitle);
+        DisplayTitle: string.IsNullOrEmpty(dto.DisplayTitle) ? null : dto.DisplayTitle,
+        HeadSha: string.IsNullOrEmpty(dto.HeadSha) ? null : dto.HeadSha);
 
     private static string Encode(string s) => Uri.EscapeDataString(s);
 

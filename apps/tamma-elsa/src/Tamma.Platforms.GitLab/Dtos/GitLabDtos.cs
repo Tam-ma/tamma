@@ -179,6 +179,7 @@ internal sealed class GitLabPipeline
     public long Id { get; set; }
     public string? Status { get; set; }
     public string? Ref { get; set; }
+    public string? Sha { get; set; }
     public string? WebUrl { get; set; }
     public DateTimeOffset CreatedAt { get; set; }
     public DateTimeOffset? UpdatedAt { get; set; }

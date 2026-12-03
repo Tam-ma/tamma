@@ -57,6 +57,7 @@ The input is only redacted telemetry and the repo. This flow never reads prod ro
 | `success` | `true` only for `reproduced` |
 | `status` | `reproduced`, `not-reproduced`, `leak` or `failed` |
 | `reproduction` | How to run the reproduction (empty unless reproduced) |
+| `regressionCommitSha`, `regressionTestFilesJson` | The commit and files of the failing regression test (empty unless reproduced). [Debug By Environment](Workflow-Debug-By-Environment) hands them to [Debugging](Workflow-Debugging), which runs CI on that test instead of writing another |
 | `findingIssue` | The finding filed, or `0` |
 | `detail` / `error` | Why it ended. Never evidence text |
 

@@ -90,7 +90,8 @@ public static class CiWaitEndpoints
         int? FailedTests = null,
         double? CoveragePercentage = null,
         int? LintWarnings = null,
-        int? LintErrors = null);
+        int? LintErrors = null,
+        string? HeadSha = null);
 
     private static readonly JsonSerializerOptions PayloadJson = new()
     {
@@ -208,6 +209,7 @@ public static class CiWaitEndpoints
         if (request.CoveragePercentage is { } cp) input["CoveragePercentage"] = cp;
         if (request.LintWarnings is { } lw) input["LintWarnings"] = lw;
         if (request.LintErrors is { } le) input["LintErrors"] = le;
+        if (!string.IsNullOrWhiteSpace(request.HeadSha)) input["HeadSha"] = request.HeadSha.Trim();
 
         try
         {

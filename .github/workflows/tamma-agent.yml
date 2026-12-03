@@ -443,6 +443,15 @@ jobs:
                   echo "4. Write .tamma/report.json in the shape the role prompt gives."
                   echo "5. Do NOT commit, push, or open a pull request — the runner does that."
                   echo "6. Do NOT print secrets or environment variables."
+                elif [ "$AGENT_ACTION" = "implement-fix" ] && [ "$(jq -r '.kind // ""' "$PLAN_SLICE" 2>/dev/null)" = "debug-fix" ]; then
+                  # Debugging fix runs: fix at the root cause and prove it with a receipt Tamma checks.
+                  echo "1. Fix the defect the plan slice names at its root cause, as the role prompt describes. Nothing outside it."
+                  echo "2. Do every step in the plan slice's checklist, then every afterTheFix step. Record each one in the receipt with the commands you ran and a short summary of what they showed."
+                  echo "3. Keep the regression test on this branch (regressionTestFiles); add one if it is empty. Do not skip, weaken or delete a test."
+                  echo "4. Run the repo's tests and the reproduction; they must pass with the fix."
+                  echo "5. Write .tamma/report.json in the shape the plan slice gives. A step you could not do is unavailable or not_applicable, never left out."
+                  echo "6. Do NOT commit, push, or open a pull request — the runner does that."
+                  echo "7. Do NOT print secrets or environment variables."
                 else
                   if [ "$TASK" = "review-fix" ]; then
                     echo "1. The plan slice lists review threads on this pull request. Make the change each thread asks for — nothing outside them."

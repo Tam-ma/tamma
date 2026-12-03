@@ -23,8 +23,8 @@ Wraps [TDD Cycle](Workflow-TDD-Cycle) in a bounded retry loop. When a cycle fail
    - No → capture the child's error (line 227) → **TDD_DEBUG.CYCLE.FAILED** (line 235).
 4. **Attempts left?** (line 251).
    - No → `finishReason = tdd-not-converged` → **TDD_DEBUG.RETRY.EXHAUSTED** (line 365) → failure outputs.
-   - Yes → attempt + 1 → **TDD_DEBUG.DEBUG.ATTEMPTED** (line 271) → **Debugging** (line 288, `debugContextMode = TddFailure`, with the error and the previous diagnosis id).
-5. **Debugger Escalated?** (line 326). The debugger returned `success = false`, or no result → `finishReason = debugger-escalated` → **TDD_DEBUG.DEBUGGER.ESCALATED** (line 339) → failure outputs. Otherwise back to step 2.
+   - Yes → attempt + 1 → **TDD_DEBUG.DEBUG.ATTEMPTED** (line 271) → **Debugging** (line 288, `debugContextMode = TddFailure`, with the error, the issue number and the previous diagnosis id). The fix is an agent run on the branch that commits; see [Debugging](Workflow-Debugging).
+5. **Debugger Escalated?** (line 321). Anything but `success = true` (which the debugger sets only after CI passed on its fix commit), including no result → `finishReason = debugger-escalated`; the error becomes the debugger's reason and detail, then the last TDD error (`BuildEscalationDetail`) → **TDD_DEBUG.DEBUGGER.ESCALATED** (line 341) → failure outputs. Otherwise back to step 2.
 
 ## Inputs
 
@@ -43,7 +43,7 @@ Wraps [TDD Cycle](Workflow-TDD-Cycle) in a bounded retry loop. When a cycle fail
 | Output | Description |
 |--------|-------------|
 | `success` | `true` only when a TDD cycle passed |
-| `errorMessage` | The real failure detail; empty on success |
+| `errorMessage` | The real failure detail; on a debugger escalation, its reason and detail first (for example `fix-no-commit: the fix run committed nothing to the branch`); empty on success |
 | `finishReason` | `tdd-not-converged` or `debugger-escalated`; empty on success |
 | `tddDebugAttempt` | Debug attempts used |
 
@@ -60,7 +60,7 @@ Wraps [TDD Cycle](Workflow-TDD-Cycle) in a bounded retry loop. When a cycle fail
 
 ## Known gaps
 
-- The session id is a string such as `tdd-12-adl-12-task-0` (line 128). [TDD Cycle](Workflow-TDD-Cycle) and [Debugging](Workflow-Debugging) read `sessionId` as a Guid (`TddWorkflow.cs:84`, `DebuggingWorkflow.cs:131`).
+- The session id is a string such as `tdd-12-adl-12-task-0` (line 128). [TDD Cycle](Workflow-TDD-Cycle) and [Debugging](Workflow-Debugging) read `sessionId` as a Guid (`TddWorkflow.cs:84`, `DebuggingWorkflow.cs:165`).
 - TDD Cycle ignores the `tenantId` sent to it.
 
 ---

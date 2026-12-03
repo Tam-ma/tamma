@@ -162,6 +162,7 @@ public class WaitForCIResultsActivity : Activity
                     CoveragePercentage = input.TryGetValue("CoveragePercentage", out var cp) && cp is double coverage ? coverage : 0,
                     LintWarnings = input.TryGetValue("LintWarnings", out var lw) && lw is int lintWarnings ? lintWarnings : 0,
                     LintErrors = input.TryGetValue("LintErrors", out var le) && le is int lintErrors ? lintErrors : 0,
+                    HeadSha = input.GetValueOrDefault("HeadSha")?.ToString(),
                     CompletedAt = DateTime.UtcNow
                 };
             }

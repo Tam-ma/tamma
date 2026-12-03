@@ -205,6 +205,8 @@ public sealed class CiCompletionPollerService : BackgroundService
                 runId = wait.RunId,
                 status = run.Conclusion,
                 buildPassed,
+                // The commit the run ran on: the debugging workflow checks it is the fix commit.
+                headSha = run.HeadSha,
             },
             Json, ct).ConfigureAwait(false);
 

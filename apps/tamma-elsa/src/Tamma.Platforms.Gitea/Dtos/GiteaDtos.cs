@@ -342,6 +342,9 @@ internal sealed class GiteaWorkflowRunDto
 
     [JsonPropertyName("event")]
     public string? Event { get; set; }
+
+    [JsonPropertyName("head_sha")]
+    public string? HeadSha { get; set; }
 }
 
 internal sealed class GiteaWorkflowRunsListDto

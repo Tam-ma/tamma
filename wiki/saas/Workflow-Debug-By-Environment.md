@@ -47,7 +47,8 @@ Start (DEBUG.ENV.SELECTED)
              |            '-- not        -> needs-human (the child filed its finding)
              '-- dev, qa, staging -> Diagnose
 Diagnose = the existing Debugging workflow (BugInvestigation mode) with the redacted
-           evidence and the reproduction -> resolved, or needs-human
+           evidence, the reproduction and the failing test already committed
+           -> resolved (fix committed, CI green on that commit), or needs-human
 A missing signal the telemetry run named -> an observability finding
 -> DEBUG.FINDING.FILED / .FAILED (when a finding is due) -> DEBUG.ENV.COMPLETED -> outputs
 ```
@@ -61,7 +62,7 @@ A missing signal the telemetry run named -> an observability finding
 | Leak check | — | `RedactionCheck` looks for e-mail addresses, card numbers, JWTs, bearer tokens, API keys, private keys and URL credentials. A hit drops the evidence. An agent that finds the source unredacted reports `"telemetry": "unredacted"` without the values; that is a leak too. A report that says it attached where the access table does not allow it fails the step. |
 | Reproduce (local) | `tester` / `write-regression-test` | A runner task that commits a failing test or script. Two tries. The runner gives this run its own instructions: reproduce the defect, do not fix it, leave the test failing (`runner/github-actions/tamma-agent.yml`). |
 | Prod → local | child [Debug Without Data](Workflow-Debug-Without-Data) | Rebuilds the failing path from redacted evidence and reproduces it with fake data. |
-| Diagnose | child [Debugging](Workflow-Debugging) | Hypotheses, `debug-diagnosis`, a regression test and a fix on the branch. |
+| Diagnose | child [Debugging](Workflow-Debugging) | Hypotheses, `debug-diagnosis`, and a fix committed on the branch by a runner run (`developer` / `implement-fix`). On the local and prod paths it gets the failing test the reproduction already committed (`regressionTestFilesJson`, `regressionCommitSha`), runs CI on it, and fixes on top; on dev, qa and staging it commits its own. Resolved only when CI passed on the fix commit. |
 | Finding | — | `create-issues` files a `tamma:observability` issue: no telemetry, a redaction leak, or a missing signal. The body holds no evidence. |
 
 The steps name roles and actions only. The agent picks the tools: log provider, debugger and telemetry query.
@@ -83,7 +84,7 @@ The steps name roles and actions only. The agent picks the tools: log provider, 
 | `status` | `resolved`, `needs-human` or `failed` |
 | `environment` | The environment used (`prod` when the input was empty or unknown) |
 | `findingIssue` | The finding filed by this flow or by Debug Without Data, or `0` |
-| `detail` / `error` | Why it ended. Never agent or evidence text |
+| `detail` / `error` | Why it ended. Never agent or evidence text. When Debugging escalated, its reason code and detail are added (for example `fix-no-commit: the fix run committed nothing to the branch`) |
 
 ## Events
 
