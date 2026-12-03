@@ -393,10 +393,10 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
     /// <inheritdoc />
     public async Task<ApprovalGateLocation> LocateDeploymentApprovalGateAsync(
         int issueNumber, string? tenantId, string? repository, string? mergeSha,
-        string? stage = null)
+        string? stage = null, string? releaseTag = null)
     {
         await EnsureHealthyAsync();
-        var payload = new { issueNumber, tenantId, repository, mergeSha, stage, decision = "locate" };
+        var payload = new { issueNumber, tenantId, repository, mergeSha, stage, releaseTag, decision = "locate" };
         var response = await _httpClient.PostAsJsonAsync(
             "/elsa/api/adl/deploy-approval/locate", payload, JsonOptions);
         if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
@@ -423,11 +423,11 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
     public async Task<MergeApprovalResumeResult> ResumeDeploymentApprovalAsync(
         int issueNumber, string? tenantId, string? repository, string? mergeSha,
         string decision, string? feedback, string? approver,
-        string? stage = null)
+        string? stage = null, string? releaseTag = null)
     {
         _logger.LogInformation(
-            "Resuming {Stage} deploy-approval gate for issue #{Issue} (decision={Decision})",
-            SanitizeForLog(stage ?? "production"), issueNumber, SanitizeForLog(decision));
+            "Resuming {Stage} deploy-approval gate for issue #{Issue} release {Release} (decision={Decision})",
+            SanitizeForLog(stage ?? "production"), issueNumber, SanitizeForLog(releaseTag ?? "none"), SanitizeForLog(decision));
 
         await EnsureHealthyAsync();
 
@@ -439,6 +439,8 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
             repository,
             mergeSha,
             stage,
+            // Release deployments (no issue) are keyed on the tag instead.
+            releaseTag,
             decision,
             feedback,
             approver,

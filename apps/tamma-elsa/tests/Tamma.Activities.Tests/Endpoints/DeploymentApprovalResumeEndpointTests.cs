@@ -160,6 +160,27 @@ public class DeploymentApprovalResumeEndpointTests
         _client.Verify(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
+    [Test]
+    public async Task ResumeAndLocate_ReleaseTag_UseTheReleaseKey_NotTheIssueKey()
+    {
+        var tenant = Guid.NewGuid().ToString();
+        var expected = WaitForDeploymentApprovalActivity.ReleaseBookmarkName(tenant, "octo/repo", "v1.4.0", "production");
+        expected.Should().Be($"adl-deploy-prod-approval-{tenant}-octo_repo-release-v1.4.0");
+        SetupFind(expected, Bookmark(expected, "wf-release"));
+        var req = new DeploymentApprovalResumeEndpoint.ResumeRequest(
+            0, "approve", Feedback: null, Approver: "a@b.test", TenantId: tenant, Repository: "octo/repo",
+            MergeSha: null, Stage: null, ReleaseTag: "v1.4.0");
+
+        var locate = await DeploymentApprovalResumeEndpoint.Locate(
+            req, _bookmarks.Object, NullLoggerFactory.Instance, CancellationToken.None);
+        StatusCodeOf(locate).Should().Be(StatusCodes.Status200OK);
+
+        var resume = await DeploymentApprovalResumeEndpoint.Resume(
+            req, _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
+        StatusCodeOf(resume).Should().Be(StatusCodes.Status200OK);
+        _client.Verify(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
     [TestCase("qa")]
     [TestCase("uat")]
     [TestCase("bogus")]

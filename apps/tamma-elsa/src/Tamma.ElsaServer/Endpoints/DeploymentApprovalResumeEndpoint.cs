@@ -53,7 +53,10 @@ public static class DeploymentApprovalResumeEndpoint
         string? TenantId,
         string? Repository,
         string? MergeSha,
-        string? Stage = null);
+        string? Stage = null,
+        // Release deployments have no issue. When set, the lookup uses the release key
+        // (stage + tenant + repo + tag) and ignores IssueNumber / MergeSha.
+        string? ReleaseTag = null);
 
     /// <summary>Bookmark name the gate registers (production default) — delegates to the SINGLE
     /// canonical builder shared with <see cref="WaitForDeploymentApprovalActivity"/>
@@ -89,7 +92,8 @@ public static class DeploymentApprovalResumeEndpoint
             });
         }
 
-        var name = BookmarkName(request.TenantId, request.Repository, request.IssueNumber, request.MergeSha, stage);
+        var name = WaitForDeploymentApprovalActivity.BookmarkName(
+            request.TenantId, request.Repository, request.IssueNumber, request.MergeSha, stage, request.ReleaseTag);
 
         var bookmarks = (await bookmarkStore
             .FindManyAsync(new BookmarkFilter { Name = name }, ct)
@@ -140,7 +144,8 @@ public static class DeploymentApprovalResumeEndpoint
             });
         }
 
-        var name = BookmarkName(request.TenantId, request.Repository, request.IssueNumber, request.MergeSha, stage);
+        var name = WaitForDeploymentApprovalActivity.BookmarkName(
+            request.TenantId, request.Repository, request.IssueNumber, request.MergeSha, stage, request.ReleaseTag);
 
         var bookmarks = (await bookmarkStore
             .FindManyAsync(new BookmarkFilter { Name = name }, ct)
@@ -156,7 +161,7 @@ public static class DeploymentApprovalResumeEndpoint
                 error = "bookmark_not_found",
                 bookmark = name,
                 stage,
-                detail = $"No {stage} deploy approval gate is currently waiting for this issue/SHA.",
+                detail = $"No {stage} deploy approval gate is currently waiting for this issue/SHA or release.",
             });
         }
 

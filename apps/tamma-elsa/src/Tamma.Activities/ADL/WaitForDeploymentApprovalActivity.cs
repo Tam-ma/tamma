@@ -139,6 +139,15 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
     [Input(Description = "Repository slug (bookmark scoping — prevents cross-repo collision)")]
     public Input<string?> Repository { get; set; } = new((string?)null);
 
+    /// <summary>
+    /// Release tag (<c>vX.Y.Z</c>) when the deployment comes from the release flow, which has
+    /// no issue. When set, the bookmark is keyed on the release instead of issue + SHA
+    /// (<c>adl-deploy-{stage}-approval-{tenant}-{repo}-release-{tag}</c>), so a person can
+    /// answer the gate with the tag.
+    /// </summary>
+    [Input(Description = "Release tag (keys the bookmark on the release instead of the issue)")]
+    public Input<string?> ReleaseTag { get; set; } = new((string?)null);
+
     [Output(Description = "Approval decision (approve|reject|invalid)")]
     public Output<string?> Decision { get; set; } = default!;
 
@@ -230,6 +239,31 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
         return $"adl-deploy-{stageSeg}-approval-{tenant}-{repo}-{issueNumber}-{sha}";
     }
 
+    /// <summary>
+    /// Bookmark name for a gate in a release deployment (no issue). Keyed on stage + tenant +
+    /// repo + release tag. A tag points at one commit, so the SHA is not needed. Suspend and
+    /// resume sides both call this.
+    /// </summary>
+    public static string ReleaseBookmarkName(
+        string? tenantId, string? repository, string releaseTag, string? stage)
+    {
+        var stageSeg = BookmarkStageSegment(stage);
+        var tenant = WaitForMergeApprovalActivity.NormalizeSegment(tenantId);
+        var repo = WaitForMergeApprovalActivity.NormalizeSegment(repository);
+        var tag = WaitForMergeApprovalActivity.NormalizeSegment(releaseTag);
+        return $"adl-deploy-{stageSeg}-approval-{tenant}-{repo}-release-{tag}";
+    }
+
+    /// <summary>
+    /// The one name builder both sides use: the release key when <paramref name="releaseTag"/>
+    /// is set, otherwise the issue key.
+    /// </summary>
+    public static string BookmarkName(
+        string? tenantId, string? repository, int issueNumber, string? mergeSha, string? stage, string? releaseTag)
+        => string.IsNullOrWhiteSpace(releaseTag)
+            ? BookmarkName(tenantId, repository, issueNumber, mergeSha, stage)
+            : ReleaseBookmarkName(tenantId, repository, releaseTag, stage);
+
     protected override Task RunAsync(ActivityExecutionContext context)
     {
         var issueNumber = IssueNumber.Get(context);
@@ -237,11 +271,12 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
         var tenantId = TenantId.GetOrDefault(context);
         var repository = Repository.GetOrDefault(context);
         var stage = ResolveCanonicalStage(context);
-        var bookmarkName = BookmarkName(tenantId, repository, issueNumber, mergeSha, stage);
+        var releaseTag = ReleaseTag.GetOrDefault(context);
+        var bookmarkName = BookmarkName(tenantId, repository, issueNumber, mergeSha, stage, releaseTag);
 
         Logger?.LogInformation(
-            "Creating {Stage} deploy approval bookmark {BookmarkName} for issue #{IssueNumber}",
-            stage, bookmarkName, issueNumber);
+            "Creating {Stage} deploy approval bookmark {BookmarkName} for issue #{IssueNumber} (release {ReleaseTag})",
+            stage, bookmarkName, issueNumber, string.IsNullOrWhiteSpace(releaseTag) ? "<none>" : releaseTag);
 
         context.CreateBookmark(
             new CreateBookmarkArgs
@@ -272,7 +307,7 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
         var stage = ResolveCanonicalStage(context);
         TammaEventEmitter.Emit(context, this, Logger, BuildEscalationEvent(
             stage, IssueNumber.Get(context), Repository.GetOrDefault(context), MergeSha.GetOrDefault(context),
-            TenantId.GetOrDefault(context), sent));
+            TenantId.GetOrDefault(context), sent, ReleaseTag.GetOrDefault(context)));
         Logger?.LogWarning(
             "{Stage} deploy approval for issue #{IssueNumber} still undecided — escalated (reminder {Sent}); the gate keeps waiting",
             stage, IssueNumber.Get(context), sent);
@@ -282,7 +317,8 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
 
     /// <summary>The needs-you event for an undecided approval. Pure; exposed for tests.</summary>
     public static TammaEvent BuildEscalationEvent(
-        string stage, int issueNumber, string? repository, string? mergeSha, string? tenantId, int remindersSent)
+        string stage, int issueNumber, string? repository, string? mergeSha, string? tenantId, int remindersSent,
+        string? releaseTag = null)
     {
         var isProd = string.Equals(stage, StageProduction, StringComparison.OrdinalIgnoreCase);
         var tags = new Dictionary<string, object?>
@@ -292,19 +328,23 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
         };
         if (!string.IsNullOrWhiteSpace(repository)) tags["repository"] = repository;
         if (Guid.TryParse(tenantId, out var t)) tags["tenantId"] = t.ToString("D");
+        if (!string.IsNullOrWhiteSpace(releaseTag)) tags["releaseTag"] = releaseTag;
+        var data = new Dictionary<string, object?>
+        {
+            ["stage"] = stage,
+            ["mergeSha"] = mergeSha,
+            ["remindersSent"] = remindersSent,
+            ["needsHuman"] = true,
+            ["resumeWith"] = new[] { DecisionApprove, DecisionReject, DecisionCancel },
+        };
+        // A release deployment has no issue: tell the person to answer with the tag.
+        if (!string.IsNullOrWhiteSpace(releaseTag)) data["releaseTag"] = releaseTag;
         return new TammaEvent
         {
             EventType = isProd ? DeployEvents.ProductionApprovalEscalated : DeployEvents.StageApprovalEscalated,
             Status = "started",
             Tags = tags,
-            Data = new Dictionary<string, object?>
-            {
-                ["stage"] = stage,
-                ["mergeSha"] = mergeSha,
-                ["remindersSent"] = remindersSent,
-                ["needsHuman"] = true,
-                ["resumeWith"] = new[] { DecisionApprove, DecisionReject, DecisionCancel },
-            },
+            Data = data,
         };
     }
 
@@ -358,6 +398,7 @@ public class WaitForDeploymentApprovalActivity : TammaOutcomeActivity
         ["issueNumber"] = IssueNumber.Get(context),
         ["mergeSha"] = MergeSha.GetOrDefault(context) ?? "",
         ["stage"] = ResolveCanonicalStage(context),
+        ["releaseTag"] = ReleaseTag.GetOrDefault(context) ?? "",
     };
 
     public override Dictionary<string, object?> BuildEndData(ActivityExecutionContext context) => new()

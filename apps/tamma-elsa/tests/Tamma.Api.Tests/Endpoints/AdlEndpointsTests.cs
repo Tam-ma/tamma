@@ -227,7 +227,7 @@ public class AdlEndpointsTests
         var tenant = Guid.NewGuid();
         _elsa
             .Setup(s => s.ResumeDeploymentApprovalAsync(
-                42, tenant.ToString(), "octo/repo", "deadbeef", "approve", "ship it", "alice@example.com", "production"))
+                42, tenant.ToString(), "octo/repo", "deadbeef", "approve", "ship it", "alice@example.com", "production", null))
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
 
         var req = new AdlEndpoints.DeployApprovalDecisionRequest(42, "octo/repo", "deadbeef", "approve", "ship it");
@@ -237,7 +237,7 @@ public class AdlEndpointsTests
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status200OK);
         _elsa.Verify(s => s.ResumeDeploymentApprovalAsync(
-            42, tenant.ToString(), "octo/repo", "deadbeef", "approve", "ship it", "alice@example.com", "production"), Times.Once);
+            42, tenant.ToString(), "octo/repo", "deadbeef", "approve", "ship it", "alice@example.com", "production", null), Times.Once);
     }
 
     [Test]
@@ -248,9 +248,9 @@ public class AdlEndpointsTests
         _elsa
             .Setup(s => s.ResumeDeploymentApprovalAsync(
                 It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
-                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
-            .Callback<int, string?, string?, string?, string, string?, string?, string?>(
-                (_, _, _, _, _, _, approver, _) => capturedApprover = approver)
+                It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .Callback<int, string?, string?, string?, string, string?, string?, string?, string?>(
+                (_, _, _, _, _, _, approver, _, _) => capturedApprover = approver)
             .ReturnsAsync(new MergeApprovalResumeResult(true, false, "wf-9"));
 
         var req = new AdlEndpoints.DeployApprovalDecisionRequest(1, "octo/repo", "sha", "reject", null);
@@ -268,7 +268,7 @@ public class AdlEndpointsTests
         var callerTenant = Guid.NewGuid();
         _elsa
             .Setup(s => s.ResumeDeploymentApprovalAsync(
-                5, callerTenant.ToString(), "victim/repo", "sha", "approve", null, It.IsAny<string?>(), "production"))
+                5, callerTenant.ToString(), "victim/repo", "sha", "approve", null, It.IsAny<string?>(), "production", null))
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null));
 
         var req = new AdlEndpoints.DeployApprovalDecisionRequest(5, "victim/repo", "sha", "approve", null);
@@ -278,7 +278,7 @@ public class AdlEndpointsTests
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status404NotFound);
         _elsa.Verify(s => s.ResumeDeploymentApprovalAsync(
-            5, callerTenant.ToString(), "victim/repo", "sha", "approve", null, It.IsAny<string?>(), "production"), Times.Once);
+            5, callerTenant.ToString(), "victim/repo", "sha", "approve", null, It.IsAny<string?>(), "production", null), Times.Once);
     }
 
     [TestCase("dev", "dev")]
@@ -289,7 +289,7 @@ public class AdlEndpointsTests
         var tenant = Guid.NewGuid();
         _elsa
             .Setup(s => s.ResumeDeploymentApprovalAsync(
-                10, tenant.ToString(), "octo/repo", "abc123", "approve", "ok", "alice@example.com", expectedStage))
+                10, tenant.ToString(), "octo/repo", "abc123", "approve", "ok", "alice@example.com", expectedStage, null))
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-stage"));
 
         var req = new AdlEndpoints.DeployApprovalDecisionRequest(10, "octo/repo", "abc123", "approve", "ok", rawStage);
@@ -299,7 +299,7 @@ public class AdlEndpointsTests
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status200OK);
         _elsa.Verify(s => s.ResumeDeploymentApprovalAsync(
-            10, tenant.ToString(), "octo/repo", "abc123", "approve", "ok", "alice@example.com", expectedStage), Times.Once);
+            10, tenant.ToString(), "octo/repo", "abc123", "approve", "ok", "alice@example.com", expectedStage, null), Times.Once);
     }
 
     [TestCase("dev")]
@@ -318,7 +318,7 @@ public class AdlEndpointsTests
 
         _elsa
             .Setup(s => s.ResumeDeploymentApprovalAsync(
-                7, tenant.ToString(), "octo/repo", "sha1", "approve", null, It.IsAny<string?>(), nonProdStage))
+                7, tenant.ToString(), "octo/repo", "sha1", "approve", null, It.IsAny<string?>(), nonProdStage, null))
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
 
         var req = new AdlEndpoints.DeployApprovalDecisionRequest(7, "octo/repo", "sha1", "approve", null, nonProdStage);
@@ -327,7 +327,7 @@ public class AdlEndpointsTests
 
         StatusCodeOf(result).Should().Be(StatusCodes.Status200OK);
         _elsa.Verify(s => s.LocateDeploymentApprovalGateAsync(
-            It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()),
+            It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()),
             Times.Never, "non-prod stage approval must not trigger DeployTail locate/mint");
         ledger.Verify(l => l.MintStandingGrantAsync(
             It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
@@ -377,10 +377,72 @@ public class AdlEndpointsTests
         VerifyDeployNeverForwarded();
     }
 
+    [Test]
+    public async Task ResumeDeploymentApproval_ReleaseTag_NoIssueOrSha_ForwardsReleaseKey_Returns200()
+    {
+        // A release deployment has no issue: the person answers with the release tag.
+        var tenant = Guid.NewGuid();
+        _elsa
+            .Setup(s => s.ResumeDeploymentApprovalAsync(
+                0, tenant.ToString(), "octo/repo", null, "approve", "go", "alice@example.com", "production", "v1.4.0"))
+            .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-rel"));
+
+        var req = new AdlEndpoints.DeployApprovalDecisionRequest(
+            0, "octo/repo", null, "approve", "go", ReleaseTag: " v1.4.0 ");
+
+        var result = await AdlEndpoints.ResumeDeploymentApproval(
+            req, _elsa.Object, TenantContext(tenant), Principal("alice@example.com"), _loggerFactory);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status200OK);
+        _elsa.Verify(s => s.ResumeDeploymentApprovalAsync(
+            0, tenant.ToString(), "octo/repo", null, "approve", "go", "alice@example.com", "production", "v1.4.0"), Times.Once);
+    }
+
+    [Test]
+    public async Task ResumeDeploymentApproval_ReleaseTagNotWaiting_Returns404()
+    {
+        var tenant = Guid.NewGuid();
+        _elsa
+            .Setup(s => s.ResumeDeploymentApprovalAsync(
+                0, tenant.ToString(), "octo/repo", null, "reject", null, It.IsAny<string?>(), "production", "v9.9.9"))
+            .ReturnsAsync(new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null));
+
+        var req = new AdlEndpoints.DeployApprovalDecisionRequest(0, "octo/repo", null, "reject", null, ReleaseTag: "v9.9.9");
+
+        var result = await AdlEndpoints.ResumeDeploymentApproval(
+            req, _elsa.Object, TenantContext(tenant), Principal("a@b.test"), _loggerFactory);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status404NotFound);
+    }
+
+    [Test]
+    public async Task ResumeDeploymentApproval_ReleaseTagAndIssueBoth_Returns400_NoForward()
+    {
+        var req = new AdlEndpoints.DeployApprovalDecisionRequest(3, "octo/repo", "sha", "approve", null, ReleaseTag: "v1.0.0");
+
+        var result = await AdlEndpoints.ResumeDeploymentApproval(
+            req, _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.test"), _loggerFactory);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest, "a decision must name exactly one deployment");
+        VerifyDeployNeverForwarded();
+    }
+
+    [Test]
+    public async Task ResumeDeploymentApproval_NoIssueAndNoReleaseTag_Returns400_NoForward()
+    {
+        var req = new AdlEndpoints.DeployApprovalDecisionRequest(0, "octo/repo", "sha", "approve", null);
+
+        var result = await AdlEndpoints.ResumeDeploymentApproval(
+            req, _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.test"), _loggerFactory);
+
+        StatusCodeOf(result).Should().Be(StatusCodes.Status400BadRequest);
+        VerifyDeployNeverForwarded();
+    }
+
     private void VerifyDeployNeverForwarded() =>
         _elsa.Verify(s => s.ResumeDeploymentApprovalAsync(
             It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(),
-            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()),
+            It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()),
             Times.Never, "invalid input must be rejected up front, not forwarded");
 
     // ================================================================
