@@ -376,6 +376,8 @@ public class TemplateExampleConformanceTests
             // ---- release: the plan reply is a small {bump, blockers, summary} object the release flow reads ----
             [("project_manager", "coordinate-release")] = "release plan {bump, blockers, summary} read by ReleasePlan.ParsePlan; no document type",
             // ---- debug flows: runner runs whose answer is a .tamma/report.json the flow reads ----
+            // ---- project-setup: a read-only runner run whose answer is a .tamma/report.json ----
+            [("devops", "check-project-setup")] = "CI and .gitignore report {ci, ciFiles, gitignore, notes} read by ProjectSetupWork.ParseCheck; no document type",
             [("devops", "collect-telemetry")] = "telemetry report {telemetry, evidence, missingSignal, attached} read by DebugFlows.ParseTelemetry; no document type",
             [("developer", "plan-debugging")] = "rebuild report {enoughSignal, path, requestSequence, dataShape, missingSignal} read by DebugFlows.ParseRebuild; no document type",
             [("devops", "access-server")] = "session report {opened, closed, mode, commands, failedCommands, missing, summary} read by AccessFlows.ParseReport; no document type",

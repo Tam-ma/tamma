@@ -51,7 +51,7 @@ Bootstrap pull request from tamma/project-setup      (effect:git.project-setup.b
 PROJECT.BOOTSTRAP_PR.OPENED
 HUMAN: merge the pull request on the platform
   not merged within the merge SLA -> needs-human (merge it, then run setup again)
-Read-only agent run on the default branch: devops / context-scan, task investigate
+Read-only agent run on the default branch: devops / check-project-setup, task investigate
   "does the project run CI on pull requests? does .gitignore cover the stack?"
   no report (for example the agent key secret is missing) -> needs-human
 CI or .gitignore missing -> file an issue for each (create-issues, label tamma:setup)

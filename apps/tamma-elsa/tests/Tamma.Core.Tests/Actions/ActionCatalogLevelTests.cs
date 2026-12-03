@@ -55,6 +55,8 @@ public class ActionCatalogLevelTests
         ["agent-action:generate-assessment-questions"] = 5,
         ["agent-action:incident-rootcause"] = 5,
         ["agent-action:collect-telemetry"] = 5,
+        // project-setup — read-only CI and .gitignore check, same level as collect-telemetry.
+        ["agent-action:check-project-setup"] = 5,
         // prod-logging-setup: the plan run writes a plan document only.
         ["agent-action:plan-observability"] = 5,
         ["agent-action:manage-regression"] = 5,
@@ -348,7 +350,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(220, "220 = 219 + effect:git.project-setup.bootstrap (35, project-setup); 219 = 215 + effect:shell.open (80) + agent-action:access-server (80) + agent-action:access-user-data (90) + effect:user-data.access (100) (access flows); 215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(221, "221 = 219 + effect:git.project-setup.bootstrap (35) + agent-action:check-project-setup (5) (project-setup); 219 = 215 + effect:shell.open (80) + agent-action:access-server (80) + agent-action:access-user-data (90) + effect:user-data.access (100) (access flows); 215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]

@@ -74,8 +74,9 @@ public class ProjectSetupWorkflowTests
     {
         var run = Graph().Activity<WaitForAgentRunActivity>("CheckCiAndHygiene");
         run.Role.Expression!.Value.Should().Be("devops");
-        // context-scan, not configure-cicd: that prompt asks the agent to write CI, and this run only reports.
-        run.Action.Expression!.Value.Should().Be("context-scan");
+        // Its own read-only cell: configure-cicd asks the agent to write CI, and context-scan replies
+        // in another shape; this run only writes the report ProjectSetupWork.ParseCheck reads.
+        run.Action.Expression!.Value.Should().Be("check-project-setup");
         // The conventions are on the default branch by now; dispatch input stays small.
         run.AgentConfigJson.Should().BeNull();
         run.Task.Expression!.Value.Should().Be(ProjectSetupWork.CheckTask).And.Be("investigate");

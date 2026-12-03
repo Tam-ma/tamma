@@ -44,7 +44,8 @@ public class AgentActionTests
         // db flow — 99 → 102: query-data, write-migration, review-migration.
         // logging flows — 102 → 104: developer add-observability, devops plan-observability.
         // access flows — 104 → 106: devops access-server, developer access-user-data.
-        Enum.GetValues<AgentAction>().Length.Should().Be(106);
+        // project-setup — 106 → 107: devops check-project-setup.
+        Enum.GetValues<AgentAction>().Length.Should().Be(107);
     }
 
     [TestCase("context-scan", AgentAction.ContextScan)]

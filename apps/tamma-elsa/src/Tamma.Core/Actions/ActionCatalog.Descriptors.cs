@@ -241,6 +241,7 @@ public static partial class ActionCatalog
         Agent(AgentAction.IncidentRootcause, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Incident root cause", "Analyze an operational incident to its root cause (produces a Diagnosis; diagnose-incident stays the triage-panel lens).", min: 5),
         // debug-by-environment — reads logs, metrics and traces (redacted in prod); a read-only runner task. Level 5: read-only analysis.
         Agent(AgentAction.CollectTelemetry, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Collect telemetry", "Read an environment's logs, metrics and traces around a symptom (redacted in prod); changes nothing.", min: 5),
+        Agent(AgentAction.CheckProjectSetup, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Check project setup", "Report whether the project runs CI on pull requests and whether its .gitignore covers its stack; changes nothing.", min: 5),
         // server-access — a shell session on a server through the project's own access path (gate: effect:shell.open). Level 80: unbounded execution zone, like tool:shell_execute unsandboxed.
         Agent(AgentAction.AccessServer, ActionGroup.CommandExecution, ActionRisk.Command, "Access a server", "Use a short shell session on a server through the project's own access path; read-only on staging and prod.", reversible: false, min: 80),
 

@@ -139,6 +139,9 @@ public enum AgentAction
     // prod-logging-setup — plan production logs, traces, metrics, redaction, retention,
     // alerts and dashboards; the agent picks the backend.
     [Wire("plan-observability")] PlanObservability,
+    // project-setup — read-only check: does the project run CI on pull requests, does its
+    // .gitignore cover its stack.
+    [Wire("check-project-setup")] CheckProjectSetup,
 
     // tech_writer
     [Wire("summarize-changes")] SummarizeChanges,

@@ -39,7 +39,7 @@ namespace Tamma.ElsaServer.Workflows;
 ///     <c>effect:git.project-setup.bootstrap</c>). Nothing to change: no pull request.</item>
 ///   <item><b>Merge</b> (a person) on the platform. Tamma never merges it. No merge within the
 ///     merge SLA ends the run needs-human; run setup again to pick it back up.</item>
-///   <item><b>CI and hygiene check</b>: a read-only agent run (<c>devops / configure-cicd</c>,
+///   <item><b>CI and hygiene check</b>: a read-only agent run (<c>devops / check-project-setup</c>,
 ///     task <c>investigate</c>) on the default branch. The agent judges with the project's own
 ///     tools. Missing CI or a weak <c>.gitignore</c> files an issue (<c>tamma:setup</c>); Tamma
 ///     does not add them here.</item>
@@ -268,7 +268,7 @@ public class ProjectSetupWorkflow : WorkflowBase
             IssueTitle = new Input<string>("Project setup check"),
             Task = new Input<string>(ProjectSetupWork.CheckTask),
             Role = new Input<string?>(AgentRole.Devops.ToWire()),
-            Action = new Input<string?>(AgentAction.ContextScan.ToWire()),
+            Action = new Input<string?>(AgentAction.CheckProjectSetup.ToWire()),
             PlanJson = new Input<string>(ctx => ProjectSetupWork.CheckPlanJson(templateKey.Get(ctx) ?? "", Envs(ctx))),
             SessionId = new Input<string>(ctx => $"project-setup-check-{requestId.Get(ctx)}"),
             TimeoutMinutes = new Input<int>(30),

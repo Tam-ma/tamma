@@ -139,11 +139,12 @@ public class ProjectSetupWorkTests
     }
 
     [Test]
-    public void CheckPlan_asks_for_a_read_only_report()
+    public void CheckPlan_is_data_only_the_prompt_holds_the_task()
     {
         using var doc = JsonDocument.Parse(ProjectSetupWork.CheckPlanJson("go", ["local", "prod"]));
-        doc.RootElement.GetProperty("ask").GetString().Should().Contain("Change nothing");
-        doc.RootElement.GetProperty("report").GetProperty("ci").GetString().Should().Be("present | missing");
+        doc.RootElement.GetProperty("conventionTemplate").GetString().Should().Be("go");
+        doc.RootElement.GetProperty("environments").EnumerateArray().Select(e => e.GetString()).Should().Equal("local", "prod");
+        doc.RootElement.TryGetProperty("ask", out _).Should().BeFalse("devops/check-project-setup carries the task and the report shape");
     }
 
     [Test]

@@ -222,25 +222,13 @@ public static class ProjectSetupWork
         return ProjectEnvironments.Validate(environments);
     }
 
-    /// <summary>The plan of the read-only check run (devops / configure-cicd).</summary>
+    /// <summary>The plan of the read-only check run (devops / check-project-setup): data only; the task and the report shape live in the prompt.</summary>
     public static string CheckPlanJson(string templateKey, IReadOnlyList<string> environments)
         => new JsonObject
         {
             ["step"] = "project-setup-check",
             ["conventionTemplate"] = templateKey,
             ["environments"] = new JsonArray(environments.Select(e => (JsonNode?)JsonValue.Create(e)).ToArray()),
-            ["ask"] = "Read the repository and answer two questions. 1) Does this project already run CI "
-                      + "(build and tests) on its pull requests, with whatever CI system it uses? Ignore the Tamma "
-                      + "agent runner workflow, which is not CI. 2) Does its "
-                      + ".gitignore cover this stack's build output, dependencies and local secret files? "
-                      + "Change nothing.",
-            ["report"] = new JsonObject
-            {
-                ["ci"] = "present | missing",
-                ["ciFiles"] = "[paths of the CI files you found]",
-                ["gitignore"] = "ok | missing | incomplete",
-                ["notes"] = "one or two sentences on what is missing; no file contents, no secrets",
-            },
         }.ToJsonString();
 
     /// <summary>Reads the check report. Anything unreadable is null (fail closed).</summary>
