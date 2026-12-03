@@ -391,7 +391,8 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
             detail, nextStep, "data check");
         var emitDataCheck = Ev("EmitObsDataCheck", "Emit LOG.DATA_CHECK.* / LOG.REDACTION.LEAK",
             ctx => LoggingFlow.DataCheckEventType(verdict.Get(ctx) ?? ""),
-            ctx => new { verdict = verdict.Get(ctx), writes = writes.Get(ctx), detail = detail.Get(ctx) });
+            // Verdict and count only: a reviewer's words may quote the very value that leaked.
+            ctx => new { verdict = verdict.Get(ctx), writes = writes.Get(ctx) });
 
         var openPr = new DispatchWorkflow
         {
@@ -479,8 +480,8 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
             AuthorizationId = new Output<string?>(gateAuthorizationId),
         };
         gate.SetDisplayText("Check Setup Gate");
-        // An unreachable gate is not a grant: the deployment pipeline's fail-closed reading applies.
-        var gateAutomates = new FlowDecision(ctx => DeploymentPipelineWorkflow.ProductionGateAutomates(gateEnforced.Get(ctx), gateOutcome.Get(ctx)))
+        // Only an explicit automated answer deploys, enforced or not. An unreachable gate is not a grant.
+        var gateAutomates = new FlowDecision(ctx => ProdLogging.GateAutomates(gateOutcome.Get(ctx)))
         { Id = "ObsGateAutomates", Name = "Setup Automated?" };
         gateAutomates.SetDisplayText("Setup Automated?");
 
@@ -527,12 +528,15 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
             LoggingFlow.Outcome.Failed, ObservabilityEvents.SetupFailed, ctx => DescribeRunFailure("implement", agentError.Get(ctx)));
         var setRejected = End("SetObsRejected", "Still Changes After Rewrites", outcome, detail, endEvent,
             LoggingFlow.Outcome.NeedsHuman, ObservabilityEvents.SetupFailed,
-            ctx => $"the data check still found problems after {writes.Get(ctx)} writes: {notes.Get(ctx)}");
+            ctx => $"the data check still found problems after {writes.Get(ctx)} writes; the last findings are in the review runs on the branch");
         var setReviewFailed = End("SetObsReviewFailed", "Data Check Failed", outcome, detail, endEvent,
             LoggingFlow.Outcome.Failed, ObservabilityEvents.SetupFailed, null);
         var setPrFailed = End("SetObsPrFailed", "Pull Request Failed", outcome, detail, endEvent,
             LoggingFlow.Outcome.Failed, ObservabilityEvents.SetupFailed,
             ctx => $"the pull request could not be opened: {ReadString(prResult.Get(ctx), "errorCode")}");
+        var setPlanNotPosted = End("SetObsPlanNotPosted", "Plan Not Posted", outcome, detail, endEvent,
+            LoggingFlow.Outcome.NeedsHuman, ObservabilityEvents.SetupFailed,
+            ctx => $"the plan and its cost could not be posted on #{prNumber.Get(ctx)}, so merging it cannot count as approval");
         var setCiFailed = End("SetObsCiFailed", "CI Failed", outcome, detail, endEvent,
             LoggingFlow.Outcome.NeedsHuman, ObservabilityEvents.SetupFailed,
             ctx => $"CI did not pass on #{prNumber.Get(ctx)}: {ReadString(ciResult.Get(ctx), "errorMessage")}");
@@ -600,7 +604,7 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
                 dataPrompt, dataRun, readData, dataNoVerdict, emitDataCheck,
                 openPr, prOk, postPlan, ci, ciOk, waitMerged, gate, gateAutomates, deploy, deployOk, setSetUp, emitCompleted,
                 setRepoMissing, setIssueFailed, setBranchFailed, setPlanFailed, setImplementFailed, setRejected, setReviewFailed,
-                setPrFailed, setCiFailed, setMergeTimeout, setBlocked, setDeployFailed, hasIssue, notify, emitEnded, outputs, finish,
+                setPrFailed, setPlanNotPosted, setCiFailed, setMergeTimeout, setBlocked, setDeployFailed, hasIssue, notify, emitEnded, outputs, finish,
             },
             Connections =
             {
@@ -673,7 +677,7 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
                 ConnectOutcome(prOk, "False", setPrFailed),
                 ConnectOutcome(prOk, "True", postPlan),
                 ConnectOutcome(postPlan, "Posted", ci),
-                ConnectOutcome(postPlan, "Failed", ci),
+                ConnectOutcome(postPlan, "Failed", setPlanNotPosted),
                 Connect(ci, ciOk),
                 ConnectOutcome(ciOk, "False", setCiFailed),
                 ConnectOutcome(ciOk, "True", waitMerged),
@@ -702,6 +706,7 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
                 Connect(setCiFailed, hasIssue),
                 Connect(setMergeTimeout, hasIssue),
                 Connect(setBlocked, hasIssue),
+                Connect(setPlanNotPosted, hasIssue),
                 Connect(setDeployFailed, hasIssue),
                 ConnectOutcome(hasIssue, "True", notify),
                 ConnectOutcome(hasIssue, "False", emitEnded),
@@ -713,7 +718,7 @@ public class ProdLoggingSetupWorkflow : WorkflowBase
             },
         };
         FlowJoins.WaitAny(flowchart, checkNoVerdict, checkPassed, setPlanFailed, setImplementFailed, dataNoVerdict, emitDataCheck,
-            ci, setBlocked, hasIssue, emitEnded, outputs);
+            setBlocked, hasIssue, emitEnded, outputs);
         builder.Root = flowchart;
     }
 }

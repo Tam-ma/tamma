@@ -240,6 +240,14 @@ public sealed record ObservabilityPlan(string Backend, string Summary, string Co
 /// <summary>The pure rules of the <c>prod-logging-setup</c> workflow.</summary>
 public static class ProdLogging
 {
+    /// <summary>
+    /// The setup deploys only on an explicit <c>automated</c> answer from the governance gate.
+    /// Unlike the deployment pipeline, an observe-only denial or human requirement does not pass:
+    /// a person deploys it.
+    /// </summary>
+    public static bool GateAutomates(string? gateOutcome)
+        => string.Equals(gateOutcome, "automated", StringComparison.OrdinalIgnoreCase);
+
     /// <summary>Set up production logging, then check it.</summary>
     public const string ModeSetup = "setup";
 

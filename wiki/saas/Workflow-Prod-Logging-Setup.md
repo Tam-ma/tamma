@@ -9,7 +9,7 @@ title: "Workflow: Production Logging Setup"
 
 ## Purpose
 
-Production Logging Setup sets up a project's logs, traces and metrics once: redaction, retention, alerts and dashboards, all as code in the repo. After that, a scheduled check confirms it still works.
+Production Logging Setup sets up a project's logs, traces and metrics once: redaction, retention, alerts and dashboards, all as code in the repo. After that, a scheduled check confirms the setup is still in place in the code. The check reads files only: it does not query production or run the redaction test (CI runs that test on every change).
 
 The flow sets the steps, roles and gates. The agent picks the backend from what the project, its host and its environments already use. Tamma never names one.
 
@@ -59,7 +59,7 @@ Any other setup end -> comment on the issue + needs-human label -> OBS.SETUP.FAI
 | Data check | `security` / `audit-secrets` | A read-only review run over the branch diff: no secrets or user data in logs, redaction in both places, the redaction test present. |
 | Merge | a person | Tamma posts the plan and cost on the pull request and never merges it. |
 | Gate | `effect:observability.setup` (level 90) | `CheckActionGateActivity` after the merge. Only an automated answer deploys. An unreachable gate is not a grant. |
-| Check | `devops` / `monitor-health` | A read-only run on the base branch. Where the project gives a read-only way to query its backend, the agent uses it. |
+| Check | `devops` / `monitor-health` | A read-only run on the base branch: wiring, alerts, the redaction test in the CI suite, retention. Anything it cannot confirm from the code fails the check. Querying production itself needs a runner task with read-only network access (follow-up). |
 
 The steps name roles and actions only. The provider is the runner's default.
 

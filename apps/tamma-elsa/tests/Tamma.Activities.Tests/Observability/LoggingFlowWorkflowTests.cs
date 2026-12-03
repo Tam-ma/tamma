@@ -77,6 +77,20 @@ public class LoggingFlowWorkflowTests
             source.Should().NotContain(product);
     }
 
+    [TestCaseSource(nameof(Flows))]
+    public void DataCheckEvents_CarryVerdictAndCount_NeverTheReviewersWords(WorkflowBase flow)
+    {
+        // A data check that finds a leak may quote the leaked value; the audit trail must not copy it.
+        var file = flow is AddLoggingWorkflow ? "AddLoggingWorkflow.cs" : "ProdLoggingSetupWorkflow.cs";
+        var source = File.ReadAllText(Path.Combine(TestContext.CurrentContext.TestDirectory,
+            "..", "..", "..", "..", "..", "src", "Tamma.ElsaServer", "Workflows", file));
+        var start = source.IndexOf("LoggingFlow.DataCheckEventType(", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0);
+        var block = source[start..source.IndexOf("});", start, StringComparison.Ordinal)];
+        block.Should().NotContain("detail").And.NotContain("notes").And.NotContain("summary", "only the verdict and the count are recorded");
+        source.Should().NotContain("writes: {notes.Get(ctx)}", "a rejected run's reason does not quote the findings");
+    }
+
     // ── add-logging ──
 
     [Test]
@@ -207,6 +221,10 @@ public class LoggingFlowWorkflowTests
         var gate = g.Activity<CheckActionGateActivity>("CheckObsSetupGate");
         gate.ActionKey.Expression!.Value.Should().Be("effect:observability.setup");
         g.HasEdge("ObsPrOk", "ObsPostPlan", "True").Should().BeTrue();
+        // Merging counts as approval only once the plan and its cost are on the pull request.
+        g.HasEdge("ObsPostPlan", "ObsCi", "Posted").Should().BeTrue();
+        g.HasEdge("ObsPostPlan", "SetObsPlanNotPosted", "Failed").Should().BeTrue();
+        g.Reachable("ObsPostPlan", "Failed").Should().NotContain("ObsDeploy");
         g.HasEdge("ObsWaitMerged", "CheckObsSetupGate", "Merged").Should().BeTrue();
         // Every gate outcome is wired; only Automated (and a real grant) deploys.
         g.Ports("CheckObsSetupGate").Should().BeEquivalentTo(CheckActionGateActivity.Edges);
@@ -222,12 +240,23 @@ public class LoggingFlowWorkflowTests
     }
 
     [Test]
+    public void Setup_DeploysOnlyOnAnExplicitAutomatedAnswer_EvenObserveOnly()
+    {
+        ProdLogging.GateAutomates(GovernanceEvaluateResponse.OutcomeAutomated).Should().BeTrue();
+        ProdLogging.GateAutomates(GovernanceEvaluateResponse.OutcomeDenied).Should().BeFalse();
+        ProdLogging.GateAutomates(GovernanceEvaluateResponse.OutcomeRequiresHuman).Should().BeFalse();
+        ProdLogging.GateAutomates(CheckActionGateActivity.OutcomeUnavailable).Should().BeFalse();
+        ProdLogging.GateAutomates("").Should().BeFalse();
+        ProdLogging.GateAutomates(null).Should().BeFalse();
+    }
+
+    [Test]
     public void Setup_EveryOtherEnd_TellsAPersonOnTheIssue()
     {
         var g = SetupGraph();
         foreach (var end in new[] { "SetObsRepoMissing", "SetObsIssueFailed", "SetObsBranchFailed", "SetObsPlanFailed",
                      "SetObsImplementFailed", "SetObsRejected", "SetObsReviewFailed", "SetObsPrFailed", "SetObsCiFailed",
-                     "SetObsMergeTimeout", "SetObsBlocked", "SetObsDeployFailed" })
+                     "SetObsMergeTimeout", "SetObsBlocked", "SetObsDeployFailed", "SetObsPlanNotPosted" })
         {
             g.HasEdge(end, "ObsHasIssue").Should().BeTrue(end);
             g.Reachable(end).Should().NotContain("EmitObsSetupCompleted", end);

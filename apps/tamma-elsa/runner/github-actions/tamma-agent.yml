@@ -76,7 +76,7 @@ env:
   TAMMA_RUNNER_VERSION: '1.7.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
-  # Scratch dir. Never committed — the prepare step adds it to .git/info/exclude.
+  # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
@@ -123,13 +123,17 @@ jobs:
         env:
           TASK: ${{ inputs.task }}
           BRANCH_NAME: ${{ inputs.branch_name }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           set -euo pipefail
           echo "tamma-runner-version=${TAMMA_RUNNER_VERSION}"
           echo "tamma-runner-version \`${TAMMA_RUNNER_VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
           files=(run-claude-code.sh run-security-scan.sh collect-results.sh)
           if [ "$TASK" = "review" ] || [ "$TASK" = "security-scan" ]; then
-            if [ "${GITHUB_REF_NAME:-}" = "$BRANCH_NAME" ]; then
+            # One exception: a review of the default branch itself (final acceptance,
+            # a scheduled check). The judged code is then the trusted ref.
+            if [ "${GITHUB_REF_NAME:-}" = "$BRANCH_NAME" ] \
+              && ! { [ "$TASK" = "review" ] && [ -n "${DEFAULT_BRANCH:-}" ] && [ "$BRANCH_NAME" = "$DEFAULT_BRANCH" ]; }; then
               echo "::error::A ${TASK} run must be dispatched on the base branch, not on '${BRANCH_NAME}', the branch it judges."
               exit 1
             fi
@@ -212,9 +216,11 @@ jobs:
 
           # Keep Tamma's scratch files out of the agent's commit. `git add -A`
           # runs later; .git/info/exclude hides these untracked files from it
-          # without touching the repo's own .gitignore.
+          # without touching the repo's own .gitignore. The repo's own Tamma config
+          # (.tamma/config.json) is not scratch: an agent that creates it commits it.
           mkdir -p .git/info
-          grep -qxF "/${TAMMA_DIR}/" .git/info/exclude 2>/dev/null || echo "/${TAMMA_DIR}/" >> .git/info/exclude
+          grep -qxF "/${TAMMA_DIR}/*" .git/info/exclude 2>/dev/null || echo "/${TAMMA_DIR}/*" >> .git/info/exclude
+          grep -qxF "!/${TAMMA_DIR}/config.json" .git/info/exclude 2>/dev/null || echo "!/${TAMMA_DIR}/config.json" >> .git/info/exclude
 
           prepare_fail() { printf '%s\n' "$1" > "$TAMMA_DIR/agent-error.txt"; echo "::error::$1"; exit 1; }
           command -v jq >/dev/null 2>&1 || prepare_fail "Preparing a Tamma run needs jq on the runner."

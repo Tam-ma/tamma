@@ -311,7 +311,8 @@ public class AddLoggingWorkflow : WorkflowBase
             detail, nextStep, "data check");
         var emitDataCheck = Ev("EmitDataCheck", "Emit LOG.DATA_CHECK.* / LOG.REDACTION.LEAK",
             ctx => LoggingFlow.DataCheckEventType(verdict.Get(ctx) ?? ""),
-            ctx => new { verdict = verdict.Get(ctx), writes = writes.Get(ctx), detail = detail.Get(ctx) });
+            // Verdict and count only: a reviewer's words may quote the very value that leaked.
+            ctx => new { verdict = verdict.Get(ctx), writes = writes.Get(ctx) });
 
         var codePrompt = Prompt("ResolveLoggingReviewPrompt", "Resolve Code Review Prompt",
             AgentRole.SeniorDeveloper.ToWire(), AgentAction.CodeReview.ToWire());
@@ -321,7 +322,7 @@ public class AddLoggingWorkflow : WorkflowBase
         var codeNoVerdict = NoVerdict("LoggingReviewNoVerdict", "No Code Review Verdict", verdict, reviews, promptError, reviewError,
             detail, nextStep, "code review");
         var emitReviewed = Ev("EmitLogSignalReviewed", "Emit LOG.SIGNAL.REVIEWED", _ => ObservabilityEvents.SignalReviewed,
-            ctx => new { verdict = verdict.Get(ctx), writes = writes.Get(ctx), detail = detail.Get(ctx) });
+            ctx => new { verdict = verdict.Get(ctx), writes = writes.Get(ctx) });
 
         // ── Ship ──
         var openPr = new DispatchWorkflow
@@ -426,7 +427,7 @@ public class AddLoggingWorkflow : WorkflowBase
             ctx => $"the branch could not be created: {ReadString(branchResult.Get(ctx), "exitReason")}");
         var setRejected = End("SetLoggingRejected", "Still Changes After Rewrites", outcome, detail, endEvent,
             LoggingFlow.Outcome.NeedsHuman, ObservabilityEvents.SignalRejected,
-            ctx => $"the checks still asked for changes after {writes.Get(ctx)} writes: {notes.Get(ctx)}");
+            ctx => $"the checks still asked for changes after {writes.Get(ctx)} writes; the last findings are in the review runs on the branch");
         var setReviewFailed = End("SetLoggingReviewFailed", "Review Failed", outcome, detail, endEvent,
             LoggingFlow.Outcome.Failed, ObservabilityEvents.SignalFailed, null);
         var setPrFailed = End("SetLoggingPrFailed", "Pull Request Failed", outcome, detail, endEvent,
