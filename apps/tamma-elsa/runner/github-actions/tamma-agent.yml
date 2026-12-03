@@ -37,7 +37,7 @@ on:
         required: true
         type: string
       task:
-        description: 'Task type: implement, fix, debug, review, review-fix, test, security-scan, resolve-conflicts'
+        description: 'Task type: implement, fix, debug, review, review-fix, test, security-scan, resolve-conflicts, release'
         required: true
         type: string
       plan_json:
@@ -405,10 +405,16 @@ jobs:
             echo
             if [ "$TASK" = "review-fix" ]; then
               echo "1. The plan slice lists review threads on this pull request. Make the change each thread asks for — nothing outside them."
+            elif [ "$TASK" = "release" ]; then
+              echo "1. Prepare the release the plan slice describes: set the version and add the changelog entry. Change nothing else."
             else
               echo "1. Implement exactly the plan slice above — nothing outside it."
             fi
-            echo "2. Write or update tests first where the repo has a test suite (TDD)."
+            if [ "$TASK" = "release" ]; then
+              echo "2. Use the tools and files this project already uses for versions and changelogs."
+            else
+              echo "2. Write or update tests first where the repo has a test suite (TDD)."
+            fi
             echo "3. Run the repo's tests and make them pass."
             echo "4. Do NOT commit, push, or open a pull request — the runner does that."
             echo "5. Do NOT print secrets or environment variables."

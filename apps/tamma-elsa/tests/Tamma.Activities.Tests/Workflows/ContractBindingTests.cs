@@ -420,6 +420,13 @@ public class ContractBindingTests
                 "PrReviewFeedbackWorkflow: ReviewFeedbackPlan.ParseTriage reads a cell-local per-thread " +
                 "shape and degrades every missing or unknown thread to the default needs-human",
 
+            // ---- release: a small plan object and free-text notes ---------------------
+            [("project_manager", "coordinate-release")] =
+                "ReleaseWorkflow: ReleasePlan.ParsePlan reads a cell-local {bump, blockers, summary} object and " +
+                "fails the run on an unreadable reply; blockers and summary are optional and the bump never drops below the commit rule",
+            [("tech_writer", "write-release-notes")] =
+                "ReleaseWorkflow uses the markdown reply verbatim as the release notes; only a non-empty reply is checked",
+
             // ---- context scans: free-text findings stored verbatim -------------------
             // Story 39-15 (D5) — the SPLIT: (developer, context-scan) now serves ONLY
             // ContextGatheringWorkflow's free-text feed. TriageContextGatheringWorkflow migrated to

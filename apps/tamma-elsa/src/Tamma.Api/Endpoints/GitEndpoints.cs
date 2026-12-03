@@ -106,6 +106,16 @@ public static class GitEndpoints
         return result.ToHttpResult();
     }
 
+    /// <summary>release flow — last release, commits since it, and release blockers.</summary>
+    public static async Task<IResult> GetReleaseChanges(
+        string owner, string repo, string? baseBranch, string? correlationId,
+        ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)
+    {
+        var result = await git.GetReleaseChangesAsync(
+            tenantContext.TenantId, Repo(owner, repo), baseBranch ?? string.Empty, correlationId ?? string.Empty, ct).ConfigureAwait(false);
+        return result.ToHttpResult();
+    }
+
     public static async Task<IResult> DeleteBranch(
         string owner, string repo, string? branch, string? correlationId,
         ITenantContext tenantContext, IGitMediationService git, CancellationToken ct)

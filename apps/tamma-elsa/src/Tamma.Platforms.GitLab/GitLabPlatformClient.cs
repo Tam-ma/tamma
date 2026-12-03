@@ -868,6 +868,10 @@ internal sealed class GitLabPlatformClient : IGitPlatformClient
         CreateReleaseRequest request, CancellationToken ct = default) =>
         LoopVerbUnsupported<Release>("release");
 
+    public Task<PlatformResult<Release>> GetLatestReleaseAsync(
+        string owner, string repoName, CancellationToken ct = default) =>
+        LoopVerbUnsupported<Release>("release");
+
     public Task<PlatformResult<IReadOnlyList<PullRequestReviewComment>>> ListPullRequestReviewCommentsAsync(
         string owner, string repoName, string prNumber, CancellationToken ct = default) =>
         LoopVerbUnsupported<IReadOnlyList<PullRequestReviewComment>>("review-comment listing");

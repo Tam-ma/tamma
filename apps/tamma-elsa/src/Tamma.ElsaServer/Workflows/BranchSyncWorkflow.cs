@@ -106,6 +106,7 @@ public class BranchSyncWorkflow : WorkflowBase
             Id = "ReadBranchSyncConfig",
             Name = "Read Repo Config",
             Repository = new Input<string>(ctx => repository.Get(ctx)),
+            TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Conventions = new Output<string>(conventions),
         };
         readConfig.SetDisplayText("Read Repo Config");

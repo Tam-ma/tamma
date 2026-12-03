@@ -419,7 +419,8 @@ public class DeploymentPipelineWorkflowTests
         // Dev success → Staging success → (dev) prod start → prod success → release tag
         // → CreateRelease → set success → PIPELINE.SUCCESS → outputs → finish.
         HasEdge("EmitProdSuccess", null, "SetReleaseTag").Should().BeTrue();
-        HasEdge("SetReleaseTag", null, "CreateRelease").Should().BeTrue();
+        HasEdge("SetReleaseTag", null, "ReleaseHandledElsewhere").Should().BeTrue();
+        HasEdge("ReleaseHandledElsewhere", "False", "CreateRelease").Should().BeTrue();
         HasEdge("CreateRelease", "Created", "SetReleaseCreated").Should().BeTrue();
         HasEdge("SetReleaseCreated", null, "SetSuccess").Should().BeTrue();
         HasEdge("SetSuccess", null, "EmitPipelineSuccess").Should().BeTrue();
@@ -443,7 +444,18 @@ public class DeploymentPipelineWorkflowTests
 
         // It sits on the prod-success path: prod success → compute tag → create release.
         HasEdge("EmitProdSuccess", null, "SetReleaseTag").Should().BeTrue();
-        HasEdge("SetReleaseTag", null, "CreateRelease").Should().BeTrue();
+        HasEdge("SetReleaseTag", null, "ReleaseHandledElsewhere").Should().BeTrue();
+        HasEdge("ReleaseHandledElsewhere", "False", "CreateRelease").Should().BeTrue();
+    }
+
+    [Test]
+    public void ReleaseStep_IsSkipped_WhenTheReleaseFlowCutTheRelease_OrTheRepoUsesIt()
+    {
+        // release flow: a given releaseTag (the release flow already tagged) or skipRelease
+        // (the repo uses the release flow) cuts no second release, and still reaches success.
+        HasEdge("ReleaseHandledElsewhere", "True", "SetReleaseSkipped").Should().BeTrue();
+        HasEdge("SetReleaseSkipped", null, "SetSuccess").Should().BeTrue();
+        HasEdge("ReleaseHandledElsewhere", "True", "CreateRelease").Should().BeFalse();
     }
 
     [Test]

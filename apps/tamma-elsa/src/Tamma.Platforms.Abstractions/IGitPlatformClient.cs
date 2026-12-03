@@ -251,6 +251,14 @@ public interface IGitPlatformClient
         CreateReleaseRequest request, CancellationToken ct = default);
 
     /// <summary>
+    /// The repo's latest published release (the <c>release</c> flow's starting point).
+    /// A repo with no release returns <see cref="PlatformError.NotFound"/>. Capability:
+    /// <see cref="PlatformCapability.Releases"/>.
+    /// </summary>
+    Task<PlatformResult<Release>> GetLatestReleaseAsync(
+        string owner, string repoName, CancellationToken ct = default);
+
+    /// <summary>
     /// List the file/line-anchored review comments on a PR (the read
     /// side of <see cref="CreatePullRequestReviewCommentAsync"/>).
     /// Capability: <see cref="PlatformCapability.PrReviewCommentRead"/>.

@@ -162,6 +162,7 @@ internal sealed class GitHubReleaseDto
     [JsonPropertyName("html_url")] public string? HtmlUrl { get; set; }
     [JsonPropertyName("draft")] public bool Draft { get; set; }
     [JsonPropertyName("prerelease")] public bool Prerelease { get; set; }
+    [JsonPropertyName("published_at")] public DateTimeOffset? PublishedAt { get; set; }
 }
 
 internal sealed class GitHubCommitAuthorDto

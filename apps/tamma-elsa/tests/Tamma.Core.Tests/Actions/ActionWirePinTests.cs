@@ -116,6 +116,8 @@ public class ActionWirePinTests
             "orchestrator.config.set", "orchestrator.config.delete",
             // Story 34-10: admin pricing backfill re-run trigger (machinery).
             "pricing.backfill.run",
+            // release: start the release workflow on command (machinery).
+            "release.run.start",
             "billing.webhook.receive",
             "billing.webhook.replay",
             "billing.subscription.checkout",

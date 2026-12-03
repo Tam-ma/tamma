@@ -799,6 +799,10 @@ public sealed class GiteaPlatformClient : IGitPlatformClient
         CreateReleaseRequest request, CancellationToken ct = default) =>
         LoopVerbUnsupported<Release>("release");
 
+    public Task<PlatformResult<Release>> GetLatestReleaseAsync(
+        string owner, string repoName, CancellationToken ct = default) =>
+        LoopVerbUnsupported<Release>("release");
+
     /// <inheritdoc />
     public Task<PlatformResult<IReadOnlyList<PullRequestReviewComment>>> ListPullRequestReviewCommentsAsync(
         string owner, string repoName, string prNumber, CancellationToken ct = default) =>

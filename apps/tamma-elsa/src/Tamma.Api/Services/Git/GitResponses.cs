@@ -103,6 +103,12 @@ public sealed record GitMediationResult
     public string? ReleaseUrl { get; init; }
     public string? ReleaseTag { get; init; }
 
+    // ── release flow — release-changes read ──
+    /// <summary>Tag of the latest published release ("" when the repo has none).</summary>
+    public string? LastReleaseTag { get; init; }
+    /// <summary>Why a release cannot start now: open release-blocker issues, a red main.</summary>
+    public IReadOnlyList<string>? ReleaseBlockers { get; init; }
+
     // ── failure-only (key-free) ──
     public string? FailureCode { get; init; }   // REPO_NOT_AUTHORIZED | GIT_CONFLICT | NOT_MERGEABLE | NOT_FOUND | PLATFORM_ERROR | GIT_TOKEN_UNAVAILABLE
     public string? FailureReason { get; init; }  // key-free

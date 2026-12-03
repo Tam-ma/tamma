@@ -154,6 +154,10 @@ public sealed class NullGitPlatformDriver : IGitPlatformDriver
             CreateReleaseRequest request, CancellationToken ct = default) =>
             CapabilityUnsupported<Release>();
 
+        public Task<PlatformResult<Release>> GetLatestReleaseAsync(
+            string owner, string repoName, CancellationToken ct = default) =>
+            CapabilityUnsupported<Release>();
+
         public Task<PlatformResult<IReadOnlyList<PullRequestReviewComment>>> ListPullRequestReviewCommentsAsync(
             string owner, string repoName, string prNumber, CancellationToken ct = default) =>
             CapabilityUnsupported<IReadOnlyList<PullRequestReviewComment>>();

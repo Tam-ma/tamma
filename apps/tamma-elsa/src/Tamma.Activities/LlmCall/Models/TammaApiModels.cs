@@ -546,6 +546,10 @@ public sealed record GitCallResponse
     [JsonPropertyName("releaseUrl")] public string? ReleaseUrl { get; init; }
     [JsonPropertyName("releaseTag")] public string? ReleaseTag { get; init; }
 
+    // release flow — the starting read.
+    [JsonPropertyName("lastReleaseTag")] public string? LastReleaseTag { get; init; }
+    [JsonPropertyName("releaseBlockers")] public IReadOnlyList<string>? ReleaseBlockers { get; init; }
+
     // pr-review-feedback — review threads that need an answer, people to re-request.
     [JsonPropertyName("reviewThreads")] public IReadOnlyList<ReviewThreadDto>? ReviewThreads { get; init; }
     [JsonPropertyName("changesRequestedBy")] public IReadOnlyList<string>? ChangesRequestedBy { get; init; }

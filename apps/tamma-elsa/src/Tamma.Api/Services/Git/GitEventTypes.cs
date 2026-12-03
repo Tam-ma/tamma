@@ -39,6 +39,8 @@ public static class GitEventTypes
     // GitHub release/tag for the shipped version). Same guard→token→platform→
     // one-event mediation plane as the git-platform ops above.
     public const string ReleaseCreateOperation = "release_create";
+    // release flow — the read that starts a release: last release, commits since, blockers.
+    public const string ReleaseChangesReadOperation = "release_changes_read";
 
     // Story 31-13 — the 7 PR-lifecycle verbs (close, reopen, comment,
     // review-comment, request-reviewers, labels, set-draft), each on the same
@@ -90,6 +92,8 @@ public static class GitEventTypes
 
     public const string ReleaseCreatedSuccess = "GIT.RELEASE_CREATED.SUCCESS";
     public const string ReleaseCreatedFailed = "GIT.RELEASE_CREATED.FAILED";
+    public const string ReleaseChangesReadSuccess = "GIT.RELEASE_CHANGES_READ.SUCCESS";
+    public const string ReleaseChangesReadFailed = "GIT.RELEASE_CHANGES_READ.FAILED";
 
     // Story 31-13 — PR-lifecycle terminal events (AGGREGATE.ACTION.STATUS, key-free).
     public const string PrClosedSuccess = "GIT.PR_CLOSED.SUCCESS";

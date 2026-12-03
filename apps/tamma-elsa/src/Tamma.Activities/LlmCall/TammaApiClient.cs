@@ -479,6 +479,17 @@ public class TammaApiClient
 
     // ----- GitHub extra ops (Story 38 Phase 1 — commits / file-changes / delete) --
 
+    /// <summary>release flow — <c>GET /api/v1/git/{owner}/{repo}/release-changes</c>: the latest
+    /// release, the commits on the base branch since it, and what blocks a release now.</summary>
+    public virtual Task<GitCallResponse?> GetReleaseChangesAsync(
+        string repo, string baseBranch, string? correlationId = null, string? tenantId = null, CancellationToken ct = default)
+    {
+        var url = $"{_baseUrl}/api/v1/git/{RepoPath(repo)}/release-changes?baseBranch={Uri.EscapeDataString(baseBranch ?? string.Empty)}";
+        if (!string.IsNullOrWhiteSpace(correlationId))
+            url += $"&correlationId={Uri.EscapeDataString(correlationId)}";
+        return GetAsync<GitCallResponse>(url, tenantId, ct);
+    }
+
     /// <summary>Story 38 (Phase 1) — read recent commits on a branch via
     /// <c>GET /api/v1/git/{owner}/{repo}/commits?branch=&amp;since=&amp;correlationId=</c>.
     /// The token is resolved + used server-side; it never travels here. Returns null on
