@@ -188,7 +188,7 @@ public static class ReviewProducerHelper
     /// <summary>
     /// Build the repair-turn variables (D5): fold the domain-phrased violations +
     /// the review contract into the feedback variable the reviewer cell DECLARES
-    /// (default <c>workItemJson</c>), via
+    /// (default <c>repairNotes</c>), via
     /// <see cref="ValidationFeedbackHelper.AppendFeedback"/> — a supplied-but-
     /// undeclared variable is silently dropped at render, so we only ever write into
     /// a declared one. Byte-identical passthrough when there are no violations.
@@ -227,8 +227,12 @@ public static class ReviewProducerHelper
         return JsonSerializer.Serialize(vars);
     }
 
-    /// <summary>The default feedback variable — every reviewer cell declares it.</summary>
-    public const string DefaultFeedbackVariable = "workItemJson";
+    /// <summary>
+    /// The default feedback variable. Every document-review cell declares
+    /// <c>repairNotes</c> and renders it in its own tag, so repair notes are never
+    /// mixed into an input that carries something else.
+    /// </summary>
+    public const string DefaultFeedbackVariable = "repairNotes";
 
     /// <summary>Whether another repair attempt is allowed (D5): <c>attempts &lt; Max</c>.</summary>
     public static bool ShouldRepair(int attempts, AcceptanceRules rules) =>

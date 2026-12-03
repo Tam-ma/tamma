@@ -144,29 +144,7 @@ public class TaskReviewWorkflow : WorkflowBase
 
                 foreach (var role in ReviewRoles)
                 {
-                    var reviewJson = roleVariables[role].Get(ctx);
-                    var verdict = "concerns";
-                    var comments = "";
-                    var suggestedChanges = "";
-
-                    try
-                    {
-                        if (!string.IsNullOrWhiteSpace(reviewJson) && reviewJson != "{}")
-                        {
-                            var doc = JsonDocument.Parse(reviewJson);
-                            var root = doc.RootElement;
-                            if (root.TryGetProperty("verdict", out var v))
-                                verdict = v.GetString() ?? "concerns";
-                            if (root.TryGetProperty("comments", out var c))
-                                comments = c.GetString() ?? "";
-                            if (root.TryGetProperty("suggestedChanges", out var s))
-                                suggestedChanges = s.GetString() ?? "";
-                        }
-                    }
-                    catch
-                    {
-                        comments = reviewJson;
-                    }
+                    var (verdict, comments, suggestedChanges) = ReadReview(roleVariables[role].Get(ctx));
 
                     if (verdict != "approve")
                     {
@@ -325,6 +303,7 @@ public class TaskReviewWorkflow : WorkflowBase
                 ["tenantId"] = tenantId.Get(ctx),
                 ["variables"] = new Dictionary<string, object>
                 {
+                    ["subjectJson"] = TaskReviewSubjectJson,
                     ["tasksJson"] = tasksJson.Get(ctx),
                     ["planJson"] = planJson.Get(ctx),
                     ["previousReviews"] = allReviewsJson.Get(ctx),
@@ -337,6 +316,80 @@ public class TaskReviewWorkflow : WorkflowBase
         dispatch.SetDisplayText(displayName);
         return dispatch;
     }
+
+    /// <summary>
+    /// The subject the reviewers copy into their reply. A task review has no stored
+    /// document, so the subject names only what is reviewed.
+    /// </summary>
+    public const string TaskReviewSubjectJson = """{"kind":"document","documentType":"plan"}""";
+
+    /// <summary>
+    /// Read one reviewer's reply. The review prompts reply with
+    /// <c>{decision, summary, issues[{description, suggestedFix}]}</c>; the older
+    /// <c>{verdict, comments, suggestedChanges}</c> shape is still read. An
+    /// <c>approve</c> counts only when the reply also has a summary and an
+    /// <c>issues</c> array with no critical issue; anything unreadable or incomplete
+    /// is a concern, never an approval.
+    /// </summary>
+    public static (string Verdict, string Comments, string SuggestedChanges) ReadReview(string? reviewJson)
+    {
+        const string concerns = "concerns";
+        if (string.IsNullOrWhiteSpace(reviewJson) || reviewJson == "{}")
+            return (concerns, "", "");
+
+        try
+        {
+            using var doc = JsonDocument.Parse(reviewJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return (concerns, reviewJson, "");
+
+            if (ReadString(root, "decision") is { Length: > 0 } decision)
+            {
+                var notes = new List<string>();
+                var fixes = new List<string>();
+                var hasCritical = false;
+                var hasSummary = false;
+                if (ReadString(root, "summary") is { Length: > 0 } summary && !string.IsNullOrWhiteSpace(summary))
+                {
+                    hasSummary = true;
+                    notes.Add(summary);
+                }
+                var hasIssueList = root.TryGetProperty("issues", out var issues) && issues.ValueKind == JsonValueKind.Array;
+                if (hasIssueList)
+                {
+                    foreach (var issue in issues.EnumerateArray())
+                    {
+                        if (issue.ValueKind != JsonValueKind.Object) continue;
+                        var severity = ReadString(issue, "severity") ?? "";
+                        if (severity == "critical") hasCritical = true;
+                        if (ReadString(issue, "description") is { Length: > 0 } description)
+                            notes.Add($"- [{severity}] {description}");
+                        if (ReadString(issue, "suggestedFix") is { Length: > 0 } fix)
+                            fixes.Add(fix);
+                    }
+                }
+
+                var verdict = decision != "approve" ? decision
+                    : hasCritical ? "request-changes"
+                    : hasSummary && hasIssueList ? decision
+                    : concerns;
+                return (verdict, string.Join("\n", notes), string.Join("; ", fixes));
+            }
+
+            return (
+                ReadString(root, "verdict") ?? concerns,
+                ReadString(root, "comments") ?? "",
+                ReadString(root, "suggestedChanges") ?? "");
+        }
+        catch (JsonException)
+        {
+            return (concerns, reviewJson, "");
+        }
+    }
+
+    private static string? ReadString(JsonElement obj, string name) =>
+        obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
     // ================================================================
     // Helper: Extract a role's review from llmResult

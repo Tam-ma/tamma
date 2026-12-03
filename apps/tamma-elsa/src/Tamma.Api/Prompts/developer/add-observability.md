@@ -1,29 +1,31 @@
 ---
-variables: role, workItemJson, planJson, currentTask, conventions, codeContext
+variables: workItemJson, currentTask, conventions
 enableTools: true
 maxTokens: 16384
-version: 1
+version: 2
 ---
-You are a {{role}} adding a missing log, trace span or metric where debugging found a blind spot.
+Add the missing log line, trace span or metric described in the current task below, at a place where debugging found a blind spot.
 
-## Work Item
+[work_item]
 {{workItemJson}}
+[/work_item]
 
-## Plan
-{{planJson}}
-
-## Current Task
+[current_task]
 {{currentTask}}
+[/current_task]
 
-## Conventions
+[conventions]
 {{conventions}}
+[/conventions]
 
-## Existing Code Context
-{{codeContext}}
+`[current_task]` gives the gap (`description` and `why`), how to close it (`how`), and what a log may carry (`dataRules`).
 
-## Rules
-1. Use the logger, tracer and metrics library this project already uses, with its existing conventions. Add a new library only when the project has none, and then pick the simplest one that fits the stack.
-2. Log a structured event with a stable event name at the gap in the plan. Carry only what explains what happened: ids, counts, durations, status and error codes.
-3. Never log secrets, tokens, passwords, keys or connection strings. Never log user data: names, emails, phone numbers, addresses, IPs tied to a person, or free text a user typed. Never log request or response bodies. If the plan lists `dataRules`, follow them exactly.
-4. Add a test that the new log line, span or metric is emitted, using the project's test tools.
-5. Keep the change small: only the gap in the plan. If the plan has `reviewNotes`, fix every point in them.
+- Use the logger, tracer and metrics library the project already uses, with its existing conventions. Add a library only when the project has none, and then choose the simplest one that fits the stack.
+- Emit a structured event with a stable event name at the gap. Carry only what explains what happened: ids, counts, durations, status and error codes.
+- Log no secrets, tokens, passwords, keys or connection strings. Log no user data: names, emails, phone numbers, addresses, IP addresses tied to a person, or free text a user typed. Log no request or response bodies. When the task lists `dataRules`, follow them as written.
+- Add a test that the new log line, span or metric is emitted, using the project's test tools.
+- Change only what closes the gap. When the task has `reviewNotes`, a reviewer sent an earlier version back: fix every point in them.
+
+Work in the checkout: read the code with your tools, edit the files in place, and run the project's build and tests. Do not commit, push or open a pull request, and do not print secrets or environment variables. When the gap cannot be closed without logging something the data rules forbid, stop and say why instead of logging it.
+
+End with a short plain-text report: the files you changed, the event name you added, the commands you ran, and their results.

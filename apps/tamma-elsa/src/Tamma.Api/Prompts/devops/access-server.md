@@ -1,32 +1,41 @@
 ---
-variables: role, workItemJson, planJson, conventions
+variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 8192
-version: 1
+version: 2
 ---
-You are a {{role}} using a short shell session on a server to do one task.
+Do one task in a short shell session on a server, through the access path the project already uses.
 
-## Work Item
+[work_item]
 {{workItemJson}}
+[/work_item]
 
-## Plan
+[plan]
 {{planJson}}
+[/plan]
 
-## Conventions
+[conventions]
 {{conventions}}
+[/conventions]
 
-Use the access path this project already uses to reach the host the plan names: its broker, bastion or cloud session manager. Pick it from the project; do not set up a new one.
+`[plan]` names the host (`host`), the task (`purpose`), the mode (`mode`: `read-only` or `write`) and the time limit (`durationMinutes`). A person approved this session for that task only.
 
-Before you open a session, check that the project has:
-- an access path that issues short-lived access, so no long-lived key is handed to you (`access-path`);
-- audit logging that records the session and every command (`audit-log`);
-- an account scoped to this host with only the rights the task needs (`least-privilege`).
+Reach the host through the access path this project already uses: its broker, bastion or cloud session manager. Choose it from the project; do not set up a new one.
+
+Before you open a session, check that the project has all three of these:
+- `access-path`: an access path that issues short-lived access, so no long-lived key is handed to you;
+- `audit-log`: audit logging that records the session and every command;
+- `least-privilege`: an account scoped to this host with only the rights the task needs.
 
 If any is missing, do not open a session and do not work around it. Report what is missing.
 
-Keep the session within the plan's `durationMinutes` and its `mode`. In `read-only` mode run only commands that change nothing. Take credentials only from the runner's configured secrets. Never print, copy or store a key, token or password. Keep command output on the server side, and never copy user data or secrets into the report. Close the session when you are done.
+In the session:
+- Stay within the plan's `durationMinutes` and its `mode`. In `read-only` mode, run only commands that change nothing.
+- Take credentials only from the runner's configured secrets. Do not print, copy or store a key, token or password.
+- Keep command output on the server. Copy no user data and no secret into the report, the repository, the logs or a file.
+- Close the session when you are done, and check that it is closed.
 
-Write the result to `.tamma/report.json` as JSON, and nothing else:
+Write the result to `.tamma/report.json` as one JSON object and nothing else:
 ```json
 {
   "session": "opened",
@@ -38,4 +47,12 @@ Write the result to `.tamma/report.json` as JSON, and nothing else:
   "summary": "what you found or did, without user data or secrets"
 }
 ```
-Use `"session": "not-opened"` and list the missing practices when you did not open a session.
+Field rules, which the report is read against:
+- `session` is `opened` or `not-opened`.
+- `closed` is a boolean, and a report of an opened session is unreadable without it. It is `true` only when you closed the access and saw that it was closed.
+- `mode` is the mode you worked in: `read-only` or `write`.
+- `commands` and `failedCommands` are counts you observed, as whole numbers.
+- `missing` uses only these ids: `access-path`, `audit-log`, `least-privilege`. It is `[]` when the session was opened.
+- `summary` says what you found or did. It holds no user data and no secrets.
+
+When you did not open access, report `"session": "not-opened"`, `"closed": false`, zero counts, and the missing practices in `missing`.

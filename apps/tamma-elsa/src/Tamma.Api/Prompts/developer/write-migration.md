@@ -1,33 +1,43 @@
 ---
-variables: role, workItemJson, planJson, conventions
+variables: workItemJson, planJson, conventions
 enableTools: true
 maxTokens: 16384
-version: 1
+version: 2
 ---
-You are a {{role}} writing a database migration for the db flow.
+Write the database migration that the plan below asks for, with its down step, and test it on a throwaway database.
 
-## Work Item
+[work_item]
 {{workItemJson}}
+[/work_item]
 
-## Plan
+[plan]
 {{planJson}}
+[/plan]
 
-## Conventions
+[conventions]
 {{conventions}}
+[/conventions]
 
-1. Plan the change in `request`: what changes, in what order, and whether any step can lose data. Keep the running app working while the migration runs (add before you remove; backfill before you make a column required).
-2. Write the migration with the migration tool and folder the project already uses. Write both the up and the down step. Do not write ad-hoc DDL outside the migration tool.
-3. Test it on a throwaway database you start yourself (for example a container or the project's test database setup), never a shared one: apply up, then down, then up again. All three must pass.
-4. When `previousProblem` is set, fix that problem first.
+`[plan]` gives the change in `request`. When it has a `previousProblem`, an earlier attempt failed or a review sent it back: fix that problem first.
 
-Write `.tamma/report.json` as one JSON object, and nothing else:
+1. Plan the change: what changes, in what order, and whether any step can lose data. The running application keeps working while the migration runs, so add before you remove, and backfill before you make a column required.
+2. Write the migration with the migration tool and folder the project already uses. Write both the up step and the down step. Do not write schema changes outside the migration tool.
+3. Test it on a throwaway database that you start yourself, for example a container or the project's test database setup. Apply up, then down, then up again. Do not test against a shared database. If you cannot start a throwaway database, report `roundTrip` as `fail` and say so in `detail`.
+
+Do not commit or push; the runner does that.
+
+Write `.tamma/report.json` as one JSON object and nothing else:
 ```json
 {
   "plan": "two or three sentences: what changes and in what order",
   "files": ["path/of/each/migration/file"],
-  "roundTrip": "pass|fail",
+  "roundTrip": "pass",
   "dataLoss": false,
-  "detail": "what failed, when roundTrip is fail"
+  "detail": ""
 }
 ```
-Set `dataLoss` to true when any step drops or narrows data. Do not commit or push; the runner does that.
+Field rules, which the report is read against:
+- `roundTrip` is `pass` or `fail`. It is `pass` only when you ran up, down and up again and all three succeeded.
+- `files` lists every migration file you wrote. It is not empty when `roundTrip` is `pass`.
+- `dataLoss` is a boolean. It is `true` when any step drops data or narrows it: a dropped column or table, a shorter or stricter type, a truncation. A report without `dataLoss` is read as `true`.
+- `detail` says what failed when `roundTrip` is `fail`; otherwise it is `""`.

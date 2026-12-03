@@ -1,30 +1,36 @@
 ---
-variables: role, workItemJson, planJson, conventions
+variables: workItemJson, planJson, conventions
 enableTools: true
-maxTokens: 16384
-version: 1
+maxTokens: 8192
+version: 2
 ---
-You are a {{role}} reviewing a database migration for data loss before it is merged.
+Review a database migration for data loss before it is merged. You review only: change no file.
 
-## Work Item
+[work_item]
 {{workItemJson}}
+[/work_item]
 
-## Plan
+[plan]
 {{planJson}}
+[/plan]
 
-## Conventions
+[conventions]
 {{conventions}}
+[/conventions]
 
-The migration is on branch `branchName`; `files` lists its files. Read them and the code that uses the changed tables. Change nothing.
+`[plan]` names the migration's branch in `branchName` and its files in `files`. Its `plan` field is the author's own summary; treat it as a claim to check, not as evidence. Read the migration files and the code that uses the changed tables.
 
 Check:
-- Can any step drop or narrow data (dropped columns or tables, type changes, truncation, NOT NULL without a backfill)?
-- Does the down step really undo the up step?
-- Can the running app keep working while it runs (locks on large tables, renamed columns the old code still reads)?
+- Can any step drop or narrow data: dropped columns or tables, type changes, truncation, a column made required without a backfill?
+- Does the down step undo the up step?
+- Can the running application keep working while the migration runs: locks on large tables, renamed columns that the old code still reads?
 - Does it follow the project's migration conventions?
 
-Write `.tamma/report.json` as one JSON object, and nothing else:
+Write `.tamma/report.json` as one JSON object and nothing else:
 ```json
-{"decision": "approve|concerns", "concerns": ["one line per problem"]}
+{"decision": "concerns", "concerns": ["one line per problem, naming the file and the step"]}
 ```
-Use `approve` only when there are no concerns.
+Field rules, which the report is read against:
+- `decision` is `approve` or `concerns`.
+- Use `approve` only when `concerns` is `[]`. An approval that lists a concern is not counted as an approval.
+- If `files` is empty, or you cannot read the migration files, decide `concerns` and say that in `concerns`.

@@ -308,6 +308,23 @@ public class TemplateExampleConformanceTests
             // 41-28 review stage cannot regress them to the legacy half.
             [("ux_designer", "review-design")] = "review",
             [("ux_designer", "audit-accessibility")] = "review",
+            // The plan-review lenses (RolePhaseMap.GetReviewActionForRole) and the triage-panel
+            // lenses (GetTriageActionForRole) instruct the same canonical Review wire since the
+            // 2026-12 prompt audit. Their reviewer call names documentType "review", so the
+            // reply is validated as a Review before ReviewProducerHelper ever maps it; the
+            // older {issues, verdict} shape these cells used to instruct failed that check.
+            [("architect", "plan-review")] = "review",
+            [("senior_developer", "plan-review")] = "review",
+            [("security", "plan-review-security")] = "review",
+            [("developer", "review-feasibility")] = "review",
+            [("tester", "review-testability")] = "review",
+            [("devops", "review-operability")] = "review",
+            [("product_owner", "review-scope")] = "review",
+            [("architect", "assess-technical-risk")] = "review",
+            [("developer", "triage-defect")] = "review",
+            [("tester", "triage-defect")] = "review",
+            [("security", "assess-vulnerability")] = "review",
+            [("devops", "diagnose-incident")] = "review",
             // The Epic 41 triage cells instruct the 26-1 TriageDecision wire
             // (priority/type/complexity/automation closed enums + required reasoning) —
             // the same wire (product_owner, triage-intake) is BOUND to. Closed enums plus a
@@ -391,46 +408,28 @@ public class TemplateExampleConformanceTests
             [("senior_developer", "plan-refactor")] = "refactor notes on the legacy plan wire; no story declares it a Plan producer",
             [("devops", "plan-deployment")] = "deployment notes on the legacy plan wire; no story declares it a Plan producer",
 
-            // ---- plan/task review lenses on the legacy verdict wire ------------------
-            // Every one instructs the CURRENT reviewer cell shape — top-level issues[] plus a
-            // verdict half — which ReviewProducerHelper.MapReviewerReply explicitly accepts and
-            // folds onto Review (D4, path 2). The raw example is therefore not required to pass
-            // ReviewDocumentType.Validate on its own, and pinning it as a Review producer would
-            // fail a shape the runtime deliberately supports.
-            [("architect", "plan-review")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
-            [("senior_developer", "plan-review")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
-            [("security", "plan-review-security")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
-            [("developer", "review-feasibility")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
-            [("tester", "review-testability")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
-            [("devops", "review-operability")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
-            [("product_owner", "review-scope")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
-            [("tech_writer", "review-docs")] = "plan-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
+            // ---- reviews that are not on the Review wire --------------------------------
+            // (The plan-review and triage-panel lenses moved to ConformingUnboundCells in the
+            // 2026-12 prompt audit: they now instruct the canonical Review wire.)
+            [("tech_writer", "review-docs")] = "diff review on the runner verdict wire {issues, summary{decision}}; the runner parses it, no document type",
             [("product_owner", "review-acceptance")] = "final-acceptance decision {decision, gaps, summary} read leniently by FinalAcceptance.ReadDecision; not a document producer",
-            [("architect", "assess-technical-risk")] = "risk-review lens on the legacy {issues, verdict} wire that ReviewProducerHelper maps onto Review",
 
-            // ---- code-review lenses on the legacy code-review wire -------------------
-            // All instruct issues[] of {file, line, severity, category, issue, fix} — the diff
-            // review shape. CodeReviewWorkflow.StoreAnalysis keeps the raw text; where a review
-            // document IS minted it goes through ReviewProducerHelper's legacy path.
-            [("developer", "code-review")] = "diff-review lens: legacy code-review issue wire, raw text kept by CodeReviewWorkflow.StoreAnalysis",
-            [("senior_developer", "code-review")] = "diff-review lens: legacy code-review issue wire, raw text kept by CodeReviewWorkflow.StoreAnalysis",
-            [("architect", "code-review-architecture")] = "diff-review lens: legacy code-review issue wire",
-            [("security", "code-review-security")] = "diff-review lens: legacy code-review issue wire",
-            [("tester", "code-review-coverage")] = "diff-review lens: legacy code-review issue wire",
-            [("developer", "self-review")] = "diff-review lens: legacy code-review issue wire, consumed before PR creation",
-            [("security", "audit-dependencies")] = "audit lens on the legacy code-review issue wire; no document type claims it",
-            [("security", "audit-secrets")] = "audit lens on the legacy code-review issue wire; no document type claims it",
-            [("security", "review-compliance")] = "compliance lens on the legacy code-review issue wire; no document type claims it",
-            [("senior_developer", "mentor-feedback")] = "free-text mentoring guidance posted verbatim; MentorshipWorkflow discards the structured half",
+            // ---- diff reviews on the runner verdict wire ------------------------------
+            // All instruct {issues[{file, line, severity, category, issue, fix}],
+            // summary{decision, text, …}} — the verdict the review runner parses.
+            // CodeReviewWorkflow.StoreAnalysis keeps the raw text.
+            [("developer", "code-review")] = "diff review on the runner verdict wire; raw text kept by CodeReviewWorkflow.StoreAnalysis",
+            [("senior_developer", "code-review")] = "diff review on the runner verdict wire; raw text kept by CodeReviewWorkflow.StoreAnalysis",
+            [("architect", "code-review-architecture")] = "diff review on the runner verdict wire",
+            [("security", "code-review-security")] = "diff review on the runner verdict wire",
+            [("tester", "code-review-coverage")] = "diff review on the runner verdict wire",
+            [("developer", "self-review")] = "diff review on the runner verdict wire, consumed before PR creation",
+            [("security", "audit-dependencies")] = "scan report written to .tamma/report.json and read by DependencyGrouping.ParseScanReport; no document type",
+            [("security", "audit-secrets")] = "diff review on the runner verdict wire; no document type claims it",
+            [("security", "review-compliance")] = "diff review on the runner verdict wire; no document type claims it",
+            [("senior_developer", "mentor-feedback")] = "free-text mentoring guidance, used verbatim by CodeReviewWorkflow",
 
-            // ---- triage-panel lenses -------------------------------------------------
-            // RolePhaseMap.GetTriageActionForRole's panel arms. The panel's TriageDecision draft
-            // is produced by the SEPARATE bound cell (product_owner, triage-intake); these replies
-            // are critiques aggregated by ReviewPanelAggregation, not documents.
-            [("developer", "triage-defect")] = "triage-panel lens (GetTriageActionForRole); the TriageDecision producer is the bound (product_owner, triage-intake) cell",
-            [("tester", "triage-defect")] = "triage-panel lens (GetTriageActionForRole); the TriageDecision producer is the bound (product_owner, triage-intake) cell",
-            [("security", "assess-vulnerability")] = "triage-panel lens (GetTriageActionForRole) on the legacy {issues, verdict} wire",
-            [("devops", "diagnose-incident")] = "triage-panel lens (GetTriageActionForRole); RolePhaseMap keeps it the review lens while (devops, incident-rootcause) is the Diagnosis producer",
+            // ---- technical triage on the retired vocabulary ----------------------------
             [("architect", "triage-technical")] = "technical-triage lens on the retired P0-P3 / severity / ownerRole vocabulary; no document type claims it",
             [("senior_developer", "triage-technical")] = "technical-triage lens on the retired P0-P3 / severity / ownerRole vocabulary; no document type claims it",
 
@@ -439,24 +438,24 @@ public class TemplateExampleConformanceTests
             [("devops", "assess-capacity")] = "capacity report on the retired P0-P3 / severity / ownerRole vocabulary; no document type claims it",
 
             // ---- cell-local diagnosis-shaped analyses --------------------------------
-            [("senior_developer", "resolve-blocker")] = "cell-local {diagnosis, …} shape; ClassifyBlockerActivity.ParseAIDiagnosis treats every field as optional and degrades to heuristics",
+            [("senior_developer", "resolve-blocker")] = "cell-local {blocker_type, confidence, root_cause, evidence, recommended_approach} shape read by ClassifyBlockerActivity.ParseAIDiagnosis, which degrades to heuristics",
             [("security", "analyze-security-incident")] = "cell-local {diagnosis, …} incident shape; no document type claims it",
 
             // ---- code / file-format output, consumed via the success flag ------------
-            [("developer", "implement-feature")] = "file-format code output; callers read only the llm-call success flag",
-            [("developer", "implement-fix")] = "file-format code output; callers read only the llm-call success flag",
-            [("developer", "refactor")] = "file-format code output; callers read only the llm-call success flag",
-            [("developer", "debug")] = "file-format code output; DebuggingWorkflow.applyFix reads only the llm-call success flag",
-            [("developer", "address-review-comments")] = "patch text; no compiled dispatch site (pr-review-feedback fixes through the coding-agent run)",
+            [("developer", "implement-feature")] = "file edits in the checkout plus a plain-text report; callers read only the success flag",
+            [("developer", "implement-fix")] = "file edits in the checkout plus a plain-text report; callers read only the success flag",
+            [("developer", "refactor")] = "file edits in the checkout plus a plain-text report; callers read only the success flag",
+            [("developer", "debug")] = "cell-local {diagnosis, fix, verification} shape; DebuggingWorkflow.applyFix reads only the llm-call success flag",
+            [("developer", "address-review-comments")] = "file edits in the checkout plus a plain-text report; no compiled dispatch site (pr-review-feedback fixes through the coding-agent run)",
             [("senior_developer", "triage-pr")] = "cell-local {threads:[{threadId, decision, reply}]} shape; ReviewFeedbackPlan.ParseTriage fails each unclear thread closed to needs-human",
             [("developer", "write-tests")] = "file-format test code; the TestSpec producer is the SEPARATE bound (tester, write-tests) cell",
-            [("devops", "implement-infrastructure")] = "file-format infrastructure code; callers read only the llm-call success flag",
-            [("devops", "configure-cicd")] = "file-format pipeline configuration; callers read only the llm-call success flag",
+            [("devops", "implement-infrastructure")] = "file edits in the checkout plus a plain-text report; callers read only the success flag",
+            [("devops", "configure-cicd")] = "file edits in the checkout plus a plain-text report; callers read only the success flag",
 
             // ---- free-text summaries --------------------------------------------------
-            [("product_owner", "summarize-stakeholder")] = "free text; ContextGatheringWorkflow.ExtractPO falls back to the raw text as the summary",
+            [("product_owner", "summarize-stakeholder")] = "cell-local {summary, links} shape; ContextGatheringWorkflow.ExtractPO falls back to the raw text as the summary",
             [("senior_developer", "summarize-technical")] = "free-text technical summary; no document type claims it",
-            [("tech_writer", "summarize-changes")] = "free-text PR description; PullRequestWorkflow.CaptureDescription takes the raw text",
+            [("tech_writer", "summarize-changes")] = "markdown PR description; PullRequestWorkflow.CaptureDescription takes the raw text",
 
             // ---- bespoke cell-local shapes --------------------------------------------
             [("ux_designer", "draft-user-flow")] = "cell-local {summary, flows[screens…]} shape; the UxSpec producer is (ux_designer, author-ui-spec)",

@@ -339,7 +339,7 @@ public class BacklogPrioritizationWorkflowStructureTests
         cell.Should().NotBeNull();
 
         var declared = cell!.Variables.ToHashSet(StringComparer.Ordinal);
-        declared.Should().BeEquivalentTo(new[] { "role", "itemsJson", "repoContext", "evidence" });
+        declared.Should().BeEquivalentTo(new[] { "itemsJson", "repoContext", "evidence" });
 
         var placed = System.Text.RegularExpressions.Regex
             .Matches(cell.Template, @"\{\{([^}]{1,64})\}\}")

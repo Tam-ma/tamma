@@ -195,10 +195,10 @@ public class PromptFileLoaderTests
         // Spot-pin real files' front matter through the public facade.
         var contextScan = SystemPrompts.GetRoleAction("developer", "context-scan");
         contextScan.Should().NotBeNull();
-        contextScan!.Variables.Should().Equal("role", "workItemType", "workItemJson", "previousFindings");
+        contextScan!.Variables.Should().Equal("workItemType", "workItemJson", "repository", "previousFindings");
         contextScan.EnableTools.Should().BeTrue();
         contextScan.MaxTokens.Should().Be(4096);
-        contextScan.Version.Should().Be(1);
+        contextScan.Version.Should().Be(2);
 
         var implement = SystemPrompts.GetRoleAction("developer", "implement-feature");
         implement.Should().NotBeNull();

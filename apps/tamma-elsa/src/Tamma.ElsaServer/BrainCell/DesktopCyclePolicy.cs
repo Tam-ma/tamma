@@ -25,6 +25,9 @@ public sealed record PendingHumanWait
     public string? ActionKey { get; init; }
     public int TimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
 
+    /// <summary>The open questions shown with the wait (<c>desktop-requirements</c> only).</summary>
+    public IReadOnlyList<DesktopWaitQuestion>? Questions { get; init; }
+
     /// <summary>Reason code to use if the user chooses <c>abort</c>.</summary>
     public string? OriginalReasonCode { get; init; }
 }
