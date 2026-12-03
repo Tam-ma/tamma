@@ -80,6 +80,9 @@ public class MachineryInventoryTests
         "effect:access.request.decide",
         // db flow: resume a database step's human approval (machinery).
         "effect:db.approval.resume",
+        // project-setup: start setup, answer its conventions wait (machinery).
+        "effect:project.setup.start",
+        "effect:project.setup.conventions",
         "effect:billing.webhook.receive",
         "effect:billing.webhook.replay",
         "effect:billing.subscription.checkout",
@@ -185,7 +188,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(80, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80");
+        MachineryInventory.Should().HaveCount(82, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:project.setup.{start,conventions} (project-setup) = 82");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

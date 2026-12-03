@@ -172,8 +172,8 @@ public class ActionEnforcementSitesTests
         // sites for rows that have none.
         var withSites = ActionCatalog.All.Count(d => Live.For(d.Key).Count > 0);
 
-        withSites.Should().Be(75,
-            "75 catalog rows have a live site (access flows: 74 → 75, + access.request.decide, the access decision route born .Governs-bound as machinery; db flow: 73 → 74, + db.approval.resume, the db approval resume route born .Governs-bound as machinery; release: 72 → 73, + release.run.start, the release start route born .Governs-bound as machinery; pr-review-feedback: 71 → 72, + git.pull-request.review-reply; branch-sync: 70 → 71, + git.pull-request.sync-branch, born bound + enforcing; Story 34-10: 63 → 64, + pricing.backfill.run, an admin pricing backfill route born .Governs-bound as machinery; Story 39-17: 61 → 63, + orchestrator.config.{set,delete}, two orchestrator config routes born .Governs-bound as machinery; Story 39-20: 50 → 61, + access.{team,repo}.*, eleven tenant-admin team & repo-access routes born .Governs-bound as machinery; Story 44-4 AC11/AC12: 44 → 50, + tracker.iteration.{create,update,delete,commit,uncommit,apply-plan}, six native tracker iteration routes born .Governs-bound; Story 44-3 AC10/AC11: 41 → 44, + tracker.work-item.{reparent,move} and tracker.backlog.apply-ordering, three native tracker writes born .Governs-bound; Story 43-18: 39 → 41, + governance.action-level.{set,delete}, two machinery members bound (not enforcing) to PUT/DELETE /api/admin/actions/levels/{ns}/{key}; Story 43-6, 2026-11-07: 38 → 39, + governance.policy.group-enforce.set, a machinery member bound (not enforcing) to PUT /api/actions/policy/groups/{group}/enforce; Story 40-1 AC7: 37 → 38, + git.runner.install, born bound + enforcing; 43-17 follow-up: 35 → 37, + the two formerly-unowned engine callbacks ci.workflow.dispatch and llm.task.execute; Story 31-13: 24 → 35, + the 7 PR-lifecycle verbs "
+        withSites.Should().Be(78,
+            "78 catalog rows have a live site (project-setup: 75 → 78, + git.project-setup.bootstrap born bound + enforcing, + project.setup.{start,conventions} born .Governs-bound as machinery; access flows: 74 → 75, + access.request.decide, the access decision route born .Governs-bound as machinery; db flow: 73 → 74, + db.approval.resume, the db approval resume route born .Governs-bound as machinery; release: 72 → 73, + release.run.start, the release start route born .Governs-bound as machinery; pr-review-feedback: 71 → 72, + git.pull-request.review-reply; branch-sync: 70 → 71, + git.pull-request.sync-branch, born bound + enforcing; Story 34-10: 63 → 64, + pricing.backfill.run, an admin pricing backfill route born .Governs-bound as machinery; Story 39-17: 61 → 63, + orchestrator.config.{set,delete}, two orchestrator config routes born .Governs-bound as machinery; Story 39-20: 50 → 61, + access.{team,repo}.*, eleven tenant-admin team & repo-access routes born .Governs-bound as machinery; Story 44-4 AC11/AC12: 44 → 50, + tracker.iteration.{create,update,delete,commit,uncommit,apply-plan}, six native tracker iteration routes born .Governs-bound; Story 44-3 AC10/AC11: 41 → 44, + tracker.work-item.{reparent,move} and tracker.backlog.apply-ordering, three native tracker writes born .Governs-bound; Story 43-18: 39 → 41, + governance.action-level.{set,delete}, two machinery members bound (not enforcing) to PUT/DELETE /api/admin/actions/levels/{ns}/{key}; Story 43-6, 2026-11-07: 38 → 39, + governance.policy.group-enforce.set, a machinery member bound (not enforcing) to PUT /api/actions/policy/groups/{group}/enforce; Story 40-1 AC7: 37 → 38, + git.runner.install, born bound + enforcing; 43-17 follow-up: 35 → 37, + the two formerly-unowned engine callbacks ci.workflow.dispatch and llm.task.execute; Story 31-13: 24 → 35, + the 7 PR-lifecycle verbs "
             + "and the 4 formerly-ungoverned issue callbacks, now bound + enforcing): the 19 "
             + "mediation effects (the merge trio git.merge.{dev,qa,main} replaced the coarse merge, "
             + "+2), the 4 mentorship effects, secret.read (42-10), and the 11 PR+issue verbs. Every "
@@ -233,7 +233,9 @@ public class ActionEnforcementSitesTests
         // 70 → 71 (release: + POST /api/releases/start, born .Governs-bound).
         // 71 → 72 (db flow: + POST /api/adl/db-approval/resume, born .Governs-bound).
         // 72 → 73 (access flows: + POST /api/access/requests/{requestId}/decision, born .Governs-bound).
-        bound.Count.Should().Be(73);
+        // 73 → 76 (project-setup: + POST /api/project-setup/{start,conventions} and
+        // POST .../project-setup/bootstrap, all born .Governs-bound).
+        bound.Count.Should().Be(76);
 
         // Story 43-9 D17, 2026-08-01 — `baselined` is now the UNION of two
         // separately-pinned collections, so it can no longer equal PinnedCount
@@ -297,13 +299,14 @@ public class ActionEnforcementSitesTests
             .WhoseValue.Should().ContainSingle()
             .Which.Should().Be("method: Tamma.Activities.LlmCall.TammaApiClient.CallLlmAsync");
 
-        sites.Should().HaveCount(28,
+        sites.Should().HaveCount(29,
             "with no endpoints at all, the ONLY sites are the [PerformsEffect] methods. Story 43-12: "
             + "17 → 19 because MergePullRequestAsync now carries three attributes (git.merge.{dev,qa,"
             + "main}) — one method, three effect KEYS — so the distinct-key count is 19. Story 31-13: "
             + "19 → 26, + the 7 PR-lifecycle verb methods (Close/Reopen/Comment/ReviewComment/"
             + "RequestReviewers/SetLabels/SetDraft), each one method with one distinct effect key. "
-            + "27 → 28 (pr-review-feedback): + ReplyToReviewThreadAsync (git.pull-request.review-reply).");
+            + "27 → 28 (pr-review-feedback): + ReplyToReviewThreadAsync (git.pull-request.review-reply). "
+            + "28 → 29 (project-setup): + BootstrapProjectSetupAsync (git.project-setup.bootstrap).");
     }
 
     [Test]

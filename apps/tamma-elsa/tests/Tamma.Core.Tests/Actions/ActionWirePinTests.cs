@@ -65,6 +65,8 @@ public class ActionWirePinTests
             "git.pull-request.review-reply",
             // 40-1 AC7 — the runner scaffold install, declared right after set-draft.
             "git.runner.install",
+            // project-setup: the bootstrap pull request (config + runner set).
+            "git.project-setup.bootstrap",
             "git.issue.patch", "jira.ticket.patch",
             // 31-13 — the 4 formerly-ungoverned issue callbacks (issue-tracking),
             // declared immediately after jira.ticket.patch.
@@ -130,6 +132,9 @@ public class ActionWirePinTests
             "access.request.decide",
             // db flow: resume a database step's human approval (machinery).
             "db.approval.resume",
+            // project-setup: start setup, answer its conventions wait (machinery).
+            "project.setup.start",
+            "project.setup.conventions",
             "billing.webhook.receive",
             "billing.webhook.replay",
             "billing.subscription.checkout",
