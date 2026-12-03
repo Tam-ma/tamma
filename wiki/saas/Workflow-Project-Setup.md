@@ -21,7 +21,7 @@ Project setup gets an existing repository ready for Tamma. It writes the project
 
 ## Who starts it
 
-A tenant owner or admin starts it from the dashboard's "add project" (`POST /api/project-setup/start` with `{ "repository": "owner/name" }`). One run per repository; a start while a run is going is ignored. Run it again to repair a setup.
+A tenant owner or admin starts it from the dashboard's "add project" (`POST /api/project-setup/start` with `{ "repository": "owner/name" }`). A repository the tenant cannot reach is refused (403) before anything starts. One run per repository; a start while a run is going is ignored. Run it again to repair a setup.
 
 ## Inputs and outputs
 
@@ -51,10 +51,11 @@ Bootstrap pull request from tamma/project-setup      (effect:git.project-setup.b
 PROJECT.BOOTSTRAP_PR.OPENED
 HUMAN: merge the pull request on the platform
   not merged within the merge SLA -> needs-human (merge it, then run setup again)
-Read-only agent run on the default branch: devops / configure-cicd, task investigate
+Read-only agent run on the default branch: devops / context-scan, task investigate
   "does the project run CI on pull requests? does .gitignore cover the stack?"
   no report (for example the agent key secret is missing) -> needs-human
 CI or .gitignore missing -> file an issue for each (create-issues, label tamma:setup)
+  issues not filed -> needs-human
 PROJECT.CI.CONFIGURED -> PROJECT.SETUP.READY (ready)
 ```
 
@@ -72,7 +73,7 @@ POST /api/project-setup/conventions          (tenant owner or admin)
   "environments": ["local", "prod"] }        // optional; default local, prod
 ```
 
-The answer reaches only a wait in the caller's own tenant, for that repository and request id. There is no timeout.
+The conventions text is at most 20,000 characters: later flows pass it into every agent dispatch, whose input is capped at 64 KB. The answer reaches only a wait in the caller's own tenant, for that repository and request id. There is no timeout.
 
 ### Environments
 
@@ -91,7 +92,8 @@ Other fields in an existing file (for example `release`) are kept. A file that i
 ## The bootstrap pull request
 
 - Branch `tamma/project-setup`, into the default branch. Never a direct push.
-- An open setup pull request is reused on a re-run; a stale branch with no open pull request is recreated.
+- An open setup pull request is reused on a re-run. The new answer is merged into the config already on that pull request's branch, so edits made on the pull request are kept.
+- If `tamma/project-setup` exists with no open pull request, setup stops (`SETUP_BRANCH_EXISTS`) and never deletes it. A person deletes or renames it, then runs setup again.
 - Runner files edited locally are kept and listed in the pull request. Files at another version are replaced.
 - Writing `.github/workflows/` needs the GitHub App's `workflows: write` permission.
 - GitLab and platforms without file commits are refused: the runner is a GitHub Actions workflow.

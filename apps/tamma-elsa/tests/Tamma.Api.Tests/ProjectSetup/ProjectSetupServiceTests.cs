@@ -250,12 +250,32 @@ public class ProjectSetupServiceTests
         _client.Setup(c => c.ListOpenPullRequestsForBranchAsync("acme", "widgets", Branch, "main", It.IsAny<CancellationToken>()))
             .ReturnsAsync(PlatformResult<IReadOnlyList<PullRequest>>.FromOk([Pr("9")]));
 
+        // A reviewer added a key on the open pull request; the re-run keeps it.
+        _files[(ProjectConfig.Path, Branch)] = Bytes("""{ "conventions": "old", "release": { "tag": "v*" } }""");
+
         var result = await _sut.BootstrapAsync(_tenant, "acme/widgets", Answer());
 
         result.PullRequestNumber.Should().Be(9);
-        _commits.Should().ContainSingle();
+        var commit = _commits.Should().ContainSingle().Subject;
+        using var doc = JsonDocument.Parse(commit.Files.Single(f => f.Path == ProjectConfig.Path).Content);
+        doc.RootElement.GetProperty("release").GetProperty("tag").GetString().Should().Be("v*");
+        doc.RootElement.GetProperty("conventions").GetString().Should().Be("Use gofmt.");
         _client.Verify(c => c.CreateBranchAsync(It.IsAny<CreateBranchRequest>(), It.IsAny<CancellationToken>()), Times.Never);
         _client.Verify(c => c.OpenPullRequestAsync(It.IsAny<OpenPullRequestRequest>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
+    public async Task Bootstrap_never_deletes_a_setup_branch_without_an_open_pr()
+    {
+        _client.Setup(c => c.GetBranchAsync("acme", "widgets", Branch, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(PlatformResult<Branch>.FromOk(new Branch(Branch, "someone-elses-work", false)));
+
+        var result = await _sut.BootstrapAsync(_tenant, "acme/widgets", Answer());
+
+        result.Success.Should().BeFalse();
+        result.FailureCode.Should().Be(ProjectSetupFailureCodes.SetupBranchExists);
+        _client.Verify(c => c.DeleteBranchAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        VerifyNoWrites();
     }
 
     [Test]

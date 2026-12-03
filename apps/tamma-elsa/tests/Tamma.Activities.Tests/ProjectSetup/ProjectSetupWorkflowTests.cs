@@ -74,7 +74,10 @@ public class ProjectSetupWorkflowTests
     {
         var run = Graph().Activity<WaitForAgentRunActivity>("CheckCiAndHygiene");
         run.Role.Expression!.Value.Should().Be("devops");
-        run.Action.Expression!.Value.Should().Be("configure-cicd");
+        // context-scan, not configure-cicd: that prompt asks the agent to write CI, and this run only reports.
+        run.Action.Expression!.Value.Should().Be("context-scan");
+        // The conventions are on the default branch by now; dispatch input stays small.
+        run.AgentConfigJson.Should().BeNull();
         run.Task.Expression!.Value.Should().Be(ProjectSetupWork.CheckTask).And.Be("investigate");
         Source().Should().NotContain("AgentProvider").And.NotContain("claude-code");
     }
@@ -89,7 +92,12 @@ public class ProjectSetupWorkflowTests
         g.HasEdge("ProjectAnythingMissing", "ProjectFileSetupIssues", "True").Should().BeTrue();
         g.HasEdge("ProjectAnythingMissing", "EmitProjectCiConfigured", "False").Should().BeTrue();
         g.Activity<DispatchWorkflow>("ProjectFileSetupIssues").WorkflowDefinitionId.Expression!.Value.Should().Be("create-issues");
-        g.Reachable("ProjectAnythingMissing", "True").Should().Contain("EmitProjectSetupReady");
+        g.HasEdge("ProjectFileSetupIssues", "ProjectIssuesFiled").Should().BeTrue();
+        g.HasEdge("ProjectIssuesFiled", "EmitProjectCiConfigured", "True").Should().BeTrue();
+        g.HasEdge("ProjectIssuesFiled", "SetProjectIssuesFailed", "False").Should().BeTrue();
+        // Issues that could not be filed are never reported as ready.
+        g.Reachable("ProjectIssuesFiled", "False").Should().NotContain("EmitProjectSetupReady").And.Contain("EmitProjectSetupFailed");
+        g.Reachable("ProjectIssuesFiled", "True").Should().Contain("EmitProjectSetupReady");
     }
 
     [Test]
@@ -101,7 +109,7 @@ public class ProjectSetupWorkflowTests
             ("ProjectSetupInputsOk", "False"), ("ScanProject", "Error"),
             ("WaitProjectConventions", WaitForProjectConventionsActivity.OutcomeCancelled),
             ("OpenBootstrapPr", OpenBootstrapPrActivity.OutcomeError), ("WaitBootstrapMerged", "TimedOut"),
-            ("CheckCiAndHygiene", WaitForAgentRunActivity.OutcomeFailed),
+            ("CheckCiAndHygiene", WaitForAgentRunActivity.OutcomeFailed), ("ProjectIssuesFiled", "False"),
         })
             g.Reachable(source, port).Should().Contain("EmitProjectSetupFailed", $"{source}/{port}").And.Contain("SetProjectSetupOutputs");
         g.Reachable("EmitProjectCiConfigured").Should().Contain("EmitProjectSetupReady").And.Contain("SetProjectSetupOutputs")

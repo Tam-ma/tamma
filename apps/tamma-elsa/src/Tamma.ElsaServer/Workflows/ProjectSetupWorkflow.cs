@@ -268,10 +268,9 @@ public class ProjectSetupWorkflow : WorkflowBase
             IssueTitle = new Input<string>("Project setup check"),
             Task = new Input<string>(ProjectSetupWork.CheckTask),
             Role = new Input<string?>(AgentRole.Devops.ToWire()),
-            Action = new Input<string?>(AgentAction.ConfigureCicd.ToWire()),
+            Action = new Input<string?>(AgentAction.ContextScan.ToWire()),
             PlanJson = new Input<string>(ctx => ProjectSetupWork.CheckPlanJson(templateKey.Get(ctx) ?? "", Envs(ctx))),
             SessionId = new Input<string>(ctx => $"project-setup-check-{requestId.Get(ctx)}"),
-            AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
             TimeoutMinutes = new Input<int>(30),
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(checkOk),
@@ -301,6 +300,10 @@ public class ProjectSetupWorkflow : WorkflowBase
             Result = new(issuesResult),
         };
         fileIssues.SetDisplayText("File Setup Issues (create-issues)");
+        var issuesFiled = Decide("ProjectIssuesFiled", "Setup Issues Filed?", ctx => ReadFlag(issuesResult.Get(ctx), "success"));
+        var setIssuesFailed = Outcome("SetProjectIssuesFailed", "Issues Not Filed", ProjectSetupOutcome.NeedsHuman, ctx =>
+            "config and runner are on the default branch, but the setup issues for what is missing could not be filed "
+            + $"({ReadInt(issuesResult.Get(ctx), "failedCount")} failed); a create-issues event has the reason");
         var emitCi = Event("EmitProjectCiConfigured", ProjectSetupEvents.CiConfigured, ctx => new
         {
             ci = Check(ctx)?.CiPresent == true ? "present" : "missing",
@@ -312,7 +315,7 @@ public class ProjectSetupWorkflow : WorkflowBase
         // ── Ready / end ───────────────────────────────────────────────────
         var setReady = Outcome("SetProjectReady", "Ready", ProjectSetupOutcome.Ready, ctx =>
             Check(ctx) is { } r && ProjectSetupWork.FollowUpIssues(r, templateKey.Get(ctx) ?? "").Count > 0
-                ? $"ready; {ProjectSetupWork.FollowUpIssues(r, templateKey.Get(ctx) ?? "").Count} setup issue(s) filed for what is missing"
+                ? $"ready; {ReadInt(issuesResult.Get(ctx), "createdCount")} setup issue(s) filed for what is missing"
                 : "ready; CI and .gitignore are in place");
         var emitReady = Event("EmitProjectSetupReady", ProjectSetupEvents.Ready, ctx => new
         {
@@ -350,7 +353,7 @@ public class ProjectSetupWorkflow : WorkflowBase
                 init, inputsOk, setInvalid, emitStarted, scan, setScanFailed,
                 emitRequested, wait, emitSelected, setCancelled, setBadAnswer,
                 bootstrap, emitPrOpened, emitUnchanged, setBootstrapFailed, waitMerged, setMergeTimeout,
-                check, checkValid, setCheckFailed, anyMissing, fileIssues, emitCi,
+                check, checkValid, setCheckFailed, anyMissing, fileIssues, issuesFiled, setIssuesFailed, emitCi,
                 setReady, emitReady, emitFailed, outputs, finish,
             },
             Connections =
@@ -390,7 +393,10 @@ public class ProjectSetupWorkflow : WorkflowBase
                 ConnectOutcome(checkValid, "True", anyMissing),
                 ConnectOutcome(anyMissing, "True", fileIssues),
                 ConnectOutcome(anyMissing, "False", emitCi),
-                Connect(fileIssues, emitCi),
+                Connect(fileIssues, issuesFiled),
+                ConnectOutcome(issuesFiled, "True", emitCi),
+                ConnectOutcome(issuesFiled, "False", setIssuesFailed),
+                Connect(setIssuesFailed, emitFailed),
 
                 Connect(emitCi, setReady),
                 Connect(setReady, emitReady),
@@ -406,6 +412,9 @@ public class ProjectSetupWorkflow : WorkflowBase
             .Where(a => graph.GetForwardInboundConnections(a).Count >= 2).ToArray());
         builder.Root = flowchart;
     }
+
+    private static bool ReadFlag(IDictionary<string, object>? result, string key)
+        => result is not null && result.TryGetValue(key, out var v) && bool.TryParse(v?.ToString(), out var b) && b;
 
     private static int ReadInt(IDictionary<string, object>? result, string key)
         => result is not null && result.TryGetValue(key, out var v) && int.TryParse(v?.ToString(), out var n) ? n : 0;

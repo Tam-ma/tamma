@@ -123,8 +123,12 @@ public static class ProjectConfig
 {
     public const string Path = ".tamma/config.json";
 
-    /// <summary>The longest conventions text setup writes.</summary>
-    public const int MaxConventionsChars = 100_000;
+    /// <summary>
+    /// The longest conventions text setup writes. Later flows pass the conventions into every
+    /// agent dispatch, whose serialized input is capped at 64 KB, so the text must fit there
+    /// even when every character takes three UTF-8 bytes.
+    /// </summary>
+    public const int MaxConventionsChars = 20_000;
 
     /// <summary>
     /// The new file content: the existing object with <c>conventions</c>,

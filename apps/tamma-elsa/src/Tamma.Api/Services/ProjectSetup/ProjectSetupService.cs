@@ -85,6 +85,7 @@ public static class ProjectSetupFailureCodes
     public const string PlatformNotConfigured = "PLATFORM_NOT_CONFIGURED";
     public const string PlatformUnsupported = "PLATFORM_UNSUPPORTED";
     public const string PlatformError = "PLATFORM_ERROR";
+    public const string SetupBranchExists = "SETUP_BRANCH_EXISTS";
 }
 
 /// <inheritdoc cref="IProjectSetupService" />
@@ -191,29 +192,14 @@ public sealed class ProjectSetupService : IProjectSetupService
         var client = target.Driver!.Client;
         var (owner, name, defaultBranch) = (target.Owner!, target.Name!, target.DefaultBranch!);
 
-        // ── What changes: the config (merged) and the runner files that are absent or drifted ──
-        var config = await ReadTextAsync(client, owner, name, ProjectConfig.Path, defaultBranch, ct).ConfigureAwait(false);
-        if (config.Error is not null) return Fail(ProjectSetupFailureCodes.PlatformError, config.Error);
-        var merged = ProjectConfig.Merge(config.Text, request.Conventions!.Trim(), request.TemplateKey!.Trim(), environments);
-        if (merged is null)
-            return Fail(ProjectSetupFailureCodes.InvalidConfig,
-                $"{ProjectConfig.Path} on {defaultBranch} is not a JSON object; fix it, then run setup again");
-
-        var runner = await RunnerFilesAsync(client, owner, name, defaultBranch, ct).ConfigureAwait(false);
-        if (runner.Error is not null) return Fail(ProjectSetupFailureCodes.PlatformError, runner.Error);
-
-        var changes = new List<PModels.CommitFileChange>();
-        if (!string.Equals(config.Text, merged, StringComparison.Ordinal))
-            changes.Add(new PModels.CommitFileChange(ProjectConfig.Path, Encoding.UTF8.GetBytes(merged), false));
-        foreach (var (file, state) in runner.Files)
-            if (state is RunnerInstallState.Absent or RunnerInstallState.Drifted)
-                changes.Add(new PModels.CommitFileChange(file.RepoPath, file.Content, file.Executable));
-        var kept = runner.Files.Where(f => f.State == RunnerInstallState.Customized).Select(f => f.File.RepoPath).ToList();
-
+        // ── What changes against the default branch; nothing to change means no pull request ──
+        var planned = await PlanChangesAsync(client, owner, name, defaultBranch, request, environments, ct).ConfigureAwait(false);
+        if (planned.Failure is { } plannedFail) return plannedFail;
+        var (changes, kept) = (planned.Changes, planned.Kept);
         if (changes.Count == 0)
             return new ProjectBootstrapResult { Success = true, Outcome = ProjectBootstrapOutcomes.Unchanged, KeptFiles = kept };
 
-        // ── Branch: reuse it only while its pull request is open; otherwise start fresh ──
+        // ── Branch: reuse it while its pull request is open; never touch a branch Tamma cannot account for ──
         var branch = ProjectSetupWork.BootstrapBranch;
         PModels.PullRequest? openPr = null;
         var existing = await client.GetBranchAsync(owner, name, branch, ct).ConfigureAwait(false);
@@ -226,34 +212,37 @@ public sealed class ProjectSetupService : IProjectSetupService
                     return StepFail("list open pull requests", open);
                 openPr = openOk.Value.Count > 0 ? openOk.Value[0] : null;
                 if (openPr is null)
-                {
-                    var deleted = await client.DeleteBranchAsync(owner, name, branch, ct).ConfigureAwait(false);
-                    if (deleted is not PlatformResult<bool>.Ok and not PlatformResult<bool>.Failed { Error: PlatformError.NotFound })
-                        return StepFail("reset stale setup branch", deleted);
-                }
+                    return Fail(ProjectSetupFailureCodes.SetupBranchExists,
+                        $"branch {branch} exists with no open pull request into {defaultBranch}; delete or rename it, then run setup again");
+
+                // Changes on the open pull request are kept: plan against its branch, not the default.
+                var onBranch = await PlanChangesAsync(client, owner, name, branch, request, environments, ct).ConfigureAwait(false);
+                if (onBranch.Failure is { } branchFail) return branchFail;
+                (changes, kept) = (onBranch.Changes, onBranch.Kept);
                 break;
             }
             case PlatformResult<PModels.Branch>.Failed { Error: PlatformError.NotFound }:
+            {
+                var tip = await client.GetBranchAsync(owner, name, defaultBranch, ct).ConfigureAwait(false);
+                if (tip is not PlatformResult<PModels.Branch>.Ok tipOk)
+                    return StepFail("read default branch", tip);
+                var created = await client.CreateBranchAsync(
+                    new PModels.CreateBranchRequest(owner, name, branch, tipOk.Value.Sha), ct).ConfigureAwait(false);
+                if (created is not PlatformResult<PModels.Branch>.Ok)
+                    return StepFail("create setup branch", created);
                 break;
+            }
             default:
                 return StepFail("read setup branch", existing);
         }
 
-        if (openPr is null)
+        if (changes.Count > 0)
         {
-            var tip = await client.GetBranchAsync(owner, name, defaultBranch, ct).ConfigureAwait(false);
-            if (tip is not PlatformResult<PModels.Branch>.Ok tipOk)
-                return StepFail("read default branch", tip);
-            var created = await client.CreateBranchAsync(
-                new PModels.CreateBranchRequest(owner, name, branch, tipOk.Value.Sha), ct).ConfigureAwait(false);
-            if (created is not PlatformResult<PModels.Branch>.Ok)
-                return StepFail("create setup branch", created);
+            var commit = await client.CommitFilesAsync(new PModels.CommitFilesRequest(
+                owner, name, branch, "chore: set up Tamma (conventions, environments, agent runner)", changes), ct).ConfigureAwait(false);
+            if (commit is not PlatformResult<PModels.FileCommit>.Ok)
+                return StepFail("commit setup files", commit);
         }
-
-        var commit = await client.CommitFilesAsync(new PModels.CommitFilesRequest(
-            owner, name, branch, "chore: set up Tamma (conventions, environments, agent runner)", changes), ct).ConfigureAwait(false);
-        if (commit is not PlatformResult<PModels.FileCommit>.Ok)
-            return StepFail("commit setup files", commit);
 
         var paths = changes.Select(c => c.Path).ToList();
         var pr = openPr;
@@ -329,6 +318,34 @@ public sealed class ProjectSetupService : IProjectSetupService
             return new Target(ProjectSetupFailureCodes.PlatformError, $"read repository failed: {Describe(info)}");
 
         return new Target(null, null, driver, parts[0], parts[1], defaultBranch);
+    }
+
+    private sealed record PlannedChanges(
+        List<PModels.CommitFileChange> Changes, List<string> Kept, ProjectBootstrapResult? Failure);
+
+    /// <summary>The config (merged into what <paramref name="ref"/> holds) and the runner files that are absent or drifted there.</summary>
+    private async Task<PlannedChanges> PlanChangesAsync(
+        IGitPlatformClient client, string owner, string name, string @ref,
+        ProjectBootstrapRequest request, IReadOnlyList<string> environments, CancellationToken ct)
+    {
+        var config = await ReadTextAsync(client, owner, name, ProjectConfig.Path, @ref, ct).ConfigureAwait(false);
+        if (config.Error is not null) return new([], [], Fail(ProjectSetupFailureCodes.PlatformError, config.Error));
+        var merged = ProjectConfig.Merge(config.Text, request.Conventions!.Trim(), request.TemplateKey!.Trim(), environments);
+        if (merged is null)
+            return new([], [], Fail(ProjectSetupFailureCodes.InvalidConfig,
+                $"{ProjectConfig.Path} on {@ref} is not a JSON object; fix it, then run setup again"));
+
+        var runner = await RunnerFilesAsync(client, owner, name, @ref, ct).ConfigureAwait(false);
+        if (runner.Error is not null) return new([], [], Fail(ProjectSetupFailureCodes.PlatformError, runner.Error));
+
+        var changes = new List<PModels.CommitFileChange>();
+        if (!string.Equals(config.Text, merged, StringComparison.Ordinal))
+            changes.Add(new PModels.CommitFileChange(ProjectConfig.Path, Encoding.UTF8.GetBytes(merged), false));
+        foreach (var (file, state) in runner.Files)
+            if (state is RunnerInstallState.Absent or RunnerInstallState.Drifted)
+                changes.Add(new PModels.CommitFileChange(file.RepoPath, file.Content, file.Executable));
+        var kept = runner.Files.Where(f => f.State == RunnerInstallState.Customized).Select(f => f.File.RepoPath).ToList();
+        return new(changes, kept, null);
     }
 
     private static async Task<(string? Text, string? Error)> ReadTextAsync(

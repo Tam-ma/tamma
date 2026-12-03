@@ -1,6 +1,7 @@
 using System.Net.Http.Json;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Mvc;
+using Tamma.Api.Services.Git;
 using Tamma.Api.Services.ProjectSetup;
 using Tamma.Core.ProjectSetup;
 using Tamma.Data;
@@ -43,6 +44,7 @@ public static class ProjectSetupEndpoints
     public static async Task<IResult> Start(
         [FromBody] StartRequest request,
         [FromServices] ITenantContext tenantContext,
+        [FromServices] IGitRepoAuthorizer authorizer,
         [FromServices] IHttpClientFactory httpClientFactory,
         CancellationToken ct)
     {
@@ -51,6 +53,11 @@ public static class ProjectSetupEndpoints
         var repository = request.Repository?.Trim() ?? "";
         if (ProjectSetupWork.InputsValid(repository, tenantId.ToString()) is { } invalid)
             return Results.BadRequest(new { error = invalid });
+        // Only a repository this tenant can reach starts a run.
+        var authz = await authorizer.AuthorizeAsync(tenantId, repository, ct).ConfigureAwait(false);
+        if (!authz.Allowed)
+            return Results.Json(new { error = authz.Reason ?? "repository not authorized for this tenant" },
+                statusCode: StatusCodes.Status403Forbidden);
 
         var engine = httpClientFactory.CreateClient(ElsaClientName);
         using var response = await engine.PostAsJsonAsync(StartPath, new
@@ -121,6 +128,7 @@ public static class ProjectSetupEndpoints
     internal static int StatusFor(string? failureCode) => failureCode switch
     {
         ProjectSetupFailureCodes.RepoNotAuthorized => StatusCodes.Status403Forbidden,
+        ProjectSetupFailureCodes.SetupBranchExists => StatusCodes.Status409Conflict,
         ProjectSetupFailureCodes.InvalidRepo or ProjectSetupFailureCodes.InvalidRequest => StatusCodes.Status400BadRequest,
         ProjectSetupFailureCodes.InvalidConfig or ProjectSetupFailureCodes.PlatformUnsupported => StatusCodes.Status422UnprocessableEntity,
         ProjectSetupFailureCodes.PlatformNotConfigured => StatusCodes.Status503ServiceUnavailable,
