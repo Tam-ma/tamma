@@ -97,6 +97,29 @@ public class PromptStoreServiceTests
     }
 
     // ------------------------------------------------------------------
+    // Render: a declared variable the caller did not send
+    // ------------------------------------------------------------------
+
+    [Test]
+    public async Task RenderRoleActionAsync_DeclaredVariableNotSent_RendersEmpty_AndStaysReportedAsUnresolved()
+    {
+        // One cell can have several callers, and not every caller has every input.
+        // A missing input must reach the model as an empty tag, never as a literal
+        // {{name}}, and must still be counted as unresolved.
+        var tenantId = Guid.Parse("11111111-2222-3333-4444-555555555555");
+
+        var (resolved, rendered) = await _service.RenderRoleActionAsync(
+            userId: null, tenantId, Role, Action,
+            new Dictionary<string, string> { ["workItemJson"] = "{\"title\":\"export\"}" });
+
+        resolved.Variables.Should().Contain("contextFindings").And.Contain("conventions");
+        rendered.UserPrompt.Should().Contain("{\"title\":\"export\"}");
+        rendered.UserPrompt.Should().NotContain("{{");
+        rendered.SystemPrompt.Should().NotContain("{{");
+        rendered.Unresolved.Should().BeEquivalentTo(new[] { "contextFindings", "conventions" });
+    }
+
+    // ------------------------------------------------------------------
     // Fail-loud terminal: no override + no system default → TammaError.
     // This is the core Story 27-18 mandate — NO null, NO empty/plain fallback.
     // ------------------------------------------------------------------

@@ -28,6 +28,12 @@ public static class DesktopStepMailbox
     /// <summary>Workflow-instance property holding the persisted run/stage event ledger (JSON array).</summary>
     public const string EventsProperty = "Tamma:BrainCell:Events";
 
+    /// <summary>Workflow-instance property: the run's clarifying round (shown by <c>/workflows/active</c>).</summary>
+    public const string RoundProperty = "Tamma:BrainCell:Round";
+
+    /// <summary>Workflow input: the validated wire <c>run_context</c> JSON (absent when the start named none).</summary>
+    public const string InputRunContext = "runContextJson";
+
     /// <summary>Resume input: the client's step receipt, wire JSON (snake_case).</summary>
     public const string InputReceipt = "brainCellReceipt";
 
@@ -111,6 +117,18 @@ public sealed record DesktopWaitOption(
     [property: JsonPropertyName("id")] string Id,
     [property: JsonPropertyName("label")] string Label);
 
+/// <summary>One open question on an <c>await_human</c> wait, with suggested answers.</summary>
+public sealed record DesktopWaitQuestion(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("text")] string Text,
+    [property: JsonPropertyName("options")] IReadOnlyList<string> Options);
+
+/// <summary>A document kept on the computer, named by its hash (the cell never holds its text).</summary>
+public sealed record DesktopDocumentRef(
+    [property: JsonPropertyName("kind")] string Kind,
+    [property: JsonPropertyName("sha256")] string Sha256,
+    [property: JsonPropertyName("byte_len")] ulong ByteLen);
+
 /// <summary>One mailbox entry. Only the fields of its <see cref="Kind"/> are set.</summary>
 public sealed record DesktopStepDirective
 {
@@ -139,6 +157,16 @@ public sealed record DesktopStepDirective
     public IReadOnlyList<DesktopWaitOption>? Options { get; init; }
     public string? ActionKey { get; init; }
     public long? ExpiresAtMs { get; init; }
+    public IReadOnlyList<DesktopWaitQuestion>? Questions { get; init; }
+
+    /// <summary>Complete: the accepted document (<c>desktop-requirements</c>).</summary>
+    public DesktopDocumentRef? Document { get; init; }
+
+    /// <summary>Complete: the document went ahead on stated assumptions.</summary>
+    public bool? Assumed { get; init; }
+
+    /// <summary>Complete: the workflow the client should start next with the document.</summary>
+    public string? NextWorkflowId { get; init; }
 
     /// <summary>Escalate / halt.</summary>
     public string? ReasonCode { get; init; }
@@ -203,6 +231,10 @@ public sealed record DesktopRunEvent
     [JsonPropertyName("reason_code")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ReasonCode { get; init; }
+
+    [JsonPropertyName("origin")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Origin { get; init; }
 }
 
 /// <summary>Canonical event kind codes for Desktop Brain runs.</summary>
@@ -215,6 +247,12 @@ public static class DesktopRunEventKinds
     public const string Resumed = "run.resumed";
     public const string HumanWaitExpired = "run.human_wait_expired";
     public const string RunFinished = "run.finished";
+
+    /// <summary>The run was started with a device / thread / request context (ids only; carries <c>origin</c>).</summary>
+    public const string ContextBound = "run.context_bound";
+
+    /// <summary>The owning seat cancelled the run.</summary>
+    public const string Cancelled = "run.cancelled";
 }
 
 /// <summary>
@@ -243,18 +281,13 @@ public static class DesktopEventLedger
         string? choice = null,
         string? answeredBy = null,
         string? outcome = null,
-        string? reasonCode = null)
+        string? reasonCode = null,
+        string? origin = null)
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var now = time.GetUtcNow();
-        var props = context.WorkflowExecutionContext.Properties;
-
-        var list = ReadFromProperty(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
-        var nextSeq = list.Count == 0 ? 1u : list[^1].Seq + 1u;
-
-        var ev = new DesktopRunEvent
+        var nextSeq = AppendTo(context.WorkflowExecutionContext.Properties, new DesktopRunEvent
         {
-            Seq = nextSeq,
             AtMs = now.ToUnixTimeMilliseconds(),
             Kind = kind,
             StageId = stageId,
@@ -267,13 +300,8 @@ public static class DesktopEventLedger
             AnsweredBy = answeredBy,
             Outcome = outcome,
             ReasonCode = reasonCode,
-        };
-
-        if (list.Count >= DesktopStepMailbox.MaxEventsPerRun)
-            list.RemoveAt(0);
-        list.Add(ev);
-
-        props[DesktopStepMailbox.EventsProperty] = JsonSerializer.Serialize(list, WireJson);
+            Origin = origin,
+        });
 
         // Mirror into tamma:events so SaaS cells also drain to DCB via EventPersistenceMiddleware.
         var data = new Dictionary<string, object?> { ["seq"] = nextSeq, ["kind"] = kind };
@@ -287,6 +315,7 @@ public static class DesktopEventLedger
         if (answeredBy is not null) data["answeredBy"] = answeredBy;
         if (outcome is not null) data["outcome"] = outcome;
         if (reasonCode is not null) data["reasonCode"] = reasonCode;
+        if (origin is not null) data["origin"] = origin;
 
         var tammaEvent = new TammaEvent
         {
@@ -311,6 +340,21 @@ public static class DesktopEventLedger
             transient[EventDrain.EventsKey] = events;
         }
         events.Add(tammaEvent);
+    }
+
+    /// <summary>
+    /// Appends <paramref name="ev"/> (its <c>Seq</c> is assigned here) to a persisted property bag.
+    /// Used directly by the bridge for events that happen outside a running activity (cancel).
+    /// </summary>
+    public static uint AppendTo(IDictionary<string, object> props, DesktopRunEvent ev)
+    {
+        var list = ReadFromProperty(props.TryGetValue(DesktopStepMailbox.EventsProperty, out var raw) ? raw : null);
+        var nextSeq = list.Count == 0 ? 1u : list[^1].Seq + 1u;
+        if (list.Count >= DesktopStepMailbox.MaxEventsPerRun)
+            list.RemoveAt(0);
+        list.Add(ev with { Seq = nextSeq });
+        props[DesktopStepMailbox.EventsProperty] = JsonSerializer.Serialize(list, WireJson);
+        return nextSeq;
     }
 
     public static List<DesktopRunEvent> ReadEvents(WorkflowState state, uint afterSeq = 0)

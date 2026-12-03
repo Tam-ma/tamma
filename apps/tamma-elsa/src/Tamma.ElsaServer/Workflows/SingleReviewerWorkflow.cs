@@ -144,7 +144,7 @@ public class SingleReviewerWorkflow : WorkflowBase
                 // CONTENT_VALIDATION_FAILED before MapAndValidate ever ran.
                 ["documentType"] = "review",
                 ["issueId"] = issueId.Get(ctx) ?? "",
-                ["variables"] = ParseVarsDict(variablesJson.Get(ctx)),
+                ["variables"] = BuildCallVariables(variablesJson.Get(ctx), subjectJson.Get(ctx)),
                 ["enableTools"] = false,
             }),
             WaitForCompletion = new(true),
@@ -408,6 +408,19 @@ public class SingleReviewerWorkflow : WorkflowBase
         {
             return Array.Empty<DocumentViolation>();
         }
+    }
+
+    /// <summary>
+    /// The reviewer call's variables: the caller's variables plus <c>subjectJson</c>, the
+    /// review subject the reviewer copies into its reply. A valid review names its
+    /// subject, and only this workflow knows it.
+    /// </summary>
+    public static Dictionary<string, object> BuildCallVariables(string? variablesJson, string? subjectJson)
+    {
+        var vars = ParseVarsDict(variablesJson);
+        if (!string.IsNullOrWhiteSpace(subjectJson))
+            vars["subjectJson"] = subjectJson!;
+        return vars;
     }
 
     private static Dictionary<string, object> ParseVarsDict(string? json)

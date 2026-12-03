@@ -56,6 +56,10 @@ Replays inside the 30 s window are harmless: `start` is idempotent per (pool, te
 |---|---|
 | `POST /internal/brain/v1/workflows/start` | Starts a workflow instance and runs it to its first step. Answers `execute`. |
 | `POST /internal/brain/v1/workflows/next-step` | Resumes the instance's bookmark with the client's receipt (and verified child results at fan-in). |
+| `POST /internal/brain/v1/workflows/respond` | Answers an `await_human` wait (v2). |
+| `POST /internal/brain/v1/workflows/events` | The run's event ledger. Owning seat only. |
+| `POST /internal/brain/v1/workflows/active` | The caller's unfinished root runs and what each waits for. Used to resume after a client restart. |
+| `POST /internal/brain/v1/workflows/cancel` | The owning seat ends a root run. |
 | `POST /internal/brain/v1/workflows/evaluate` | Deterministic ambiguity / plan critique / gate scoring. |
 | `POST /internal/brain/v1/orc/decide` | Deterministic role, tier and provider choice (cross-provider review). |
 | `GET /internal/brain/v1/health` | Pool, cell id, pack version. Unsigned. |
@@ -70,11 +74,155 @@ is also `404`), `409` stale bookmark / wrong stage / fan-in mismatch / duplicate
 |---|---|---|
 | `desktop-issue-cycle` | `DesktopIssueCycleWorkflow` | `plan → implement → verify ⇄ repair → review → complete` |
 | `desktop-subtask` | `DesktopSubtaskWorkflow` | Child only. `implement → verify ⇄ repair → complete` |
+| `desktop-triage` | `DesktopTriageWorkflow` | Labels or splits an issue. Never starts work. |
+| `desktop-requirements` | `DesktopRequirementsWorkflow` | Desktop pool only. `assess → ask ⇄ incorporate → write → approve → complete`. Needs v2 and a `run_context`. |
 
 Label an issue `fanout`, `epic` or `fanout:N` (2–8) to fan the implement stage out to N
 `desktop-subtask` children. Each stage retries while its budget lasts, then escalates.
 `Blocked` escalates at once; more than 40 steps halts. The rules live in
 `DesktopCyclePolicy`.
+
+## Run context, resume after restart, and cancel
+
+### `run_context` on `start`
+
+`POST /workflows/start` takes an optional `run_context`. It is **required** for
+`desktop-requirements` and optional for every other root. The cell stores it on the instance,
+copies it to fan-out children, and returns it on every directive (`run_context` next to
+`decision`) and on `/workflows/events`.
+
+```json
+{
+  "run_id": "run-01",
+  "caller": { "tenant_id": "t1", "seat_id": "s1", "seat_tier": "pro", "pool": "desktop" },
+  "workflow_id": "desktop-requirements",
+  "issue": { "title": "Add CSV export" },
+  "protocol_version": "v2",
+  "run_context": {
+    "device_id": "dev_7f3a",
+    "thread_id": "thr_91c2",
+    "project_id": "prj_01HX",
+    "request_id": "msg_42",
+    "origin": "chat"
+  }
+}
+```
+
+| Field | Required | Rule |
+|---|---|---|
+| `device_id` | yes | The device's public id from `device.json` (never its key). `^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$` |
+| `thread_id` | yes | Same rule as `device_id`. |
+| `project_id` | no | Opaque. Same rule, and no `/`, `\`, `:`, `..`, leading `.` or `~`: anything path-like is refused. |
+| `request_id` | no | The chat message or issue. `^[A-Za-z0-9][A-Za-z0-9._:#/@+-]{0,255}$` |
+| `origin` | yes | `chat`, `issue` or `connector`. |
+
+A `start` that reuses another seat's `run_id` is `409 run_id_conflict`. A bad value is `400 invalid_run_context` (an unknown `origin` is `400 invalid_body`). Ownership
+stays tenant + seat; the context is for lookup and display only. The ledger records
+`run.context_bound` right after `run.started`, carrying only `origin`.
+
+### `POST /workflows/active`
+
+```json
+{
+  "caller": { "tenant_id": "t1", "seat_id": "s1", "seat_tier": "pro", "pool": "desktop" },
+  "device_id": "dev_7f3a",
+  "thread_id": "thr_91c2",
+  "project_id": "prj_01HX"
+}
+```
+
+The three filters are optional and only narrow the list. Response (newest first, at most 50):
+
+```json
+{
+  "protocol_version": "v1",
+  "runs": [
+    {
+      "run_id": "run-01",
+      "elsa_instance_id": "…",
+      "workflow_id": "desktop-requirements",
+      "workflow_version": "desktop-requirements@1",
+      "stage_id": "ask",
+      "stage_label": "Waiting for your answers",
+      "waiting_for": "human",
+      "decision": {
+        "kind": "await_human",
+        "body": {
+          "wait_id": "wait-ask-1", "stage_id": "ask", "kind": "question",
+          "reason_code": "clarifying_questions",
+          "question": "Tamma has a question about this request.",
+          "options": [
+            { "id": "answer", "label": "Answer the questions" },
+            { "id": "proceed", "label": "Skip: go ahead and state the assumptions" },
+            { "id": "escalate", "label": "Hand it to a person" }
+          ],
+          "expires_at_ms": 1767225600000,
+          "questions": [
+            { "id": "r1q1", "text": "Which users can export?", "options": ["Admins", "Everyone"] }
+          ]
+        }
+      },
+      "round": 1,
+      "bookmark_token": "…",
+      "run_context": { "device_id": "dev_7f3a", "thread_id": "thr_91c2", "project_id": "prj_01HX", "request_id": "msg_42", "origin": "chat" },
+      "started_at_ms": 1767139200000,
+      "updated_at_ms": 1767139260000
+    }
+  ]
+}
+```
+
+- `waiting_for` is `human` (`decision` is `await_human`), `step` (`decision` is `execute`, the
+  step to run) or `children` (no `decision`; `child_instance_ids` plus `children`, one entry
+  per unfinished child in the same shape, each with its own step and `bookmark_token`).
+- `round` is the number of question rounds (`desktop-requirements`); 0 for other workflows.
+- Only unfinished root runs of the caller's tenant **and** seat in this pool are listed. Anyone
+  else gets `{"runs": []}`, never an error. Nothing is resumed: the client answers with the
+  normal `respond` / `next-step` calls, using the `bookmark_token` from this list.
+
+### `POST /workflows/cancel`
+
+```json
+{ "run_id": "run-01", "caller": { "…": "…" }, "elsa_instance_id": "…" }
+```
+
+Answers the run's terminal directive:
+
+```json
+{
+  "elsa_instance_id": "…", "bookmark_token": "done:…",
+  "workflow_version": "desktop-requirements@1", "pack_version": "…",
+  "decision": { "kind": "halt", "body": { "code": "cancelled", "message": "Cancelled by the user." } },
+  "run_context": { "…": "…" }
+}
+```
+
+The cell cancels the Elsa instance and any fan-out children, removes their bookmarks and timers,
+and records `run.cancelled` then `run.finished` (`outcome: "cancelled"`). A second cancel
+answers the same halt, and finishes a cancel that stopped half way. Every child the root
+started is cancelled. Another seat or tenant gets `404 unknown_instance` (runs started before
+seats were recorded included); a finished run is
+`409 instance_finished`; a child instance is `409 not_a_root`.
+
+### `complete` with a body
+
+`desktop-requirements` finishes with a body on `complete`; every other workflow still sends the
+unit form `{"kind":"complete"}`:
+
+```json
+{
+  "kind": "complete",
+  "body": {
+    "stage_id": "complete",
+    "document": { "kind": "summary", "sha256": "…", "byte_len": 1830, "summary": "" },
+    "assumed": false,
+    "next_workflow_id": "desktop-issue-cycle"
+  }
+}
+```
+
+The document stays on the computer; the cell keeps its hash. The client hands it to planning by
+starting `next_workflow_id` itself with the same `run_context`.
 
 ## Data retention (Desktop pool)
 

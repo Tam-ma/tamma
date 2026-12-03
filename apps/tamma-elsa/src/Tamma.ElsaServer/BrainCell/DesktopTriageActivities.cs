@@ -30,7 +30,7 @@ public class DesktopTriageInitActivity : CodeActivity
         var initial = DesktopTriagePolicy.Initial(issueJson, protocolVersion);
         TriageStateJson.Set(context, DesktopTriagePolicy.Serialize(initial));
 
-        DesktopEventLedger.Append(context, DesktopRunEventKinds.RunStarted, stageId: initial.Stage);
+        RunContextRules.RecordStart(context, initial.Stage);
         if (!initial.IsTerminal)
             DesktopEventLedger.Append(context, DesktopRunEventKinds.StageChanged, stageId: initial.Stage, toStage: initial.Stage);
     }

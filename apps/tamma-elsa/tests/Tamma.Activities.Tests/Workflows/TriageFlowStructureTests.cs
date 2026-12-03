@@ -57,4 +57,27 @@ public class TriageFlowStructureTests
         Tamma.ElsaServer.BrainCell.ElsaBrainCellBridgeService.RootWorkflows
             .Should().ContainKey("desktop-triage");
     }
+
+    [Test]
+    public void Desktop_requirements_has_the_step_and_wait_loop_and_is_registered_in_the_desktop_pool_only()
+    {
+        var f = Chart(new DesktopRequirementsWorkflow());
+        HasEdge(f, "InitRequirements", null, "PrepareStep").Should().BeTrue();
+        HasEdge(f, "PrepareStep", "ExecuteStep", "WaitForDesktopStep").Should().BeTrue();
+        HasEdge(f, "PrepareStep", "AwaitHuman", "WaitForHumanResponse").Should().BeTrue();
+        HasEdge(f, "PrepareStep", "Terminal", "FinishRequirements").Should().BeTrue();
+        HasEdge(f, "AdvanceRequirements", null, "PrepareStep").Should().BeTrue();
+        HasEdge(f, "WaitForHumanResponse", "Expired", "ApplyHumanResponse").Should().BeTrue();
+        HasEdge(f, "ApplyHumanResponse", null, "PrepareStep").Should().BeTrue();
+
+        // A root on Desktop cells; seeded only there; never a CLR workflow on any host.
+        Tamma.ElsaServer.BrainCell.ElsaBrainCellBridgeService.RootWorkflows.Should().ContainKey("desktop-requirements");
+        Tamma.ElsaServer.BrainCell.ElsaBrainCellBridgeService.DesktopOnlyRoots.Should().Contain("desktop-requirements");
+        Tamma.ElsaServer.BrainCell.ElsaBrainCellBridgeService.ChildWorkflows.Should().NotContainKey("desktop-requirements");
+        Tamma.ElsaServer.WorkflowSeeder.SeededWorkflowsFor(desktopCell: true)
+            .Should().ContainSingle(w => w is DesktopRequirementsWorkflow);
+        Tamma.ElsaServer.WorkflowSeeder.SeededWorkflowsFor(desktopCell: false)
+            .Should().NotContain(w => w is DesktopRequirementsWorkflow);
+        Tamma.ElsaServer.WorkflowSeeder.CodeSeededWorkflowTypes.Should().Contain(typeof(DesktopRequirementsWorkflow));
+    }
 }

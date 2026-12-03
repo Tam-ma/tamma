@@ -1,0 +1,385 @@
+using Elsa.Extensions;
+using Elsa.Workflows;
+using Elsa.Workflows.Management;
+using Elsa.Workflows.Runtime;
+using FluentAssertions;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
+using NUnit.Framework;
+using Tamma.Activities.BrainCell;
+using Tamma.Activities.Tests.Workflows;
+using Tamma.ElsaServer;
+using Tamma.ElsaServer.BrainCell;
+using Tamma.ElsaServer.Workflows;
+using P = Tamma.ElsaServer.BrainCell.DesktopRequirementsPolicy;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+/// <summary>
+/// <c>desktop-requirements</c>, <c>run_context</c>, <c>/workflows/active</c> and <c>/workflows/cancel</c>
+/// on the real Elsa runtime (in-memory stores, definitions seeded exactly as production does).
+/// </summary>
+[TestFixture]
+[Category(ElsaRuntimeHarness.Category)]
+public class DesktopRequirementsBridgeTests
+{
+    private const string Tenant = "tenant-a";
+    private const string Seat = "seat-1";
+    private ServiceProvider _provider = null!;
+
+    [SetUp]
+    public async Task SetUp()
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton(TimeProvider.System);
+        services.AddSingleton<IConfiguration>(new ConfigurationBuilder().Build());
+        services.AddSingleton<ICellCapabilityPolicy>(CellCapabilityPolicy.Desktop);
+        services.AddSingleton<WorkflowSeedReadiness>();
+        services.AddElsa(elsa =>
+        {
+            elsa.UseWorkflowManagement();
+            elsa.UseWorkflowRuntime();
+            elsa.UseScheduling();
+            elsa.AddActivitiesFrom<WaitForDesktopStepActivity>();
+            elsa.AddActivitiesFrom<DesktopCycleInitActivity>();
+        });
+        services.AddSingleton(new BrainCellOptions
+        {
+            Enabled = true, Pool = CellPool.Desktop, CellId = "desktop-cell-1",
+            Key = new byte[32], PackVersion = "tamma-elsa@9.9.9",
+        });
+        services.AddSingleton<BrainCellInstanceLocks>();
+        services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+        _provider = services.BuildServiceProvider();
+        await ElsaRuntimeHarness.StartAsync(_provider);
+
+        await new WorkflowSeeder(
+            _provider.GetRequiredService<IServiceScopeFactory>(),
+            _provider.GetRequiredService<IConfiguration>(),
+            NullLogger<WorkflowSeeder>.Instance,
+            _provider.GetRequiredService<BrainCellOptions>(),
+            _provider.GetRequiredService<WorkflowSeedReadiness>()).SeedAllAsync();
+    }
+
+    [TearDown]
+    public async Task TearDown() => await _provider.DisposeAsync();
+
+    [Test]
+    public async Task Start_binds_the_run_context_and_returns_it_on_every_directive_and_event()
+    {
+        var r = await StartAsync(Context(thread: "thread-1"));
+        Execute(r, P.Assess);
+        r.RunContext.Should().BeEquivalentTo(Context(thread: "thread-1"));
+
+        var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId,
+        }, default));
+        events.Value!.RunContext!.ThreadId.Should().Be("thread-1");
+        events.Value.Events.Select(e => e.Kind).Should().ContainInOrder(
+            DesktopRunEventKinds.RunStarted, DesktopRunEventKinds.ContextBound, DesktopRunEventKinds.StageChanged);
+        events.Value.Events.Single(e => e.Kind == DesktopRunEventKinds.ContextBound).Origin.Should().Be("chat");
+
+        // The cell keeps a fixed marker, not the request.
+        var stored = await StoredStateAsync(r.ElsaInstanceId);
+        stored.Properties[ElsaBrainCellBridgeService.PropIssueJson].ToString().Should().NotContain("private-request");
+
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictProceed));
+        r.RunContext!.DeviceId.Should().Be("dev-1");
+    }
+
+    [Test]
+    public async Task Issue_cycle_also_carries_the_run_context()
+    {
+        var start = await Bridge(b => b.StartAsync(Start(DesktopCyclePolicy.RootWorkflowId, Context(origin: RunOrigin.Issue)), default));
+        start.Ok.Should().BeTrue(start.Error);
+        start.Value!.RunContext!.Origin.Should().Be(RunOrigin.Issue);
+
+        var active = await ActiveAsync(Caller());
+        active.Runs.Should().ContainSingle().Which.StageLabel.Should().Be("Planning");
+    }
+
+    [Test]
+    public async Task Active_returns_the_waiting_run_with_the_same_questions_after_a_restart_and_the_run_resumes()
+    {
+        var r = await StartAsync(Context(thread: "thread-7"));
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
+        r = await NextAsync(r, P.Ask, Questions(("Which users can export?", new[] { "Admins", "Everyone" })));
+        var asked = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        asked.Questions!.Should().ContainSingle().Which.Options.Should().Equal("Admins", "Everyone");
+
+        // The Desktop app restarts: a fresh client, same seat, knows only its device and thread.
+        var active = await ActiveAsync(Caller(), deviceId: "dev-1", threadId: "thread-7");
+        var run = active.Runs.Should().ContainSingle().Subject;
+        run.ElsaInstanceId.Should().Be(r.ElsaInstanceId);
+        run.WorkflowId.Should().Be(P.WorkflowId);
+        run.StageId.Should().Be(P.Ask);
+        run.StageLabel.Should().Be("Waiting for your answers");
+        run.WaitingFor.Should().Be("human");
+        run.Round.Should().Be(1);
+        run.BookmarkToken.Should().Be(r.BookmarkToken);
+        run.RunContext!.ThreadId.Should().Be("thread-7");
+        run.StartedAtMs.Should().BePositive();
+        run.UpdatedAtMs.Should().BeGreaterThanOrEqualTo(run.StartedAtMs);
+        var wait = run.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait.WaitId.Should().Be(asked.WaitId);
+        wait.Questions!.Select(q => (q.Id, q.Text)).Should().Equal(asked.Questions!.Select(q => (q.Id, q.Text)));
+        wait.Options.Select(o => o.Id).Should().Equal(P.ChoiceAnswer, P.ChoiceProceed, P.ChoiceEscalate);
+
+        // Other threads see nothing; the run did not restart.
+        (await ActiveAsync(Caller(), threadId: "thread-8")).Runs.Should().BeEmpty();
+
+        // Resume from what /active returned. The answer text stays on the computer.
+        var resumed = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = run.RunId, Caller = Caller(), ElsaInstanceId = run.ElsaInstanceId, BookmarkToken = run.BookmarkToken,
+            WaitId = wait.WaitId, Choice = P.ChoiceAnswer, Answer = "private-answer", AnsweredBy = AnsweredBy.User,
+        }, default));
+        resumed.Ok.Should().BeTrue(resumed.Error);
+        r = resumed.Value!;
+        Execute(r, P.Incorporate).Brief.Should().NotContain("private-answer");
+
+        r = await NextAsync(r, P.Incorporate, NewQuestions(false));
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify)); // no new question → write on assumptions
+        Execute(r, P.Write).Brief.Should().Contain("assumption");
+        r = await NextAsync(r, P.Write, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.Summary, Sha256 = new string('c', 64), ByteLen = 99, Summary = "private-doc" } },
+        });
+        var approve = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        approve.StageId.Should().Be(P.Approve);
+
+        r = await RespondAsync(r, approve.WaitId, P.ChoiceApprove);
+        var body = r.Decision.Should().BeOfType<InternalCellDecision.Complete>().Subject.Body!;
+        body.Document!.Sha256.Should().Be(new string('c', 64));
+        body.Document.Summary.Should().BeEmpty();
+        body.Assumed.Should().BeTrue();
+        body.NextWorkflowId.Should().Be(DesktopCyclePolicy.RootWorkflowId);
+        BrainCellWire.Serialize(r).Should().NotContain("private-");
+
+        (await ActiveAsync(Caller())).Runs.Should().BeEmpty("a finished run is not active");
+    }
+
+    [Test]
+    public async Task Active_from_another_seat_or_tenant_gets_nothing()
+    {
+        await StartAsync(Context());
+        (await ActiveAsync(Caller())).Runs.Should().ContainSingle();
+        (await ActiveAsync(Caller(seat: "seat-2"))).Runs.Should().BeEmpty();
+        (await ActiveAsync(Caller(tenant: "tenant-b"))).Runs.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Cancel_ends_the_run_for_the_owning_seat_only()
+    {
+        var r = await StartAsync(Context());
+        r = await NextAsync(r, P.Assess, Verdict(P.VerdictClarify));
+        r = await NextAsync(r, P.Ask, Questions(("What should it do?", Array.Empty<string>())));
+
+        var other = await Bridge(b => b.CancelAsync(Cancel(r, Caller(seat: "seat-2")), default));
+        other.StatusCode.Should().Be(404);
+
+        var cancelled = await Bridge(b => b.CancelAsync(Cancel(r, Caller()), default));
+        cancelled.Ok.Should().BeTrue(cancelled.Error);
+        cancelled.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        cancelled.Value.BookmarkToken.Should().Be("done:" + r.ElsaInstanceId);
+
+        // Idempotent, gone from /active, and the old wait can no longer be answered.
+        (await Bridge(b => b.CancelAsync(Cancel(r, Caller()), default))).Value!.Decision
+            .Should().BeOfType<InternalCellDecision.Halt>();
+        (await ActiveAsync(Caller())).Runs.Should().BeEmpty();
+        var wait = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        var late = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId, BookmarkToken = r.BookmarkToken,
+            WaitId = wait.WaitId, Choice = P.ChoiceAnswer,
+        }, default));
+        late.StatusCode.Should().Be(409);
+
+        var events = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = r.ElsaInstanceId,
+        }, default));
+        events.Value!.Events.Select(e => e.Kind).Should().ContainInOrder(DesktopRunEventKinds.Cancelled, DesktopRunEventKinds.RunFinished);
+        events.Value.Events.Last().Outcome.Should().Be("cancelled");
+    }
+
+    [TestCase("/Users/me/code/app")]
+    [TestCase("C:\\code\\app")]
+    [TestCase("~/code")]
+    [TestCase("../app")]
+    [TestCase(".hidden")]
+    [TestCase("file:app")]
+    public async Task Path_like_project_id_is_refused(string projectId)
+    {
+        var result = await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(project: projectId)), default));
+        result.StatusCode.Should().Be(400);
+        result.Error.Should().Be(RunContextRules.InvalidCode);
+
+        var active = await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest { Caller = Caller(), ProjectId = projectId }, default));
+        active.StatusCode.Should().Be(400);
+    }
+
+    [Test]
+    public async Task Requirements_needs_a_valid_run_context_and_protocol_v2()
+    {
+        (await Bridge(b => b.StartAsync(Start(P.WorkflowId, null), default))).StatusCode.Should().Be(400);
+        (await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(thread: "bad thread")), default))).StatusCode.Should().Be(400);
+        (await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(thread: new string('t', 129))), default))).StatusCode.Should().Be(400);
+        (await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(), protocol: "v1"), default))).StatusCode.Should().Be(422);
+        // An opaque project id is fine.
+        (await Bridge(b => b.StartAsync(Start(P.WorkflowId, Context(project: "prj_01HX-app.v2")), default))).Ok.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task A_saas_cell_refuses_desktop_requirements()
+    {
+        using var scope = _provider.CreateScope();
+        var sp = scope.ServiceProvider;
+        var saas = new ElsaBrainCellBridgeService(
+            sp.GetRequiredService<IWorkflowRuntime>(), sp.GetRequiredService<IBookmarkStore>(),
+            sp.GetRequiredService<IWorkflowInstanceStore>(),
+            new BrainCellOptions { Enabled = true, Pool = CellPool.Saas, CellId = "saas-cell-1", Key = new byte[32], PackVersion = "x" },
+            new BrainCellInstanceLocks(), NullLogger<ElsaBrainCellBridgeService>.Instance);
+        var result = await saas.StartAsync(Start(P.WorkflowId, Context()), default);
+        result.StatusCode.Should().Be(404);
+        result.Error.Should().Be("unknown_workflow");
+    }
+
+    [Test]
+    public async Task A_start_replay_from_another_seat_is_a_conflict_not_a_replay()
+    {
+        var request = Start(P.WorkflowId, Context());
+        (await Bridge(b => b.StartAsync(request, default))).Ok.Should().BeTrue();
+        var other = new InternalCellStartRequest
+        {
+            RunId = request.RunId, Caller = Caller(seat: "seat-2"), WorkflowId = request.WorkflowId,
+            Issue = request.Issue, ProtocolVersion = "v2", RunContext = Context(),
+        };
+        var replay = await Bridge(b => b.StartAsync(other, default));
+        replay.StatusCode.Should().Be(409);
+        replay.Error.Should().Be("run_id_conflict");
+    }
+
+    [Test]
+    public async Task Active_lists_fan_out_children_with_their_steps_and_cancel_stops_them()
+    {
+        var start = await Bridge(b => b.StartAsync(new InternalCellStartRequest
+        {
+            RunId = "run-fan", Caller = Caller(), WorkflowId = DesktopCyclePolicy.RootWorkflowId,
+            Issue = new IssueContext { Title = "Fan out", Labels = new() { "fanout:2" } },
+            ProtocolVersion = "v2", RunContext = Context(),
+        }, default));
+        start.Ok.Should().BeTrue(start.Error);
+        var spawned = await NextAsync(start.Value!, "plan", new StepReceipt { Status = ReceiptStatus.Succeeded });
+        spawned.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>();
+
+        // The client lost that response and restarted: /active still names each child's step.
+        var run = (await ActiveAsync(Caller())).Runs.Should().ContainSingle().Subject;
+        run.WaitingFor.Should().Be("children");
+        run.Children.Should().HaveCount(2).And.OnlyContain(c => c.WaitingFor == "step" && c.Decision is InternalCellDecision.Execute);
+
+        var cancelled = await Bridge(b => b.CancelAsync(Cancel(spawned, Caller()), default));
+        cancelled.Ok.Should().BeTrue(cancelled.Error);
+        foreach (var child in run.Children!)
+            (await StoredStateAsync(child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+    }
+
+    // ── helpers ─────────────────────────────────────────────────────────
+
+    private static RunContext Context(string thread = "thread-1", string? project = "prj-1", RunOrigin origin = RunOrigin.Chat)
+        => new() { DeviceId = "dev-1", ThreadId = thread, ProjectId = project, RequestId = "msg-42", Origin = origin };
+
+    private static InternalCaller Caller(string tenant = Tenant, string seat = Seat)
+        => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+
+    private static InternalCellStartRequest Start(string workflowId, RunContext? context, string protocol = "v2") => new()
+    {
+        RunId = "run-" + Guid.NewGuid().ToString("N")[..8],
+        Caller = Caller(),
+        WorkflowId = workflowId,
+        Issue = new IssueContext { Title = "private-request: add CSV export" },
+        ProtocolVersion = protocol,
+        RunContext = context,
+    };
+
+    private static InternalCellCancelRequest Cancel(InternalCellDirectiveResponse r, InternalCaller caller)
+        => new() { RunId = "run", Caller = caller, ElsaInstanceId = r.ElsaInstanceId };
+
+    private async Task<BrainCellResult<T>> Bridge<T>(Func<IBrainCellBridgeService, Task<BrainCellResult<T>>> call)
+    {
+        using var scope = _provider.CreateScope();
+        return await call(scope.ServiceProvider.GetRequiredService<IBrainCellBridgeService>());
+    }
+
+    private async Task<InternalCellDirectiveResponse> StartAsync(RunContext context)
+    {
+        var result = await Bridge(b => b.StartAsync(Start(P.WorkflowId, context), default));
+        result.Ok.Should().BeTrue($"start failed: {result.StatusCode} {result.Error}");
+        return result.Value!;
+    }
+
+    private async Task<ActiveRunsResponse> ActiveAsync(InternalCaller caller, string? deviceId = null, string? threadId = null)
+    {
+        var result = await Bridge(b => b.ActiveAsync(new InternalCellActiveRequest
+        {
+            Caller = caller, DeviceId = deviceId, ThreadId = threadId,
+        }, default));
+        result.Ok.Should().BeTrue($"active failed: {result.StatusCode} {result.Error}");
+        return result.Value!;
+    }
+
+    private async Task<InternalCellDirectiveResponse> NextAsync(InternalCellDirectiveResponse current, string stage, StepReceipt receipt)
+    {
+        var result = await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = current.ElsaInstanceId, BookmarkToken = current.BookmarkToken,
+            StepSeq = 1, StageId = stage, Receipt = receipt,
+        }, default));
+        result.Ok.Should().BeTrue($"next-step at '{stage}' failed: {result.StatusCode} {result.Error}");
+        return result.Value!;
+    }
+
+    private async Task<InternalCellDirectiveResponse> RespondAsync(InternalCellDirectiveResponse current, string waitId, string choice)
+    {
+        var result = await Bridge(b => b.RespondAsync(new InternalCellRespondRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = current.ElsaInstanceId, BookmarkToken = current.BookmarkToken,
+            WaitId = waitId, Choice = choice, AnsweredBy = AnsweredBy.User,
+        }, default));
+        result.Ok.Should().BeTrue($"respond failed: {result.StatusCode} {result.Error}");
+        return result.Value!;
+    }
+
+    private async Task<Elsa.Workflows.State.WorkflowState> StoredStateAsync(string instanceId)
+    {
+        using var scope = _provider.CreateScope();
+        var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+        return await client.ExportStateAsync();
+    }
+
+    private static InternalStep Execute(InternalCellDirectiveResponse r, string stage)
+    {
+        var step = r.Decision.Should().BeOfType<InternalCellDecision.Execute>().Subject.Step;
+        step.StageId.Should().Be(stage);
+        return step;
+    }
+
+    private static StepReceipt Verdict(string verdict)
+        => new() { Status = ReceiptStatus.Succeeded, Requirements = new RequirementsReceipt { Verdict = verdict } };
+
+    private static StepReceipt NewQuestions(bool value)
+        => new() { Status = ReceiptStatus.Succeeded, Requirements = new RequirementsReceipt { NewQuestions = value } };
+
+    private static StepReceipt Questions(params (string Text, string[] Options)[] qs) => new()
+    {
+        Status = ReceiptStatus.Succeeded,
+        Requirements = new RequirementsReceipt
+        {
+            Questions = qs.Select(q => new WaitQuestion { Text = q.Text, Options = q.Options.ToList() }).ToList(),
+        },
+    };
+}
