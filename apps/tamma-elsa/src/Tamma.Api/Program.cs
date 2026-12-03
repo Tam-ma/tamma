@@ -3522,6 +3522,10 @@ adl.MapPost("/merge-approval/resume", AdlEndpoints.ResumeMergeApproval);
 // tenant+repo+SHA-scoped adl-deploy-prod-approval-{tenant}-{repo}-{issue}-{sha}
 // bookmark; approver derived server-side (I2); tenant-scoped (cross-tenant → 404).
 adl.MapPost("/deploy-approval/resume", AdlEndpoints.ResumeDeploymentApproval);
+// db flow — approve or reject a database step the access table sent to a person. Resumes the
+// tenant+repo+issue-scoped db-approval-… bookmark; approver derived server-side (I2).
+adl.MapPost("/db-approval/resume", AdlEndpoints.ResumeDbApproval)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.DbApprovalResume.ToWire()));
 // Blocker-diagnosis progressive-resolution ladder (follow-up #15). Resumes the
 // session-scoped blocker-progress-{session}-{level} / blocker-escalation-{session}
 // bookmark so a run can reach the Resolved terminal. WorkflowsManage = tenant

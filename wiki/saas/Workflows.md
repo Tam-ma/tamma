@@ -102,6 +102,7 @@ Each page below was checked against the C# source. A page says who starts the wo
 | 57 | **Dependency Updates** | `dependency-updates` | Scheduled or from Dependabot alerts: scan, security review of majors, grouped and tested updates in one PR (a critical CVE gets its own), human merge gate | [Details](Workflow-Dependency-Updates) |
 | 58 | **Release** | `release` | On command or schedule: plan the version, write notes and changelog, open a release PR, then tag, publish and deploy after a person merges it | [Details](Workflow-Release) |
 | 59 | **Docs Task** | `docs-task` | tech_writer writes and reviews docs for a docs task or a code change; never blocks the merge, undone docs file an issue | [Details](Workflow-Docs-Task) |
+| 60 | **Database** | `db` | Read, update, delete, schema change and migration apply on a project's database from its runner: access table per environment, dry run, recent-backup check, human approval for prod | [Details](Workflow-Database) |
 
 ## Who starts what
 
@@ -143,6 +144,7 @@ Started by hosted services or API endpoints: Delete Tenant,
 Clean Up Failed Tenant, Rotate Secret, Hourly Analytics Rollup
 Started by a tenant schedule: Branch Cleanup, Dependency Updates, Release
 Started on command or by a tenant schedule: Release → CI With Debug Retry, Deployment Pipeline
+Database (no in-repo starter yet) → Branch Creation, Create Issues, Pull Request, CI With Debug Retry, Merge Approval
 Create Tenant has no in-repo starter.
 ```
 

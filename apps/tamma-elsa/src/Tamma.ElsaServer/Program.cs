@@ -721,6 +721,13 @@ app.MapPost("/elsa/api/adl/deploy-approval/locate",
     Tamma.ElsaServer.Endpoints.DeploymentApprovalResumeEndpoint.Locate)
     .RequireAuthorization();
 
+// db flow — resume a database step waiting for a person (WaitForDbApprovalActivity).
+// Tamma.Api's owner/admin-only POST /api/adl/db-approval/resume forwards here with the
+// caller's tenant and the server-derived approver. Engine service only.
+app.MapPost("/elsa/api/adl/db-approval/resume",
+    Tamma.ElsaServer.Endpoints.DbApprovalResumeEndpoint.Resume)
+    .RequireAuthorization();
+
 // Follow-up #15 — in-process resume seam for the blocker-diagnosis progressive
 // resolution ladder. Tamma.Api's RBAC-gated, tenant-scoped POST /api/adl/blocker/resume
 // forwards here (after verifying the caller's tenant OWNS the mentorship session);

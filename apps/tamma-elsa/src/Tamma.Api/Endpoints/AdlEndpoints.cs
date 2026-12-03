@@ -290,6 +290,53 @@ public static class AdlEndpoints
         }
     }
 
+    /// <summary>A person's answer to a database step waiting for approval (db flow).
+    /// <c>Approver</c> is absent on purpose: it is the authenticated caller.</summary>
+    public sealed record DbApprovalDecisionRequest(
+        string Repository,
+        int IssueNumber,
+        string Decision,
+        string? Feedback);
+
+    /// <summary>
+    /// db flow — approve or reject a database step (a read, a checked write, or a migration
+    /// apply) that the access table sent to a person. Route: <c>POST /api/adl/db-approval/resume</c>
+    /// (owner/admin). Scoped to the caller's tenant; the approver is derived server-side.
+    /// </summary>
+    public static async Task<IResult> ResumeDbApproval(
+        [FromBody] DbApprovalDecisionRequest req,
+        [FromServices] IElsaWorkflowService elsa,
+        [FromServices] ITenantContext tenantContext,
+        ClaimsPrincipal principal,
+        [FromServices] ILoggerFactory loggerFactory)
+    {
+        var logger = loggerFactory.CreateLogger("Tamma.Api.AdlEndpoints");
+        if (string.IsNullOrWhiteSpace(req.Decision) || !AllowedDeployDecisions.Contains(req.Decision.Trim()))
+            return Results.BadRequest(new { error = "decision must be one of: approve, reject" });
+        if (string.IsNullOrWhiteSpace(req.Repository))
+            return Results.BadRequest(new { error = "repository is required (owner/repo)" });
+        if (req.IssueNumber <= 0)
+            return Results.BadRequest(new { error = "issueNumber (> 0) is required" });
+
+        var tenantId = tenantContext.TenantId?.ToString();
+        var approver = ResolveApprover(principal);
+        try
+        {
+            var result = await elsa.ResumeDbApprovalAsync(
+                req.IssueNumber, tenantId, req.Repository.Trim(), req.Decision.Trim(), req.Feedback, approver);
+            if (result.GateNotFound)
+                return Results.NotFound(new { error = "gate_not_waiting", detail = "No database step is waiting for approval on this issue." });
+            logger.LogInformation("Drove db-approval wait for issue #{Issue} with decision {Decision} (approver {Approver})",
+                req.IssueNumber, LogSanitizer.Clean(req.Decision), LogSanitizer.Clean(approver));
+            return Results.Ok(new { resumed = result.Resumed, workflowInstanceId = result.WorkflowInstanceId, decision = req.Decision.Trim() });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to resume the db-approval wait for issue #{Issue}", req.IssueNumber);
+            return Results.Problem(detail: "Failed to resume the database approval.", statusCode: StatusCodes.Status502BadGateway);
+        }
+    }
+
     // ================================================================
     // Blocker-diagnosis progressive-resolution ladder (follow-up #15) —
     // POST /api/adl/blocker/resume. Same RBAC (WorkflowsManage) + I2

@@ -64,6 +64,8 @@ public enum AgentAction
     [Wire("decompose-issue")] DecomposeIssue,
     // Story 41-1a — 41-17's PR-triage cell (the PR queue half; code review is separate).
     [Wire("triage-pr")] TriagePr,
+    // db flow — the data-loss review of a migration.
+    [Wire("review-migration")] ReviewMigration,
 
     // developer
     [Wire("plan-fix")] PlanFix,
@@ -82,6 +84,10 @@ public enum AgentAction
     [Wire("triage-context-scan")] TriageContextScan,
     // branch-sync — resolve merge conflicts after the base branch is merged into a Tamma branch.
     [Wire("resolve-conflicts")] ResolveConflicts,
+    // db flow — run one database step (read, dry run, checked write, migration apply) on the
+    // project's runner, and write a migration with its down step.
+    [Wire("query-data")] QueryData,
+    [Wire("write-migration")] WriteMigration,
 
     // tester
     [Wire("plan-test-strategy")] PlanTestStrategy,

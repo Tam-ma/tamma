@@ -246,7 +246,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.7.0 to enable code review and security scan" with the upgrade
+runner to 1.8.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -264,6 +264,26 @@ successful run, only when the file is exactly one JSON object of at most 64 KB
 (compact), and never when it holds a runner secret anywhere (keys included).
 `deps-scan` only reads: its checkout keeps no credentials and nothing it changed
 is committed or pushed. An older runner sends no report, so the flow fails closed.
+
+## Database runs (`task=db-read` / `db-dry-run` / `db-write` / `db-apply`, runner 1.8.0+)
+
+The `db` flow does every database step in this runner, because only the runner
+can reach the project's database. `plan_json` carries `credentialName`: the
+NAME of a repository secret that starts with `TAMMA_DB_` (for example
+`TAMMA_DB_PROD`). The workflow passes that secret to the agent as
+`TAMMA_DB_CREDENTIAL`; any other name gives an empty value. Add one secret per
+environment under the repository's Actions secrets.
+
+These tasks, and `review-migration`, run in the read-only `tamma-review` job:
+the checkout keeps no git token, nothing is committed or pushed, and the runner
+posts no issue comment. The agent writes counts to `.tamma/report.json`, never
+row values. `TAMMA_DB_CREDENTIAL` is redacted from logs like every other
+secret-named variable. `write-migration` runs in the normal job and pushes the
+migration files to its `tamma/` branch.
+
+The project's database needs its own backups. Before a write or a migration in
+staging or prod the agent reports the newest backup; without one from the last
+24 hours Tamma stops and files an issue.
 
 ## Conflict resolution runs (`task=resolve-conflicts`, runner 1.4.0+)
 
