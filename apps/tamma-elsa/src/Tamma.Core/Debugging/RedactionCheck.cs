@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using Tamma.Core.Redaction;
 
 namespace Tamma.Core.Debugging;
 
@@ -18,10 +19,7 @@ public static class RedactionCheck
     {
         ("email", new Regex(@"[A-Za-z0-9._%+\-]+@[A-Za-z0-9\-]+(?:\.[A-Za-z0-9\-]+)*\.[A-Za-z]{2,}", RegexOptions.Compiled, Timeout)),
         ("jwt", new Regex(@"\beyJ[A-Za-z0-9_\-]{8,}\.eyJ[A-Za-z0-9_\-]{8,}\.[A-Za-z0-9_\-]+", RegexOptions.Compiled, Timeout)),
-        ("bearer-token", new Regex(@"\b[Bb]earer\s+[A-Za-z0-9\-_\.=+/~]{12,}", RegexOptions.Compiled, Timeout)),
-        ("api-key", new Regex(@"\b(?:tamma_sk_|sk_live_|sk_test_|sk-ant-|sk-proj-|ghp_|gho_|ghs_|github_pat_|xoxb-|xoxp-|AKIA)[A-Za-z0-9_\-]{6,}", RegexOptions.Compiled, Timeout)),
         ("private-key", new Regex(@"-----BEGIN [A-Z ]*PRIVATE KEY-----", RegexOptions.Compiled, Timeout)),
-        ("url-credentials", new Regex(@"[a-zA-Z][a-zA-Z0-9+\-.]*://[^/\s@:]+:[^/\s@]+@", RegexOptions.Compiled, Timeout)),
     };
 
     // 15 or 16 digits (the common card lengths), optionally split by single spaces or dashes;
@@ -38,6 +36,7 @@ public static class RedactionCheck
             if (Matches(pattern, evidence)) kinds.Add(kind);
         }
         if (HasCardNumber(evidence)) kinds.Add("card-number");
+        if (CredentialRedactor.ContainsCredential(evidence)) kinds.Add("credential");
         return kinds;
     }
 

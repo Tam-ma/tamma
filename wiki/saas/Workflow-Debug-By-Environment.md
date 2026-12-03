@@ -58,7 +58,7 @@ A missing signal the telemetry run named -> an observability finding
 |---|---|---|
 | Branch | — | Uses the given branch, or `branch-creation` with `reuse`. No branch → `failed`. |
 | Telemetry | `devops` / `collect-telemetry` | A read-only run in the repository's GitHub Actions (runner task `investigate`, runner 1.8.0+). The agent reads logs, metrics and traces with the tools the project already uses and writes `.tamma/report.json`. It may attach a debugger only in dev. |
-| Leak check | — | `RedactionCheck` looks for e-mail addresses, card numbers, JWTs, bearer tokens, API keys, private keys and URL credentials. A hit drops the evidence. |
+| Leak check | — | `RedactionCheck` looks for e-mail addresses, card numbers, JWTs, bearer tokens, API keys, private keys and URL credentials. A hit drops the evidence. An agent that finds the source unredacted reports `"telemetry": "unredacted"` without the values; that is a leak too. A report that says it attached where the access table does not allow it fails the step. |
 | Reproduce (local) | `tester` / `write-regression-test` | A runner task that commits a failing test or script. Two tries. |
 | Prod → local | child [Debug Without Data](Workflow-Debug-Without-Data) | Rebuilds the failing path from redacted evidence and reproduces it with fake data. |
 | Diagnose | child [Debugging](Workflow-Debugging) | Hypotheses, `debug-diagnosis`, a regression test and a fix on the branch. |

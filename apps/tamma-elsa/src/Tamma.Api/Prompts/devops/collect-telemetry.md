@@ -19,7 +19,7 @@ Find the logs, metrics and traces around the symptom in the environment the plan
 
 Attach a debugger only when the plan says `attachDebugger: allowed`. Never attach in prod.
 
-Never copy user data, secrets, tokens or request and response bodies. Keep the redaction markers the source left. Describe values by their shape only (type, length, null or not, count). In prod the evidence must already be redacted at the source; if it is not, stop and say so in `evidence` without the values.
+Never copy user data, secrets, tokens or request and response bodies. Keep the redaction markers the source left. Describe values by their shape only (type, length, null or not, count). In prod the evidence must already be redacted at the source. If it is not, stop and report `"telemetry": "unredacted"` with an empty `evidence`; never copy the values.
 
 If the project has no logs, metrics or traces you can query for that environment, do not work around it. Report `"telemetry": "missing"`.
 

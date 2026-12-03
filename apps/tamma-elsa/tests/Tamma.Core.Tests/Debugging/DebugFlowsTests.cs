@@ -69,6 +69,10 @@ public class DebugFlowsTests
         DebugFlows.AfterTelemetry("prod", null).Should().Be(DebugFlows.Step.Failed);
         DebugFlows.AfterTelemetry("prod", ok with { Available = false }).Should().Be(DebugFlows.Step.NoTelemetry);
         DebugFlows.AfterTelemetry("dev", ok with { Evidence = "user jane@corp.io failed" }).Should().Be(DebugFlows.Step.Leak);
+        DebugFlows.AfterTelemetry("prod", ok with { Evidence = "", Unredacted = true }).Should().Be(DebugFlows.Step.Leak);
+        DebugFlows.AfterTelemetry("dev", ok with { Attached = true }).Should().Be(DebugFlows.Step.Diagnose);
+        foreach (var env in new[] { "qa", "staging", "prod", "" })
+            DebugFlows.AfterTelemetry(env, ok with { Attached = true }).Should().Be(DebugFlows.Step.Failed, "attaching there is not automatic");
     }
 
     [Test]
@@ -87,6 +91,10 @@ public class DebugFlowsTests
         ok.Evidence.Should().Be("500 on /x");
         ok.MissingSignal.Should().Be("no span on db call");
         ok.Attached.Should().BeTrue();
+
+        var unredacted = DebugFlows.ParseTelemetry("{\"telemetry\":\"unredacted\",\"evidence\":\"jane@corp.io\"}");
+        unredacted!.Unredacted.Should().BeTrue();
+        unredacted.Evidence.Should().BeEmpty("the values are never kept");
     }
 
     [Test]
@@ -103,10 +111,10 @@ public class DebugFlowsTests
 
     [TestCase("contact jane.doe@example.com", "email")]
     [TestCase("auth eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.sig_part", "jwt")]
-    [TestCase("Authorization: Bearer abcdefghijklmnop1234", "bearer-token")]
-    [TestCase("key=sk-ant-abcdef123456", "api-key")]
+    [TestCase("Authorization: Bearer abcdefghijklmnop1234", "credential")]
+    [TestCase("key=sk-ant-abcdef123456", "credential")]
     [TestCase("-----BEGIN RSA PRIVATE KEY-----", "private-key")]
-    [TestCase("postgres://app:hunter2@db:5432/x", "url-credentials")]
+    [TestCase("postgres://app:hunter2@db:5432/x", "credential")]
     [TestCase("card 4111 1111 1111 1111 declined", "card-number")]
     [TestCase("card 4111111111111111 declined", "card-number")]
     public void RedactionCheck_FindsLeaks(string evidence, string kind)

@@ -323,7 +323,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                         .ConfigureAwait(false);
             }
         }
-        else if (RequiredRunnerVersion(body.Inputs) is not null)
+        else if (RequiredRunnerVersion(body.Inputs) is not null || IsInvestigateTask(body.Inputs))
         {
             // Not RUNNER_OUTDATED: there is no runner to upgrade on this platform, and the
             // engine tells people to upgrade when it sees that code.
@@ -582,7 +582,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     }
 
     private static string ReadOnlyTaskName(IReadOnlyDictionary<string, string>? inputs) =>
-        IsSecurityScanTask(inputs) ? "security scan" : "review";
+        IsSecurityScanTask(inputs) ? "security scan" : IsInvestigateTask(inputs) ? "investigation" : "review";
 
     /// <summary>True only for a parseable marker at or above <paramref name="requiredVersion"/>.
     /// A missing or malformed marker supports nothing.</summary>

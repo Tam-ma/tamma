@@ -49,6 +49,9 @@ public static class DebugFlows
     public static string AfterTelemetry(string? environment, TelemetryReport? report)
     {
         if (report is null) return Step.Failed;
+        // An attach the access table does not allow is a broken gate, never evidence.
+        if (report.Attached && !MayAttach(environment)) return Step.Failed;
+        if (report.Unredacted) return Step.Leak;
         if (!report.Available) return Step.NoTelemetry;
         if (!RedactionCheck.IsClean(report.Evidence)) return Step.Leak;
         return DebugEnvironment.Normalize(environment) == DebugEnvironment.Prod ? Step.WithoutData : Step.Diagnose;
@@ -163,11 +166,13 @@ public static class DebugFlows
         var o = ParseObject(reportJson);
         if (o is null) return null;
         var status = Str(o, "telemetry")?.Trim().ToLowerInvariant();
-        if (status is not ("available" or "missing")) return null;
+        if (status is not ("available" or "missing" or "unredacted")) return null;
+        var attached = o.TryGetPropertyValue("attached", out var a) && a is JsonValue av && av.TryGetValue<bool>(out var ab) && ab;
+        // Unredacted at the source: the values are never kept, only the fact.
+        if (status == "unredacted") return new TelemetryReport(true, "", "", attached, Unredacted: true);
         var evidence = Str(o, "evidence") ?? "";
         if (status == "available" && string.IsNullOrWhiteSpace(evidence)) return null;
-        return new TelemetryReport(status == "available", Cap(evidence, MaxEvidenceChars), Str(o, "missingSignal") ?? "",
-            o.TryGetPropertyValue("attached", out var a) && a is JsonValue av && av.TryGetValue<bool>(out var ab) && ab);
+        return new TelemetryReport(status == "available", Cap(evidence, MaxEvidenceChars), Str(o, "missingSignal") ?? "", attached);
     }
 
     /// <summary>The rebuild report, or null when missing or unreadable.</summary>
@@ -284,7 +289,7 @@ public static class DebugFlows
 
 /// <summary>What the telemetry run found. <see cref="Evidence"/> is redacted text and is
 /// never written to an event.</summary>
-public sealed record TelemetryReport(bool Available, string Evidence, string MissingSignal, bool Attached);
+public sealed record TelemetryReport(bool Available, string Evidence, string MissingSignal, bool Attached, bool Unredacted = false);
 
 /// <summary>What the rebuild run found. <see cref="Json"/> is handed to the fake-data run.</summary>
 public sealed record RebuildReport(bool EnoughSignal, string MissingSignal, string Json);

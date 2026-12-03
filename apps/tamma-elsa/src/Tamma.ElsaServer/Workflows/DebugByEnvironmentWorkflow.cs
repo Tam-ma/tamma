@@ -81,6 +81,7 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
         var runOk = builder.WithVariable<bool>("RunOk", false).Persisted();
         var runError = builder.WithVariable<string>("RunError", "").Persisted();
         var runReport = builder.WithVariable<string>("RunReport", "").Persisted();
+        var runCommit = builder.WithVariable<string>("RunCommit", "").Persisted();
         var telemetryStep = builder.WithVariable<string>("TelemetryStep", "").Persisted();
         var evidence = builder.WithVariable<string>("Evidence", "").Persisted();
         var missingSignal = builder.WithVariable<string>("MissingSignal", "").Persisted();
@@ -254,7 +255,7 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
                 evidence.Set(ctx, step is DebugFlows.Step.Diagnose or DebugFlows.Step.WithoutData ? report!.Evidence : "");
                 missingSignal.Set(ctx, RedactionCheck.CleanOrEmpty(report?.MissingSignal));
                 if (step == DebugFlows.Step.Leak)
-                    reason.Set(ctx, string.Join(",", RedactionCheck.Find(report!.Evidence)));
+                    reason.Set(ctx, report!.Unredacted ? "unredacted-at-source" : string.Join(",", RedactionCheck.Find(report.Evidence)));
                 runReport.Set(ctx, ""); // the raw report may hold a leak; drop it
                 return (object)step;
             }),
@@ -364,6 +365,7 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
             Success = new Output<bool>(runOk),
             ErrorMessage = new Output<string?>(runError),
             ReportJson = new Output<string?>(runReport),
+            CommitSha = new Output<string>(runCommit),
         };
         reproduceRun.SetDisplayText("Reproduce Locally (agent run)");
 
@@ -379,7 +381,10 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
                 reproduction.Set(ctx, r is null
                     ? (string.IsNullOrWhiteSpace(runError.Get(ctx)) ? "the run gave no readable report" : runError.Get(ctx)!)
                     : r.How);
-                return (object)(r?.Reproduced == true);
+                // Reproduced means a failing test was committed; a run that committed nothing is not one.
+                var committed = !string.IsNullOrWhiteSpace(runCommit.Get(ctx));
+                runCommit.Set(ctx, "");
+                return (object)(r?.Reproduced == true && committed);
             }),
         };
         readReproduce.SetDisplayText("Read Reproduction");
@@ -417,6 +422,9 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
                 ["sessionId"] = Guid.NewGuid(),
                 ["storyId"] = $"adl-{issueNumber.Get(ctx)}",
                 ["debugContextMode"] = "BugInvestigation",
+                // No file list is known up front; an explicit empty list keeps the child's code
+                // collector input bound (a missing input faults it).
+                ["relevantFiles"] = "[]",
                 ["errorOutput"] = DebugFlows.DebuggingInput(environment.Get(ctx), symptom.Get(ctx), evidence.Get(ctx), reproduction.Get(ctx)),
                 ["repositoryUrl"] = repository.Get(ctx),
                 ["branchName"] = branchName.Get(ctx),
@@ -587,8 +595,8 @@ public class DebugByEnvironmentWorkflow : WorkflowBase
     public static string DetailFor(string reason, string? environment) => reason switch
     {
         Reason.NoBranch => "the debug branch could not be created",
-        Reason.NoTelemetry => $"the project has no logs or telemetry Tamma can read in {DebugEnvironment.Normalize(environment)}; a finding was filed",
-        Reason.Leak => "the telemetry still held data that looks like user data or a secret; it was dropped and a finding was filed",
+        Reason.NoTelemetry => $"the project has no logs or telemetry Tamma can read in {DebugEnvironment.Normalize(environment)}; an observability finding was drafted",
+        Reason.Leak => "the telemetry still held data that looks like user data or a secret; it was dropped and an observability finding was drafted",
         Reason.TelemetryFailed => "the telemetry run did not finish or gave no readable report",
         Reason.NotReproduced => "the failure was not reproduced locally",
         Reason.RunFailed => "the reproduction run did not finish",

@@ -72,6 +72,24 @@ public static class CredentialRedactor
     public static string Clean(string? value) => Clean(value, MaxLength);
 
     /// <summary>
+    /// True when the text holds a credential-shaped substring: a bearer token, a known
+    /// provider key prefix, or user:password in a URL. Used by the debug flows' leak
+    /// check (<c>Tamma.Core.Debugging.RedactionCheck</c>). A regex timeout counts as a hit.
+    /// </summary>
+    public static bool ContainsCredential(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return false;
+        try
+        {
+            return BearerToken.IsMatch(value) || TammaSecretPrefix.IsMatch(value) || UrlBasicAuth.IsMatch(value);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Redact credential-shaped substrings and return a JSON-safe string
     /// bounded to <paramref name="maxLength"/> characters (Story 39-19 D3 —
     /// allows longer chat transcripts while keeping the single-arg overload's

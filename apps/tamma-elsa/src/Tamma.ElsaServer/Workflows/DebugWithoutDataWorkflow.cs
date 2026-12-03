@@ -74,6 +74,7 @@ public class DebugWithoutDataWorkflow : WorkflowBase
         var runOk = builder.WithVariable<bool>("RunOk", false).Persisted();
         var runError = builder.WithVariable<string>("RunError", "").Persisted();
         var runReport = builder.WithVariable<string>("RunReport", "").Persisted();
+        var runCommit = builder.WithVariable<string>("RunCommit", "").Persisted();
         var rebuildJson = builder.WithVariable<string>("RebuildJson", "").Persisted();
         var tries = builder.WithVariable<int>("Tries", 0).Persisted();
         var reproNotes = builder.WithVariable<string>("ReproNotes", "").Persisted();
@@ -154,6 +155,7 @@ public class DebugWithoutDataWorkflow : WorkflowBase
                 Success = new Output<bool>(runOk),
                 ErrorMessage = new Output<string?>(runError),
                 ReportJson = new Output<string?>(runReport),
+                CommitSha = new Output<string>(runCommit),
             };
             run.SetDisplayText(name);
             return run;
@@ -290,7 +292,9 @@ public class DebugWithoutDataWorkflow : WorkflowBase
         var regression = Run("WriteRegressionTest", "Write Regression Test (agent run)", DebugFlows.WriteTask,
             AgentRole.Tester.ToWire(), AgentAction.WriteRegressionTest.ToWire(),
             ctx => branchName.Get(ctx), ctx => DebugFlows.RegressionPlanJson(symptom.Get(ctx), reproNotes.Get(ctx)), "test");
-        var regressionOk = new FlowDecision(ctx => runOk.Get(ctx)) { Id = "RegressionTestOk", Name = "Test Written?" };
+        // A run that committed nothing wrote no test, so it is not a pass.
+        var regressionOk = new FlowDecision(ctx => runOk.Get(ctx) && !string.IsNullOrWhiteSpace(runCommit.Get(ctx)))
+            { Id = "RegressionTestOk", Name = "Test Written?" };
         regressionOk.SetDisplayText("Test Written?");
 
         var setReproduced = End("SetReproduced", "Reproduced", DebugFlows.ReproStatus.Reproduced, Reason.Reproduced);
@@ -415,10 +419,10 @@ public class DebugWithoutDataWorkflow : WorkflowBase
     /// <summary>The plain-English detail of a reason code. Never holds agent or evidence text.</summary>
     public static string DetailFor(string reason) => reason switch
     {
-        Reason.Leak => "the evidence still held data that looks like user data or a secret; it was dropped and a finding was filed",
+        Reason.Leak => "the evidence still held data that looks like user data or a secret; it was dropped and an observability finding was drafted",
         Reason.NoInput => "debug-without-data needs redacted evidence and a branch",
-        Reason.NoSignal => "the redacted evidence was not enough to rebuild the failing path; a finding asks for more signal",
-        Reason.NotReproduced => $"the failure did not reproduce with fake data after {DebugFlows.MaxReproduceTries} tries; a finding asks for more signal",
+        Reason.NoSignal => "the redacted evidence was not enough to rebuild the failing path; an observability finding asking for more signal was drafted",
+        Reason.NotReproduced => $"the failure did not reproduce with fake data after {DebugFlows.MaxReproduceTries} tries; an observability finding asking for more signal was drafted",
         Reason.RebuildFailed => "the rebuild run did not finish or gave no readable report",
         Reason.RunFailed => "an agent run did not finish",
         Reason.Reproduced => "reproduced locally with fake data; a regression test is on the branch",

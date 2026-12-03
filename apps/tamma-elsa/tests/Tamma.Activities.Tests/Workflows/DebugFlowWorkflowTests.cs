@@ -138,6 +138,16 @@ public class DebugFlowWorkflowTests
     }
 
     [Test]
+    public void TestWritingRuns_MustCommit()
+    {
+        // A run that pushed nothing wrote no test: it is never a pass.
+        _env.Activities.OfType<WaitForAgentRunActivity>().Single(a => a.Id == "ReproduceLocally").CommitSha.Should().NotBeNull();
+        _dwd.Activities.OfType<WaitForAgentRunActivity>().Single(a => a.Id == "WriteRegressionTest").CommitSha.Should().NotBeNull();
+        Source("DebugByEnvironmentWorkflow.cs").Should().Contain("r?.Reproduced == true && committed");
+        Source("DebugWithoutDataWorkflow.cs").Should().Contain("runOk.Get(ctx) && !string.IsNullOrWhiteSpace(runCommit.Get(ctx))");
+    }
+
+    [Test]
     public void Diagnosis_IsTheExistingDebuggingWorkflow()
     {
         var src = Source("DebugByEnvironmentWorkflow.cs");

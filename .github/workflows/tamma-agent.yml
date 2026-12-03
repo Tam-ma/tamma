@@ -91,7 +91,7 @@ jobs:
   # permissions per job, and a review or a security scan must never hold write
   # access.
   tamma-agent:
-    if: inputs.task != 'review' && inputs.task != 'security-scan'
+    if: inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'investigate'
     # Self-hosted runners: set the repo/org variable TAMMA_RUNNER_LABEL to your
     # label (e.g. `self-hosted`). Unset → GitHub-hosted ubuntu-latest.
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
@@ -662,7 +662,7 @@ jobs:
       # Not for a review or a scan: Tamma posts their results on the pull request
       # itself, and a panel review would add one issue comment per reviewer.
       - name: Post issue comment
-        if: always() && inputs.task != 'review' && inputs.task != 'security-scan'
+        if: always() && inputs.task != 'review' && inputs.task != 'security-scan' && inputs.task != 'investigate'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}
@@ -704,12 +704,13 @@ jobs:
             exit 1
           fi
 
-  # task=review and task=security-scan: the same steps with a read-only token
-  # and no stored git credentials. Neither can push or comment. For a review,
+  # task=review, task=security-scan and task=investigate (the debug flows): the
+  # same steps with a read-only token and no stored git credentials. None can
+  # push or comment. For a review,
   # run-claude-code.sh and collect-results.sh also fail the run if HEAD, the
   # working tree or the remote branch moved.
   tamma-review:
-    if: inputs.task == 'review' || inputs.task == 'security-scan'
+    if: inputs.task == 'review' || inputs.task == 'security-scan' || inputs.task == 'investigate'
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
     timeout-minutes: ${{ fromJSON(vars.TAMMA_RUNNER_TIMEOUT_MINUTES || '30') }}
     permissions:
