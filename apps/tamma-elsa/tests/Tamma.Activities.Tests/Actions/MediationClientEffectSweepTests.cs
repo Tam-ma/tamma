@@ -401,6 +401,9 @@ public class MediationClientEffectSweepTests
             // setup pull request; the deploy itself is deployment-pipeline's (deploy.prod).
             [ExternalEffect.ObservabilitySetup] = new(SiteKind.InProcess, null,
                 "ProdLoggingSetupWorkflow's setup deploy gate (Seam E, CheckActionGateActivity) before deployment-pipeline"),
+            // hosting: the start gate runs in-process; a person approves every change later.
+            [ExternalEffect.HostingChange] = new(SiteKind.InProcess, null,
+                "HostingWorkflow's start gate; the plan and checks run in the customer's runner and the apply goes through DeploymentPipelineWorkflow"),
             // Story 43-12 — RESERVED keys: real catalog rows at their zone levels with
             // no performer in the tree yet. deploy.qa has no pipeline stage
             // (dev -> staging -> prod); git.checks.bypass has nothing that bypasses

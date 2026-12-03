@@ -139,6 +139,9 @@ public enum AgentAction
     // prod-logging-setup — plan production logs, traces, metrics, redaction, retention,
     // alerts and dashboards; the agent picks the backend.
     [Wire("plan-observability")] PlanObservability,
+    // hosting — read-only checks of a project's hosting: secrets by name, then DNS, TLS
+    // and health after the first deploy.
+    [Wire("check-hosting")] CheckHosting,
 
     // tech_writer
     [Wire("summarize-changes")] SummarizeChanges,

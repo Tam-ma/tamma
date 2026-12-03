@@ -76,7 +76,8 @@ public class RolePhaseMapTests
         // db flow — 99 → 102: developer query-data and write-migration, senior_developer review-migration.
         // logging flows — 102 → 104: developer add-observability, devops plan-observability.
         // access flows — 104 → 106: devops access-server, developer access-user-data.
-        RolePhaseMap.ValidActions.Should().HaveCount(106);
+        // hosting — 106 → 107: devops check-hosting.
+        RolePhaseMap.ValidActions.Should().HaveCount(107);
     }
 
     [Test]

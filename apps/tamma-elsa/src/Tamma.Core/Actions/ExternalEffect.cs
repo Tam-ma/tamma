@@ -305,6 +305,10 @@ public enum ExternalEffect
     /// Seam E gates it in <c>Tamma.ElsaServer/Workflows/ProdLoggingSetupWorkflow</c> after a
     /// person merges the setup pull request; the deploy itself is deployment-pipeline's.</summary>
     [Wire("observability.setup")] ObservabilitySetup,
+    /// <summary>Change a project's hosting or config (<c>HostingWorkflow</c>'s gate). A person
+    /// always approves the change (the hosting PR merge and the pipeline's stage waits), so
+    /// this key can only refuse.</summary>
+    [Wire("hosting.change")] HostingChange,
 
     // ── Story 41-30 — scheduled-trigger admin mutations (the seam's
     //    effect:schedule.* trio; the background actor itself is
