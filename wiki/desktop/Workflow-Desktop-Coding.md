@@ -91,6 +91,10 @@ The Desktop version of `tdd-with-debug-retry`:
 
 As a child, the run reports `completed`, `escalated` or `halted` to the issue cycle's fan-in.
 
+## Cancel
+
+The owning seat can cancel a coding run with `POST /internal/brain/v1/workflows/cancel`, as a root or as a child. Desktop does this when it stops the issue cycle, or when it finds a child after a restart that no cycle is driving. The run answers `halt` (`cancelled`). A cancelled child reports `halted` at fan-in, so the parent escalates `child_not_completed` instead of waiting. Cancelling the parent cycle ends every unfinished child; their `run.cancelled` event has `reason_code: parent_cancelled`. Cancelling a run again, or one that already finished, answers how it ended. Another tenant, pool or seat gets 404.
+
 ## Elsa steps
 
 Init Coding → Prepare Step → Wait For Desktop Step (or the debug fan-out, or Wait For Root Cause) → Advance Coding / Apply Answer → Prepare Step … → Finish Coding. The flowchart is built only from JSON-serializable activities. It is seeded in every cell, because the issue cycle starts it as a child, and it can be edited in Studio.

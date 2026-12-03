@@ -273,11 +273,214 @@ public class DesktopCodingBridgeTests
         fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("child_not_completed");
     }
 
+    // ── cancel a child run ──────────────────────────────────────────────
+
+    [Test]
+    public async Task The_owning_seat_cancels_a_coding_child_and_gets_the_cancelled_halt()
+    {
+        var (parent, child) = await SpawnCodingChildAsync();
+
+        var cancelled = await Bridge(b => b.CancelAsync(Cancel(child.ElsaInstanceId), default));
+
+        cancelled.Ok.Should().BeTrue(cancelled.Error);
+        cancelled.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        cancelled.Value.BookmarkToken.Should().Be("done:" + child.ElsaInstanceId);
+        cancelled.Value.RunContext.Should().BeEquivalentTo(Context());
+        (await StoredStateAsync(child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+        // Only the child ended: the parent still waits for its fan-in.
+        (await StoredStateAsync(parent.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
+
+        var events = await EventsAsync(child.ElsaInstanceId);
+        events.Select(e => e.Kind).Should().ContainInOrder(DesktopRunEventKinds.Cancelled, DesktopRunEventKinds.RunFinished);
+        events.Single(e => e.Kind == DesktopRunEventKinds.Cancelled).ReasonCode.Should().Be("cancelled");
+        events.Last().Outcome.Should().Be("cancelled");
+
+        // The old step can no longer be answered.
+        var late = await Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = child.ElsaInstanceId, BookmarkToken = child.BookmarkToken,
+            StepSeq = 1, StageId = P.Design, Receipt = Ok(P.Design),
+        }, default));
+        late.StatusCode.Should().Be(409);
+    }
+
+    [Test]
+    public async Task Another_tenant_seat_or_pool_gets_404_for_a_child_and_the_child_keeps_running()
+    {
+        var (_, child) = await SpawnCodingChildAsync();
+
+        foreach (var caller in new[] { Caller(tenant: "tenant-b"), Caller(seat: "seat-2") })
+        {
+            var refused = await Bridge(b => b.CancelAsync(Cancel(child.ElsaInstanceId, caller), default));
+            refused.StatusCode.Should().Be(404);
+            refused.Error.Should().Be("unknown_instance");
+        }
+
+        using (var scope = _provider.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            var saas = new ElsaBrainCellBridgeService(
+                sp.GetRequiredService<IWorkflowRuntime>(), sp.GetRequiredService<IBookmarkStore>(),
+                sp.GetRequiredService<Elsa.Workflows.Management.IWorkflowInstanceStore>(),
+                new BrainCellOptions { Enabled = true, Pool = CellPool.Saas, CellId = "saas-cell-1", Key = new byte[32], PackVersion = "x" },
+                new BrainCellInstanceLocks(), NullLogger<ElsaBrainCellBridgeService>.Instance);
+            (await saas.CancelAsync(Cancel(child.ElsaInstanceId), default)).StatusCode.Should().Be(404);
+        }
+
+        (await Bridge(b => b.CancelAsync(Cancel("no-such-instance"), default))).StatusCode.Should().Be(404);
+        (await StoredStateAsync(child.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Running);
+        Child(child).Decision.Should().BeOfType<InternalCellDecision.Execute>();
+        (await NextAsync(Child(child), P.Design, Ok(P.Design))).Decision.Should().BeOfType<InternalCellDecision.Execute>();
+    }
+
+    [Test]
+    public async Task Cancelling_a_child_twice_answers_the_same_halt_and_records_one_cancel()
+    {
+        var (_, child) = await SpawnCodingChildAsync();
+
+        var first = await Bridge(b => b.CancelAsync(Cancel(child.ElsaInstanceId), default));
+        var second = await Bridge(b => b.CancelAsync(Cancel(child.ElsaInstanceId), default));
+
+        second.Ok.Should().BeTrue(second.Error);
+        second.Value!.Decision.Should().BeEquivalentTo(first.Value!.Decision);
+        second.Value.BookmarkToken.Should().Be(first.Value.BookmarkToken);
+        (await EventsAsync(child.ElsaInstanceId)).Count(e => e.Kind == DesktopRunEventKinds.Cancelled).Should().Be(1);
+    }
+
+    [Test]
+    public async Task Cancelling_a_child_that_already_completed_answers_its_final_state()
+    {
+        var (_, child) = await SpawnCodingChildAsync();
+        var c = await RunCodingChildToCompleteAsync(child);
+        var done = c.Decision.Should().BeOfType<InternalCellDecision.Complete>().Subject;
+
+        var cancel = await Bridge(b => b.CancelAsync(Cancel(child.ElsaInstanceId), default));
+
+        cancel.Ok.Should().BeTrue(cancel.Error);
+        cancel.Value!.Decision.Should().BeOfType<InternalCellDecision.Complete>().Which.Should().BeEquivalentTo(done);
+        cancel.Value.BookmarkToken.Should().Be(c.BookmarkToken);
+        (await EventsAsync(child.ElsaInstanceId)).Should().NotContain(e => e.Kind == DesktopRunEventKinds.Cancelled);
+    }
+
+    [Test]
+    public async Task After_a_child_is_cancelled_the_parent_fan_in_takes_it_as_halted_and_does_not_hang()
+    {
+        var (parent, child) = await SpawnCodingChildAsync();
+        (await Bridge(b => b.CancelAsync(Cancel(child.ElsaInstanceId), default))).Ok.Should().BeTrue();
+
+        // Claiming any other outcome for the cancelled child is refused.
+        (await FanInAsync(parent, child, ChildOutcome.Completed)).Error.Should().Be("child_outcome_mismatch");
+
+        var fanIn = await FanInAsync(parent, child, ChildOutcome.Halted);
+        fanIn.Ok.Should().BeTrue(fanIn.Error);
+        fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
+            .Which.Directive.ReasonCode.Should().Be("child_not_completed");
+        (await StoredStateAsync(parent.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+    }
+
+    [Test]
+    public async Task Cancelling_the_parent_cancels_its_unfinished_children_and_both_answer_cancelled_after()
+    {
+        var start = await Bridge(b => b.StartAsync(Start(C.RootWorkflowId, Context(), labels: new() { "fanout:2" }), default));
+        var parent = await NextAsync(start.Value!, C.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        var children = parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+        children.Should().HaveCount(2);
+        // One child already finished on its own: the cascade leaves it as it ended.
+        var completed = await RunCodingChildToCompleteAsync(children[0]);
+
+        var cancelled = await Bridge(b => b.CancelAsync(Cancel(parent.ElsaInstanceId), default));
+
+        cancelled.Ok.Should().BeTrue(cancelled.Error);
+        cancelled.Value!.Decision.Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        (await StoredStateAsync(parent.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+
+        var open = children[1];
+        (await StoredStateAsync(open.ElsaInstanceId)).Status.Should().Be(WorkflowStatus.Finished);
+        (await EventsAsync(open.ElsaInstanceId)).Single(e => e.Kind == DesktopRunEventKinds.Cancelled)
+            .ReasonCode.Should().Be("parent_cancelled");
+        (await EventsAsync(children[0].ElsaInstanceId)).Should().NotContain(e => e.Kind == DesktopRunEventKinds.Cancelled);
+
+        // Desktop then cancels each child it held (orphan clean-up): each answers its final state.
+        (await Bridge(b => b.CancelAsync(Cancel(open.ElsaInstanceId), default))).Value!.Decision
+            .Should().BeOfType<InternalCellDecision.Halt>().Which.Reason.Code.Should().Be(HaltCode.Cancelled);
+        (await Bridge(b => b.CancelAsync(Cancel(children[0].ElsaInstanceId), default))).Value!.Decision
+            .Should().BeOfType<InternalCellDecision.Complete>();
+        completed.Decision.Should().BeOfType<InternalCellDecision.Complete>();
+        (await Bridge(b => b.CancelAsync(Cancel(parent.ElsaInstanceId), default))).Value!.Decision
+            .Should().BeOfType<InternalCellDecision.Halt>();
+        (await ActiveAsync()).Runs.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task Cancelling_a_root_that_already_finished_answers_its_final_state()
+    {
+        var (parent, child) = await SpawnCodingChildAsync();
+        (await Bridge(b => b.CancelAsync(Cancel(child.ElsaInstanceId), default))).Ok.Should().BeTrue();
+        var escalated = (await FanInAsync(parent, child, ChildOutcome.Halted)).Value!;
+
+        var cancel = await Bridge(b => b.CancelAsync(Cancel(parent.ElsaInstanceId), default));
+
+        cancel.Ok.Should().BeTrue(cancel.Error);
+        cancel.Value!.Decision.Should().BeEquivalentTo(escalated.Decision);
+        cancel.Value.BookmarkToken.Should().Be(escalated.BookmarkToken);
+    }
+
+    private async Task<(InternalCellDirectiveResponse Parent, InternalChildSpawn Child)> SpawnCodingChildAsync()
+    {
+        var start = await Bridge(b => b.StartAsync(Start(C.RootWorkflowId, Context(), labels: new() { "tamma:feature" }), default));
+        start.Ok.Should().BeTrue(start.Error);
+        var parent = await NextAsync(start.Value!, C.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
+        var child = parent.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children.Single();
+        child.WorkflowId.Should().Be(P.WorkflowId);
+        return (parent, child);
+    }
+
+    private async Task<InternalCellDirectiveResponse> RunCodingChildToCompleteAsync(InternalChildSpawn child)
+    {
+        var c = Child(child);
+        c = await NextAsync(c, P.Design, Ok(P.Design));
+        c = await NextAsync(c, P.Red, Red());
+        c = await NextAsync(c, P.Green, Green());
+        c = await NextAsync(c, P.Refactor, Refactor());
+        c = await NextAsync(c, P.Verify, Verify());
+        return await NextAsync(c, P.SelfReview, Ok(P.SelfReview, approved: true));
+    }
+
+    private Task<BrainCellResult<InternalCellDirectiveResponse>> FanInAsync(
+        InternalCellDirectiveResponse parent, InternalChildSpawn child, ChildOutcome outcome)
+        => Bridge(b => b.NextStepAsync(new InternalCellNextStepRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = parent.ElsaInstanceId, BookmarkToken = parent.BookmarkToken,
+            StepSeq = 2, StageId = C.Implement, Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
+            Children = new() { new InternalChildResult { ElsaInstanceId = child.ElsaInstanceId, Outcome = outcome } },
+        }, default));
+
+    private async Task<List<RunEventDto>> EventsAsync(string instanceId)
+    {
+        var result = await Bridge(b => b.EventsAsync(new InternalCellEventsRequest
+        {
+            RunId = "run", Caller = Caller(), ElsaInstanceId = instanceId,
+        }, default));
+        result.Ok.Should().BeTrue(result.Error);
+        return result.Value!.Events;
+    }
+
+    private async Task<Elsa.Workflows.State.WorkflowState> StoredStateAsync(string instanceId)
+    {
+        using var scope = _provider.CreateScope();
+        var client = await scope.ServiceProvider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
+        return await client.ExportStateAsync();
+    }
+
+    private static InternalCellCancelRequest Cancel(string instanceId, InternalCaller? caller = null)
+        => new() { RunId = "run", Caller = caller ?? Caller(), ElsaInstanceId = instanceId };
+
     // ── helpers ─────────────────────────────────────────────────────────
 
     private static RunContext Context() => new() { DeviceId = "dev-1", ThreadId = "thread-1", ProjectId = "prj-1", Origin = RunOrigin.Chat };
 
-    private static InternalCaller Caller() => new() { TenantId = Tenant, SeatId = Seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
+    private static InternalCaller Caller(string tenant = Tenant, string seat = Seat)
+        => new() { TenantId = tenant, SeatId = seat, SeatTier = SeatTier.Pro, Pool = CellPool.Desktop };
 
     private static InternalCellStartRequest Start(
         string workflowId, RunContext? context = null, string protocol = "v2", string title = "Add CSV export", List<string>? labels = null) => new()

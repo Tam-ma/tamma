@@ -203,12 +203,22 @@ Answers the run's terminal directive:
 }
 ```
 
-The cell cancels the Elsa instance and any fan-out children, removes their bookmarks and timers,
-and records `run.cancelled` then `run.finished` (`outcome: "cancelled"`). A second cancel
-answers the same halt, and finishes a cancel that stopped half way. Every child the root
-started is cancelled. Another seat or tenant gets `404 unknown_instance` (runs started before
-seats were recorded included); a finished run is
-`409 instance_finished`; a child instance is `409 not_a_root`.
+The owning seat can cancel a root or a fan-out child (for example a `desktop-coding` child of
+`desktop-issue-cycle`). The cell cancels the Elsa instance and every child it started, removes
+their bookmarks and timers, and records `run.cancelled` then `run.finished`
+(`outcome: "cancelled"`). On `run.cancelled`, `reason_code` is `cancelled` when the seat asked
+and `parent_cancelled` on a child its parent's cancel ended.
+
+- **Ownership:** the same as every other call: tenant, pool and seat. Anyone else gets
+  `404 unknown_instance` (runs started before seats were recorded included).
+- **Idempotent:** a second cancel answers the same halt, and finishes a cancel that stopped half
+  way. A run that already finished another way answers its own terminal directive (`complete`,
+  `escalate`, `halt`, `not_delivered`) with its `done:` token. There is no `409` for a finished run.
+- **Fan-in:** a cancelled child ends with outcome `halted`. Its parent stays at fan-in; the client
+  reports the child as `halted`, and the parent escalates `child_not_completed`. Claiming
+  another outcome for it is `409 child_outcome_mismatch`.
+- **Locks:** a child cancel takes only the child's lock. A parent cancel takes the parent's, then
+  each child's, so the order is always parent → child.
 
 ### `complete` with a body
 
