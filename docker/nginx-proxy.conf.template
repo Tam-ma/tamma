@@ -283,6 +283,13 @@ server {
         internal;
     }
 
+    # /oauth2/auth answers with the session's GitHub access token in a
+    # response header (tamma-api needs that, and calls oauth2-proxy
+    # directly). Nothing on this host uses it, so never serve it to a browser.
+    location = /oauth2/auth {
+        return 404;
+    }
+
     # ----- OAuth2 Proxy endpoints (still needed for login redirect) -----
     location /oauth2/ {
         set $oauth2_upstream http://oauth2-proxy:4180;
@@ -427,6 +434,13 @@ server {
     location = /403.html {
         root /etc/nginx/error-pages;
         internal;
+    }
+
+    # /oauth2/auth answers with the session's GitHub access token in a
+    # response header (tamma-api needs that, and calls oauth2-proxy
+    # directly). Nothing on this host uses it, so never serve it to a browser.
+    location = /oauth2/auth {
+        return 404;
     }
 
     # ----- OAuth2 Proxy endpoints (still needed for login redirect) -----

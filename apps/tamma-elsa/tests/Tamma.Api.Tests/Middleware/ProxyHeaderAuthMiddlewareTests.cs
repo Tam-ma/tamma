@@ -3,7 +3,9 @@ using System.Security.Claims;
 using FluentAssertions;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
@@ -11,6 +13,8 @@ using Moq.Protected;
 using NUnit.Framework;
 using Tamma.Api.Auth;
 using Tamma.Api.Middleware;
+using Tamma.Api.Services.Audit;
+using Tamma.Core.Audit;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
@@ -34,6 +38,8 @@ namespace Tamma.Api.Tests.Middleware;
 public class ProxyHeaderAuthMiddlewareTests
 {
     private const string ValidProxyCookieValue = "fake-proxy-cookie-value";
+    private const long AliceGitHubId = 4242;
+    private const string FakeAccessToken = "gho_fake-access-token";
 
     private Mock<IUserRepository> _userRepo = null!;
     private Mock<ITenantMembershipRepository> _membershipRepo = null!;
@@ -41,6 +47,7 @@ public class ProxyHeaderAuthMiddlewareTests
     private Mock<IJwtService> _jwt = null!;
     private FakeHttpMessageHandler _handler = null!;
     private IHttpClientFactory _clientFactory = null!;
+    private CapturingEmitter _emitter = null!;
 
     [SetUp]
     public void Setup()
@@ -51,6 +58,7 @@ public class ProxyHeaderAuthMiddlewareTests
         _jwt = new Mock<IJwtService>(MockBehavior.Loose);
         _handler = new FakeHttpMessageHandler();
         _clientFactory = new SingleHandlerClientFactory(_handler);
+        _emitter = new CapturingEmitter();
 
         _membershipRepo
             .Setup(m => m.GetUserTenantsAsync(It.IsAny<Guid>()))
@@ -89,7 +97,7 @@ public class ProxyHeaderAuthMiddlewareTests
             user.Id = id;
             return user;
         });
-        _handler.NextResponse = (HttpStatusCode.OK, """{"user":"alice","email":"alice@example.com"}""");
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
         _jwt.Setup(j => j.GenerateAccessToken(It.Is<User>(u => u.Id == id && u.TenantId == null),
             null, "member", It.Is<IEnumerable<TenantClaim>?>(t => t != null && !t.Any()), null))
             .Returns(BuildFakeJwt());
@@ -119,7 +127,7 @@ public class ProxyHeaderAuthMiddlewareTests
 
         nextCalled.Should().BeTrue();
         ctx.User.Identity?.IsAuthenticated.Should().BeFalse();
-        _handler.RequestCount.Should().Be(0, "no proxy cookie ⇒ no userinfo round-trip");
+        _handler.RequestCount.Should().Be(0, "no proxy cookie ⇒ no proxy round-trip");
     }
 
     /// <summary>
@@ -143,17 +151,19 @@ public class ProxyHeaderAuthMiddlewareTests
             Email = "alice@example.com",
             DisplayName = "alice",
             AuthMethod = "github",
+            GitHubId = AliceGitHubId,
+            GitHubLogin = "alice",
             EmailVerified = true,
             Role = "member",
             PlatformRole = "user",
         };
-        _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(existingUser);
+        _userRepo.Setup(r => r.GetByGitHubIdAsync(AliceGitHubId)).ReturnsAsync(existingUser);
         _jwt.Setup(j => j.GenerateAccessToken(
                 It.IsAny<User>(), It.IsAny<Guid?>(), It.IsAny<string>(),
                 It.IsAny<IEnumerable<TenantClaim>?>(), It.IsAny<Guid?>()))
             .Returns(BuildFakeJwt());
 
-        _handler.NextResponse = (HttpStatusCode.OK, """{"user":"alice","email":"alice@example.com"}""");
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
 
         var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
         var middleware = BuildMiddleware();
@@ -179,7 +189,7 @@ public class ProxyHeaderAuthMiddlewareTests
     [Test]
     public async Task PassesThroughWhenProxyRejectsCookie()
     {
-        _handler.NextResponse = (HttpStatusCode.Unauthorized, "");
+        _handler.ProxyStatus = HttpStatusCode.Unauthorized;
 
         var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
         var middleware = BuildMiddleware();
@@ -228,7 +238,7 @@ public class ProxyHeaderAuthMiddlewareTests
     [Test]
     public async Task LogsSanitizedRequestPath_TruncatesOverlongUserPath()
     {
-        _handler.NextResponse = (HttpStatusCode.Unauthorized, "");
+        _handler.ProxyStatus = HttpStatusCode.Unauthorized;
 
         var log = new CapturingLogger();
         var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
@@ -242,6 +252,439 @@ public class ProxyHeaderAuthMiddlewareTests
             m => m.Contains("Proxy bridge: invoked for")).Subject;
         pathLog.Should().Contain("…[truncated]",
             "the request path is user-controlled and must pass through LogSanitizer.Clean before logging (CWE-117)");
+    }
+
+    // ─── Account matching (the security contract) ────────────────────────
+
+    /// <summary>
+    /// Someone registered this email with a password but never verified it.
+    /// The GitHub sign-in proves who owns the email, so the bridge must not
+    /// sign in to the account as it stands: the password and any sessions
+    /// set by the registrant are dropped first.
+    /// </summary>
+    [Test]
+    public async Task UnverifiedPasswordAccount_IsReclaimedBeforeSignIn()
+    {
+        var squatted = new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "alice@example.com",
+            PasswordHash = "hash-set-by-someone-else",
+            AuthMethod = "email",
+            EmailVerified = false,
+        };
+        _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(squatted);
+        _userRepo.Setup(r => r.ReclaimUnverifiedAccountForGitHubAsync(squatted.Id, AliceGitHubId, "alice"))
+            .ReturnsAsync(2);
+        _userRepo.Setup(r => r.GetByIdAsync(squatted.Id)).ReturnsAsync(new User
+        {
+            Id = squatted.Id,
+            Email = "alice@example.com",
+            AuthMethod = "github",
+            GitHubId = AliceGitHubId,
+            GitHubLogin = "alice",
+            EmailVerified = true,
+        });
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        SetupJwt();
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        _userRepo.Verify(r => r.ReclaimUnverifiedAccountForGitHubAsync(squatted.Id, AliceGitHubId, "alice"), Times.Once);
+        _jwt.Verify(j => j.GenerateAccessToken(
+            It.Is<User>(u => u.PasswordHash == null && u.EmailVerified && u.AuthMethod == "github"),
+            It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<IEnumerable<TenantClaim>?>(), It.IsAny<Guid?>()),
+            Times.Once, "the session must be minted for the reclaimed account, not the stale row");
+        ctx.User.Identity!.IsAuthenticated.Should().BeTrue("the real owner must not be locked out");
+
+        var reclaimed = _emitter.Single(SensitiveActionCatalog.AccountReclaimed);
+        reclaimed.ActorUserId.Should().Be(squatted.Id);
+        reclaimed.Data["revokedSessions"].Should().Be(2);
+        _emitter.Single(SensitiveActionCatalog.LoginSuccess).Tags["resolution"]
+            .Should().Be("unverified_account_reclaimed");
+        _emitter.ShouldCarryNoSecrets(FakeAccessToken, ValidProxyCookieValue, "hash-set-by-someone-else");
+    }
+
+    /// <summary>
+    /// The account's email was verified by its owner and GitHub vouches for
+    /// the same email, so the two are the same person: link, keep the password.
+    /// </summary>
+    [Test]
+    public async Task VerifiedEmailAccount_IsLinkedToGitHubIdentity()
+    {
+        var verified = new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "alice@example.com",
+            PasswordHash = "owners-own-hash",
+            AuthMethod = "email",
+            EmailVerified = true,
+        };
+        _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(verified);
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        SetupJwt();
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        ctx.User.Identity!.IsAuthenticated.Should().BeTrue();
+        _userRepo.Verify(r => r.SetGitHubIdAsync(verified.Id, AliceGitHubId, "alice"), Times.Once);
+        _userRepo.Verify(r => r.UpdateAuthMethodAsync(verified.Id, "both"), Times.Once);
+        _userRepo.Verify(r => r.ReclaimUnverifiedAccountForGitHubAsync(
+            It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<string>()), Times.Never);
+        _emitter.Single(SensitiveActionCatalog.GitHubIdentityLinked).ActorUserId.Should().Be(verified.Id);
+        _emitter.Single(SensitiveActionCatalog.LoginSuccess).Tags["resolution"]
+            .Should().Be("linked_verified_account");
+    }
+
+    /// <summary>
+    /// The account with this email already belongs to a different GitHub
+    /// user. Same email is not enough — refuse.
+    /// </summary>
+    [Test]
+    public async Task DifferentGitHubIdOnAccount_IsRejected()
+    {
+        var owned = new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "alice@example.com",
+            AuthMethod = "github",
+            GitHubId = 1111,
+            GitHubLogin = "alice",
+            EmailVerified = true,
+        };
+        _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(owned);
+        _handler.SignedInAs(9999, "alice", "alice@example.com");
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        AssertRejected(ctx, "github_identity_mismatch");
+    }
+
+    /// <summary>
+    /// Rows written before the bridge stored the numeric id only carry the
+    /// login. A different login on such a row is a different identity.
+    /// </summary>
+    [Test]
+    public async Task DifferentGitHubLoginOnLegacyAccount_IsRejected()
+    {
+        var legacy = new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "alice@example.com",
+            AuthMethod = "github",
+            GitHubLogin = "alice",
+            EmailVerified = true,
+        };
+        _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(legacy);
+        _handler.SignedInAs(9999, "mallory", "alice@example.com");
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        AssertRejected(ctx, "github_identity_mismatch");
+    }
+
+    [Test]
+    public async Task SameGitHubLoginOnLegacyAccount_SignsInAndStoresTheId()
+    {
+        var legacy = new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "alice@example.com",
+            AuthMethod = "github",
+            GitHubLogin = "Alice",
+            EmailVerified = true,
+        };
+        _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(legacy);
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        SetupJwt();
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        ctx.User.Identity!.IsAuthenticated.Should().BeTrue();
+        _userRepo.Verify(r => r.SetGitHubIdAsync(legacy.Id, AliceGitHubId, "alice"), Times.Once);
+        _emitter.Single(SensitiveActionCatalog.LoginSuccess).Tags["resolution"]
+            .Should().Be("github_login_match");
+    }
+
+    /// <summary>
+    /// GitHub does not report a verified primary email for this user, so
+    /// nothing proves they own any address. No lookup, no session.
+    /// </summary>
+    [Test]
+    public async Task UnverifiedGitHubEmail_IsRejectedBeforeAnyAccountLookup()
+    {
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com", emailVerified: false);
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        AssertRejected(ctx, "github_email_unverified");
+        _userRepo.Verify(r => r.GetByEmailAsync(It.IsAny<string>()), Times.Never);
+        _userRepo.Verify(r => r.GetByGitHubIdAsync(It.IsAny<long>()), Times.Never);
+    }
+
+    /// <summary>A verified but non-primary address is not the one GitHub signs the user in with.</summary>
+    [Test]
+    public async Task OnlyTheVerifiedPrimaryGitHubEmailIsUsed()
+    {
+        _handler.GitHubEmailsBody =
+            """[{"email":"old@example.com","primary":false,"verified":true},{"email":"Alice@Example.com","primary":true,"verified":true}]""";
+        _handler.GitHubUserBody = $$"""{"id":{{AliceGitHubId}},"login":"alice"}""";
+        _handler.AccessToken = FakeAccessToken;
+        _userRepo.Setup(r => r.CreateAsync(It.IsAny<User>())).ReturnsAsync((User u) => { u.Id = Guid.NewGuid(); return u; });
+        SetupJwt();
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        _userRepo.Verify(r => r.CreateAsync(It.Is<User>(u =>
+            u.Email == "alice@example.com" && u.GitHubId == AliceGitHubId && u.GitHubLogin == "alice"
+            && u.AuthMethod == "github" && u.EmailVerified && u.PasswordHash == null)), Times.Once);
+        _emitter.Single(SensitiveActionCatalog.LoginSuccess).Tags["resolution"].Should().Be("account_created");
+    }
+
+    /// <summary>
+    /// Without the access token the bridge cannot ask GitHub who the user
+    /// is. It must not fall back to trusting the proxy's email.
+    /// </summary>
+    [Test]
+    public async Task MissingAccessToken_IsRejected()
+    {
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        _handler.AccessToken = null;
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        AssertRejected(ctx, "github_identity_unavailable");
+        _userRepo.Verify(r => r.GetByEmailAsync(It.IsAny<string>()), Times.Never);
+    }
+
+    [Test]
+    public async Task GitHubApiFailure_IsRejected()
+    {
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        _handler.GitHubStatus = HttpStatusCode.Unauthorized;
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        AssertRejected(ctx, "github_identity_unavailable");
+    }
+
+    [Test]
+    public async Task DeactivatedAccount_IsRejected()
+    {
+        var deactivated = new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "alice@example.com",
+            AuthMethod = "github",
+            GitHubId = AliceGitHubId,
+            GitHubLogin = "alice",
+            EmailVerified = true,
+            IsActive = false,
+        };
+        _userRepo.Setup(r => r.GetByGitHubIdAsync(AliceGitHubId)).ReturnsAsync(deactivated);
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        AssertRejected(ctx, "account_deactivated");
+    }
+
+    /// <summary>The stored GitHub id decides, even when the email has since changed on GitHub.</summary>
+    [Test]
+    public async Task StoredGitHubIdWins_OverEmail()
+    {
+        var mine = new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "old@example.com",
+            AuthMethod = "github",
+            GitHubId = AliceGitHubId,
+            GitHubLogin = "alice",
+            EmailVerified = true,
+        };
+        _userRepo.Setup(r => r.GetByGitHubIdAsync(AliceGitHubId)).ReturnsAsync(mine);
+        _handler.SignedInAs(AliceGitHubId, "alice", "new@example.com");
+        SetupJwt();
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        ctx.User.Identity!.IsAuthenticated.Should().BeTrue();
+        _userRepo.Verify(r => r.GetByEmailAsync(It.IsAny<string>()), Times.Never);
+        _emitter.Single(SensitiveActionCatalog.LoginSuccess).Tags["resolution"].Should().Be("github_id_match");
+    }
+
+    [Test]
+    public async Task AccessTokenGoesOnlyToGitHub_AsBearer()
+    {
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        _userRepo.Setup(r => r.CreateAsync(It.IsAny<User>())).ReturnsAsync((User u) => { u.Id = Guid.NewGuid(); return u; });
+        SetupJwt();
+        var log = new CapturingLogger();
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware(log).InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        _handler.GitHubAuthorizationHeaders.Should().OnlyContain(h => h == "Bearer " + FakeAccessToken);
+        _handler.GitHubAuthorizationHeaders.Should().HaveCount(2);
+        log.Messages.Should().NotContain(m => m.Contains(FakeAccessToken) || m.Contains(ValidProxyCookieValue));
+        ctx.Response.Headers.ToString().Should().NotContain(FakeAccessToken);
+    }
+
+    /// <summary>The account stopped being an unverified password account while we were deciding.</summary>
+    [Test]
+    public async Task UnverifiedAccountThatChangedMeanwhile_IsRejected()
+    {
+        var squatted = new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "alice@example.com",
+            PasswordHash = "hash-set-by-someone-else",
+            AuthMethod = "email",
+            EmailVerified = false,
+        };
+        _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(squatted);
+        _userRepo.Setup(r => r.ReclaimUnverifiedAccountForGitHubAsync(squatted.Id, AliceGitHubId, "alice"))
+            .ReturnsAsync((int?)null);
+        _userRepo.Setup(r => r.GetByIdAsync(squatted.Id)).ReturnsAsync(squatted);
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        ctx.User.Identity?.IsAuthenticated.Should().BeFalse();
+        _jwt.VerifyNoOtherCalls();
+        _emitter.Single(SensitiveActionCatalog.LoginFailure).Tags["reason"]
+            .Should().Be("account_changed_during_sign_in");
+    }
+
+    [Test]
+    public async Task DeactivatedAccountMatchedByEmail_IsRejected()
+    {
+        _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "alice@example.com",
+            PasswordHash = "hash",
+            AuthMethod = "email",
+            EmailVerified = false,
+            IsActive = false,
+        });
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        AssertRejected(ctx, "account_deactivated");
+    }
+
+    /// <summary>A token that could not be a single header value is never sent or logged.</summary>
+    [TestCase("gho_abc def")]
+    [TestCase("gho_abc,gho_other")]
+    [TestCase("gho_abcé")]
+    public async Task MalformedAccessToken_IsRejectedWithoutBeingSentOrLogged(string token)
+    {
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        _handler.AccessToken = token;
+        var log = new CapturingLogger();
+        var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
+
+        await BuildMiddleware(log).InvokeAsync(ctx, _ => Task.CompletedTask);
+
+        ctx.User.Identity?.IsAuthenticated.Should().BeFalse();
+        _handler.GitHubAuthorizationHeaders.Should().BeEmpty();
+        log.Messages.Should().NotContain(m => m.Contains("gho_abc"));
+        _emitter.Single(SensitiveActionCatalog.LoginFailure).Tags["reason"]
+            .Should().Be("github_identity_unavailable");
+    }
+
+    /// <summary>
+    /// Some hosts run the bridge on every request. A second run with the same
+    /// session inside the cache window must not call GitHub again or record
+    /// a second sign-in — but must still check the account.
+    /// </summary>
+    [Test]
+    public async Task RepeatBridgeRun_ReusesTheConfirmedIdentity()
+    {
+        var existing = new User
+        {
+            Id = Guid.NewGuid(),
+            Email = "alice@example.com",
+            AuthMethod = "github",
+            GitHubId = AliceGitHubId,
+            GitHubLogin = "alice",
+            EmailVerified = true,
+        };
+        _userRepo.Setup(r => r.GetByGitHubIdAsync(AliceGitHubId)).ReturnsAsync(existing);
+        _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
+        SetupJwt();
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var first = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue, cache);
+        var second = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue, cache);
+        var third = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue, cache);
+
+        await BuildMiddleware().InvokeAsync(first, _ => Task.CompletedTask);
+        await BuildMiddleware().InvokeAsync(second, _ => Task.CompletedTask);
+        existing.IsActive = false;
+        await BuildMiddleware().InvokeAsync(third, _ => Task.CompletedTask);
+
+        second.User.Identity!.IsAuthenticated.Should().BeTrue();
+        third.User.Identity?.IsAuthenticated.Should().BeFalse("the account is re-checked on every run");
+        _handler.GitHubAuthorizationHeaders.Should().HaveCount(2, "GitHub is asked once, not once per request");
+        _emitter.Actions.Count(a => a.Type == SensitiveActionCatalog.LoginSuccess).Should().Be(1);
+        _emitter.Single(SensitiveActionCatalog.LoginFailure).Tags["reason"].Should().Be("account_deactivated");
+        System.Text.Json.JsonSerializer.Serialize(((MemoryCache)cache).Keys).Should().NotContain(FakeAccessToken);
+    }
+
+    private void SetupJwt() =>
+        _jwt.Setup(j => j.GenerateAccessToken(
+                It.IsAny<User>(), It.IsAny<Guid?>(), It.IsAny<string>(),
+                It.IsAny<IEnumerable<TenantClaim>?>(), It.IsAny<Guid?>()))
+            .Returns(BuildFakeJwt());
+
+    private void AssertRejected(DefaultHttpContext ctx, string reason)
+    {
+        ctx.User.Identity?.IsAuthenticated.Should().BeFalse();
+        ctx.Response.Headers.SetCookie.ToString().Should().NotContain("tamma_session=");
+        _jwt.VerifyNoOtherCalls();
+        _userRepo.Verify(r => r.CreateAsync(It.IsAny<User>()), Times.Never);
+        _userRepo.Verify(r => r.SetGitHubIdAsync(It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<string>()), Times.Never);
+        _userRepo.Verify(r => r.ReclaimUnverifiedAccountForGitHubAsync(
+            It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<string>()), Times.Never);
+        _emitter.Single(SensitiveActionCatalog.LoginFailure).Tags["reason"].Should().Be(reason);
+        _emitter.Actions.Should().NotContain(a => a.Type == SensitiveActionCatalog.LoginSuccess);
+        _emitter.ShouldCarryNoSecrets(FakeAccessToken, ValidProxyCookieValue);
+    }
+
+    private sealed class CapturingEmitter : ISensitiveActionEmitter
+    {
+        public List<SensitiveAction> Actions { get; } = new();
+
+        public Task EmitAsync(SensitiveAction action, CancellationToken ct = default)
+        {
+            Actions.Add(action);
+            return Task.CompletedTask;
+        }
+
+        public SensitiveAction Single(string type) =>
+            Actions.Should().ContainSingle(a => a.Type == type).Subject;
+
+        public void ShouldCarryNoSecrets(params string[] secrets)
+        {
+            var dump = System.Text.Json.JsonSerializer.Serialize(Actions);
+            foreach (var secret in secrets)
+                dump.Should().NotContain(secret, "audit events must never carry tokens, cookies or hashes");
+        }
     }
 
     private sealed class CapturingLogger : ILogger<ProxyHeaderAuthMiddleware>
@@ -270,6 +713,7 @@ public class ProxyHeaderAuthMiddlewareTests
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["OAuth2Proxy:Url"] = "http://oauth2-proxy:4180",
+                ["OAuth2Proxy:GitHubApiUrl"] = "https://github.test",
                 ["Cookie:Domain"] = ".tamma.dev",
             })
             .Build();
@@ -283,9 +727,12 @@ public class ProxyHeaderAuthMiddlewareTests
             log ?? NullLogger<ProxyHeaderAuthMiddleware>.Instance);
     }
 
-    private static DefaultHttpContext BuildContext(bool authenticated, string? proxyCookie)
+    private DefaultHttpContext BuildContext(bool authenticated, string? proxyCookie, IMemoryCache? cache = null)
     {
         var ctx = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        var services = new ServiceCollection().AddSingleton<ISensitiveActionEmitter>(_emitter);
+        if (cache is not null) services.AddSingleton(cache);
+        ctx.RequestServices = services.BuildServiceProvider();
         if (proxyCookie is not null)
         {
             ctx.Request.Headers.Cookie = $"_oauth2_proxy={proxyCookie}";
@@ -311,20 +758,61 @@ public class ProxyHeaderAuthMiddlewareTests
         return $"{header}.{payload}.sig";
     }
 
+    /// <summary>
+    /// Plays both upstreams: oauth2-proxy <c>/oauth2/auth</c> (returns the
+    /// session's access token as a response header) and the GitHub API
+    /// (<c>/user</c>, <c>/user/emails</c>).
+    /// </summary>
     private sealed class FakeHttpMessageHandler : HttpMessageHandler
     {
-        public (HttpStatusCode Status, string Body) NextResponse { get; set; } = (HttpStatusCode.OK, "{}");
+        public HttpStatusCode ProxyStatus { get; set; } = HttpStatusCode.Accepted;
+        public string? AccessToken { get; set; }
+        public HttpStatusCode GitHubStatus { get; set; } = HttpStatusCode.OK;
+        public string GitHubUserBody { get; set; } = "{}";
+        public string GitHubEmailsBody { get; set; } = "[]";
         public Exception? ThrowOnRequest { get; set; }
         public int RequestCount { get; private set; }
+        public List<string?> GitHubAuthorizationHeaders { get; } = new();
+
+        public void SignedInAs(long id, string login, string email, bool emailVerified = true)
+        {
+            AccessToken = FakeAccessToken;
+            GitHubUserBody = $$"""{"id":{{id}},"login":"{{login}}"}""";
+            GitHubEmailsBody =
+                $$"""[{"email":"{{email}}","primary":true,"verified":{{(emailVerified ? "true" : "false")}}}]""";
+        }
 
         protected override Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
             RequestCount++;
             if (ThrowOnRequest is not null) throw ThrowOnRequest;
-            return Task.FromResult(new HttpResponseMessage(NextResponse.Status)
+
+            var uri = request.RequestUri!;
+            if (uri.Host == "oauth2-proxy")
             {
-                Content = new StringContent(NextResponse.Body, System.Text.Encoding.UTF8, "application/json"),
+                uri.AbsolutePath.Should().Be("/oauth2/auth");
+                request.Headers.Contains("Authorization").Should().BeFalse();
+                var res = new HttpResponseMessage(ProxyStatus);
+                if (AccessToken is not null)
+                    res.Headers.Add("X-Auth-Request-Access-Token", AccessToken);
+                // The proxy's own claims must not be what the bridge trusts.
+                res.Headers.Add("X-Auth-Request-Email", "proxy-claimed@example.com");
+                res.Headers.Add("X-Auth-Request-User", "proxy-claimed");
+                return Task.FromResult(res);
+            }
+
+            uri.Host.Should().Be("github.test");
+            GitHubAuthorizationHeaders.Add(request.Headers.Authorization?.ToString());
+            var body = uri.AbsolutePath switch
+            {
+                "/user" => GitHubUserBody,
+                "/user/emails" => GitHubEmailsBody,
+                _ => throw new InvalidOperationException("unexpected GitHub path " + uri.AbsolutePath),
+            };
+            return Task.FromResult(new HttpResponseMessage(GitHubStatus)
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
             });
         }
     }
