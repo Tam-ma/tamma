@@ -48,9 +48,9 @@ public static class CredentialRedactor
     // prefix so we can redact them even when the surrounding key name doesn't
     // match the credential heuristic. Covers Tamma/Stripe (tamma_sk_ / sk_live_ /
     // sk_test_), Anthropic (sk-ant-), OpenAI project keys (sk-proj-), GitHub
-    // (ghp_ / github_pat_), Slack (xoxb- / xoxp-) and AWS access keys (AKIA).
+    // (ghp_ / gho_ / ghu_ / ghs_ / ghr_ / github_pat_), Slack (xoxb- / xoxp-) and AWS access keys (AKIA).
     private static readonly Regex TammaSecretPrefix = new(
-        @"\b(?:tamma_sk_|sk_live_|sk_test_|sk-ant-|sk-proj-|ghp_|github_pat_|xoxb-|xoxp-|AKIA)[A-Za-z0-9_\-]{6,}",
+        @"\b(?:tamma_sk_|sk_live_|sk_test_|sk-ant-|sk-proj-|ghp_|gho_|ghu_|ghs_|ghr_|github_pat_|xoxb-|xoxp-|AKIA)[A-Za-z0-9_\-]{6,}",
         RegexOptions.Compiled, TimeSpan.FromMilliseconds(200));
 
     // Basic-auth userinfo inside URL: scheme://user:pass@host

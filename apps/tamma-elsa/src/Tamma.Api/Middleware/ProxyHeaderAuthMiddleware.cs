@@ -2,6 +2,7 @@ using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.IdentityModel.Tokens;
 using System.IdentityModel.Tokens.Jwt;
 using System.Text;
@@ -158,12 +159,27 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
             return;
         }
 
-        var github = await FetchGitHubIdentityAsync(proxy.AccessToken, context.RequestAborted);
+        // Hosts that gate every request through an nginx auth_request
+        // (elsa, logs) drop our Set-Cookie, so the bridge can run on every
+        // asset request. Remember a confirmed identity briefly so that does
+        // not become two GitHub calls and an audit event per request.
+        var cache = TryResolveCache(context);
+        var cacheKey = proxy.AccessToken is null ? null : IdentityCacheKey(proxy.AccessToken);
+        var repeat = false;
+        GitHubIdentity? github = null;
+        if (cache is not null && cacheKey is not null && cache.TryGetValue(cacheKey, out GitHubIdentity? cached))
+        {
+            github = cached;
+            repeat = github is not null;
+        }
+        github ??= await FetchGitHubIdentityAsync(proxy.AccessToken, context.RequestAborted);
         if (github.RejectReason is not null)
         {
             await RejectAsync(context, github.RejectReason, github.Login, email: null, userId: null);
             return;
         }
+        if (!repeat && cache is not null && cacheKey is not null)
+            cache.Set(cacheKey, github, IdentityCacheTtl);
 
         var match = await ResolveUserAsync(github);
         if (match.RejectReason is not null)
@@ -198,8 +214,25 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
             user.Id);
 
         await _userRepo.UpdateLastActiveAsync(user.Id);
-        await EmitSignedInAsync(context, user, active?.TenantId, match);
+        // A repeat within the cache window that changed nothing is the same
+        // sign-in, already recorded.
+        if (!(repeat && match.Resolution == ResolutionIdMatch))
+            await EmitSignedInAsync(context, user, active?.TenantId, match);
     }
+
+    private static readonly TimeSpan IdentityCacheTtl = TimeSpan.FromMinutes(5);
+    private const string ResolutionIdMatch = "github_id_match";
+
+    private static IMemoryCache? TryResolveCache(HttpContext context)
+    {
+        try { return context.RequestServices?.GetService<IMemoryCache>(); }
+        catch { return null; }
+    }
+
+    /// <summary>Keyed by a hash so the token itself is never held as a cache key.</summary>
+    private static string IdentityCacheKey(string accessToken) =>
+        "proxy-bridge:gh:" + Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes(accessToken)));
 
     /// <summary>
     /// Asks oauth2-proxy whether the cookie is a live session and, if so,
@@ -212,14 +245,20 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
         var client = _httpClientFactory.CreateClient("oauth2-proxy");
         using var req = new HttpRequestMessage(HttpMethod.Get, baseUrl.TrimEnd('/') + ProxyAuthPath);
         // Forward the proxy session cookie so oauth2-proxy can validate.
-        req.Headers.Add("Cookie", $"{ProxyCookieName}={proxyCookie}");
+        // Without validation: a rejected value would be quoted in the exception.
+        if (!IsPlainHeaderValue(proxyCookie)) return (false, null);
+        req.Headers.TryAddWithoutValidation("Cookie", $"{ProxyCookieName}={proxyCookie}");
         using var res = await client.SendAsync(req, ct);
         if (!res.IsSuccessStatusCode) return (false, null);
         var token = res.Headers.TryGetValues(ProxyAccessTokenHeader, out var values)
             ? values.FirstOrDefault()
             : null;
-        return (true, string.IsNullOrWhiteSpace(token) ? null : token);
+        return (true, token is not null && IsPlainHeaderValue(token) ? token : null);
     }
+
+    /// <summary>Non-empty, printable ASCII, no spaces or separators that could split a header.</summary>
+    private static bool IsPlainHeaderValue(string value) =>
+        value.Length is > 0 and <= 4096 && value.All(c => c is > ' ' and < (char)127 and not (',' or ';'));
 
     /// <summary>
     /// Reads the caller's identity from GitHub with their own access token:
@@ -268,7 +307,7 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
         var baseUrl = _config["OAuth2Proxy:GitHubApiUrl"] ?? DefaultGitHubApiUrl;
         var client = _httpClientFactory.CreateClient("github-identity");
         using var req = new HttpRequestMessage(HttpMethod.Get, baseUrl.TrimEnd('/') + path);
-        req.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", accessToken);
+        req.Headers.TryAddWithoutValidation("Authorization", "Bearer " + accessToken);
         req.Headers.UserAgent.ParseAdd("tamma-api");
         req.Headers.Accept.ParseAdd("application/vnd.github+json");
         using var res = await client.SendAsync(req, ct);
@@ -293,7 +332,7 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
             if (!byId.IsActive) return AccountMatch.Reject(ReasonDeactivated, byId);
             if (!string.Equals(byId.GitHubLogin, login, StringComparison.Ordinal))
                 await _userRepo.SetGitHubIdAsync(byId.Id, github.Id, login); // renamed on GitHub
-            return AccountMatch.SignIn(byId, "github_id_match");
+            return AccountMatch.SignIn(byId, ResolutionIdMatch);
         }
 
         var byEmail = await _userRepo.GetByEmailAsync(email);
@@ -327,11 +366,12 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
         //    password did not prove they own the address. Hand it over.
         var revoked = await _userRepo.ReclaimUnverifiedAccountForGitHubAsync(byEmail.Id, github.Id, login);
         var reclaimed = await _userRepo.GetByIdAsync(byEmail.Id);
-        if (reclaimed is null || reclaimed.GitHubId != github.Id || reclaimed.PasswordHash is not null)
+        if (revoked is null || reclaimed is null || !reclaimed.IsActive
+            || reclaimed.GitHubId != github.Id || reclaimed.PasswordHash is not null)
         {
             // The row changed underneath us (verified or removed meanwhile).
             // Refuse this attempt; the next one re-evaluates from scratch.
-            return AccountMatch.Reject(ReasonIdentityMismatch, byEmail);
+            return AccountMatch.Reject(ReasonAccountChanged, byEmail);
         }
         return AccountMatch.SignIn(reclaimed, "unverified_account_reclaimed", revokedSessions: revoked ?? 0);
     }
@@ -384,6 +424,7 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
     private const string ReasonEmailUnverified = "github_email_unverified";
     private const string ReasonIdentityMismatch = "github_identity_mismatch";
     private const string ReasonDeactivated = "account_deactivated";
+    private const string ReasonAccountChanged = "account_changed_during_sign_in";
 
     private static ISensitiveActionEmitter? TryResolveEmitter(HttpContext context)
     {

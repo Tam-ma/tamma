@@ -151,7 +151,14 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
     public async Task<int?> ReclaimUnverifiedAccountForGitHubAsync(Guid id, long githubId, string githubLogin)
     {
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id);
-        if (user is null || user.EmailVerified) return null;
+        if (user is null) return null;
+
+        // The caller usually loaded this row earlier in the same request, so
+        // the tracked copy may be stale. Decide on what the database holds now.
+        await db.Entry(user).ReloadAsync();
+        if (db.Entry(user).State == EntityState.Detached) return null;
+        if (user.EmailVerified || user.GitHubId is not null || !user.IsActive || user.DeletedAt is not null)
+            return null;
 
         var now = DateTime.UtcNow;
         user.PasswordHash = null;

@@ -390,14 +390,16 @@ builder.Services.AddMemoryCache();
 // "oauth2-proxy" client asks the proxy for the session's GitHub access
 // token (/oauth2/auth); the "github-identity" client then asks GitHub who
 // that token belongs to.
+// Neither client follows redirects: the session cookie and the access
+// token must only ever reach the configured host.
 builder.Services.AddHttpClient("oauth2-proxy", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(5);
-});
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddHttpClient("github-identity", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(5);
-});
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false });
 builder.Services.AddScoped<Tamma.Api.Middleware.ProxyHeaderAuthMiddleware>();
 // Hardening workstreams — ported from the deleted TS API services.
 // Each extension method owns its own service registrations.

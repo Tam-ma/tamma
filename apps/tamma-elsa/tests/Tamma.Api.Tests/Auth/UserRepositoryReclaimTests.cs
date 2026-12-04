@@ -15,18 +15,19 @@ namespace Tamma.Api.Tests.Auth;
 [TestFixture]
 public class UserRepositoryReclaimTests
 {
+    private DbContextOptions<ControlPlaneDbContext> _options = null!;
     private ControlPlaneDbContext _db = null!;
     private UserRepository _repo = null!;
 
     [SetUp]
     public void Setup()
     {
-        var opts = new DbContextOptionsBuilder<ControlPlaneDbContext>()
+        _options = new DbContextOptionsBuilder<ControlPlaneDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .ConfigureWarnings(w => w.Ignore(
                 Microsoft.EntityFrameworkCore.Diagnostics.InMemoryEventId.TransactionIgnoredWarning))
             .Options;
-        _db = new ControlPlaneDbContext(opts);
+        _db = new ControlPlaneDbContext(_options);
         _repo = new UserRepository(_db);
     }
 
@@ -80,6 +81,31 @@ public class UserRepositoryReclaimTests
         after.PasswordHash.Should().Be("registrants-hash");
         after.GitHubId.Should().BeNull();
         after.AuthMethod.Should().Be("email");
+    }
+
+    /// <summary>
+    /// The caller loaded the row earlier on the same context; another request
+    /// verified it since. The decision must use what the database holds now.
+    /// </summary>
+    [Test]
+    public async Task Reclaim_UsesCurrentDatabaseState_NotTheTrackedCopy()
+    {
+        var user = await SeedUserAsync(emailVerified: false);
+        var tracked = await _repo.GetByEmailAsync(user.Email);
+        tracked!.EmailVerified.Should().BeFalse();
+
+        await using (var other = new ControlPlaneDbContext(_options))
+        {
+            await new UserRepository(other).SetEmailVerifiedAsync(user.Id);
+        }
+
+        var revoked = await _repo.ReclaimUnverifiedAccountForGitHubAsync(user.Id, 4242, "alice");
+
+        revoked.Should().BeNull();
+        await using var check = new ControlPlaneDbContext(_options);
+        var after = await check.Users.SingleAsync(u => u.Id == user.Id);
+        after.PasswordHash.Should().Be("registrants-hash");
+        after.GitHubId.Should().BeNull();
     }
 
     private async Task<User> SeedUserAsync(bool emailVerified, string email = "alice@example.com")

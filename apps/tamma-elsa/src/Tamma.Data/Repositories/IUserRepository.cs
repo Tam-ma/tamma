@@ -70,7 +70,8 @@ public interface IUserRepository
     /// verified, stores the GitHub identity, switches <c>auth_method</c> to
     /// <c>github</c>, resets the display name to the GitHub login, and
     /// revokes every active refresh token. Does nothing and returns
-    /// <c>null</c> when the account is missing or already verified.
+    /// <c>null</c> when the account, as the database holds it now, is
+    /// missing, already verified, already linked to GitHub or deactivated.
     /// Returns the number of refresh tokens revoked otherwise.
     /// </summary>
     Task<int?> ReclaimUnverifiedAccountForGitHubAsync(Guid id, long githubId, string githubLogin);
