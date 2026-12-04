@@ -39,6 +39,7 @@ public class OrgEndpointHandlerTests
     private IInviteRepository _inviteRepo = null!;
     private IUserRepository _userRepo = null!;
     private IEventRepository _events = null!;
+    private Tamma.Api.Services.Audit.ISensitiveActionEmitter _audit = null!;
     private Tamma.Data.Abstractions.IPlatformEventPublisher _publisher = null!;
     private InMemoryEmailService _emailInbox = null!;
     private DeleteConfirmationService _confirmation = null!;
@@ -61,6 +62,7 @@ public class OrgEndpointHandlerTests
         _inviteRepo = _scope.ServiceProvider.GetRequiredService<IInviteRepository>();
         _userRepo = _scope.ServiceProvider.GetRequiredService<IUserRepository>();
         _events = _scope.ServiceProvider.GetRequiredService<IEventRepository>();
+        _audit = _scope.ServiceProvider.GetRequiredService<Tamma.Api.Services.Audit.ISensitiveActionEmitter>();
         _publisher = _scope.ServiceProvider.GetRequiredService<Tamma.Data.Abstractions.IPlatformEventPublisher>();
         _provisioning = _scope.ServiceProvider.GetRequiredService<ITenantProvisioningService>();
         _billing = _scope.ServiceProvider.GetRequiredService<Tamma.Api.Services.Billing.IBillingProvider>();
@@ -85,6 +87,8 @@ public class OrgEndpointHandlerTests
         {
             Email = email,
             DisplayName = display,
+            // Invite acceptance requires a verified address.
+            EmailVerified = true,
         });
         return user;
     }
@@ -521,7 +525,7 @@ public class OrgEndpointHandlerTests
 
         var result = await OrgEndpoints.AcceptInvite(
             new AcceptInviteRequest(rawToken),
-            _inviteRepo, _membershipRepo, _userRepo, _events, Principal(newUser.Id));
+            _inviteRepo, _membershipRepo, _userRepo, _events, _audit, Principal(newUser.Id));
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status400BadRequest);
     }
 
@@ -529,6 +533,7 @@ public class OrgEndpointHandlerTests
     public async Task AcceptInvite_IsIdempotent_WhenAlreadyMember()
     {
         var (tenantId, _, memberId) = await SeedTenantWithOwnerAndMember();
+        var memberEmail = (await _userRepo.GetByIdAsync(memberId))!.Email;
 
         var rawToken = "idempotenttoken";
         var hash = System.Convert.ToHexString(
@@ -537,7 +542,7 @@ public class OrgEndpointHandlerTests
         await _inviteRepo.CreateAsync(new UserInvite
         {
             TenantId = tenantId,
-            Email = "member@example.com",
+            Email = memberEmail,
             Role = "admin",
             InviteTokenHash = hash,
             InvitedBy = memberId,
@@ -546,7 +551,7 @@ public class OrgEndpointHandlerTests
 
         var result = await OrgEndpoints.AcceptInvite(
             new AcceptInviteRequest(rawToken),
-            _inviteRepo, _membershipRepo, _userRepo, _events, Principal(memberId));
+            _inviteRepo, _membershipRepo, _userRepo, _events, _audit, Principal(memberId));
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status200OK);
     }
 
@@ -572,7 +577,7 @@ public class OrgEndpointHandlerTests
 
         var result = await OrgEndpoints.AcceptInvite(
             new AcceptInviteRequest(rawToken),
-            _inviteRepo, _membershipRepo, _userRepo, _events, Principal(newUser.Id));
+            _inviteRepo, _membershipRepo, _userRepo, _events, _audit, Principal(newUser.Id));
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status200OK);
 
         (await _membershipRepo.GetRoleAsync(tenantId, newUser.Id)).Should().Be("member");

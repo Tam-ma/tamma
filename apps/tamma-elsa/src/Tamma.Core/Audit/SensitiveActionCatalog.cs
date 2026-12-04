@@ -42,6 +42,18 @@ public static class SensitiveActionCatalog
     public const string TenantMemberInvited = "TENANT.MEMBER_INVITED.SUCCESS";
     public const string TenantMemberJoined = "TENANT.MEMBER_JOINED.SUCCESS";
     public const string TenantMemberRemoved = "TENANT.MEMBER_REMOVED.SUCCESS";
+
+    /// <summary>An invite was accepted by the account it was sent to
+    /// (<c>OrgEndpoints.AcceptInvite</c>). The <c>outcome</c> tag is
+    /// <c>joined</c> or <c>already_member</c>. Ids and outcome only.</summary>
+    public const string TenantInviteAccepted = "TENANT.INVITE_ACCEPTED.SUCCESS";
+
+    /// <summary>An invite acceptance was refused. The <c>reason</c> tag says
+    /// why: <c>unknown_token</c>, <c>account_not_found</c>,
+    /// <c>email_unverified</c>, <c>invite_without_email</c>,
+    /// <c>email_mismatch</c>, <c>already_accepted</c>, <c>expired</c>. Ids and
+    /// reason only — never the token or an address.</summary>
+    public const string TenantInviteAcceptRefused = "TENANT.INVITE_ACCEPT.REFUSED";
     public const string TenantOwnershipTransferred = "TENANT.OWNERSHIP_TRANSFERRED.SUCCESS";
 
     /// <summary>Forward-looking: a platform-admin changing a user's platform role
@@ -167,7 +179,8 @@ public static class SensitiveActionCatalog
     /// <summary>A credential that would otherwise have been accepted was refused
     /// because of the state of the account behind it (deactivated). The
     /// <c>path</c> tag names where: refresh, switch_org, api_key, session,
-    /// impersonation.</summary>
+    /// impersonation, hub, hub_connection (an open SignalR connection closed
+    /// by the periodic check).</summary>
     public const string CredentialRefused = "AUTH.CREDENTIAL.REFUSED";
 
     // ── TENANT lifecycle (maps existing OrgEndpoints / provisioning emitters) ──
@@ -228,6 +241,8 @@ public static class SensitiveActionCatalog
         Add(TenantMemberInvited, AuditCategory.Rbac, AuditSeverity.Notice, "CC6.3", "user", true);
         Add(TenantMemberJoined, AuditCategory.Rbac, AuditSeverity.Notice, "CC6.3", "user", true);
         Add(TenantMemberRemoved, AuditCategory.Rbac, AuditSeverity.Warning, "CC6.3", "user", true);
+        Add(TenantInviteAccepted, AuditCategory.Rbac, AuditSeverity.Notice, "CC6.3", "user", true);
+        Add(TenantInviteAcceptRefused, AuditCategory.Rbac, AuditSeverity.Warning, "CC6.3", "user", true);
         Add(TenantOwnershipTransferred, AuditCategory.Rbac, AuditSeverity.Critical, "CC6.3", "tenant", true);
         Add(UserRoleChanged, AuditCategory.Rbac, AuditSeverity.Warning, "CC6.3", "user", false);
 
