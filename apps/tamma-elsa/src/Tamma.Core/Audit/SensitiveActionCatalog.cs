@@ -139,8 +139,36 @@ public static class SensitiveActionCatalog
     /// were discarded (<c>ProxyHeaderAuthMiddleware</c>).</summary>
     public const string AccountReclaimed = "AUTH.ACCOUNT_RECLAIMED.SUCCESS";
 
-    /// <summary>Forward-looking: a password-reset completed.</summary>
+    /// <summary>A password reset completed (<c>AuthEndpoints.PasswordResetConfirm</c>).</summary>
     public const string PasswordReset = "AUTH.PASSWORD_RESET.SUCCESS";
+
+    /// <summary>A password reset was asked for. The <c>outcome</c> tag says what
+    /// was done (reset link sent, verification link sent instead, nothing sent
+    /// and why). Ids and outcome only — never the address or a token.</summary>
+    public const string PasswordResetRequested = "AUTH.PASSWORD_RESET.REQUESTED";
+
+    /// <summary>A password-reset link was presented and refused. The
+    /// <c>reason</c> tag says why.</summary>
+    public const string PasswordResetRefused = "AUTH.PASSWORD_RESET.REFUSED";
+
+    /// <summary>An email address was verified (<c>AuthEndpoints.VerifyEmail</c>).
+    /// The <c>outcome</c> tag is <c>password_kept</c> when the verifying browser
+    /// was the one that registered, or <c>password_discarded</c> when it was not
+    /// and the registration password was thrown away.</summary>
+    public const string EmailVerified = "AUTH.EMAIL_VERIFIED.SUCCESS";
+
+    /// <summary>An email verification link was presented and refused.</summary>
+    public const string EmailVerificationRefused = "AUTH.EMAIL_VERIFICATION.REFUSED";
+
+    /// <summary>The first verified account claimed the one-time platform-admin
+    /// bootstrap.</summary>
+    public const string BootstrapAdminClaimed = "USER.BOOTSTRAP_ADMIN.SUCCESS";
+
+    /// <summary>A credential that would otherwise have been accepted was refused
+    /// because of the state of the account behind it (deactivated). The
+    /// <c>path</c> tag names where: refresh, switch_org, api_key, session,
+    /// impersonation.</summary>
+    public const string CredentialRefused = "AUTH.CREDENTIAL.REFUSED";
 
     // ── TENANT lifecycle (maps existing OrgEndpoints / provisioning emitters) ──
     public const string TenantCreated = "TENANT.CREATED.SUCCESS";
@@ -251,7 +279,13 @@ public static class SensitiveActionCatalog
         Add(ApiKeyUsed, AuditCategory.Auth, AuditSeverity.Info, "CC6.1", "api_key", true);
         Add(GitHubIdentityLinked, AuditCategory.Auth, AuditSeverity.Notice, "CC6.1", "user", true);
         Add(AccountReclaimed, AuditCategory.Auth, AuditSeverity.Warning, "CC6.1", "user", true);
-        Add(PasswordReset, AuditCategory.Auth, AuditSeverity.Warning, "CC6.1", "user", false);
+        Add(PasswordReset, AuditCategory.Auth, AuditSeverity.Warning, "CC6.1", "user", true);
+        Add(PasswordResetRequested, AuditCategory.Auth, AuditSeverity.Info, "CC6.1", "user", true);
+        Add(PasswordResetRefused, AuditCategory.Auth, AuditSeverity.Notice, "CC6.1", "user", true);
+        Add(EmailVerified, AuditCategory.Auth, AuditSeverity.Notice, "CC6.1", "user", true);
+        Add(EmailVerificationRefused, AuditCategory.Auth, AuditSeverity.Notice, "CC6.1", "user", true);
+        Add(BootstrapAdminClaimed, AuditCategory.Rbac, AuditSeverity.Critical, "CC6.3", "user", true);
+        Add(CredentialRefused, AuditCategory.Auth, AuditSeverity.Warning, "CC6.1", "user", true);
 
         // ── TENANT lifecycle — A1.2 (provisioning/de-provisioning) ──
         Add(TenantCreated, AuditCategory.Tenant, AuditSeverity.Notice, "A1.2", "tenant", true);

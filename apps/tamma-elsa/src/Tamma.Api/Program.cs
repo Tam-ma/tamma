@@ -448,7 +448,7 @@ builder.Services.AddScoped<Tamma.Api.Services.Documents.DocumentDecisionSubmissi
 // millisecond timestamps) so ChannelEnvelope payloads round-trip exactly like the
 // engine→API hop; ChannelAudience / the polymorphic ChannelMessage carry their own
 // [JsonConverter]/[JsonPolymorphic] attributes.
-builder.Services.AddSignalR().AddJsonProtocol(o =>
+builder.Services.AddSignalR(o => Microsoft.AspNetCore.SignalR.HubOptionsExtensions.AddFilter<AccountStatusHubFilter>(o)).AddJsonProtocol(o =>
 {
     foreach (var converter in Tamma.Core.Documents.DocumentJson.Options.Converters)
         o.PayloadSerializerOptions.Converters.Add(converter);
@@ -1567,6 +1567,8 @@ builder.Services
 var jwtSecret = startup.JwtSecret;
 {
     builder.Services.AddSingleton<IJwtService, JwtService>();
+    builder.Services.AddSingleton<IAccountStatusGate, AccountStatusGate>();
+    builder.Services.AddSingleton<AccountStatusHubFilter>();
 
     builder.Services.AddAuthentication(options =>
     {
@@ -1620,7 +1622,11 @@ var jwtSecret = startup.JwtSecret;
                     ctx.Token = cookieJwt;
                 }
                 return Task.CompletedTask;
-            }
+            },
+            // A valid signature is not enough: an access token outlives a
+            // deactivation by up to 15 minutes, so the account is re-checked
+            // (30s cache) on every request that presents one.
+            OnTokenValidated = AccountStatusJwtEvents.OnTokenValidated,
         };
     })
     .AddScheme<AuthenticationSchemeOptions, ApiKeyAuthHandler>("ApiKey", null);

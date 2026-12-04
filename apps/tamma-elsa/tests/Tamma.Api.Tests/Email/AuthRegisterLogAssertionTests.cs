@@ -87,8 +87,12 @@ public class AuthRegisterLogAssertionTests
         // ── Act ──
         await AuthEndpoints.Register(
             req, userRepo.Object, passwordSvc.Object,
-            bootstrapRepo.Object,
-            emailSvc.Object, config, _loggerFactory);
+            emailSvc.Object, config, _loggerFactory,
+            new Microsoft.AspNetCore.Http.DefaultHttpContext());
+
+        // The first-user platform-admin claim belongs to VerifyEmail now.
+        bootstrapRepo.Verify(
+            r => r.TryClaimAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
         userRepo.Verify(r => r.UpdateActiveTenantAsync(It.IsAny<Guid>(), It.IsAny<Guid>()), Times.Never);
 
         // ── Assert ──

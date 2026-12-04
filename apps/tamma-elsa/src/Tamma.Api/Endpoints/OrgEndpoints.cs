@@ -327,6 +327,8 @@ public static class OrgEndpoints
 
         if (string.IsNullOrWhiteSpace(req.Email))
             return Results.BadRequest(new { error = "email is required" });
+        if (!Tamma.Core.Identity.EmailNormalizer.TryNormalize(req.Email, out var emailNormalized))
+            return Results.BadRequest(new { error = "a valid email address is required" });
 
         if (!TenantRoleHierarchy.IsValid(req.Role))
             return Results.BadRequest(new { error = "role must be one of: owner, admin, member" });
@@ -356,7 +358,6 @@ public static class OrgEndpoints
             SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(rawToken)))
             .ToLowerInvariant();
 
-        var emailNormalized = req.Email.Trim().ToLowerInvariant();
         var invite = await inviteRepo.CreateAsync(new UserInvite
         {
             TenantId = tenantId,

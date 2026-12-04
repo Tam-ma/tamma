@@ -49,6 +49,33 @@ public interface IUserRepository
     Task SetEmailVerifiedAsync(Guid id);
 
     /// <summary>Updates the verification-token fields for a resend.</summary>
+    /// <summary>
+    /// Marks the email verified, in one save, if the row is still unverified,
+    /// active, and holds <paramref name="tokenHash"/> unexpired. The password
+    /// is kept only when <paramref name="keepPasswordHash"/> is non-null and
+    /// equals the hash the row holds at save time; otherwise the password, the
+    /// display name, every active refresh token and every pending
+    /// password-reset token are discarded in that same save. The row is
+    /// locked for the duration on Postgres. Returns <c>null</c> when nothing
+    /// was changed.
+    /// </summary>
+    Task<EmailVerificationOutcome?> VerifyEmailAsync(Guid id, string tokenHash, string? keepPasswordHash);
+
+    /// <summary>
+    /// Sets a new password from a reset link, in one save: the reset token
+    /// must still be unconsumed and unexpired and belong to the user; the user
+    /// must be active, verified and not GitHub-only. Consumes every pending
+    /// reset token for the user and revokes every active refresh token.
+    /// Returns the number of sessions revoked, or <c>null</c> when refused.
+    /// </summary>
+    Task<int?> CompletePasswordResetAsync(Guid userId, Guid resetTokenId, string passwordHash);
+
+    /// <summary>
+    /// True when the account exists and is deactivated or soft-deleted. An id
+    /// with no row at all is not refused here (there is no account to refuse).
+    /// </summary>
+    Task<bool> IsRefusedAsync(Guid id);
+
     Task UpdateVerificationTokenAsync(Guid id, string tokenHash, DateTime expiresAt);
 
     /// <summary>Stores a fresh argon2id password hash for the user.</summary>
@@ -100,3 +127,6 @@ public interface IUserRepository
     /// </summary>
     Task SetPlatformRoleAsync(Guid id, string platformRole);
 }
+
+/// <summary>What <see cref="IUserRepository.VerifyEmailAsync"/> did.</summary>
+public sealed record EmailVerificationOutcome(bool PasswordDiscarded, int RevokedSessions);
