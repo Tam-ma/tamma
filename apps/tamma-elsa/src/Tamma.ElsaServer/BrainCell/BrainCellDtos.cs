@@ -236,6 +236,16 @@ public sealed class StepReceipt
     [JsonPropertyName("debug")]
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public DebugReceipt? Debug { get; init; }
+
+    /// <summary>Review stages: the issues the review left open (ids and closed values, never text). Read when the review hits its cap.</summary>
+    [JsonPropertyName("review_issues")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ReviewIssueRef>? ReviewIssues { get; init; }
+
+    /// <summary><c>settle</c> / <c>settle_orchestrator</c> stages: the team's votes or the Orchestrator's decision.</summary>
+    [JsonPropertyName("settle")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public SettleReceipt? Settle { get; init; }
 }
 
 /// <summary>

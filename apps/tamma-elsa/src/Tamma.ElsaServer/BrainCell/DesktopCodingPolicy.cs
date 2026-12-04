@@ -54,6 +54,12 @@ public sealed record DesktopCodingState
     public IReadOnlyList<DesktopCodingCheck> Checks { get; init; } = Array.Empty<DesktopCodingCheck>();
     public IReadOnlyList<DesktopDocumentRef> Documents { get; init; } = Array.Empty<DesktopDocumentRef>();
 
+    /// <summary>The current or last settle of a capped review; ids, counts and closed values only.</summary>
+    public ReviewSettle? Settle { get; init; }
+
+    /// <summary>Extra revision rounds granted by settle, per reviewed stage (at most <see cref="DesktopReviewSettle.ExtraRounds"/>).</summary>
+    public IReadOnlyDictionary<string, int> SettleExtraRounds { get; init; } = new Dictionary<string, int>();
+
     public PendingHumanWait? PendingWait { get; init; }
     public int WaitSeq { get; init; }
     public int WaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
@@ -89,6 +95,9 @@ public sealed record DesktopCodingState
 ///   → root v2 otherwise:  await_human escalation reason needs_debug; retry carries the root cause → green
 ///   → child / v1:         @escalate needs_debug
 ///   at most MaxDebugRounds (2) debug rounds, then @escalate retries_exhausted.
+/// red_review rejects the red-test change on the last green attempt (v2) → settle (<see cref="SettleBy"/>,
+///   <see cref="DesktopReviewSettle"/>): accept → keep the change and go on | revise → one more green
+///   attempt | person → WAIT. A green that fails its own tests still goes to debugging: that is not a review.
 /// Every succeeded receipt needs evidence for each checklist item of its stage, or it is sent back.
 /// </code>
 /// </summary>
@@ -107,6 +116,17 @@ public static partial class DesktopCodingPolicy
     public const string Verify = "verify";
     public const string SelfReview = "self_review";
     public const string Debug = "debug";
+    public const string Settle = DesktopReviewSettle.TeamStage;
+    public const string SettleOrchestrator = DesktopReviewSettle.OrchestratorStage;
+
+    /// <summary>The stages whose review has a round cap: red_review spends the green budget.</summary>
+    public static readonly IReadOnlySet<string> CappedReviewStages = new HashSet<string>(StringComparer.Ordinal) { RedReview };
+
+    /// <summary>Who settles each capped review (<c>team</c> | <c>orchestrator</c>). A test fails when a capped stage has none.</summary>
+    public static readonly IReadOnlyDictionary<string, string> SettleBy = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [RedReview] = DesktopReviewSettle.Team,
+    };
 
     public const string Complete = DesktopCyclePolicy.Complete;
     public const string Escalate = DesktopCyclePolicy.Escalate;
@@ -277,10 +297,13 @@ public static partial class DesktopCodingPolicy
         }
         var documents = receipt.Documents ?? new();
         if (documents.Any(d => d is null || !IsSha256(d.Sha256))) return null;
+        if (!DesktopReviewSettle.IsValidWire(receipt)) return null;
 
         return BrainCellWire.Serialize(new StepReceipt
         {
             Status = receipt.Status,
+            ReviewIssues = DesktopReviewSettle.FilterIssues(receipt.ReviewIssues),
+            Settle = DesktopReviewSettle.Filter(receipt.Settle),
             ActionOutcome = receipt.ActionOutcome,
             Documents = documents
                 .Select(d => new DocumentSummary { Kind = d.Kind, Sha256 = d.Sha256.ToLowerInvariant(), ByteLen = d.ByteLen })
@@ -371,6 +394,8 @@ public static partial class DesktopCodingPolicy
 
     public static InternalStep StepFor(DesktopCodingState s)
     {
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
+            return DesktopReviewSettle.StepFor("Coding", s.Stage, settle, RedReviewLabel, (byte)MaxRetriesFor(s, s.Stage));
         var read = new[] { "read", "grep", "glob" };
         var readRun = new[] { "read", "grep", "glob", "bash" };
         var write = new[] { "read", "grep", "glob", "edit", "write", "bash" };
@@ -499,7 +524,7 @@ public static partial class DesktopCodingPolicy
             return s.Stage switch
             {
                 Green or Verify => Revise(next, s.Stage, Green, s.Stage == Verify ? VerifyFailedNote : null),
-                RedReview => Revise(next, RedReview, Green, RedChangeRejectedNote, keepProposal: false),
+                RedReview => RejectRedChange(next, receipt),
                 SelfReview => Revise(next, SelfReview, Green, null),
                 _ => Revise(next, s.Stage, s.Stage, null),
             };
@@ -571,14 +596,17 @@ public static partial class DesktopCodingPolicy
 
             case RedReview:
                 if (receipt?.ReviewApproved != true)
-                    return Revise(next, RedReview, Green, RedChangeRejectedNote, keepProposal: false);
-                return AfterGreen(next with
-                {
-                    RedTestsSha256 = s.ProposedRedTestsSha256,
-                    ProposedRedTestsSha256 = null,
-                    ProposedRedChangeReason = null,
-                    RedTestsChanged = true,
-                });
+                    return RejectRedChange(next, receipt);
+                return AcceptRedChange(next);
+
+            case Settle:
+                if (receipt?.Settle?.Votes is null || s.Settle is null)
+                    return Revise(next, Settle, Settle, "Report settle.votes, one per seat.");
+                return AfterTally(next, DesktopReviewSettle.Tally(s.Settle, receipt.Settle.Votes));
+
+            case SettleOrchestrator:
+                if (s.Settle is null) return Terminal(next, Escalate, "unknown_stage", "No settle is open.");
+                return AfterTally(next, DesktopReviewSettle.DecideByOrchestrator(s.Settle, receipt?.Settle));
 
             case Refactor:
                 if (receipt?.TestsPassed != true)
@@ -612,6 +640,8 @@ public static partial class DesktopCodingPolicy
             return Terminal(cleared, Halt, "wait_expired", "Nobody answered the debug hand-off in time.");
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
+            return AfterSettleAnswer(cleared, settle, s.PendingWait, choice);
         return (choice ?? string.Empty).Trim().ToLowerInvariant() switch
         {
             "retry" when string.IsNullOrWhiteSpace(answer) => NeedsDebugWait(cleared, "A retry needs the root cause as its answer. "),
@@ -671,7 +701,10 @@ public static partial class DesktopCodingPolicy
     /// <summary>A short label for the stage, for the client's thread view.</summary>
     public static string StageLabel(string stageId, bool waitingForHuman) => stageId switch
     {
+        Settle or SettleOrchestrator when waitingForHuman => "Settling the review: waiting for you",
         _ when waitingForHuman => "Waiting for a root cause",
+        Settle => "Settling the review: team vote",
+        SettleOrchestrator => "Settling the review",
         Design => "Writing the design notes",
         Red => "Writing failing tests",
         Green => "Making the tests pass",
@@ -702,6 +735,82 @@ public static partial class DesktopCodingPolicy
 
     private const string RedChangeRejectedNote =
         "The reviewer did not accept the change to the red tests. Restore them and make them pass by changing the code.";
+
+    // ── Settle ──────────────────────────────────────────────────────────
+
+    private const string RedReviewLabel = "review of the red-test change";
+
+    private static DesktopCodingState AcceptRedChange(DesktopCodingState s)
+        => AfterGreen(s with
+        {
+            RedTestsSha256 = s.ProposedRedTestsSha256 ?? s.RedTestsSha256,
+            ProposedRedTestsSha256 = null,
+            ProposedRedChangeReason = null,
+            RedTestsChanged = s.ProposedRedTestsSha256 is not null || s.RedTestsChanged,
+        });
+
+    /// <summary>
+    /// The reviewer rejected the red-test change. On the last green attempt of a v2 run the review
+    /// is settled; otherwise green runs again with the red tests restored (or debugging takes over).
+    /// </summary>
+    private static DesktopCodingState RejectRedChange(DesktopCodingState s, StepReceipt? receipt)
+    {
+        var reviewerAsked = receipt is { Status: ReceiptStatus.Succeeded, ReviewApproved: false };
+        var used = (s.Attempts.TryGetValue(Green, out var a) ? a : 0) + 1;
+        if (!reviewerAsked || !s.IsV2 || used < MaxRetriesFor(s, RedReview))
+            return Revise(s, RedReview, Green, RedChangeRejectedNote, keepProposal: false);
+
+        var extra = s.SettleExtraRounds.TryGetValue(RedReview, out var u) ? u : 0;
+        var settle = DesktopReviewSettle.Begin(
+            (s.Settle?.Seq ?? 0) + 1, RedReview, SettleBy[RedReview], DesktopReviewSettle.ReadIssues(receipt!.ReviewIssues),
+            reviewers: 1, extra, s.ProposedRedTestsSha256);
+        var next = s with { Attempts = new Dictionary<string, int>(s.Attempts) { [Green] = used }, Settle = settle };
+        return Go(next, DesktopReviewSettle.NextStage(settle));
+    }
+
+    private static DesktopCodingState AfterTally(DesktopCodingState s, ReviewSettle settle)
+    {
+        var next = s with { Settle = settle };
+        if (!settle.IsDecided) return Go(next, SettleOrchestrator);
+        var seq = s.WaitSeq + 1;
+        return next with
+        {
+            WaitSeq = seq,
+            PendingWait = DesktopReviewSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, RedReviewLabel),
+        };
+    }
+
+    private static DesktopCodingState AfterSettleAnswer(DesktopCodingState s, ReviewSettle settle, PendingHumanWait wait, string? choice)
+    {
+        var (outcome, updated) = DesktopReviewSettle.Respond(settle, wait, choice);
+        var next = s with { Settle = updated };
+        switch (outcome)
+        {
+            case SettleOutcome.AskAgain:
+                var seq = s.WaitSeq + 1;
+                return next with { WaitSeq = seq, PendingWait = DesktopReviewSettle.WaitFor(updated, s.Stage, seq, s.WaitTimeoutSeconds, RedReviewLabel) };
+            case SettleOutcome.Accept:
+                return AcceptRedChange(next);
+            case SettleOutcome.Revise:
+            {
+                var review = settle.ReviewStage;
+                var used = next.Attempts.TryGetValue(Green, out var a) ? a : 0;
+                return next with
+                {
+                    SettleExtraRounds = new Dictionary<string, int>(s.SettleExtraRounds) { [review] = (s.SettleExtraRounds.TryGetValue(review, out var u) ? u : 0) + 1 },
+                    Attempts = new Dictionary<string, int>(next.Attempts) { [Green] = Math.Max(0, used - 1) },
+                    ProposedRedTestsSha256 = null,
+                    ProposedRedChangeReason = null,
+                    LastNotes = RedChangeRejectedNote,
+                    Stage = Green,
+                    IsRevision = true,
+                };
+            }
+            default:
+                return Terminal(next, Escalate, "red_change_rejected",
+                    "The review of the red-test change ran out of rounds and was not settled; a person needs to look.");
+        }
+    }
 
     private static DesktopCodingState AfterGreen(DesktopCodingState s)
         => Go(s, s.RefactorDone ? Verify : Refactor);

@@ -53,8 +53,22 @@ A reviewer's "no" (`review_approved: false`) and a verify receipt with failing t
 
 - **Reproduce.** If the bug does not reproduce, the stage runs again with a different approach. After 2 tries (`MaxReproAttempts`) the user picks: **more_info** (try again), **no_repro** (go on without a reproduction) or **escalate**.
 - **Hypothesize ⇄ experiment.** A confirmed hypothesis, with its evidence, goes to `root_cause`. If none is confirmed, a new round starts. After 4 rounds (`MaxRounds`) the user picks **more_info** (one more round) or **escalate**. A rejected root cause also starts a new round.
-- **Fix ⇄ verify ⇄ review.** Verify sends the fix back when it masks the symptom (`catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed`), does not change what the root-cause document names, fails the reproduction, the suite or lint, or a repro, log, data or trace check fails. Review can send it back too. After 3 sends (`MaxFixRounds`) the run escalates (`fix_masks_symptom` or `fix_rejected`).
+- **Fix ⇄ verify ⇄ review.** Verify sends the fix back when it masks the symptom (`catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed`), does not change what the root-cause document names, fails the reproduction, the suite or lint, or a repro, log, data or trace check fails. Review can send it back too. After 3 sends (`MaxFixRounds`) a verify rejection escalates (`fix_masks_symptom` or `fix_rejected`); a review rejection is settled (see below).
 - **Intake questions.** At most 2 rounds, same shape as [Desktop Requirements](Workflow-Desktop-Requirements): **answer**, **proceed** or **escalate**.
+
+## Settle a capped review
+
+When a review runs out of rounds and the reviewer still asks for changes, the stage settles it instead of stopping. Each capped stage declares who settles (`settle: team | orchestrator`); a test fails when a capped stage has none. The rules are in `DesktopReviewSettle` (pure, like the other policies).
+
+- **Team:** the Orchestrator, the author and each reviewer. Each votes `accept`, `revise` or `person` with a reason, an optional `red_flag` and `objections` (open issue ids). Seats on the same account and model are one voter. The cell keeps only an identity hash, never the names or the reasons.
+- **Majority:** a strict majority of all voters decides, with at least 2 valid voters.
+- **Red flag:** an open blocking or major issue in a protected category (anything but performance, maintainability, style, test and documentation, so `security`, `safety`, `correctness`, `other` and unknown are protected), a missing issue list, or a valid vote with `red_flag`. A red flag, a tie or too few valid votes goes to the Orchestrator alone (`settle_orchestrator`). Its invalid answer goes to the person.
+- **Extra rounds:** at most 1 extra revision round from settle per review.
+- **Dial:** the decision is an action with a level: `review.settle.revise` 30, `review.settle.accept_minor` 45, `review.settle.accept_major` 60, `review.settle.accept_protected` 90. The run waits on an `action_approval` with that action, and the Desktop's dial decides whether the person is asked. An approved accept is checked again; the stricter action governs and is recorded.
+- **Event:** `DOCUMENT.REVIEW.SETTLED` with ids, counts, votes by slot, red-flag slots and `decidedBy`, and no free text. The run ledger gets `review.settled`.
+- Review stages may report `review_issues` (`{id, severity, category}`) for this.
+
+In `desktop-debug` the capped reviews are `root_cause_review` (when the rounds are used up) and the fix `review` (after 3 sends). Accepting the root cause goes on to the fix; accepting the fix completes the run with `fixed_with_follow_ups`. Verify rejections past the cap still escalate.
 
 ## Settings (editable in Studio)
 

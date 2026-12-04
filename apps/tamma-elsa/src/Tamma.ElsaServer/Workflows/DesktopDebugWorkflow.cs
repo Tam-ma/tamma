@@ -48,6 +48,7 @@ public class DesktopDebugWorkflow : WorkflowBase
         var waitOptionsVar = builder.WithVariable<string?>("PendingWaitOptionsJson", null).Persisted();
         var waitQuestionsVar = builder.WithVariable<string?>("PendingWaitQuestionsJson", null).Persisted();
         var waitTimeoutVar = builder.WithVariable<int>("PendingWaitTimeoutSeconds", DesktopDebugPolicy.DefaultWaitTimeoutSeconds).Persisted();
+        var waitActionKeyVar = builder.WithVariable<string?>("PendingWaitActionKey", null).Persisted();
         var humanChoiceVar = builder.WithVariable<string?>("LastHumanChoice", null).Persisted();
         var humanTimedOutVar = builder.WithVariable<bool>("LastHumanTimedOut", false).Persisted();
 
@@ -75,6 +76,7 @@ public class DesktopDebugWorkflow : WorkflowBase
             WaitOptionsJson = new Output<string?>(waitOptionsVar),
             WaitQuestionsJson = new Output<string?>(waitQuestionsVar),
             WaitTimeoutSeconds = new Output<int>(waitTimeoutVar),
+            WaitActionKey = new Output<string?>(waitActionKeyVar),
         };
 
         var waitStep = new WaitForDesktopStepActivity
@@ -109,6 +111,7 @@ public class DesktopDebugWorkflow : WorkflowBase
             OptionsJson = new Input<string?>(waitOptionsVar),
             QuestionsJson = new Input<string?>(waitQuestionsVar),
             TimeoutSeconds = new Input<int>(waitTimeoutVar),
+            ActionKey = new Input<string?>(waitActionKeyVar),
             Choice = new Output<string?>(humanChoiceVar),
             TimedOut = new Output<bool>(humanTimedOutVar),
         };

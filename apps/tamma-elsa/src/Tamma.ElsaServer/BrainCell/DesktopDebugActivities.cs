@@ -66,6 +66,7 @@ public class DesktopDebugPrepareStepActivity : Activity
     [Output] public Output<string?> WaitOptionsJson { get; set; } = default!;
     [Output] public Output<string?> WaitQuestionsJson { get; set; } = default!;
     [Output] public Output<int> WaitTimeoutSeconds { get; set; } = default!;
+    [Output] public Output<string?> WaitActionKey { get; set; } = default!;
 
     [JsonConstructor]
     public DesktopDebugPrepareStepActivity() { }
@@ -93,6 +94,7 @@ public class DesktopDebugPrepareStepActivity : Activity
             WaitOptionsJson.Set(context, JsonSerializer.Serialize(wait.Options, DesktopStepMailbox.Json));
             WaitQuestionsJson.Set(context, wait.Questions is { Count: > 0 } q ? JsonSerializer.Serialize(q, DesktopStepMailbox.Json) : null);
             WaitTimeoutSeconds.Set(context, wait.TimeoutSeconds);
+            WaitActionKey.Set(context, wait.ActionKey);
             await context.CompleteActivityWithOutcomesAsync(OutcomeAwaitHuman);
             return;
         }
@@ -119,6 +121,7 @@ public class DesktopDebugAdvanceActivity : CodeActivity
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
         var next = DesktopDebugPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
+        DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
         StageChanged(context, current.Stage, next);
     }
 
@@ -146,6 +149,7 @@ public class DesktopDebugApplyHumanResponseActivity : CodeActivity
         var current = DesktopDebugPolicy.Deserialize(DebugStateJson.Get(context));
         var next = DesktopDebugPolicy.ApplyHumanResponse(current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context));
         NextDebugStateJson.Set(context, DesktopDebugPolicy.Serialize(next));
+        DesktopSettleEvents.Record(context, DesktopDebugPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopDebugAdvanceActivity.StageChanged(context, current.Stage, next);
     }
 }

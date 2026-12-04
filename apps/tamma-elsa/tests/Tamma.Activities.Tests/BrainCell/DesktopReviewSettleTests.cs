@@ -1,0 +1,597 @@
+using System.Text.Json;
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.Activities.BrainCell;
+using Tamma.ElsaServer.BrainCell;
+using C = Tamma.ElsaServer.BrainCell.DesktopCodingPolicy;
+using D = Tamma.ElsaServer.BrainCell.DesktopDebugPolicy;
+using S = Tamma.ElsaServer.BrainCell.DesktopReviewSettle;
+using W = Tamma.Activities.BrainCell.WaitForDesktopStepActivity;
+
+namespace Tamma.Activities.Tests.BrainCell;
+
+[TestFixture]
+public class DesktopReviewSettleTests
+{
+    private const string Ok = W.OutcomeSucceeded;
+
+    // ── declarations ────────────────────────────────────────────────────
+
+    [Test]
+    public void Every_capped_review_stage_declares_its_settler()
+    {
+        foreach (var (flow, capped, settleBy) in new[]
+                 {
+                     ("desktop-debug", D.CappedReviewStages, D.SettleBy),
+                     ("desktop-coding", C.CappedReviewStages, C.SettleBy),
+                 })
+        {
+            capped.Should().NotBeEmpty(flow);
+            foreach (var stage in capped)
+            {
+                settleBy.Should().ContainKey(stage, $"{flow} caps the review at {stage} and must say who settles it");
+                settleBy[stage].Should().BeOneOf(S.Team, S.Orchestrator);
+            }
+        }
+        D.CappedReviewStages.Should().BeEquivalentTo(new[] { D.RootCauseReview, D.Review });
+        C.CappedReviewStages.Should().BeEquivalentTo(new[] { C.RedReview });
+    }
+
+    [Test]
+    public void Action_levels_match_the_desktop_matrix()
+    {
+        S.Levels.Should().BeEquivalentTo(new Dictionary<string, int>
+        {
+            ["review.settle.revise"] = 30,
+            ["review.settle.accept_minor"] = 45,
+            ["review.settle.accept_major"] = 60,
+            ["review.settle.accept_protected"] = 90,
+        });
+        S.Stricter(S.ActionAcceptMinor, S.ActionAcceptProtected).Should().Be(S.ActionAcceptProtected);
+        S.Stricter(S.ActionAcceptMajor, S.ActionRevise).Should().Be(S.ActionAcceptMajor);
+    }
+
+    // ── categories and severities fail closed ───────────────────────────
+
+    [Test]
+    public void Only_the_waivable_categories_are_unprotected()
+    {
+        foreach (var c in new[] { "security", "safety", "correctness", "other", "made-up", null })
+            S.IsProtectedCategory(c).Should().BeTrue(c ?? "missing");
+        foreach (var c in new[] { "performance", "maintainability", "style", "test", "documentation", "Style" })
+            S.IsProtectedCategory(c).Should().BeFalse(c);
+
+        foreach (var sev in new[] { "blocking", "critical", "major", "weird", null })
+            S.IsOpen(sev).Should().BeTrue(sev ?? "missing");
+        foreach (var sev in new[] { "minor", "nit", "suggestion" })
+            S.IsOpen(sev).Should().BeFalse(sev);
+    }
+
+    [Test]
+    public void A_missing_or_malformed_issue_list_is_a_red_flag()
+    {
+        S.ReadIssues(null).Should().BeNull();
+        S.ReadIssues(new[] { new ReviewIssueRef { Id = "i1", Severity = "major" } }).Should().BeNull("no category");
+        S.ReadIssues(new[] { Issue("i1", "major", "style"), Issue("i1", "minor", "style") }).Should().BeNull("duplicate ids");
+        S.ReadIssues(new[] { new ReviewIssueRef { Id = "has space", Severity = "major", Category = "style" } }).Should().BeNull();
+
+        var s = S.Begin(1, "review", S.Team, null, 1, 0, null);
+        s.ReviewRedFlag.Should().BeTrue();
+        S.ActionFor(S.Accept, null).Should().Be(S.ActionAcceptProtected);
+    }
+
+    // ── the tally ───────────────────────────────────────────────────────
+
+    [Test]
+    public void A_team_majority_accepts_unprotected_majors_at_the_major_level()
+    {
+        var s = Begin(Issue("i1", "major", "performance"), Issue("i2", "minor", "security"));
+        s.ReviewRedFlag.Should().BeFalse("the security issue is minor");
+
+        var t = S.Tally(s, new[] { Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"), Vote("reviewer-1", "revise", "c") });
+        t.DecidedBy.Should().Be(S.ByMajority);
+        t.Decision.Should().Be(S.Accept);
+        t.ActionKey.Should().Be(S.ActionAcceptMajor);
+        t.Level.Should().Be(60);
+        t.Identities.Should().Be(3);
+        t.ValidIdentities.Should().Be(3);
+        t.Members.Should().Be(3);
+        t.Votes.Select(v => v.Voter).Should().Equal(1, 2, 3);
+    }
+
+    [Test]
+    public void Only_minor_issues_open_accepts_at_the_minor_level_and_revise_is_30()
+    {
+        var s = Begin(Issue("i1", "minor", "correctness"));
+        S.Tally(s, new[] { Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"), Vote("reviewer-1", "accept", "c") })
+            .ActionKey.Should().Be(S.ActionAcceptMinor);
+        var revise = S.Tally(s, new[] { Vote("orchestrator", "revise", "a"), Vote("author", "revise", "b"), Vote("reviewer-1", "accept", "c") });
+        revise.Decision.Should().Be(S.Revise);
+        revise.ActionKey.Should().Be(S.ActionRevise);
+        revise.Level.Should().Be(30);
+    }
+
+    [Test]
+    public void An_open_protected_issue_hands_the_decision_to_the_orchestrator()
+    {
+        var s = Begin(Issue("i1", "major", "safety"), Issue("i2", "blocking", "unknown-cat"));
+        var t = S.Tally(s, new[] { Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"), Vote("reviewer-1", "accept", "c") });
+        t.IsDecided.Should().BeFalse();
+        t.Fallback.Should().Be(S.ByOrchestratorRedFlag);
+        t.ReviewRedFlag.Should().BeTrue();
+        t.RedFlagIssueIds.Should().Equal("i1", "i2");
+        S.NextStage(t).Should().Be(S.OrchestratorStage);
+    }
+
+    [Test]
+    public void A_members_red_flag_overrides_a_majority_and_objections_alone_are_only_recorded()
+    {
+        var s = Begin(Issue("i1", "major", "performance"), Issue("i2", "major", "style"));
+        var flagged = S.Tally(s, new[]
+        {
+            Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"),
+            Vote("reviewer-1", "revise", "c", redFlag: "true", objections: """["i2"]"""),
+        });
+        flagged.Fallback.Should().Be(S.ByOrchestratorRedFlag);
+        flagged.RedFlagSlots.Should().Equal("reviewer-1");
+        flagged.RedFlagIssueIds.Should().Equal("i2");
+
+        var objected = S.Tally(s, new[]
+        {
+            Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"),
+            Vote("reviewer-1", "revise", "c", objections: """["i1"]"""),
+        });
+        objected.DecidedBy.Should().Be(S.ByMajority);
+        objected.Votes.Single(v => v.Slot == "reviewer-1").Objections.Should().Equal("i1");
+        objected.RedFlagSlots.Should().BeEmpty();
+    }
+
+    [Test]
+    public void Bad_votes_are_invalid_and_never_lower_the_bar()
+    {
+        var s = Begin(Issue("i1", "major", "performance"));
+        // Two accepts of three, one with a malformed red_flag: no majority.
+        var t = S.Tally(s, new[]
+        {
+            Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b", redFlag: "\"yes\""), Vote("reviewer-1", "revise", "c"),
+        });
+        t.Fallback.Should().Be(S.ByOrchestratorNoMajority);
+        t.ValidVotes.Should().Be(2);
+
+        foreach (var bad in new[]
+                 {
+                     Vote("author", "accept", "b", redFlag: "true"),                         // red flag without objections
+                     Vote("author", "accept", "b", objections: """["nope"]"""),               // not an open issue id
+                     Vote("author", "accept", "b", objections: "\"i1\""),                     // not an array
+                     Vote("author", "accept", "b", decision: true),                           // the Orchestrator's form
+                     Vote("author", "accept", "b", reason: null),                             // no reason
+                     Vote("author", "maybe", "b"),                                            // not a choice
+                     Vote("author", "accept", account: null),                                 // no identity
+                 })
+        {
+            var r = S.Tally(s, new[] { Vote("orchestrator", "accept", "a"), bad, Vote("reviewer-1", "accept", "c") });
+            r.Votes.Single(v => v.Slot == "author").Valid.Should().BeFalse();
+            r.ValidVotes.Should().Be(2);
+        }
+
+        // A missing seat is a voter of its own with no vote.
+        S.Tally(s, new[] { Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b") })
+            .Should().Match<ReviewSettle>(x => x.DecidedBy == S.ByMajority && x.Identities == 3 && x.ValidIdentities == 2);
+        S.Tally(s, new[] { Vote("orchestrator", "accept", "a") }).Fallback.Should().Be(S.ByOrchestratorNoMajority);
+    }
+
+    [Test]
+    public void Seats_that_share_an_account_and_model_are_one_voter()
+    {
+        var s = Begin(Issue("i1", "minor", "style"));
+        var two = S.Tally(s, new[] { Vote("orchestrator", "accept", "a"), Vote("author", "accept", "A"), Vote("reviewer-1", "revise", "c") });
+        two.Identities.Should().Be(2, "account and model compare without case");
+        two.Votes.Select(v => v.Voter).Should().Equal(1, 1, 2);
+        two.Fallback.Should().Be(S.ByOrchestratorNoMajority, "1 of 2 is not a strict majority");
+
+        var one = S.Tally(s, new[] { Vote("orchestrator", "accept", "a"), Vote("author", "accept", "a"), Vote("reviewer-1", "accept", "a") });
+        one.Identities.Should().Be(1);
+        one.IsDecided.Should().BeFalse("one identity is never a majority");
+        one.Fallback.Should().Be(S.ByOrchestratorNoMajority);
+
+        var split = S.Tally(s, new[] { Vote("orchestrator", "accept", "a"), Vote("author", "revise", "a"), Vote("reviewer-1", "accept", "c") });
+        split.ValidIdentities.Should().Be(1, "seats of one identity that disagree cast no vote");
+    }
+
+    [Test]
+    public void The_orchestrator_decides_and_an_invalid_answer_goes_to_the_person()
+    {
+        var s = S.Tally(Begin(Issue("i1", "major", "correctness")), new[] { Vote("orchestrator", "accept", "a") });
+        var ok = S.DecideByOrchestrator(s, Decision("accept"));
+        ok.DecidedBy.Should().Be(S.ByOrchestratorRedFlag);
+        ok.ActionKey.Should().Be(S.ActionAcceptProtected);
+        ok.Level.Should().Be(90);
+
+        S.DecideByOrchestrator(s, Decision("accept", reason: null)).DecidedBy.Should().Be(S.ByRule);
+        S.DecideByOrchestrator(s, Decision("whatever")).DecidedBy.Should().Be(S.ByRule);
+        S.DecideByOrchestrator(s, Decision("accept", withVote: true)).Should().Match<ReviewSettle>(x => x.DecidedBy == S.ByRule && x.Decision == S.Person);
+        S.DecideByOrchestrator(s, null).Decision.Should().Be(S.Person);
+
+        var noExtra = S.Begin(2, "review", S.Team, new[] { new SettleIssue("i1", "major", "style") }, 1, extraRoundsUsed: 1, null);
+        noExtra.ReviseAllowed.Should().BeFalse();
+        S.DecideByOrchestrator(noExtra with { Fallback = S.ByOrchestratorNoMajority }, Decision("revise")).DecidedBy.Should().Be(S.ByRule);
+    }
+
+    [Test]
+    public void An_approved_accept_is_checked_again_and_the_stricter_action_governs()
+    {
+        var s = S.Tally(Begin(Issue("i1", "major", "style")),
+            new[] { Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"), Vote("reviewer-1", "accept", "c") });
+        var wait = S.WaitFor(s, S.TeamStage, 1, 60, "fix review");
+        wait.Kind.Should().Be("action_approval");
+        wait.ActionKey.Should().Be(S.ActionAcceptMajor);
+        wait.Options.Select(o => o.Id).Should().Equal(S.ChoiceApprove, S.ChoiceRevise, S.ChoiceEscalate);
+
+        var (outcome, accepted) = S.Respond(s, wait, "approve");
+        outcome.Should().Be(SettleOutcome.Accept);
+        accepted.GoverningActionKey.Should().Be(S.ActionAcceptMajor);
+        accepted.GoverningLevel.Should().Be(60);
+
+        // A wait that asked on a weaker action asks again on the stricter one.
+        var (again, raised) = S.Respond(s, wait with { ActionKey = S.ActionAcceptMinor }, "approve");
+        again.Should().Be(SettleOutcome.AskAgain);
+        raised.ActionKey.Should().Be(S.ActionAcceptMajor);
+
+        S.Respond(s, wait, "revise").Outcome.Should().Be(SettleOutcome.Revise);
+        S.Respond(s, wait, "escalate").Outcome.Should().Be(SettleOutcome.Escalate);
+        S.Respond(s with { ReviseAllowed = false }, wait, "revise").Outcome.Should().Be(SettleOutcome.Escalate);
+    }
+
+    // ── the wire and the event carry no text and no names ───────────────
+
+    [Test]
+    public void The_filter_replaces_names_and_reasons_and_the_event_has_no_free_text()
+    {
+        var raw = new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt
+            {
+                Votes = new()
+                {
+                    RawVote("orchestrator", "accept", "alice@example.com", reason: "SECRET-REASON-TEXT"),
+                    RawVote("author", "accept", "bob-account"),
+                    RawVote("reviewer-1", "accept", "carol-account"),
+                },
+            },
+        };
+        var json = D.ReceiptJsonFor(raw)!;
+        json.Should().NotContain("alice").And.NotContain("SECRET-REASON-TEXT").And.NotContain("model-x");
+        var filtered = JsonSerializer.Deserialize<StepReceipt>(json, BrainCellWire.Options)!;
+        filtered.Settle!.Votes!.Should().OnlyContain(v => v.Identity != null && v.Account == null && v.Reason == "given");
+
+        var t = S.Tally(Begin(Issue("i1", "minor", "style")), filtered.Settle.Votes);
+        var data = JsonSerializer.Serialize(S.EventData(D.WorkflowId, t));
+        data.Should().NotContain("alice").And.NotContain("SECRET").And.NotContain("model-x").And.NotContain(filtered.Settle.Votes[0].Identity!);
+        data.Should().Contain("\"decidedBy\":\"majority\"").And.Contain("\"slot\":\"reviewer-1\"").And.Contain("\"redFlagSlots\"");
+
+        D.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt { Votes = new() { RawVote("intruder", "accept", "a") } },
+        }).Should().BeNull("unknown seat");
+        D.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt { Votes = new() { RawVote("author", "accept", "a"), RawVote("author", "accept", "b") } },
+        }).Should().BeNull("a seat votes once");
+    }
+
+    [Test]
+    public void The_filter_keeps_only_closed_values_for_votes_flags_objections_decisions_and_issues()
+    {
+        var json = D.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            ReviewIssues = new() { Issue("LEAK-id@x", "LEAK-sev", "free text") },
+            Settle = new SettleReceipt
+            {
+                Decision = "LEAK-decision",
+                Votes = new()
+                {
+                    RawVote("author", "LEAK-vote", "a", decision: true),
+                    RawVote("orchestrator", "accept", "b", redFlag: "\"LEAK-flag\""),
+                    RawVote("reviewer-1", "accept", "c", objections: """["LEAK: free text"]"""),
+                },
+            },
+        })!;
+        json.Should().NotContain("LEAK");
+        var filtered = JsonSerializer.Deserialize<StepReceipt>(json, BrainCellWire.Options)!;
+        filtered.ReviewIssues.Should().BeNull("a malformed list is stored as missing: still a red flag");
+
+        var t = S.Tally(Begin(Issue("i1", "major", "style")), filtered.Settle!.Votes);
+        t.Votes.Should().OnlyContain(v => !v.Valid || v.Slot == "nobody");
+        t.Votes.Select(v => v.Vote).Should().OnlyContain(v => v == null || v == "accept");
+    }
+
+    [Test]
+    public void A_red_flag_may_name_a_minor_issue_the_member_thinks_is_misgraded()
+    {
+        var s = Begin(Issue("i1", "minor", "security"));
+        var t = S.Tally(s, new[]
+        {
+            Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"),
+            Vote("reviewer-1", "revise", "c", redFlag: "true", objections: """["i1"]"""),
+        });
+        t.Fallback.Should().Be(S.ByOrchestratorRedFlag);
+        t.RedFlagIssueIds.Should().Equal("i1");
+    }
+
+    [Test]
+    public void An_approval_without_a_known_action_asks_again_on_the_derived_one()
+    {
+        var s = S.Tally(Begin(Issue("i1", "blocking", "performance")),
+            new[] { Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"), Vote("reviewer-1", "accept", "c") });
+        var wait = S.WaitFor(s, S.TeamStage, 1, 60, "fix review");
+        foreach (var key in new[] { null, "invalid.key" })
+        {
+            var (outcome, next) = S.Respond(s, wait with { ActionKey = key }, "approve");
+            outcome.Should().Be(SettleOutcome.AskAgain, key ?? "null");
+            next.ActionKey.Should().Be(S.ActionAcceptMajor);
+            next.GoverningActionKey.Should().BeNull();
+        }
+    }
+
+    // ── desktop-debug ───────────────────────────────────────────────────
+
+    [Test]
+    public void Debug_fix_review_cap_settles_by_team_majority_and_completes_with_follow_ups()
+    {
+        var s = AtFixReviewCap();
+        s.Stage.Should().Be(D.Settle);
+        s.Settle!.ReviewStage.Should().Be(D.Review);
+        s.Settle.Slots.Should().Equal("orchestrator", "author", "reviewer-1");
+        var step = D.StepFor(s);
+        step.StageId.Should().Be(D.Settle);
+        step.ExactCalls.Should().HaveCount(3);
+        step.Brief.Should().Contain("i1 (minor, style)");
+
+        s = D.Advance(s, Ok, TeamVotes(D.ReceiptJsonFor, "accept", "accept", "revise"));
+        s.Settle!.DecidedBy.Should().Be(S.ByMajority);
+        s.PendingWait!.Kind.Should().Be("action_approval");
+        s.PendingWait.ActionKey.Should().Be(S.ActionAcceptMinor);
+        D.StepJsonFor(s).Should().BeNull("the run waits for the dial or the person");
+
+        var done = D.ApplyHumanResponse(s, false, "approve");
+        done.Stage.Should().Be(D.Complete);
+        done.ReasonCode.Should().Be("fixed_with_follow_ups");
+        done.Settle!.GoverningActionKey.Should().Be(S.ActionAcceptMinor);
+    }
+
+    [Test]
+    public void Debug_settle_grants_at_most_one_extra_fix_round()
+    {
+        var s = D.Advance(AtFixReviewCap(), Ok, TeamVotes(D.ReceiptJsonFor, "revise", "revise", "accept"));
+        s.PendingWait!.ActionKey.Should().Be(S.ActionRevise);
+        s = D.ApplyHumanResponse(s, false, "approve");
+        s.Stage.Should().Be(D.Fix);
+
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.FixReceipt());
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+        s.Stage.Should().Be(D.Review);
+        s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("i1", "minor", "style")));
+        s.Stage.Should().Be(D.Settle, "the next rejection settles again");
+        s.Settle!.Seq.Should().Be(2);
+        s.Settle.ReviseAllowed.Should().BeFalse();
+        D.StepFor(s).Brief.Should().Contain("not available");
+
+        s = D.Advance(s, Ok, TeamVotes(D.ReceiptJsonFor, "revise", "revise", "revise"));
+        s.Settle!.Fallback.Should().Be(S.ByOrchestratorNoMajority, "revise is no longer a valid vote");
+        s.Stage.Should().Be(D.SettleOrchestrator);
+    }
+
+    [Test]
+    public void Debug_root_cause_review_cap_settles_and_an_accept_keeps_the_root_cause()
+    {
+        var s = DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 };
+        var rootCause = s.RootCause;
+        s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "major", "maintainability")));
+        s.Stage.Should().Be(D.Settle);
+        s.Settle!.DocumentSha256.Should().Be(rootCause!.Sha256);
+
+        s = D.Advance(s, Ok, TeamVotes(D.ReceiptJsonFor, "accept", "accept", "accept"));
+        s.PendingWait!.ActionKey.Should().Be(S.ActionAcceptMajor);
+        s = D.ApplyHumanResponse(s, false, "approve");
+        s.Stage.Should().Be(D.Fix);
+        s.RootCause.Should().Be(rootCause);
+    }
+
+    [Test]
+    public void Debug_red_flag_goes_to_the_orchestrator_and_an_invalid_answer_to_the_person()
+    {
+        var s = DesktopDebugPolicyTestsAccess.AtRootCauseReview() with { MaxRounds = 1 };
+        s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("r1", "blocking", "correctness")));
+        s = D.Advance(s, Ok, TeamVotes(D.ReceiptJsonFor, "accept", "accept", "accept"));
+        s.Stage.Should().Be(D.SettleOrchestrator);
+        D.StepFor(s).Brief.Should().Contain("there is a red flag").And.Contain("r1");
+
+        var person = D.Advance(s, Ok, D.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Succeeded, Settle = new SettleReceipt { Decision = "maybe", Reason = "x" } })!);
+        person.Settle!.DecidedBy.Should().Be(S.ByRule);
+        person.PendingWait!.Kind.Should().Be("escalation");
+        person.PendingWait.ReasonCode.Should().Be(S.ReasonPerson);
+        D.ApplyHumanResponse(person, false, "escalate").Should().Match<DesktopDebugState>(x => x.Stage == D.Escalate && x.ReasonCode == "root_cause_rejected");
+        D.ApplyHumanResponse(person, false, "revise").Stage.Should().Be(D.Hypothesize);
+
+        var accepted = D.Advance(s, Ok, D.ReceiptJsonFor(new StepReceipt { Status = ReceiptStatus.Succeeded, Settle = new SettleReceipt { Decision = "accept", Reason = "x" } })!);
+        accepted.Settle!.DecidedBy.Should().Be(S.ByOrchestratorRedFlag);
+        accepted.PendingWait!.ActionKey.Should().Be(S.ActionAcceptProtected);
+    }
+
+    [Test]
+    public void Debug_verify_rejections_past_the_cap_still_escalate()
+    {
+        var s = AtFixReviewCap(rejectWith: "verify");
+        s.Stage.Should().Be(D.Escalate);
+        s.Settle.Should().BeNull();
+    }
+
+    // ── desktop-coding ──────────────────────────────────────────────────
+
+    [Test]
+    public void Coding_red_review_rejection_on_the_last_green_attempt_settles()
+    {
+        var s = AtRedReviewOnLastGreenAttempt();
+        s = C.Advance(s, W.OutcomeNeedsRevision, ReviewRejected(r => C.ReceiptJsonFor(C.RedReview, r), Issue("t1", "major", "test")));
+        s.Stage.Should().Be(C.Settle);
+        s.Settle!.ReviewStage.Should().Be(C.RedReview);
+        s.Settle.DocumentSha256.Should().Be(OtherSha);
+
+        s = C.Advance(s, Ok, TeamVotes(r => C.ReceiptJsonFor(C.Settle, r), "accept", "accept", "revise"));
+        s.PendingWait!.ActionKey.Should().Be(S.ActionAcceptMajor);
+        var accepted = C.ApplyHumanResponse(s, false, "approve", null);
+        accepted.Stage.Should().Be(C.Refactor);
+        accepted.RedTestsSha256.Should().Be(OtherSha);
+        accepted.RedTestsChanged.Should().BeTrue();
+
+        var revised = C.ApplyHumanResponse(s, false, "revise", null);
+        revised.Stage.Should().Be(C.Green);
+        revised.RedTestsSha256.Should().Be(RedSha);
+        revised.ProposedRedTestsSha256.Should().BeNull();
+        revised.Attempts[C.Green].Should().Be(C.DefaultMaxGreenAttempts - 1, "exactly one more green attempt");
+    }
+
+    [Test]
+    public void Coding_v1_runs_and_earlier_rejections_keep_the_old_path()
+    {
+        var early = WalkToRedReview(failGreenFirst: 0);
+        C.Advance(early, W.OutcomeNeedsRevision, ReviewRejected(r => C.ReceiptJsonFor(C.RedReview, r))).Stage.Should().Be(C.Green);
+
+        var v1 = AtRedReviewOnLastGreenAttempt(protocol: "v1");
+        var s = C.Advance(v1, W.OutcomeNeedsRevision, ReviewRejected(r => C.ReceiptJsonFor(C.RedReview, r)));
+        s.Stage.Should().Be(C.Escalate);
+        s.ReasonCode.Should().Be("needs_debug");
+    }
+
+    // ── helpers ─────────────────────────────────────────────────────────
+
+    private const string RedSha = "1111111111111111111111111111111111111111111111111111111111111111";
+    private const string OtherSha = "2222222222222222222222222222222222222222222222222222222222222222";
+
+    private static ReviewIssueRef Issue(string id, string severity, string category)
+        => new() { Id = id, Severity = severity, Category = category };
+
+    private static ReviewSettle Begin(params ReviewIssueRef[] issues)
+        => S.Begin(1, "review", S.Team, S.ReadIssues(issues), 1, 0, null);
+
+    private static SettleVoteReceipt RawVote(
+        string slot, string? vote, string? account = "acct", string? reason = "because",
+        string? redFlag = null, string? objections = null, bool decision = false)
+        => new()
+        {
+            Slot = slot, Account = account, Model = "model-x", Vote = vote, Reason = reason,
+            RedFlag = redFlag is null ? null : JsonDocument.Parse(redFlag).RootElement.Clone(),
+            Objections = objections is null ? null : JsonDocument.Parse(objections).RootElement.Clone(),
+            Decision = decision ? JsonDocument.Parse("\"accept\"").RootElement.Clone() : null,
+        };
+
+    /// <summary>A vote as the bridge filter leaves it (identity hash, reason marker).</summary>
+    private static SettleVoteReceipt Vote(
+        string slot, string? vote, string? account = "acct", string? reason = "because",
+        string? redFlag = null, string? objections = null, bool decision = false)
+        => S.Filter(new SettleReceipt { Votes = new() { RawVote(slot, vote, account, reason, redFlag, objections, decision) } })!.Votes![0];
+
+    private static SettleReceipt Decision(string decision, string? reason = "because", bool withVote = false)
+        => S.Filter(new SettleReceipt
+        {
+            Decision = decision, Reason = reason,
+            Vote = withVote ? JsonDocument.Parse("\"accept\"").RootElement.Clone() : null,
+        })!;
+
+    private static string TeamVotes(Func<StepReceipt, string?> filter, string orch, string author, string reviewer)
+        => filter(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Settle = new SettleReceipt
+            {
+                Votes = new()
+                {
+                    new SettleVoteReceipt { Slot = "orchestrator", Account = "a", Model = "m1", Vote = orch, Reason = "r" },
+                    new SettleVoteReceipt { Slot = "author", Account = "b", Model = "m2", Vote = author, Reason = "r" },
+                    new SettleVoteReceipt { Slot = "reviewer-1", Account = "c", Model = "m3", Vote = reviewer, Reason = "r" },
+                },
+            },
+        }) ?? throw new AssertionException("the receipt was refused");
+
+    private static string ReviewRejected(Func<StepReceipt, string?> filter, params ReviewIssueRef[] issues)
+        => filter(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded, ReviewApproved = false, ReviewIssues = issues.ToList(),
+        }) ?? throw new AssertionException("the receipt was refused");
+
+    /// <summary>Fix → verify → review, rejected by review (or verify) one more time than the cap allows.</summary>
+    private static DesktopDebugState AtFixReviewCap(string rejectWith = "review")
+    {
+        var s = DesktopDebugPolicyTestsAccess.AtVerify();
+        for (var i = 0; i <= D.DefaultMaxFixRounds; i++)
+        {
+            if (rejectWith == "verify")
+            {
+                s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt(matches: false));
+            }
+            else
+            {
+                s = D.Advance(s, Ok, DesktopDebugPolicyTests.VerifyReceipt());
+                s.Stage.Should().Be(D.Review);
+                s = D.Advance(s, Ok, ReviewRejected(D.ReceiptJsonFor, Issue("i1", "minor", "style")));
+            }
+            if (i < D.DefaultMaxFixRounds)
+            {
+                s.Stage.Should().Be(D.Fix);
+                s = D.Advance(s, Ok, DesktopDebugPolicyTests.FixReceipt());
+            }
+        }
+        return s;
+    }
+
+    private static DesktopCodingState AtRedReviewOnLastGreenAttempt(string protocol = "v2")
+        => WalkToRedReview(C.DefaultMaxGreenAttempts - 1, protocol);
+
+    private static DesktopCodingState WalkToRedReview(int failGreenFirst, string protocol = "v2")
+    {
+        var s = C.Initial(BrainCellWire.Serialize(new IssueContext { Title = "t" }), isChild: false, protocolVersion: protocol);
+        s = s with { Stage = C.Green, RedTestsSha256 = RedSha };
+        for (var i = 0; i < failGreenFirst; i++)
+            s = C.Advance(s, W.OutcomeNeedsRevision, C.ReceiptJsonFor(C.Green, new StepReceipt { Status = ReceiptStatus.Failed })!);
+        s.Stage.Should().Be(C.Green);
+        s = C.Advance(s, Ok, C.ReceiptJsonFor(C.Green, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            TestsPassed = true,
+            Coding = new CodingReceipt
+            {
+                Checks = C.RequiredChecks(C.Green).Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = "ran the suite: ok" }).ToList(),
+                RedTestsSha256 = OtherSha,
+                RedChangeReason = "the test asserted the wrong status",
+            },
+        })!);
+        s.Stage.Should().Be(C.RedReview);
+        return s;
+    }
+}
+
+/// <summary>Reaches into <see cref="DesktopDebugPolicyTests"/>' walk helpers.</summary>
+internal static class DesktopDebugPolicyTestsAccess
+{
+    private const string Ok = W.OutcomeSucceeded;
+
+    public static DesktopDebugState AtRootCauseReview()
+    {
+        var s = D.Advance(D.Initial(), Ok, DesktopDebugPolicyTests.Intake(D.VerdictReady, D.EnvTargetRuntime));
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.Gathered(D.EvidenceEnough));
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.Repro(true));
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.Hypotheses("h1"));
+        s = D.Advance(s, Ok, DesktopDebugPolicyTests.Results(("h1", D.Confirmed)));
+        return D.Advance(s, Ok, DesktopDebugPolicyTests.RootCauseDoc());
+    }
+
+    public static DesktopDebugState AtVerify()
+    {
+        var s = D.Advance(AtRootCauseReview(), Ok, DesktopDebugPolicyTests.Approved(true));
+        return D.Advance(s, Ok, DesktopDebugPolicyTests.FixReceipt());
+    }
+}

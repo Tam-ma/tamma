@@ -89,6 +89,13 @@ public sealed record DesktopDebugState
     /// <summary>Why the last fix was sent back (closed codes, e.g. <c>masking:catch_all</c>).</summary>
     public IReadOnlyList<string> Rejection { get; init; } = Array.Empty<string>();
 
+    // settle (a capped review the reviewer still rejects)
+    /// <summary>The current or last settle; ids, counts and closed values only.</summary>
+    public ReviewSettle? Settle { get; init; }
+
+    /// <summary>Extra revision rounds granted by settle, per reviewed stage (at most <see cref="DesktopReviewSettle.ExtraRounds"/>).</summary>
+    public IReadOnlyDictionary<string, int> SettleExtraRounds { get; init; } = new Dictionary<string, int>();
+
     public PendingHumanWait? PendingWait { get; init; }
     public int WaitSeq { get; init; }
 
@@ -121,7 +128,11 @@ public sealed record DesktopDebugState
 ///   rejected → hypothesize (new round, same cap)
 /// fix (developer implement-fix) → verify → review → @complete
 ///   verify rejects a fix that masks the symptom, misses the root cause, or fails the
-///   reproduction or the suite → fix; review asks for changes → fix. After MaxFixRounds (3) → @escalate.
+///   reproduction or the suite → fix; review asks for changes → fix. After MaxFixRounds (3): verify → @escalate;
+///   review → settle.
+/// root_cause_review or review hits its cap and still asks for changes → settle (<see cref="SettleBy"/>,
+///   <see cref="DesktopReviewSettle"/>): accept → fix / @complete with follow-ups | revise → one more
+///   round | person → WAIT.
 /// </code>
 /// Every investigation, fix and verify receipt carries an evidence document (the commands and
 /// their summarized output, kept on the computer) and the stage's checks (<see cref="RequiredChecks"/>);
@@ -145,6 +156,18 @@ public static partial class DesktopDebugPolicy
     public const string Fix = "fix";
     public const string Verify = "verify";
     public const string Review = "review";
+    public const string Settle = DesktopReviewSettle.TeamStage;
+    public const string SettleOrchestrator = DesktopReviewSettle.OrchestratorStage;
+
+    /// <summary>The stages whose review has a round cap.</summary>
+    public static readonly IReadOnlySet<string> CappedReviewStages = new HashSet<string>(StringComparer.Ordinal) { RootCauseReview, Review };
+
+    /// <summary>Who settles each capped review (<c>team</c> | <c>orchestrator</c>). A test fails when a capped stage has none.</summary>
+    public static readonly IReadOnlyDictionary<string, string> SettleBy = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        [RootCauseReview] = DesktopReviewSettle.Team,
+        [Review] = DesktopReviewSettle.Team,
+    };
 
     public const string Complete = DesktopCyclePolicy.Complete;
     public const string Escalate = DesktopCyclePolicy.Escalate;
@@ -324,10 +347,13 @@ public static partial class DesktopDebugPolicy
             if (d.Results is { } rr && rr.Any(r => r.Variables is < 0 or > 100)) return null;
         }
         if (receipt.Documents.Any(doc => !IsSha256(doc.Sha256))) return null;
+        if (!DesktopReviewSettle.IsValidWire(receipt)) return null;
 
         return BrainCellWire.Serialize(new StepReceipt
         {
             Status = receipt.Status,
+            ReviewIssues = DesktopReviewSettle.FilterIssues(receipt.ReviewIssues),
+            Settle = DesktopReviewSettle.Filter(receipt.Settle),
             TestsPassed = receipt.TestsPassed,
             LintPassed = receipt.LintPassed,
             ReviewApproved = receipt.ReviewApproved,
@@ -479,6 +505,8 @@ public static partial class DesktopDebugPolicy
 
     public static InternalStep StepFor(DesktopDebugState s)
     {
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
+            return DesktopReviewSettle.StepFor("Debug", s.Stage, settle, ReviewLabel(settle.ReviewStage), MaxRetries);
         var read = new[] { "read", "grep", "glob" };
         var run = new[] { "read", "grep", "glob", "bash" };
         var edit = new[] { "read", "grep", "glob", "edit", "write", "bash" };
@@ -727,6 +755,7 @@ public static partial class DesktopDebugPolicy
                 return receipt?.ReviewApproved switch
                 {
                     true => Go(next, Fix),
+                    false when next.Rounds >= next.MaxRounds => BeginSettle(next, RootCauseReview, receipt!.ReviewIssues, next.RootCause?.Sha256),
                     false => EndRound(next with { RootCauseRejected = true, RootCause = null, ConfirmedId = null }),
                     _ => Retry(next),
                 };
@@ -749,9 +778,20 @@ public static partial class DesktopDebugPolicy
                 return receipt?.ReviewApproved switch
                 {
                     true => Terminal(next with { Rejection = Array.Empty<string>() }, Complete, "fixed", "Root cause found and fixed."),
+                    false when next.FixRounds + 1 > next.MaxFixRounds
+                        => BeginSettle(next with { FixRounds = next.FixRounds + 1, Rejection = new[] { "review_changes" } },
+                            Review, receipt!.ReviewIssues, next.Fix?.Sha256),
                     false => SendBackToFix(next, new[] { "review_changes" }),
                     _ => Retry(next),
                 };
+
+            case Settle:
+                if (receipt?.Settle?.Votes is null || s.Settle is null) return Retry(next);
+                return AfterTally(next, DesktopReviewSettle.Tally(s.Settle, receipt.Settle.Votes));
+
+            case SettleOrchestrator:
+                if (s.Settle is null) return Retry(next);
+                return AfterTally(next, DesktopReviewSettle.DecideByOrchestrator(s.Settle, receipt?.Settle));
 
             default:
                 return Terminal(next, Escalate, "unknown_stage", $"Unknown debugging stage '{s.Stage}'.");
@@ -827,6 +867,9 @@ public static partial class DesktopDebugPolicy
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
 
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
+            return AfterSettleAnswer(cleared, settle, s.PendingWait!, choice);
+
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         return (s.Stage, c) switch
         {
@@ -884,6 +927,8 @@ public static partial class DesktopDebugPolicy
         Fix => "Fixing",
         Verify => "Checking the fix",
         Review => "Reviewing the fix",
+        Settle => waitingForHuman ? "Settling the review: waiting for you" : "Settling the review: team vote",
+        SettleOrchestrator => waitingForHuman ? "Settling the review: waiting for you" : "Settling the review",
         _ => stageId,
     };
 
@@ -1012,6 +1057,70 @@ public static partial class DesktopDebugPolicy
                 TimeoutSeconds = s.WaitTimeoutSeconds,
             },
         };
+    }
+
+    // ── Settle ──────────────────────────────────────────────────────────
+
+    private static string ReviewLabel(string stage) => stage == RootCauseReview ? "root-cause review" : "fix review";
+
+    /// <summary>The review hit its cap and still asks for changes: the declared settler takes it.</summary>
+    private static DesktopDebugState BeginSettle(DesktopDebugState s, string reviewStage, IReadOnlyList<ReviewIssueRef>? issues, string? docSha)
+    {
+        var used = s.SettleExtraRounds.TryGetValue(reviewStage, out var u) ? u : 0;
+        var settle = DesktopReviewSettle.Begin(
+            (s.Settle?.Seq ?? 0) + 1, reviewStage, SettleBy[reviewStage], DesktopReviewSettle.ReadIssues(issues), reviewers: 1, used, docSha);
+        return Go(s with { Settle = settle }, DesktopReviewSettle.NextStage(settle));
+    }
+
+    private static DesktopDebugState AfterTally(DesktopDebugState s, ReviewSettle settle)
+    {
+        var next = s with { Settle = settle };
+        if (!settle.IsDecided) return Go(next, SettleOrchestrator);
+        var seq = s.WaitSeq + 1;
+        return next with
+        {
+            WaitSeq = seq,
+            PendingWait = DesktopReviewSettle.WaitFor(settle, s.Stage, seq, s.WaitTimeoutSeconds, ReviewLabel(settle.ReviewStage)),
+        };
+    }
+
+    private static DesktopDebugState AfterSettleAnswer(DesktopDebugState s, ReviewSettle settle, PendingHumanWait wait, string? choice)
+    {
+        var (outcome, updated) = DesktopReviewSettle.Respond(settle, wait, choice);
+        var next = s with { Settle = updated };
+        var review = settle.ReviewStage;
+        switch (outcome)
+        {
+            case SettleOutcome.AskAgain:
+                var seq = s.WaitSeq + 1;
+                return next with { WaitSeq = seq, PendingWait = DesktopReviewSettle.WaitFor(updated, s.Stage, seq, s.WaitTimeoutSeconds, ReviewLabel(review)) };
+
+            case SettleOutcome.Accept when review == RootCauseReview:
+                return Go(next, Fix);
+            case SettleOutcome.Accept:
+                return Terminal(next with { Rejection = Array.Empty<string>() }, Complete, "fixed_with_follow_ups",
+                    "Root cause found and fixed; the review's open issues are follow-ups.");
+
+            case SettleOutcome.Revise:
+            {
+                var extra = new Dictionary<string, int>(s.SettleExtraRounds) { [review] = (s.SettleExtraRounds.TryGetValue(review, out var u) ? u : 0) + 1 };
+                var granted = next with { SettleExtraRounds = extra };
+                if (review == RootCauseReview)
+                {
+                    var ruledOut = granted.RuledOut + granted.Hypotheses.Count(h => h.Result == RuledOutResult);
+                    return Go(granted with
+                    {
+                        RootCauseRejected = true, RootCause = null, ConfirmedId = null, RuledOut = ruledOut,
+                        Hypotheses = Array.Empty<DebugHypothesis>(), MaxRounds = granted.Rounds + 1,
+                    }, Hypothesize);
+                }
+                return Go(granted with { MaxFixRounds = granted.FixRounds }, Fix);
+            }
+
+            default:
+                return Terminal(next, Escalate, review == RootCauseReview ? "root_cause_rejected" : "fix_rejected",
+                    "The review ran out of rounds and was not settled; a person needs to look.");
+        }
     }
 
     private static DesktopDebugState Terminal(DesktopDebugState s, string stage, string reason, string message)
