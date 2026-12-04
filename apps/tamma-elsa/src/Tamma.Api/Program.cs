@@ -4125,6 +4125,49 @@ using (var scope = app.Services.CreateScope())
         Log.Information("Database migrations applied successfully ({Count} total)",
             dbContext.Database.GetAppliedMigrations().Count());
 
+        // Epic 29 secret cabinet (secrets / secret_versions) and reveal-once
+        // tokens (secret_reveal_tokens) live in their own DbContexts with their
+        // own history tables (__SecretStoreMigrationsHistory /
+        // __SecretRevealMigrationsHistory). Nothing else applies them, so
+        // without this the tables never exist: every cabinet read fails and
+        // RevealTokenSweeper logs an error every 30s. Cabinet first — the
+        // reveal flow writes into its tables. Neither table is in the wipe
+        // list above, so their data survives deploys.
+        //
+        // Tables created outside migrations (EnsureCreated in a test fixture,
+        // by hand, or by a concurrent host racing on the same database) make
+        // Migrate() fail with 42P07. These tables are not needed to boot, so
+        // warn and continue rather than fail startup.
+        static void MigrateIfManaged(DbContext db)
+        {
+            try
+            {
+                db.Database.Migrate();
+            }
+            catch (Npgsql.PostgresException ex) when (ex.SqlState == "42P07")
+            {
+                Log.Warning(
+                    "Skipping {Context} migrations: {Message} (table created outside migrations)",
+                    db.GetType().Name, ex.MessageText);
+            }
+        }
+
+        var secretsDbFactory = scope.ServiceProvider.GetService<
+            IDbContextFactory<Tamma.Api.Services.Secrets.Postgres.SecretsDbContext>>();
+        if (secretsDbFactory is not null)
+        {
+            using var secretsDb = secretsDbFactory.CreateDbContext();
+            MigrateIfManaged(secretsDb);
+        }
+        var revealDbFactory = scope.ServiceProvider.GetService<
+            IDbContextFactory<Tamma.Api.Services.Secrets.Reveal.SecretRevealDbContext>>();
+        if (revealDbFactory is not null)
+        {
+            using var revealDb = revealDbFactory.CreateDbContext();
+            MigrateIfManaged(revealDb);
+        }
+        Log.Information("Secret store migrations checked");
+
         // ── Startup seeds (insert-missing-only, no-op on re-run) ────────────
         //
         // Plans: the three default tiers referenced by tenants.Plan and by
