@@ -243,7 +243,8 @@ public static class DesktopTriagePolicy
                 : Go(next with { ReasonCode = reason }, Unmark);
         }
 
-        if (next.Steps > MaxSteps && s.Stage is not (WriteLabels or Unmark))
+        // v1 only: v2 triage has no step cap.
+        if (!s.IsV2 && next.Steps > MaxSteps && s.Stage is not (WriteLabels or Unmark))
             return Fail(next, "step_budget_exhausted");
 
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
@@ -338,6 +339,14 @@ public static class DesktopTriagePolicy
 
         return (choice ?? "").Trim().ToLowerInvariant() switch
         {
+            // The answer to a "step keeps failing" question: carry on with the counters starting over, or stop.
+            "retry" => cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() },
+            "abort" => s.Stage switch
+            {
+                Unmark => Terminal(cleared, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
+                WriteLabels => Go(cleared with { ReasonCode = "labels_not_written" }, Unmark),
+                _ => Fail(cleared, "step_failed"),
+            },
             "answer" or "answered" => Go(cleared, Fold),
             "needs-human" or "needs_human" => ToLabels(cleared, "user_asked_for_human"),
             // skip (and anything else): carry on with the issue as written and note it.
@@ -419,8 +428,9 @@ public static class DesktopTriagePolicy
         };
 
     /// <summary>
-    /// A step did not succeed: retry it up to <see cref="MaxRetries"/> times, then fail
-    /// closed to <c>labels.write</c> with <c>tamma:error</c>. A failing <c>labels.write</c>
+    /// A step did not succeed: retry it up to <see cref="MaxRetries"/> times, then (v2) ask the
+    /// person and carry on from the answer; "stop" or a v1 client fails closed to
+    /// <c>labels.write</c> with <c>tamma:error</c>. A failing <c>labels.write</c>
     /// escalates (the marker could not be removed).
     /// </summary>
     private static DesktopTriageState Retry(DesktopTriageState s, string outcome)
@@ -429,11 +439,37 @@ public static class DesktopTriagePolicy
         var attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used };
         var next = s with { Attempts = attempts, IsRevision = true };
         if (used <= MaxRetries) return next;
+        // v2: ask the person and carry on from the answer, cleanup steps included.
+        if (s.IsV2) return AskStepFailing(next);
+        // v1 cannot be asked: fail closed as before.
         return s.Stage switch
         {
             Unmark => Terminal(next, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
             WriteLabels => Go(next with { ReasonCode = "labels_not_written" }, Unmark),
             _ => Fail(next, "step_failed"),
+        };
+    }
+
+    private static DesktopTriageState AskStepFailing(DesktopTriageState s)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            WaitSeq = seq,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{s.Stage}-{seq}",
+                Kind = "escalation",
+                ReasonCode = "step_failed",
+                Question = $"Triage cannot get past its {s.Stage} step. Fix what stops it on this computer and continue, or stop and mark the issue with an error label?",
+                Options = new[]
+                {
+                    new DesktopWaitOption("retry", "Continue: I fixed what stops it"),
+                    new DesktopWaitOption("abort", "Stop triage"),
+                },
+                TimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
+                OriginalReasonCode = "step_failed",
+            },
         };
     }
 

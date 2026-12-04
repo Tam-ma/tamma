@@ -154,7 +154,7 @@ public class DesktopCodingPolicyTests
     }
 
     [Test]
-    public void Red_keeps_trying_three_times_then_escalates()
+    public void Red_keeps_trying_three_times_then_designs_again()
     {
         var s = Walk(Start(), (Design, Ok(Design)));
         for (var i = 0; i < 2; i++)
@@ -163,8 +163,14 @@ public class DesktopCodingPolicyTests
             s.Stage.Should().Be(P.Red);
         }
         s = P.Advance(s, W.OutcomeSucceeded, RedOk(written: 2, failed: 0));
-        s.Stage.Should().Be(P.Escalate);
-        s.ReasonCode.Should().Be("retries_exhausted");
+        s.Stage.Should().Be(P.Design);
+        s.Redesigned.Should().BeTrue();
+
+        // A child or a v1 run cannot be asked: it keeps the old end and its parent carries on.
+        var child = Walk(Start(isChild: true), (Design, Ok(Design)));
+        for (var i = 0; i < 3; i++) child = P.Advance(child, W.OutcomeSucceeded, RedOk(written: 2, failed: 0));
+        child.Stage.Should().Be(P.Escalate);
+        child.ReasonCode.Should().Be("retries_exhausted");
     }
 
     [Test]
@@ -231,11 +237,17 @@ public class DesktopCodingPolicyTests
     // ── review fixes ────────────────────────────────────────────────────
 
     [Test]
-    public void A_commit_that_needs_approval_or_is_denied_stops_the_run()
+    public void A_commit_that_needs_approval_asks_the_person_and_a_denied_one_stops_the_run()
     {
         var s = AtGreen(Start());
-        P.Advance(s, W.OutcomeNeedsApproval, GreenOk()).ReasonCode.Should().Be("action_needs_approval");
+        var asked = P.Advance(s, W.OutcomeNeedsApproval, GreenOk());
+        asked.IsTerminal.Should().BeFalse();
+        asked.PendingWait!.ReasonCode.Should().Be("action_needs_approval");
+        P.ApplyHumanResponse(asked, false, "retry", null).Stage.Should().Be(P.Green);
         P.Advance(s, W.OutcomeDenied, GreenOk()).ReasonCode.Should().Be("action_denied");
+
+        // A child cannot ask: it hands back to its parent, which carries on.
+        P.Advance(AtGreen(Start(isChild: true)), W.OutcomeNeedsApproval, GreenOk()).ReasonCode.Should().Be("action_needs_approval");
 
         var kept = P.ReceiptJsonFor(P.Green, new StepReceipt { Status = ReceiptStatus.Succeeded, ActionOutcome = ActionOutcome.NeedsApproval })!;
         W.OutcomeForReceipt(kept).Should().Be(W.OutcomeNeedsApproval, "the filter keeps the action outcome");
@@ -352,11 +364,15 @@ public class DesktopCodingPolicyTests
         retried.DebugRounds.Should().Be(1);
         retried.LastNotes.Should().Be(P.DebugNote);
 
-        P.Advance(s, W.OutcomeFailed, null).ReasonCode.Should().Be("debug_failed");
+        // A debug child that did not complete spends a debug round and debugging runs again.
+        var again = P.Advance(s, W.OutcomeFailed, null);
+        again.Stage.Should().Be(P.Debug);
+        again.DebugRounds.Should().Be(1);
+        P.Advance(s with { ProtocolVersion = "v1" }, W.OutcomeFailed, null).ReasonCode.Should().Be("debug_failed");
     }
 
     [Test]
-    public void Debug_rounds_are_capped_then_the_run_escalates()
+    public void Debug_rounds_are_capped_then_the_run_designs_again_and_then_asks_the_person()
     {
         var s = AtGreen(Start(protocol: "v2"));
         for (var round = 0; round < P.MaxDebugRounds; round++)
@@ -366,8 +382,30 @@ public class DesktopCodingPolicyTests
             s = P.ApplyHumanResponse(s, false, "retry", "root cause");
         }
         s = FailGreen(s, 3);
-        s.Stage.Should().Be(P.Escalate);
-        s.ReasonCode.Should().Be("retries_exhausted");
+        s.Stage.Should().Be(P.Design, "out of attempts goes back to design first");
+        s.Redesigned.Should().BeTrue();
+        s.IsRevision.Should().BeTrue();
+        s.DebugRounds.Should().Be(0);
+        P.StepFor(s).Brief.Should().Contain("The design has to change");
+
+        s = P.Advance(s, W.OutcomeSucceeded, Ok(Design));
+        s.Stage.Should().Be(P.Green, "the accepted red tests are kept");
+        for (var round = 0; round < P.MaxDebugRounds; round++)
+        {
+            s = FailGreen(s, 3);
+            s = P.ApplyHumanResponse(s, false, "retry", "root cause");
+        }
+        s = FailGreen(s, 3);
+        s.IsTerminal.Should().BeFalse("only the person ends unfinished work");
+        s.PendingWait!.ReasonCode.Should().Be("retries_exhausted");
+        s.PendingWait.Options.Select(o => o.Id).Should().Equal("retry", "abort");
+
+        var carried = P.ApplyHumanResponse(s, false, "retry", "use the streaming writer");
+        carried.Stage.Should().Be(P.Green);
+        carried.Redesigned.Should().BeFalse();
+        carried.Attempts.Should().BeEmpty();
+        carried.LastNotes.Should().Be("use the streaming writer");
+        P.ApplyHumanResponse(s, false, "abort", null).Stage.Should().Be(P.Escalate);
     }
 
     [Test]
@@ -381,10 +419,29 @@ public class DesktopCodingPolicyTests
     }
 
     [Test]
-    public void The_step_budget_halts_the_run()
+    public void A_blocked_step_asks_the_person_on_a_root_and_hands_back_from_a_child()
     {
-        var s = Start() with { Steps = P.MaxSteps };
-        P.Advance(s, W.OutcomeSucceeded, Ok(Design)).ReasonCode.Should().Be("step_budget_exhausted");
+        var asked = P.Advance(AtGreen(Start()), W.OutcomeBlocked, null);
+        asked.IsTerminal.Should().BeFalse();
+        asked.PendingWait!.ReasonCode.Should().Be("blocked");
+        asked.PendingWait.TimeoutSeconds.Should().Be(WaitForHumanResponseActivity.NoTimeout);
+        var carried = P.ApplyHumanResponse(asked, false, "retry", "the fixture is in tests/data");
+        carried.Stage.Should().Be(P.Green);
+        P.StepFor(carried).Brief.Should().Contain("the fixture is in tests/data");
+        P.ApplyHumanResponse(asked, false, "abort", null).ReasonCode.Should().Be("blocked");
+
+        P.Advance(AtGreen(Start(isChild: true)), W.OutcomeBlocked, null).ReasonCode.Should().Be("blocked");
+        P.Advance(AtGreen(Start(protocol: "v1")), W.OutcomeBlocked, null).ReasonCode.Should().Be("blocked");
+    }
+
+    [Test]
+    public void The_step_cap_ends_only_a_v1_run()
+    {
+        var v1 = Start(protocol: "v1") with { Steps = P.MaxSteps };
+        P.Advance(v1, W.OutcomeSucceeded, Ok(Design)).ReasonCode.Should().Be("step_budget_exhausted");
+
+        var v2 = Start() with { Steps = P.MaxSteps * 10 };
+        P.Advance(v2, W.OutcomeSucceeded, Ok(Design)).Stage.Should().Be(P.Red);
     }
 
     // ── receipt limits ──────────────────────────────────────────────────

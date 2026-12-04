@@ -89,6 +89,12 @@ public sealed record DesktopDebugState
     /// <summary>Why the last fix was sent back (closed codes, e.g. <c>masking:catch_all</c>).</summary>
     public IReadOnlyList<string> Rejection { get; init; } = Array.Empty<string>();
 
+    /// <summary>
+    /// The fix kept being rejected and the flow went back to hypothesize. Cleared when the person answers.
+    /// While set, the fix running out of rounds again asks the person.
+    /// </summary>
+    public bool Rehypothesized { get; init; }
+
     // settle (a capped review the reviewer still rejects)
     /// <summary>The current or last settle; ids, counts and closed values only.</summary>
     public ReviewSettle? Settle { get; init; }
@@ -128,8 +134,8 @@ public sealed record DesktopDebugState
 ///   rejected → hypothesize (new round, same cap)
 /// fix (developer implement-fix) → verify → review → @complete
 ///   verify rejects a fix that masks the symptom, misses the root cause, or fails the
-///   reproduction or the suite → fix; review asks for changes → fix. After MaxFixRounds (3): verify → @escalate;
-///   review → settle.
+///   reproduction or the suite → fix; review asks for changes → fix. After MaxFixRounds (3): verify →
+///   hypothesize again (the cause may be wrong), and the second time → WAIT: the person; review → settle.
 /// root_cause_review or review hits its cap and still asks for changes → settle (<see cref="SettleBy"/>,
 ///   <see cref="DesktopReviewSettle"/>): accept → fix / @complete with follow-ups | revise → one more
 ///   round | person → WAIT.
@@ -139,7 +145,11 @@ public sealed record DesktopDebugState
 /// a receipt without them is sent back. Experiments change one variable at a time, each with a
 /// prediction written before it runs. The flow names the checks; the agent picks the project's
 /// own and the runtime's tools for them.
-/// Waits expire after WaitTimeoutSeconds → @halt (wait_expired). Cancel → halt (cancelled).
+/// The flow does not end unfinished on its own: a step that keeps failing (MaxRetries), a blocked
+/// step, and a fix that keeps being rejected all end in a question to the person (retry | abort),
+/// and the flow carries on from the answer with the counters starting over. No step cap.
+/// A question waits until answered (no timeout unless one was set). Ends: @complete, the person
+/// stopping it (escalate / abort at a question, or cancel → halt cancelled).
 /// </summary>
 public static partial class DesktopDebugPolicy
 {
@@ -178,8 +188,7 @@ public static partial class DesktopDebugPolicy
     public const int DefaultMaxRounds = 4;
     public const int DefaultMaxFixRounds = 3;
     public const int MaxIntakeRounds = 2;
-    public const int DefaultWaitTimeoutSeconds = WaitForHumanResponseActivity.MaxTimeoutSeconds;
-    public const int MaxSteps = 60;
+    public const int DefaultWaitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout;
     public const byte MaxRetries = 2;
     public const int MaxHypotheses = 5;
 
@@ -250,6 +259,8 @@ public static partial class DesktopDebugPolicy
     public const string ChoiceEscalate = "escalate";
     public const string ChoiceMoreInfo = "more_info";
     public const string ChoiceNoRepro = "no_repro";
+    public const string ChoiceRetry = "retry";
+    public const string ChoiceStop = "abort";
 
     /// <summary>The prompt-store cell (role/action) each stage runs on the computer.</summary>
     public static readonly IReadOnlyDictionary<string, (string Role, string Action)> StagePrompts =
@@ -302,7 +313,9 @@ public static partial class DesktopDebugPolicy
             MaxFixRounds = Math.Clamp(maxFixRounds <= 0 ? DefaultMaxFixRounds : maxFixRounds, 1, 10),
             WaitTimeoutSeconds = waitTimeoutSeconds is WaitForHumanResponseActivity.NoTimeout
                 ? WaitForHumanResponseActivity.NoTimeout
-                : Math.Clamp(waitTimeoutSeconds <= 0 ? DefaultWaitTimeoutSeconds : waitTimeoutSeconds, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds),
+                : waitTimeoutSeconds <= 0
+                    ? WaitForHumanResponseActivity.NoTimeout
+                    : Math.Clamp(waitTimeoutSeconds, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds),
         };
 
     /// <summary>The cell keeps a fixed marker in place of the bug report; the computer has the report.</summary>
@@ -685,10 +698,8 @@ public static partial class DesktopDebugPolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
-        if (next.Steps > MaxSteps)
-            return Terminal(next, Halt, "step_budget_exhausted", "The debugging flow used its step budget.");
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
-            return Terminal(next, Escalate, "blocked", "A step is blocked; a person needs to look.");
+            return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
 
         var receipt = Read(receiptJson);
         // The step activity routes a succeeded receipt with review_approved / tests_passed /
@@ -837,10 +848,21 @@ public static partial class DesktopDebugPolicy
     {
         var rounds = s.FixRounds + 1;
         var next = s with { FixRounds = rounds, Rejection = reasons.ToList() };
-        return rounds > s.MaxFixRounds
-            ? Terminal(next, Escalate, reasons.Any(r => r.StartsWith("masking:", StringComparison.Ordinal)) ? "fix_masks_symptom" : "fix_rejected",
-                "The fix kept being sent back; a person needs to look.")
-            : Go(next, Fix);
+        if (rounds <= s.MaxFixRounds) return Go(next, Fix);
+        if (!s.Rehypothesized)
+        {
+            // The fix keeps being rejected: the cause may be wrong. One more hypothesis round.
+            var ruledOut = next.RuledOut + next.Hypotheses.Count(h => h.Result == RuledOutResult);
+            return Go(next with
+            {
+                Rehypothesized = true, FixRounds = 0, Fix = null,
+                RootCauseRejected = true, RootCause = null, ConfirmedId = null, RuledOut = ruledOut,
+                Hypotheses = Array.Empty<DebugHypothesis>(), MaxRounds = next.Rounds + 1,
+            }, Hypothesize);
+        }
+        return AskPerson(next, Fix,
+            reasons.Any(r => r.StartsWith("masking:", StringComparison.Ordinal)) ? "fix_masks_symptom" : "fix_rejected",
+            $"The fix keeps being sent back ({string.Join(", ", reasons)}), also after looking for another cause. Add what you know on this computer and continue, or stop?");
     }
 
     private static DesktopDebugState NotReproduced(DesktopDebugState s)
@@ -867,10 +889,18 @@ public static partial class DesktopDebugPolicy
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
 
+        var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        if (c == ChoiceRetry)
+            // The person answered a "not done" question: the counters start over and the flow carries on.
+            return cleared with
+            {
+                IsRevision = true, Rehypothesized = false, FixRounds = 0,
+                Attempts = new Dictionary<string, int>(),
+            };
+        // A settle wait never offers retry, so this comes after the "not done" answer above.
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
             return AfterSettleAnswer(cleared, settle, s.PendingWait!, choice);
 
-        var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         return (s.Stage, c) switch
         {
             (Intake, ChoiceAnswer) => Go(cleared, Intake),
@@ -878,7 +908,8 @@ public static partial class DesktopDebugPolicy
             (Reproduce, ChoiceMoreInfo) => Go(cleared with { ReproAttempts = 0 }, Reproduce),
             (Reproduce, ChoiceNoRepro) => Go(cleared with { NoRepro = true }, Hypothesize),
             (Hypothesize, ChoiceMoreInfo) => Go(cleared with { MaxRounds = s.Rounds + 1 }, Hypothesize),
-            _ => Terminal(cleared, Escalate, "needs_person", "A person needs to look at this bug."),
+            _ => Terminal(cleared, Escalate, c == ChoiceStop ? s.PendingWait.OriginalReasonCode ?? "needs_person" : "needs_person",
+                "A person needs to look at this bug."),
         };
     }
 
@@ -961,9 +992,40 @@ public static partial class DesktopDebugPolicy
         };
         return used <= MaxRetries
             ? next
-            : Terminal(next, Escalate, missing is { Count: > 0 } ? "evidence_missing" : "step_failed",
-                $"The {s.Stage} step kept failing.");
+            : AskPerson(next, s.Stage, missing is { Count: > 0 } ? "evidence_missing" : "step_failed",
+                missing is { Count: > 0 }
+                    ? $"The {s.Stage} step keeps coming back without what it must report ({string.Join(", ", missing)}). Add what you know on this computer and continue, or stop?"
+                    : $"The {s.Stage} step keeps failing. Fix what stops it on this computer and continue, or stop?");
     }
+
+    /// <summary>
+    /// Pause for the person: the work is not done and the flow cannot get further by itself.
+    /// <c>retry</c> carries on at <paramref name="resumeAt"/> with the counters starting over; only the person stops it.
+    /// </summary>
+    private static DesktopDebugState AskPerson(DesktopDebugState s, string resumeAt, string reason, string question)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Stage = resumeAt,
+            WaitSeq = seq,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{resumeAt}-{seq}",
+                Kind = "escalation",
+                ReasonCode = reason,
+                Question = question,
+                Options = new[]
+                {
+                    new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
+                    new DesktopWaitOption(ChoiceStop, "Stop this work"),
+                },
+                TimeoutSeconds = s.WaitTimeoutSeconds,
+                OriginalReasonCode = reason,
+            },
+        };
+    }
+
 
     private static List<DesktopWaitQuestion> NewQuestionsOf(DesktopDebugState s, IReadOnlyList<WaitQuestion>? asked)
     {
@@ -1151,7 +1213,9 @@ public static partial class DesktopDebugPolicy
               .Append(" of ").Append(s.MaxRounds.ToString(CultureInfo.InvariantCulture))
               .Append("; ruled out so far: ").Append(s.RuledOut.ToString(CultureInfo.InvariantCulture)).Append('.');
         if (s.RootCauseRejected && s.Stage == Hypothesize)
-            sb.Append("\nThe independent reviewer did not accept the last root cause. Use the review on this computer.");
+            sb.Append(s.Rehypothesized && s.Rejection.Count > 0
+                ? $"\nThe fix for the last root cause kept being sent back ({string.Join(", ", s.Rejection)}). The cause may be wrong: look for another one."
+                : "\nThe independent reviewer did not accept the last root cause. Use the review on this computer.");
         if (s.IsRevision)
         {
             var attempt = s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0;

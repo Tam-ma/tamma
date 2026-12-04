@@ -38,11 +38,35 @@ public class DesktopRequirementsPolicyTests
     }
 
     [Test]
-    public void Escalate_verdict_ends_with_needs_person()
+    public void Escalate_verdict_never_ends_the_request_it_asks_the_open_questions()
     {
         var s = P.Advance(P.Initial(), Ok, Verdict(P.VerdictEscalate));
-        s.Stage.Should().Be(P.Escalate);
-        P.TerminalDirective(s).ReasonCode.Should().Be("needs_person");
+        s.IsTerminal.Should().BeFalse();
+        s.Stage.Should().Be(P.Ask, "the ask step writes the concrete questions for the person");
+    }
+
+    [Test]
+    public void Escalate_verdict_with_no_round_left_writes_the_requirements_on_stated_assumptions()
+    {
+        var spent = P.Initial() with { Rounds = P.DefaultMaxRounds };
+        var s = P.Advance(spent, Ok, Verdict(P.VerdictEscalate));
+        s.Stage.Should().Be(P.Write);
+        s.Assumed.Should().BeTrue();
+        s.AssumptionReason.Should().Be("round_cap");
+    }
+
+    [Test]
+    public void A_question_waits_until_it_is_answered()
+        => P.Initial().WaitTimeoutSeconds.Should().Be(WaitForHumanResponseActivity.NoTimeout);
+
+    [Test]
+    public void A_blocked_step_asks_the_person_and_there_is_no_step_cap()
+    {
+        var s = P.Advance(P.Initial(), WaitForDesktopStepActivity.OutcomeBlocked, null);
+        s.PendingWait!.ReasonCode.Should().Be("blocked");
+        P.ApplyHumanResponse(s, false, P.ChoiceRetry).Stage.Should().Be(P.Assess);
+
+        P.Advance(P.Initial() with { Steps = 10_000 }, Ok, Verdict(P.VerdictProceed)).Stage.Should().Be(P.Write);
     }
 
     [Test]
@@ -160,7 +184,7 @@ public class DesktopRequirementsPolicyTests
     }
 
     [Test]
-    public void Missing_verdict_retries_then_escalates()
+    public void Missing_verdict_retries_then_asks_the_person()
     {
         var s = P.Initial();
         for (var i = 0; i < P.MaxRetries; i++)
@@ -170,8 +194,11 @@ public class DesktopRequirementsPolicyTests
             s.IsRevision.Should().BeTrue();
         }
         s = P.Advance(s, Ok, "{\"status\":\"succeeded\"}");
-        s.Stage.Should().Be(P.Escalate);
-        P.TerminalDirective(s).ReasonCode.Should().Be("step_failed");
+        s.Stage.Should().Be(P.Assess);
+        s.PendingWait!.ReasonCode.Should().Be("step_failed");
+        var carried = P.ApplyHumanResponse(s, false, P.ChoiceRetry);
+        carried.Stage.Should().Be(P.Assess);
+        carried.Attempts.Should().BeEmpty();
     }
 
     [Test]

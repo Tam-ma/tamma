@@ -17,7 +17,9 @@ One part of a fanned-out **non-code** issue (docs, chore and the other non-code 
 
 `implement → verify ⇄ repair → complete`
 
-There is no `plan` and no `review`; `verify` success completes the child. Retry budgets, gate flags and the 40-receipt limit are the same as in the [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle#how-a-receipt-moves-the-cycle).
+There is no `plan` and no `review`; `verify` success completes the child. Attempt counts and gate flags are the same as in the [Desktop Issue Cycle](Workflow-Desktop-Issue-Cycle#how-a-receipt-moves-the-cycle). The 40-receipt limit applies to v1 only.
+
+A child cannot ask the person. When it is out of attempts or blocked it ends as `escalated`, and its parent carries on: the parent implements again with what the child left ([Work does not end unfinished](Workflow-Desktop-Issue-Cycle#work-does-not-end-unfinished)).
 
 ## How it is started
 
@@ -33,7 +35,7 @@ The client posts the parent's `next-step` with the children's results. The bridg
 
 ## Outputs
 
-`brainOutcome`: `completed`, `escalated` or `halted`. The parent moves on only if every child is `completed`.
+`brainOutcome`: `completed`, `escalated` or `halted`. The parent moves to `verify` only if every child is `completed`. An `escalated` child makes a v2 parent implement again; a `halted` (cancelled) child ends the parent with `child_not_completed`.
 
 ## Events
 

@@ -128,9 +128,45 @@ public class DesktopTriagePolicyTests
     }
 
     [Test]
-    public void Failing_step_ends_with_error_label_and_failing_label_write_escalates()
+    public void Failing_step_asks_the_person_and_carries_on_or_stops_with_the_error_label()
     {
-        var s = To(Start(), (Ok, null), (Fail, null), (Fail, null), (Fail, null));
+        var asked = To(Start(), (Ok, null), (Fail, null), (Fail, null), (Fail, null));
+        asked.Stage.Should().Be(P.Context);
+        asked.PendingWait!.ReasonCode.Should().Be("step_failed");
+        asked.PendingWait.Options.Select(o => o.Id).Should().Equal("retry", "abort");
+        asked.PendingWait.TimeoutSeconds.Should().Be(WaitForHumanResponseActivity.NoTimeout);
+
+        var carried = P.ApplyHumanResponse(asked, false, "retry");
+        carried.Stage.Should().Be(P.Context);
+        carried.Attempts.Should().BeEmpty();
+        P.StepJsonFor(carried).Should().NotBeNull();
+
+        var stopped = P.ApplyHumanResponse(asked, false, "abort");
+        stopped.Stage.Should().Be(P.WriteLabels);
+        stopped.Labels.Should().Equal("tamma:error");
+    }
+
+    [Test]
+    public void Failing_cleanup_steps_ask_the_person_too()
+    {
+        var labels = To(Start() with { Stage = P.WriteLabels }, (Fail, null), (Fail, null), (Fail, null));
+        labels.IsTerminal.Should().BeFalse();
+        labels.PendingWait!.ReasonCode.Should().Be("step_failed");
+        P.ApplyHumanResponse(labels, false, "retry").Stage.Should().Be(P.WriteLabels);
+        var gaveUp = P.ApplyHumanResponse(labels, false, "abort");
+        gaveUp.Stage.Should().Be(P.Unmark);
+        gaveUp.ReasonCode.Should().Be("labels_not_written");
+
+        var unmark = To(Start() with { Stage = P.Unmark }, (Fail, null), (Fail, null), (Fail, null));
+        unmark.IsTerminal.Should().BeFalse();
+        P.ApplyHumanResponse(unmark, false, "retry").Stage.Should().Be(P.Unmark);
+        P.ApplyHumanResponse(unmark, false, "abort").ReasonCode.Should().Be("marker_not_removed");
+    }
+
+    [Test]
+    public void V1_failing_step_ends_with_error_label_and_failing_label_write_escalates()
+    {
+        var s = To(Start("v1"), (Ok, null), (Fail, null), (Fail, null), (Fail, null));
         s.Stage.Should().Be(P.WriteLabels);
         s.Labels.Should().Equal("tamma:error");
 
@@ -155,9 +191,11 @@ public class DesktopTriagePolicyTests
         s.Stage.Should().Be(P.Unmark);
         P.Advance(s, Ok, null).Stage.Should().Be(P.Halt);
 
-        s = P.Advance(Start() with { Stage = P.Context, Steps = P.MaxSteps }, Ok, null);
+        // The step cap is for v1 clients only.
+        s = P.Advance(Start("v1") with { Stage = P.Context, Steps = P.MaxSteps }, Ok, null);
         s.Stage.Should().Be(P.WriteLabels);
         P.Advance(s, Ok, null).Stage.Should().Be(P.Unmark);
+        P.Advance(Start() with { Stage = P.Context, Steps = P.MaxSteps * 10 }, Ok, null).Stage.Should().Be(P.Score);
     }
 
     [Test]

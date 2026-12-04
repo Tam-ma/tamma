@@ -41,9 +41,9 @@ The issue cycle is the general flow; coding happens in [Desktop Coding](Workflow
 - **Code** (`feature`, `ui-bug`, `backend-bug`, `security-bug`, or no kind label): every `implement` pass fans out to `desktop-coding` children. The first pass starts one child, or one per part when the issue is fanned out. After `review` or `accept` sends the work back, one child runs, with the findings in its task. The kind labels go to the child, so a bug task uses `implement-fix`.
 - **Not code** (`docs`, `chore`, `design`, `investigation`, `question`, `test`): the single `implement` step, unchanged.
 
-When every child is `completed`, the parent moves to `verify` to check the integrated change. If a child escalates (for example `needs_debug`), the parent escalates with `child_not_completed`. The child's own escalation tells the client why.
+When every child is `completed`, the parent moves to `verify` to check the integrated change. If a child gives up (it escalates, for example with `needs_debug`), the parent does not end. On v2 it counts one `implement` attempt and implements again with what is there: a code task starts one `desktop-coding` child as a revision, any other task runs the `implement` step in the parent. The child's own escalation tells the client why. A v1 parent still escalates with `child_not_completed`.
 
-The owning seat can cancel a child on its own (`POST /workflows/cancel`). The child ends as `halted`, and the parent's fan-in takes it as not completed, so the parent escalates instead of waiting. Cancelling the parent ends the parent and every unfinished child.
+The owning seat can cancel a child on its own (`POST /workflows/cancel`). The child ends as `halted`, and the parent's fan-in takes it as not completed, so the parent escalates with `child_not_completed` instead of waiting: the person cancelled part of the work. Cancelling the parent ends the parent and every unfinished child.
 
 ### Fan-out
 
@@ -56,10 +56,11 @@ An issue labelled `fanout`, `epic` or `tamma:fanout` splits the first `implement
 | Receipt outcome | Next |
 |-----------------|------|
 | `Succeeded` | `plan → implement`, `implement → verify`, `repair → verify`, `verify → sync`, `sync → verify` if the branch changed and `sync → review` otherwise, `review → accept`, then the delivery stages in v2 or completion in v1 |
-| `NeedsRevision` or `Failed` | Retry the stage while its budget lasts (`verify` failure goes to `repair`, `review` revision goes to `implement`). When retries run out, a v2 root can pause for guidance. Otherwise the run escalates. |
-| `Blocked` | A v2 root can pause for guidance, up to two escalations. A child or a v1 root escalates immediately. |
-| Fan-in not all `completed` | Escalate (`child_not_completed`) |
-| More than 40 receipts | Halt (`step_budget_exhausted`) |
+| `NeedsRevision` or `Failed` | Go to the stage that can fix it, with what failed in the brief (`verify` failure goes to `repair`, `review` revision goes to `implement`, anything else runs again). See [Work does not end unfinished](#work-does-not-end-unfinished) for what happens when the attempts run out. |
+| `Blocked` | v2 root: ask the person, then carry on from the answer. A child or a v1 root escalates. |
+| Fan-in with a child that gave up | v2: implement again (see above). v1: escalate (`child_not_completed`) |
+| Fan-in with a halted (cancelled) child | Escalate (`child_not_completed`) |
+| More than 40 receipts | v1 only: halt (`step_budget_exhausted`). v2 has no step cap. |
 
 A receipt with `status = succeeded` but `tests_passed`, `lint_passed` or `review_approved` set to `false` counts as `NeedsRevision`. An unreadable receipt counts as `Failed` (`apps/tamma-elsa/src/Tamma.Activities/BrainCell/WaitForDesktopStepActivity.cs:188`). On a retry the brief includes the previous receipt's notes.
 
@@ -75,11 +76,29 @@ Desktop sends the status and the four `acceptance` counts (`criteria`, `met`, `u
 | `succeeded` with any unmet or untested | Treated as `NeedsRevision` |
 | `succeeded` with no counts or 0 criteria | Treated as `Blocked`: with no criteria a person decides |
 | `NeedsRevision` (gaps) | Back to `implement`. The brief says to fix the gaps in `acceptance.json`. Spends the `review` budget, shared with review rework |
-| `Blocked` or budget spent | v2: pauses with **send back / stop**. When the reviewer is unsure and the counts show every criterion met, the user can also choose **accept**. v1: escalates |
+| `Blocked`, or out of attempts again after a re-plan | v2: pauses with **send back / stop**. When the reviewer is unsure and the counts show every criterion met, the user can also choose **accept**. v1: escalates |
+
+## Work does not end unfinished
+
+On a v2 root the cycle never ends unfinished work on its own. The numbers in the stage table are no longer limits on the work; they say when a stage is making no progress.
+
+1. A step that is not done goes to the stage that can fix it, with the previous receipt's notes in the brief.
+2. When the same stage has used its attempts, the cycle goes back to `plan`. The plan brief says which stage kept failing and quotes the last result. All attempt counts start over, and a plan decision (`plan-approval`) is asked again. A new plan cannot fix a failing `plan` step or a failing delivery action (`push`, `open_pull_request`, `merge`), so those skip this step and ask the person.
+3. When a stage runs out of attempts again after that re-plan, the cycle asks the person: `await_human`, kind `escalation`, reason `retries_exhausted` or `step_failed`, with the stage and the last result in the question. The choices are `retry` (continue, with the answer in the next brief; after a moving base the cycle verifies first) and `abort` (stop this work). After `retry` the counts start over, and the next time a stage is stuck the cycle re-plans first again.
+4. `Blocked` asks the person the same way (reason `blocked`), every time. There is no limit on how often the person is asked.
+5. A moving base branch (`sync` keeps reporting `changed`) follows the same steps 2 and 3.
+
+The only ends are:
+
+- `complete` (or `not_delivered`, when the person's rules deny every delivery action);
+- the person choosing `abort` at a question, or cancelling;
+- the gateway closing a run whose client was away for the whole suspension window (`wait_expired`).
+
+**v1 clients** cannot be shown a question, so they keep the old ends: `retries_exhausted`, `step_failed`, `blocked`, `child_not_completed` and `step_budget_exhausted`.
 
 ## Delivery and decisions
 
-A v2 root can pause for a plan decision, action approval, or guidance on an escalation. It returns `await_human` with a wait ID and the available choices. The client submits its decision to `POST /internal/brain/v1/workflows/respond`. The decision wait defaults to one hour. A child escalates if a step requests approval.
+A v2 root can pause for a plan decision, action approval, or guidance on an escalation. It returns `await_human` with a wait ID and the available choices. The client submits its decision to `POST /internal/brain/v1/workflows/respond`. A question waits until it is answered: there is no timeout unless the issue has a `wait-timeout:N` label or the Init Cycle activity sets one in Studio; only then does an unanswered wait halt with `wait_expired`. One limit remains: [run retention](Brain-Cell-Model#run-retention) deletes a run that sat idle past its retention window, and a question answered after that finds no run. A child escalates if a step requests approval.
 
 A denied or skipped push or pull request falls back to local merge. If the merge is denied and a pull request is already open, the cycle completes with that delivery. If no pull request was opened, it returns `not_delivered`.
 

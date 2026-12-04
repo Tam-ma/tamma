@@ -77,11 +77,20 @@ public sealed record DesktopCycleState
     /// <summary>Monotonic wait sequence for generating unique wait ids within this run.</summary>
     public int WaitSeq { get; init; }
 
-    /// <summary>How many escalation waits have already been offered on this run (bounded to prevent infinite loops).</summary>
+    /// <summary>How many times the person answered a "not done" question on this work (a count, not a limit).</summary>
     public int HumanEscalations { get; init; }
 
-    /// <summary>Default wait timeout in seconds (configurable on the activity in Studio or via wait-timeout:N label).</summary>
-    public int HumanWaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+    /// <summary>
+    /// A stage ran out of attempts and the cycle went back to plan. Cleared when the person answers.
+    /// While set, the next stage that runs out of attempts asks the person instead of planning again.
+    /// </summary>
+    public bool Replanned { get; init; }
+
+    /// <summary>
+    /// Wait timeout in seconds. Default: no timeout, a question waits until it is answered.
+    /// A number comes only from the activity in Studio or a <c>wait-timeout:N</c> label.
+    /// </summary>
+    public int HumanWaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.NoTimeout;
 
     /// <summary>True once a plan decision wait has been approved.</summary>
     public bool PlanApproved { get; init; }
@@ -122,9 +131,22 @@ public sealed record DesktopCycleState
 ///   Done (Succeeded) → advance to next stage
 ///   NeedsApproval    → pause on durable Elsa bookmark (await_human) with {id, label} options
 ///   Denied           → stage fallback (push/open_pull_request → merge; merge → complete if PR opened, else not_delivered)
-/// Escalation / Blocked (v2 root):
-///   pause on durable Elsa bookmark (await_human) so Desktop can answer auto or via user;
-///   expiry → terminal Halt (wait_expired on v2, run_expired on v1); abort → terminal Escalate.
+/// Work does not end unfinished on its own (v2 root). The only ends are complete, the person
+/// stopping it (abort at a question, or cancel), and a delivery action the person's rules deny:
+///   step not done (needs_revision / failed) → the stage that can fix it, with what failed
+///   same stage out of attempts (<see cref="MaxRetriesFor"/>) → back to plan with the failure history
+///     (a plan step or a delivery action that keeps failing asks the person directly)
+///   out of attempts again after that re-plan → ask the person (await_human); the answer goes
+///     into the next brief, the counters start over, and the cycle carries on
+///   blocked → ask the person, carry on from the answer
+///   a fan-out child gave up (escalated) → implement again with what is there (same ladder);
+///     a halted child (the person cancelled it) still ends the parent with child_not_completed
+///   no step cap, and a question waits until answered (no timeout unless one was set)
+/// v1 clients cannot be asked: they keep the old ends (retries_exhausted, step_failed, blocked,
+///   child_not_completed, step_budget_exhausted). A desktop-subtask child also still ends when it
+///   is out of attempts or blocked; its parent carries on from there.
+/// The gateway closing a run whose client was away for the whole suspension window still ends it
+///   (wait_expired / run_expired).
 /// </code>
 /// </summary>
 public static class DesktopCyclePolicy
@@ -148,9 +170,8 @@ public static class DesktopCyclePolicy
     public const string Escalate = "@escalate";
     public const string Halt = "@halt";
 
-    /// <summary>Hard ceiling on receipts per instance (well under the gateway's own budget).</summary>
+    /// <summary>Ceiling on receipts per instance for v1 clients only. v2 work has no step cap.</summary>
     public const int MaxSteps = 40;
-    public const int MaxHumanEscalations = 2;
 
     public const int DefaultFanOutWidth = 2;
     public const int MaxFanOutWidth = 8; // tamma-brain MAX_PENDING_CHILDREN
@@ -164,13 +185,13 @@ public static class DesktopCyclePolicy
     public static DesktopCycleState Initial(
         string issueJson,
         bool isChild,
-        int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.DefaultTimeoutSeconds,
+        int defaultHumanWaitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout,
         string? protocolVersion = null)
     {
         var issue = ParseIssue(issueJson);
         var defaultTimeout = defaultHumanWaitTimeoutSeconds > 0
             ? Math.Clamp(defaultHumanWaitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
-            : WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+            : WaitForHumanResponseActivity.NoTimeout;
         var labelTimeout = WaitTimeoutSecondsFor(issue.Labels);
         var normalizedProtocol = string.Equals(protocolVersion, "v2", StringComparison.OrdinalIgnoreCase)
             ? "v2"
@@ -449,7 +470,7 @@ public static class DesktopCyclePolicy
             PendingWait = null,
         };
 
-        if (next.Steps > MaxSteps)
+        if (!s.IsV2 && next.Steps > MaxSteps)
             return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
@@ -457,10 +478,17 @@ public static class DesktopCyclePolicy
                 "Client suspension window expired before resume.");
 
         if (wasFanOut)
-            return outcome == WaitForDesktopStepActivity.OutcomeSucceeded
-                ? next with { Stage = Verify }
-                : Terminal(next, Escalate, "child_not_completed",
+        {
+            if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
+                return next with { Stage = Verify };
+            // Blocked at fan-in means a child was halted: the person cancelled it (or its client went
+            // away). That stays an end, like the old v1 behaviour for any child that did not complete.
+            if (!s.IsV2 || outcome == WaitForDesktopStepActivity.OutcomeBlocked)
+                return Terminal(next, Escalate, "child_not_completed",
                     "At least one sub-workflow did not complete, so the parts cannot be merged.");
+            // A child that gave up: the parent carries on and implements again with what is there.
+            return NotDone(s, next with { LastNotes = ChildNotCompletedNote }, "child_not_completed");
+        }
 
         switch (outcome)
         {
@@ -487,14 +515,10 @@ public static class DesktopCyclePolicy
                 if (s.Stage == Sync && ChangedOf(receiptJson))
                 {
                     var used = s.Attempts.GetValueOrDefault(Verify) + 1;
-                    if (used > MaxRetriesFor(Verify))
-                        return Terminal(next, Escalate, "retries_exhausted",
-                            "The base branch kept moving or verification exhausted its retry budget.");
-                    return next with
-                    {
-                        Stage = Verify,
-                        Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used },
-                    };
+                    var counted = next with { Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used } };
+                    return used > MaxRetriesFor(Verify)
+                        ? OutOfAttempts(s, counted, "retries_exhausted", used)
+                        : counted with { Stage = Verify };
                 }
 
                 return next with
@@ -545,7 +569,8 @@ public static class DesktopCyclePolicy
 
             case WaitForDesktopStepActivity.OutcomeBlocked:
             {
-                if (!s.IsV2 || s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
+                // v1 cannot be asked; a child hands back to its parent, which carries on.
+                if (!s.IsV2 || s.IsChild)
                     return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
 
                 return PauseForDecision(
@@ -555,54 +580,93 @@ public static class DesktopCyclePolicy
                     actionKey: ActionKeyForStage(s.Stage),
                     question: s.Stage == Accept
                         ? "Final acceptance needs a decision on how to proceed."
-                        : $"Stage '{s.Stage}' reported it is blocked. Retry with guidance or abort?",
+                        : $"The {s.Stage} step is blocked.{LastResult(next.LastNotes)} What should Tamma do to get past it?",
                     options: EscalationOptionsFor(s.Stage, AcceptanceCountsOf(receiptJson) is
                         { Criteria: > 0, Met: var met, Unmet: 0, Untested: 0 } counts && met == counts.Criteria),
                     originalReason: "blocked");
             }
 
             default: // NeedsRevision, Failed (and anything unknown, fail-closed)
-            {
-                var key = BudgetKey(s.Stage);
-                var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
-                var attempts = new Dictionary<string, int>(s.Attempts) { [key] = used };
-                next = next with { Attempts = attempts };
-                if (used > MaxRetriesFor(s.Stage))
-                {
-                    var failed = outcome == WaitForDesktopStepActivity.OutcomeFailed;
-                    var reason = failed ? "step_failed" : "retries_exhausted";
-                    if (!s.IsV2 || s.IsChild || s.HumanEscalations >= MaxHumanEscalations)
-                    {
-                        return Terminal(next, Escalate, reason,
-                            $"The {s.Stage} stage did not succeed after {used} attempts.");
-                    }
-
-                    return PauseForDecision(
-                        next,
-                        kind: "escalation",
-                        reasonCode: reason,
-                        actionKey: ActionKeyForStage(s.Stage),
-                        question: s.Stage == Accept
-                            ? $"Final acceptance did not pass after {used} attempts. Send it back or stop?"
-                            : $"Stage '{s.Stage}' did not succeed after {used} attempts. Retry with guidance or abort?",
-                        options: EscalationOptionsFor(s.Stage),
-                        originalReason: reason);
-                }
-                return next with
-                {
-                    IsRevision = true,
-                    Stage = s.Stage switch
-                    {
-                        Verify => Repair,
-                        Review => Implement,
-                        // Gaps go back to implement; a failed acceptance step runs again.
-                        Accept when outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision => Implement,
-                        _ => s.Stage,
-                    },
-                };
-            }
+                return NotDone(s, next,
+                    outcome == WaitForDesktopStepActivity.OutcomeFailed ? "step_failed" : "retries_exhausted",
+                    acceptGaps: outcome == WaitForDesktopStepActivity.OutcomeNeedsRevision);
         }
     }
+
+    /// <summary>
+    /// The step is not done: count the attempt and send the work to the stage that can fix it,
+    /// with what failed in the next brief. Out of attempts → <see cref="OutOfAttempts"/>.
+    /// </summary>
+    private static DesktopCycleState NotDone(DesktopCycleState s, DesktopCycleState next, string reason, bool acceptGaps = true)
+    {
+        var key = BudgetKey(s.Stage);
+        var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
+        next = next with { Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used } };
+        if (used > MaxRetriesFor(s.Stage))
+            return OutOfAttempts(s, next, reason, used);
+        return next with
+        {
+            IsRevision = true,
+            Stage = s.Stage switch
+            {
+                Verify => Repair,
+                Review => Implement,
+                // Gaps go back to implement; a failed acceptance step runs again.
+                Accept when acceptGaps => Implement,
+                _ => s.Stage,
+            },
+        };
+    }
+
+    /// <summary>
+    /// The same stage kept failing (no progress). v2 root: back to plan with the failure history;
+    /// if a re-plan already happened since the person last answered, ask the person. Never an end.
+    /// v1 cannot be asked and a child hands back to its parent: both keep the old end.
+    /// </summary>
+    private static DesktopCycleState OutOfAttempts(DesktopCycleState s, DesktopCycleState next, string reason, int used)
+    {
+        if (!s.IsV2 || s.IsChild)
+            return Terminal(next, Escalate, reason, $"The {s.Stage} stage did not succeed after {used} attempts.");
+
+        // A new plan cannot fix a failing plan step or a failing delivery action: those ask directly.
+        var planCanHelp = s.Stage is not (Plan or Push or OpenPr or Merge);
+        if (!s.Replanned && planCanHelp)
+            return next with
+            {
+                Stage = Plan,
+                IsRevision = true,
+                Replanned = true,
+                PlanApproved = false,
+                Attempts = new Dictionary<string, int>(),
+                LastNotes = Truncate(
+                    $"The {s.Stage} stage did not succeed after {used} attempts, so the plan has to change. "
+                    + "Write a new plan that avoids this failure; keep the work that is already good."
+                    + (next.LastNotes == AcceptGapNote ? " The gaps are listed in the run folder's acceptance.json." : LastResult(next.LastNotes)),
+                    2_000),
+            };
+
+        return PauseForDecision(
+            next,
+            kind: "escalation",
+            reasonCode: reason,
+            actionKey: ActionKeyForStage(s.Stage),
+            question: s.Stage == Accept
+                ? $"Final acceptance still does not pass after {used} attempts and a new plan. Send it back with your guidance, or stop?"
+                : $"The {s.Stage} stage is still not done after {used} attempts"
+                  + (planCanHelp ? " and a new plan." : ".")
+                  + LastResult(next.LastNotes) + " What should Tamma do differently?",
+            options: EscalationOptionsFor(s.Stage),
+            originalReason: reason);
+    }
+
+    public const string ChildNotCompletedNote =
+        "At least one part of the work did not complete. Check what is there, finish the unfinished parts, and keep the parts that are done.";
+
+    /// <summary>The last receipt's notes, quoted into a re-plan brief or a question (empty when none).</summary>
+    private static string LastResult(string? notes)
+        => string.IsNullOrWhiteSpace(notes) || notes == AcceptGapNote
+            ? string.Empty
+            : $" Last result: \"{Truncate(notes.Trim(), 500)}\".";
 
     // ── Where a human/auto response (or expiry) leads ───────────────────
 
@@ -677,20 +741,27 @@ public static class DesktopCyclePolicy
             case "escalation":
                 if (s.Stage == Accept && normalized == "accept" && wait.Options.Any(o => o.Id == normalized))
                     return cleared with { IsRevision = false, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) };
-                if (s.Stage == Accept && normalized == "revise")
-                    return cleared with { HumanEscalations = s.HumanEscalations + 1, IsRevision = true, Stage = Implement };
-                if (normalized == "retry")
+                // The person answered: the counters start over and the cycle carries on from the answer.
+                var answered = cleared with
                 {
-                    var key = BudgetKey(s.Stage);
-                    var attempts = new Dictionary<string, int>(s.Attempts) { [key] = 0 };
-                    return cleared with
+                    Attempts = new Dictionary<string, int>(),
+                    Replanned = false,
+                    HumanEscalations = s.HumanEscalations + 1,
+                    IsRevision = true,
+                };
+                if (s.Stage == Accept && normalized == "revise")
+                    return answered with { Stage = Implement };
+                if (normalized == "retry")
+                    return answered with
                     {
-                        Attempts = attempts,
-                        HumanEscalations = s.HumanEscalations + 1,
-                        IsRevision = true,
-                        Stage = s.Stage == Verify ? Repair : s.Stage,
+                        Stage = s.Stage switch
+                        {
+                            Verify => Repair,
+                            // The base moved since the last verify: verify before sync and review.
+                            Sync => Verify,
+                            _ => s.Stage,
+                        },
                     };
-                }
                 return Terminal(cleared, Escalate, wait.OriginalReasonCode ?? "user_aborted",
                     $"Escalation at stage '{s.Stage}' ended with choice '{normalized}'.");
 
@@ -843,7 +914,7 @@ public static class DesktopCyclePolicy
 
     // ── Helpers ─────────────────────────────────────────────────────────
 
-    /// <summary>Verify and repair share one budget so a verify ⇄ repair loop cannot run forever.</summary>
+    /// <summary>Verify and repair share one attempt count, so a verify ⇄ repair loop reaches the re-plan.</summary>
     /// <summary>Acceptance gaps spend the review budget (one rework budget for both).</summary>
     public static string BudgetKey(string stage) => stage switch
     {
@@ -870,14 +941,14 @@ public static class DesktopCyclePolicy
         if (stage != Accept)
             return new[]
             {
-                new DesktopWaitOption("retry", "Retry stage with guidance"),
-                new DesktopWaitOption("abort", "Abort run"),
+                new DesktopWaitOption("retry", "Continue with my answer"),
+                new DesktopWaitOption("abort", "Stop this work"),
             };
 
         var options = new List<DesktopWaitOption>();
         if (canAccept) options.Add(new DesktopWaitOption("accept", "Accept the change"));
         options.Add(new DesktopWaitOption("revise", "Send it back to implement"));
-        options.Add(new DesktopWaitOption("abort", "Stop the run"));
+        options.Add(new DesktopWaitOption("abort", "Stop this work"));
         return options;
     }
 

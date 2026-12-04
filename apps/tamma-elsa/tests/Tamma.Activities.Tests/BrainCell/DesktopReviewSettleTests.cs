@@ -423,11 +423,31 @@ public class DesktopReviewSettleTests
     }
 
     [Test]
-    public void Debug_verify_rejections_past_the_cap_still_escalate()
+    public void Debug_verify_rejections_past_the_cap_do_not_settle_they_look_for_another_cause()
     {
         var s = AtFixReviewCap(rejectWith: "verify");
-        s.Stage.Should().Be(D.Escalate);
+        s.Stage.Should().Be(D.Hypothesize);
         s.Settle.Should().BeNull();
+    }
+
+    [Test]
+    public void A_blocked_settle_step_asks_the_person_and_retry_runs_the_settle_again()
+    {
+        var debug = D.Advance(AtFixReviewCap(), WaitForDesktopStepActivity.OutcomeBlocked, null);
+        debug.PendingWait!.ReasonCode.Should().Be("blocked");
+        var debugAgain = D.ApplyHumanResponse(debug, false, D.ChoiceRetry);
+        debugAgain.IsTerminal.Should().BeFalse("retry is the answer to the blocked question, not a settle answer");
+        debugAgain.Stage.Should().Be(D.Settle);
+        D.StepJsonFor(debugAgain).Should().NotBeNull();
+
+        var coding = C.Advance(AtRedReviewOnLastGreenAttempt(), W.OutcomeNeedsRevision, ReviewRejected(r => C.ReceiptJsonFor(C.RedReview, r), Issue("i1", "minor", "style")));
+        DesktopReviewSettle.IsSettleStage(coding.Stage).Should().BeTrue();
+        var settleStage = coding.Stage;
+        coding = C.Advance(coding, WaitForDesktopStepActivity.OutcomeBlocked, null);
+        coding.PendingWait!.ReasonCode.Should().Be("blocked");
+        var codingAgain = C.ApplyHumanResponse(coding, false, "retry", null);
+        codingAgain.IsTerminal.Should().BeFalse();
+        codingAgain.Stage.Should().Be(settleStage);
     }
 
     // ── desktop-coding ──────────────────────────────────────────────────

@@ -228,7 +228,7 @@ public class BrainCellBridgeExecutionTests
         pushDirective.ActionKey.Should().Be("push");
         pushDirective.Options.Select(o => o.Id).Should().Equal("approve", "skip", "deny");
         pushDirective.Options.Should().OnlyContain(o => !string.IsNullOrWhiteSpace(o.Label));
-        pushDirective.ExpiresAtMs.Should().BeGreaterThan(_clock.GetUtcNow().ToUnixTimeMilliseconds());
+        pushDirective.ExpiresAtMs.Should().Be(0, "a question waits until it is answered");
 
         // Calling next-step while paused on a human wait is rejected with 409.
         var wrongOp = await Bridge(b => b.NextStepAsync(NextRequest(waitPush, "push", Receipt(ReceiptStatus.Succeeded)), default));
@@ -714,7 +714,7 @@ public class BrainCellBridgeExecutionTests
     }
 
     [Test]
-    public async Task FanIn_WithAnEscalatedChild_EscalatesTheParent()
+    public async Task FanIn_WithAnEscalatedChild_ImplementsAgainInTheParent()
     {
         var start = await StartAsync("Add dark mode to every screen", labels: new() { "fanout" });
         var spawnResponse = await NextAsync(start, "plan", Receipt(ReceiptStatus.Succeeded));
@@ -741,9 +741,9 @@ public class BrainCellBridgeExecutionTests
             }
         }
 
+        // A child that gave up does not end the parent: it implements again with what is there.
         var r = await NextAsync(spawnResponse, "implement", Receipt(ReceiptStatus.Succeeded), outcomes);
-        r.Decision.Should().BeOfType<InternalCellDecision.Escalate>()
-            .Which.Directive.ReasonCode.Should().Be("child_not_completed");
+        ExpectExecute(r, "implement").Brief.Should().Contain(DesktopCyclePolicy.ChildNotCompletedNote);
     }
 
     [Test]

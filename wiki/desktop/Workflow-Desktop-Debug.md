@@ -45,7 +45,7 @@ The `intake`, `gather`, `instrument`, `reproduce`, `hypothesize`, `experiment`, 
 | `fix` | `error_handling`, `logging`, `tracing`, `regression_test`, `failure_path_tests` | all but `tracing` |
 | `verify` | `repro`, `logs`, `data`, `traces` | `repro` (unless there is no reproduction), `logs` |
 
-A status is `done`, `failed`, `unavailable` or `not_applicable`. A check that ran needs at least one command. A receipt that misses anything is sent back with the missing codes (for example `check:data` or `evidence_document`). After 3 tries in a row the run escalates with `evidence_missing`. The count resets when the stage makes progress.
+A status is `done`, `failed`, `unavailable` or `not_applicable`. A check that ran needs at least one command. A receipt that misses anything is sent back with the missing codes (for example `check:data` or `evidence_document`). After 3 tries in a row the run asks the person (reason `evidence_missing`, see [When the flow is stuck](#when-the-flow-is-stuck)). The count resets when the stage makes progress.
 
 A reviewer's "no" (`review_approved: false`) and a verify receipt with failing tests or lint are answers, not failed steps: they reopen the investigation or send the fix back. Hypothesis ids are opaque (`h1`…`h99`), so no text rides in them.
 
@@ -53,8 +53,12 @@ A reviewer's "no" (`review_approved: false`) and a verify receipt with failing t
 
 - **Reproduce.** If the bug does not reproduce, the stage runs again with a different approach. After 2 tries (`MaxReproAttempts`) the user picks: **more_info** (try again), **no_repro** (go on without a reproduction) or **escalate**.
 - **Hypothesize ⇄ experiment.** A confirmed hypothesis, with its evidence, goes to `root_cause`. If none is confirmed, a new round starts. After 4 rounds (`MaxRounds`) the user picks **more_info** (one more round) or **escalate**. A rejected root cause also starts a new round.
-- **Fix ⇄ verify ⇄ review.** Verify sends the fix back when it masks the symptom (`catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed`), does not change what the root-cause document names, fails the reproduction, the suite or lint, or a repro, log, data or trace check fails. Review can send it back too. After 3 sends (`MaxFixRounds`) a verify rejection escalates (`fix_masks_symptom` or `fix_rejected`); a review rejection is settled (see below).
+- **Fix ⇄ verify ⇄ review.** Verify sends the fix back when it masks the symptom (`catch_all`, `disabled_feature`, `skipped_test`, `weakened_test`, `symptom_suppressed`), does not change what the root-cause document names, fails the reproduction, the suite or lint, or a repro, log, data or trace check fails. Review can send it back too. After 3 sends (`MaxFixRounds`) a review rejection is settled (see below). A verify rejection means the cause may be wrong: the flow goes back to `hypothesize` for one more round, and if the fix is then sent back 3 more times it asks the person (reason `fix_masks_symptom` or `fix_rejected`).
 - **Intake questions.** At most 2 rounds, same shape as [Desktop Requirements](Workflow-Desktop-Requirements): **answer**, **proceed** or **escalate**.
+
+### When the flow is stuck
+
+The flow does not end unfinished on its own. A step that fails 3 times in a row (`step_failed`), keeps missing its evidence (`evidence_missing`), is `blocked`, or a fix that keeps being sent back, ends in a question to the person: `await_human`, kind `escalation`, with the options `retry` and `abort`. What the person adds stays on the computer; the cell gets only the choice. `retry` starts the counts over and runs the stage again. Only `abort` (or **escalate** at one of the other questions, or cancel) ends the flow. There is no step cap, and a question waits until it is answered.
 
 ## Settle a capped review
 
@@ -80,7 +84,7 @@ On the `Init Debug` activity:
 | `MaxRounds` | 4 | Hypothesis rounds before the user is asked (1–10). |
 | `MaxFixRounds` | 3 | Times the fix may be sent back (1–10). |
 | `MaxInstrumentRounds` | 2 | Instrumentation rounds for thin evidence (0–5). |
-| `WaitTimeoutSeconds` | 86400 | How long a wait stays open (60–86400). |
+| `WaitTimeoutSeconds` | -1 (none) | How long a wait stays open (60–86400). By default a question waits until it is answered. |
 
 ## How it ends
 
@@ -88,10 +92,8 @@ On the `Init Debug` activity:
 |---|---|---|
 | Complete | `complete` with a body | Review approved. The body carries the root-cause document (`document`), the fix (`fix`) and the regression test (`regression_test`, absent without a reproduction), each as kind, sha256 and size. |
 | Escalate | `escalate` (`needs_person`) | The user chose escalate. |
-| Escalate | `escalate` (`fix_masks_symptom`, `fix_rejected`) | The fix kept being sent back. |
-| Escalate | `escalate` (`step_failed`, `evidence_missing`, `blocked`) | A step failed 3 times, kept missing its evidence, or was blocked. |
-| Halt | `halt` (`wait_expired`) | A wait or a step expired. |
-| Halt | `halt` (`step_budget_exhausted`) | More than 60 steps. |
+| Escalate | `escalate` (`fix_masks_symptom`, `fix_rejected`, `step_failed`, `evidence_missing`, `blocked`) | The user chose `abort` at the question for that reason. |
+| Halt | `halt` (`wait_expired`) | The gateway closed a run whose client was away for the whole suspension window, or a wait with a set timeout ran out. |
 | Halt | `halt` (`cancelled`) | The owning seat called `POST /workflows/cancel`. |
 
 ## Resume after a restart

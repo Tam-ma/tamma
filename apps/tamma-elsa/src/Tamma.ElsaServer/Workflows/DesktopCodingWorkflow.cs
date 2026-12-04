@@ -46,7 +46,7 @@ public class DesktopCodingWorkflow : WorkflowBase
         var waitReasonCodeVar = builder.WithVariable<string?>("PendingWaitReasonCode", null).Persisted();
         var waitQuestionVar = builder.WithVariable<string?>("PendingWaitQuestion", null).Persisted();
         var waitOptionsVar = builder.WithVariable<string?>("PendingWaitOptionsJson", null).Persisted();
-        var waitTimeoutVar = builder.WithVariable<int>("PendingWaitTimeoutSeconds", WaitForHumanResponseActivity.DefaultTimeoutSeconds).Persisted();
+        var waitTimeoutVar = builder.WithVariable<int>("PendingWaitTimeoutSeconds", WaitForHumanResponseActivity.NoTimeout).Persisted();
         var waitActionKeyVar = builder.WithVariable<string?>("PendingWaitActionKey", null).Persisted();
         var humanChoiceVar = builder.WithVariable<string?>("LastHumanChoice", null).Persisted();
         var humanAnswerVar = builder.WithVariable<string?>("LastHumanAnswer", null).Persisted();
@@ -57,7 +57,7 @@ public class DesktopCodingWorkflow : WorkflowBase
             Id = "InitCoding", Name = "Init Coding",
             MaxGreenAttempts = new Input<int>(DesktopCodingPolicy.DefaultMaxGreenAttempts),
             DebugWorkflowAvailable = new Input<bool>(ElsaBrainCellBridgeService.ChildWorkflows.ContainsKey(DesktopCodingPolicy.DebugWorkflowId)),
-            WaitTimeoutSeconds = new Input<int>(WaitForHumanResponseActivity.DefaultTimeoutSeconds),
+            WaitTimeoutSeconds = new Input<int>(WaitForHumanResponseActivity.NoTimeout),
             CodingStateJson = new Output<string>(stateVar),
         };
 

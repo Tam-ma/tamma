@@ -251,7 +251,7 @@ public class DesktopCodingBridgeTests
     }
 
     [Test]
-    public async Task A_coding_child_that_needs_debug_escalates_and_the_parent_reports_the_child_did_not_complete()
+    public async Task A_coding_child_that_needs_debug_escalates_and_the_parent_implements_again()
     {
         var start = await Bridge(b => b.StartAsync(Start(C.RootWorkflowId), default));
         var r = await NextAsync(start.Value!, C.Plan, new StepReceipt { Status = ReceiptStatus.Succeeded });
@@ -270,7 +270,9 @@ public class DesktopCodingBridgeTests
             StepSeq = 2, StageId = C.Implement, Receipt = new StepReceipt { Status = ReceiptStatus.Succeeded },
             Children = new() { new InternalChildResult { ElsaInstanceId = child.ElsaInstanceId, Outcome = ChildOutcome.Escalated } },
         }, default));
-        fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Which.Directive.ReasonCode.Should().Be("child_not_completed");
+        // The child gave up; the parent does not end. It runs the coding flow again as a revision.
+        var again = fanIn.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>().Subject.Body.Children;
+        again.Should().ContainSingle().Which.WorkflowId.Should().Be(P.WorkflowId);
     }
 
     // ── cancel a child run ──────────────────────────────────────────────
