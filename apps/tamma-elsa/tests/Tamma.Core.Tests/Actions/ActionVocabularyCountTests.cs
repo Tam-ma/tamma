@@ -133,7 +133,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void BackgroundActor_has_37_members()
+    public void BackgroundActor_has_38_members()
     {
         // 31 → 32 (Epic 31 P3, 2026-08-08): + CiCompletionPollerService — the
         // DG-5 durable CI completion poller (an IHostedService in Tamma.Api)
@@ -162,7 +162,8 @@ public class ActionVocabularyCountTests
         // 35 → 36 (Story 40-3b, 2026-11-07: + AgentRunWaitReconciler (Tamma.Api), the agent-run wait reconciler — an IHostedService, so automation machinery like every hosted service.)
         // 36 → 37 (Story 39-17, 2026-11-26: + OrchestratorAgentHost (Tamma.Api), the per-tenant orchestrator agent host.)
         // 36 → 37 (2026-12-01: + automation:desktop-cell-retention-service, Desktop-pool run retention — machinery).
-        Enum.GetValues<BackgroundActor>().Should().HaveCount(37);
+        // 37 → 38 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
+        Enum.GetValues<BackgroundActor>().Should().HaveCount(38);
     }
 
     [Test]
@@ -193,7 +194,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_308()
+    public void TotalCatalogMembers_is_309()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -256,7 +257,8 @@ public class ActionVocabularyCountTests
         // 302 → 306 — effect 113 → 116, agent-action 107 → 108 (project-setup).
         // 306 → 307 — agent-action 108 → 109 (desktop-coding: verify-change).
         // 307 → 308 (+ agent-action:review-prose).
-        ActionCatalog.All.Should().HaveCount(308);
-        ActionCatalog.ByKey.Should().HaveCount(308);
+        // 308 → 309 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
+        ActionCatalog.All.Should().HaveCount(309);
+        ActionCatalog.ByKey.Should().HaveCount(309);
     }
 }

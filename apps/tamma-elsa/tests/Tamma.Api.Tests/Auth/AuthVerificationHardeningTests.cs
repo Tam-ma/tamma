@@ -388,7 +388,7 @@ public class AuthVerificationHardeningTests
     {
         var user = await SeedVerifiedAsync("alice@example.com");
         using var cache = new MemoryCache(new MemoryCacheOptions());
-        var filter = new AccountStatusHubFilter(GateOver(cache));
+        var filter = new AccountStatusHubFilter(GateOver(cache), new LiveConnectionRegistry());
         var caller = new Mock<Microsoft.AspNetCore.SignalR.HubCallerContext>();
         caller.SetupGet(c => c.User).Returns(PrincipalFor(user.Id));
         caller.SetupGet(c => c.Features).Returns(new Microsoft.AspNetCore.Http.Features.FeatureCollection());
@@ -404,7 +404,7 @@ public class AuthVerificationHardeningTests
 
         await DeactivateAsync(user.Id);
         using var freshCache = new MemoryCache(new MemoryCacheOptions());
-        var act = async () => await new AccountStatusHubFilter(GateOver(freshCache)).InvokeMethodAsync(invocation, Next);
+        var act = async () => await new AccountStatusHubFilter(GateOver(freshCache), new LiveConnectionRegistry()).InvokeMethodAsync(invocation, Next);
 
         await act.Should().ThrowAsync<Microsoft.AspNetCore.SignalR.HubException>();
         ran.Should().Be(1, "the hub method did not run");

@@ -9,6 +9,7 @@ using Tamma.Api.Dtos.Audit;
 using Tamma.Api.Dtos.Orgs;
 using Tamma.Api.Services.Audit;
 using Tamma.Core.Audit;
+using Tamma.Core.Identity;
 using Tamma.Api.Services.Email;
 using Tamma.Api.Services.PromptStore;
 using Tamma.Api.Services.RateLimit;
@@ -648,37 +649,82 @@ public static class OrgEndpoints
         return Results.Ok(AuditChainVerifyResponse.From(scope, result));
     }
 
+    private const string InviteRefusedMessage = "Invalid or expired invite token";
+
+    /// <summary>
+    /// Accept an invite. Only the account the invite was sent to may accept
+    /// it: the caller's email, read from the account row (not from the token's
+    /// claims), must be verified and equal the invite's once both are
+    /// normalised. Everyone else gets the same answer as for a token that does
+    /// not exist, whatever state the invite is in, so the answer does not say
+    /// whether an invite exists. An invite with no address is refused for
+    /// everyone. Every branch emits one audit event carrying ids and an
+    /// outcome or reason — never the token or an address.
+    /// </summary>
     public static async Task<IResult> AcceptInvite(
         AcceptInviteRequest req,
         IInviteRepository inviteRepo,
         ITenantMembershipRepository membershipRepo,
         IUserRepository userRepo,
         IEventRepository events,
+        [FromServices] ISensitiveActionEmitter audit,
         ClaimsPrincipal principal)
     {
         var userId = ResolveUserId(principal);
         if (userId is null) return Results.Unauthorized();
 
-        if (string.IsNullOrWhiteSpace(req.Token))
-            return Results.BadRequest(new { error = "Invalid or expired invite token" });
+        var invite = string.IsNullOrWhiteSpace(req.Token)
+            ? null
+            : await inviteRepo.GetByTokenHashAsync(Convert.ToHexString(
+                    SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(req.Token)))
+                .ToLowerInvariant());
+        // Read the caller even when the token is unknown, so both refusals
+        // cost the same lookups.
+        var user = await userRepo.GetByIdAsync(userId.Value);
 
-        var tokenHash = Convert.ToHexString(
-            SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(req.Token)))
-            .ToLowerInvariant();
+        // Who is asking comes before what state the invite is in: a caller the
+        // invite was not sent to learns nothing about it.
+        var refusal = invite is null ? "unknown_token"
+            : user is null ? "account_not_found"
+            // Checked on the row just read: the access-token check may still
+            // be remembering this account as allowed.
+            : !user.IsActive || user.DeletedAt is not null ? "account_deactivated"
+            : !user.EmailVerified ? "email_unverified"
+            : !EmailNormalizer.TryNormalize(invite.Email, out var invitedEmail) ? "invite_without_email"
+            : !string.Equals(invitedEmail, EmailNormalizer.Normalize(user.Email), StringComparison.Ordinal)
+                ? "email_mismatch"
+            : null;
+        if (refusal is not null)
+        {
+            await EmitInviteAcceptAsync(
+                audit, SensitiveActionCatalog.TenantInviteAcceptRefused, userId.Value, invite, "reason", refusal);
+            return Results.BadRequest(new { error = InviteRefusedMessage });
+        }
 
-        var invite = await inviteRepo.GetByTokenHashAsync(tokenHash);
-        if (invite is null)
-            return Results.BadRequest(new { error = "Invalid or expired invite token" });
-        if (invite.AcceptedAt is not null)
+        // From here the caller is the invited account and may be told more.
+        if (invite!.AcceptedAt is not null)
+        {
+            await EmitInviteAcceptAsync(
+                audit, SensitiveActionCatalog.TenantInviteAcceptRefused, userId.Value, invite,
+                "reason", "already_accepted");
             return Results.BadRequest(new { error = "Invite has already been accepted" });
+        }
         if (invite.ExpiresAt < DateTime.UtcNow)
+        {
+            await EmitInviteAcceptAsync(
+                audit, SensitiveActionCatalog.TenantInviteAcceptRefused, userId.Value, invite,
+                "reason", "expired");
             return Results.BadRequest(new { error = "Invite has expired" });
+        }
 
         // Idempotent: already a member ⇒ mark accepted, return friendly message.
         var existingRole = await membershipRepo.GetRoleAsync(invite.TenantId, userId.Value);
         if (existingRole is not null)
         {
             await inviteRepo.AcceptAsync(invite.Id);
+            await EmitInviteAcceptAsync(
+                audit, SensitiveActionCatalog.TenantInviteAccepted, userId.Value, invite,
+                "outcome", "already_member");
             return Results.Ok(new
             {
                 tenantId = invite.TenantId,
@@ -691,8 +737,7 @@ public static class OrgEndpoints
         await inviteRepo.AcceptAsync(invite.Id);
 
         // Set as active tenant if user has none yet (finding 017).
-        var user = await userRepo.GetByIdAsync(userId.Value);
-        if (user is not null && (user.TenantId is null || user.TenantId.Value == Guid.Empty))
+        if (user!.TenantId is null || user.TenantId.Value == Guid.Empty)
         {
             await userRepo.UpdateActiveTenantAsync(userId.Value, invite.TenantId);
         }
@@ -702,6 +747,8 @@ public static class OrgEndpoints
             role = invite.Role,
             inviteId = invite.Id.ToString(),
         });
+        await EmitInviteAcceptAsync(
+            audit, SensitiveActionCatalog.TenantInviteAccepted, userId.Value, invite, "outcome", "joined");
 
         return Results.Ok(new
         {
@@ -709,6 +756,33 @@ public static class OrgEndpoints
             role = invite.Role,
             message = "You have joined the organization",
         });
+    }
+
+    /// <summary>One shape for both invite-acceptance events: the caller's id,
+    /// the invite and tenant ids when the token resolved, and one
+    /// outcome/reason pair. No token, no token hash, no address.</summary>
+    private static async Task EmitInviteAcceptAsync(
+        ISensitiveActionEmitter audit, string type, Guid userId, UserInvite? invite, string key, string value)
+    {
+        var tags = new Dictionary<string, string?>
+        {
+            ["userId"] = userId.ToString("D"),
+            [key] = value,
+            ["source"] = "orgs",
+        };
+        var data = new Dictionary<string, object?>
+        {
+            ["userId"] = userId.ToString("D"),
+            [key] = value,
+        };
+        if (invite is not null)
+        {
+            tags["inviteId"] = invite.Id.ToString("D");
+            tags["tenantId"] = invite.TenantId.ToString("D");
+            data["inviteId"] = invite.Id.ToString("D");
+            data["tenantId"] = invite.TenantId.ToString("D");
+        }
+        await audit.EmitAsync(SensitiveAction.ForPlatform(type, invite?.TenantId, userId, tags, data));
     }
 
     // Story 28-9: the original `OrgEndpoints.SwitchOrg` (Story 18-3) called

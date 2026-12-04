@@ -20,6 +20,18 @@ public readonly record struct AccountStatus(bool Refused, bool FromCache);
 public interface IAccountStatusGate
 {
     Task<AccountStatus> CheckAsync(Guid userId, CancellationToken ct = default);
+
+    /// <summary>
+    /// Records that a fresh read found the account refused, so the next check
+    /// refuses at once instead of when a remembered "allowed" expires.
+    /// </summary>
+    void MarkRefused(Guid userId) { }
+
+    /// <summary>
+    /// Drops any remembered answer for the account, so the next check reads
+    /// the account again (and refuses if it cannot).
+    /// </summary>
+    void Forget(Guid userId) { }
 }
 
 /// <summary>
@@ -32,9 +44,15 @@ public sealed class AccountStatusGate(IServiceScopeFactory scopes, IMemoryCache 
 {
     public static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(30);
 
+    public void MarkRefused(Guid userId) => cache.Set(KeyFor(userId), true, CacheFor);
+
+    public void Forget(Guid userId) => cache.Remove(KeyFor(userId));
+
+    private static string KeyFor(Guid userId) => "account-status:" + userId.ToString("N");
+
     public async Task<AccountStatus> CheckAsync(Guid userId, CancellationToken ct = default)
     {
-        var key = "account-status:" + userId.ToString("N");
+        var key = KeyFor(userId);
         if (cache.TryGetValue(key, out bool remembered))
             return new AccountStatus(remembered, FromCache: true);
 
@@ -92,9 +110,13 @@ public static class AccountStatusJwtEvents
 /// SignalR: the access token is only validated when a connection is opened,
 /// so a socket opened before a deactivation would keep working. This re-checks
 /// the account on every hub method call and drops the connection on refusal
-/// or when the account cannot be checked.
+/// or when the account cannot be checked. It also records each open
+/// connection in <see cref="LiveConnectionRegistry"/> so
+/// <see cref="LiveConnectionGuard"/> can close one that only receives and
+/// never calls a hub method.
 /// </summary>
-public sealed class AccountStatusHubFilter(IAccountStatusGate gate) : Microsoft.AspNetCore.SignalR.IHubFilter
+public sealed class AccountStatusHubFilter(IAccountStatusGate gate, LiveConnectionRegistry connections)
+    : Microsoft.AspNetCore.SignalR.IHubFilter
 {
     public async ValueTask<object?> InvokeMethodAsync(
         Microsoft.AspNetCore.SignalR.HubInvocationContext invocationContext,
@@ -109,14 +131,34 @@ public sealed class AccountStatusHubFilter(IAccountStatusGate gate) : Microsoft.
         Func<Microsoft.AspNetCore.SignalR.HubLifetimeContext, Task> next)
     {
         await EnsureAllowedAsync(context.Context);
-        await next(context);
+        // Tracked before the hub joins it to any group, so there is no moment
+        // where it can receive without being covered by the periodic check.
+        connections.Track(context.Context);
+        try
+        {
+            await next(context);
+        }
+        catch
+        {
+            // SignalR does not run OnDisconnectedAsync for a connection whose
+            // OnConnectedAsync threw.
+            connections.Untrack(context.Context.ConnectionId);
+            throw;
+        }
+    }
+
+    public async Task OnDisconnectedAsync(
+        Microsoft.AspNetCore.SignalR.HubLifetimeContext context,
+        Exception? exception,
+        Func<Microsoft.AspNetCore.SignalR.HubLifetimeContext, Exception?, Task> next)
+    {
+        connections.Untrack(context.Context.ConnectionId);
+        await next(context, exception);
     }
 
     private async Task EnsureAllowedAsync(Microsoft.AspNetCore.SignalR.HubCallerContext caller)
     {
-        var sub = caller.User?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Sub)?.Value
-            ?? caller.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
-        if (!Guid.TryParse(sub, out var userId)) return;
+        if (LiveConnectionRegistry.AccountIdOf(caller) is not { } userId) return;
 
         bool refused;
         AccountStatus status = default;

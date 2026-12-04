@@ -1568,7 +1568,10 @@ var jwtSecret = startup.JwtSecret;
 {
     builder.Services.AddSingleton<IJwtService, JwtService>();
     builder.Services.AddSingleton<IAccountStatusGate, AccountStatusGate>();
+    builder.Services.AddSingleton<LiveConnectionRegistry>();
     builder.Services.AddSingleton<AccountStatusHubFilter>();
+    // Closes the open SignalR connections of a deactivated or deleted account.
+    builder.Services.AddHostedService<LiveConnectionGuard>();
 
     builder.Services.AddAuthentication(options =>
     {
