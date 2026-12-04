@@ -170,7 +170,7 @@ public sealed class ReviewDocumentType : IDocumentType
           "issues": [
             {
               "severity": "critical | major | minor | suggestion",
-              "category": "what kind of issue this is",
+              "category": "security | safety | correctness | performance | maintainability | style | test | documentation | other",
               "description": "what is wrong",
               "suggestedFix": "the concrete change that resolves it"
             }
@@ -179,7 +179,9 @@ public sealed class ReviewDocumentType : IDocumentType
         Rules: a "diff" subject carries { "kind": "diff", "repository": "...", "prNumber": 12 }
         instead of documentId/documentType; every issue needs a "category" and a concrete
         "suggestedFix"; "decision" may NOT be "approve" while any issue has "severity":"critical"
-        (a blocking issue is unresolved — request changes or downgrade it).
+        (a blocking issue is unresolved — request changes or downgrade it). Only performance,
+        maintainability, style, test and documentation issues can be waived; security, safety,
+        correctness, other and any unlisted category are never waived.
         """;
 
     private static readonly IReadOnlyList<DocumentExample> s_examples = new[]

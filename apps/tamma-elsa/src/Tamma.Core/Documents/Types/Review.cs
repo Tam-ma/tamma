@@ -108,6 +108,35 @@ public static class ReviewSeverityExtensions
     public static bool IsBlocking(this ReviewSeverity severity) => severity == ReviewSeverity.Critical;
 
     /// <summary>
+    /// Whether an issue of this severity is still open (issue #634, matching the
+    /// Desktop). Fails closed: only <see cref="ReviewSeverity.Minor"/> and
+    /// <see cref="ReviewSeverity.Suggestion"/> (the server's nit tier) are not open.
+    /// </summary>
+    public static bool IsOpen(this ReviewSeverity severity) =>
+        severity is not (ReviewSeverity.Minor or ReviewSeverity.Suggestion);
+
+    /// <summary>
+    /// <see cref="IsOpen(ReviewSeverity)"/> for a raw severity string from either side
+    /// (server or Desktop). Fails closed: anything other than an explicit minor or nit
+    /// (or a server spelling of the nit tier) counts as open, including missing and
+    /// unknown values.
+    /// </summary>
+    public static bool IsOpen(string? severity)
+    {
+        var norm = (severity ?? string.Empty).Trim().ToLowerInvariant();
+        if (norm == "nit")
+            return false;
+        try
+        {
+            return ParseLegacy(norm).IsOpen();
+        }
+        catch (TammaError)
+        {
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Maps the legacy severity spellings the three baselines emit onto the closed
     /// enum (D2), case-insensitively: <c>style</c>/<c>info</c> →
     /// <see cref="ReviewSeverity.Suggestion"/>; <c>blocker</c> →
@@ -161,6 +190,39 @@ public sealed record ReviewSubject
 }
 
 /// <summary>
+/// The review issue category vocabulary shared with the Desktop contract
+/// (tam-ma/tamma-desktop#350, issue #634). <c>category</c> stays a free non-empty
+/// string on the wire (D10); this class names the known values and decides which
+/// categories may be waived.
+/// <list type="bullet">
+///   <item>Waivable: performance, maintainability, style, test, documentation.</item>
+///   <item>Protected: security, safety, correctness, other, and any unknown or missing
+///     category.</item>
+/// </list>
+/// </summary>
+public static class ReviewCategories
+{
+    /// <summary>The known categories, in contract order.</summary>
+    public static readonly IReadOnlyList<string> Known = new[]
+    {
+        "security", "safety", "correctness", "performance", "maintainability",
+        "style", "test", "documentation", "other",
+    };
+
+    private static readonly HashSet<string> s_waivable = new(StringComparer.Ordinal)
+    {
+        "performance", "maintainability", "style", "test", "documentation",
+    };
+
+    /// <summary>
+    /// True unless <paramref name="category"/> is one of the five waivable categories.
+    /// Unknown, blank and missing categories are protected (fail closed).
+    /// </summary>
+    public static bool IsProtected(string? category) =>
+        !s_waivable.Contains((category ?? string.Empty).Trim().ToLowerInvariant());
+}
+
+/// <summary>
 /// One issue raised by a review — severity + category + a concrete suggested fix
 /// (AC2). <see cref="File"/>/<see cref="Line"/> are optional location hints.
 /// </summary>
@@ -170,7 +232,15 @@ public sealed record ReviewIssue(
     [property: JsonPropertyName("description")] string Description,
     [property: JsonPropertyName("suggestedFix")] string SuggestedFix,
     [property: JsonPropertyName("file")] string? File = null,
-    [property: JsonPropertyName("line")] string? Line = null);
+    [property: JsonPropertyName("line")] string? Line = null)
+{
+    /// <summary>
+    /// A red flag: an open issue (<see cref="ReviewSeverityExtensions.IsOpen(ReviewSeverity)"/>)
+    /// in a protected category (<see cref="ReviewCategories.IsProtected"/>). A red flag is
+    /// never waived.
+    /// </summary>
+    public bool IsRedFlag() => Severity.IsOpen() && ReviewCategories.IsProtected(Category);
+}
 
 /// <summary>
 /// The unified review document (Story 39-4 keystone, AC2/AC3). Models a SINGLE

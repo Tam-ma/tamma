@@ -39,7 +39,7 @@ Reply with one JSON object of this shape:
       "file": "path/from/repo/root",
       "line": "12",
       "severity": "critical|major|minor|style",
-      "category": "bug|security|performance|convention|test-coverage",
+      "category": "bug|security|safety|performance|convention|test-coverage",
       "issue": "what is wrong",
       "fix": "the change that resolves it"
     }
