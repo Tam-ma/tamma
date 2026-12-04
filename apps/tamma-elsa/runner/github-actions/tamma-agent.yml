@@ -359,7 +359,7 @@ jobs:
               echo "## Verdict (required)"
               echo
               echo "End your answer with the JSON object the review prompt describes, and put nothing after it:"
-              echo '{"issues":[{"file":"path","line":"12","severity":"critical|major|minor|style","category":"bug|security|performance|convention|test-coverage","issue":"...","fix":"..."}],"summary":{"decision":"APPROVE|REQUEST_CHANGES","text":"...","filesReviewed":0,"issuesBySeverity":{"critical":0,"major":0,"minor":0,"style":0}}}'
+              echo '{"issues":[{"file":"path","line":"12","severity":"critical|major|minor|style","category":"bug|security|safety|performance|convention|test-coverage","issue":"...","fix":"..."}],"summary":{"decision":"APPROVE|REQUEST_CHANGES","text":"...","filesReviewed":0,"issuesBySeverity":{"critical":0,"major":0,"minor":0,"style":0}}}'
               echo "Use REQUEST_CHANGES whenever any critical or major issue remains. COMMENT is read as REQUEST_CHANGES."
             } > "$TAMMA_DIR/INSTRUCTIONS.md"
             exit 0
