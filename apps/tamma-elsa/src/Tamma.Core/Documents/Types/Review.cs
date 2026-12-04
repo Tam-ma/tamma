@@ -121,20 +121,9 @@ public static class ReviewSeverityExtensions
     /// (or a server spelling of the nit tier) counts as open, including missing and
     /// unknown values.
     /// </summary>
-    public static bool IsOpen(string? severity)
-    {
-        var norm = (severity ?? string.Empty).Trim().ToLowerInvariant();
-        if (norm == "nit")
-            return false;
-        try
-        {
-            return ParseLegacy(norm).IsOpen();
-        }
-        catch (TammaError)
-        {
-            return true;
-        }
-    }
+    public static bool IsOpen(string? severity) =>
+        (severity ?? string.Empty).Trim().ToLowerInvariant()
+            is not ("minor" or "nit" or "suggestion" or "style" or "info");
 
     /// <summary>
     /// Maps the legacy severity spellings the three baselines emit onto the closed

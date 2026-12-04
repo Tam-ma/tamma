@@ -46,6 +46,7 @@ public class ReviewCategoryTests
     [TestCase(ReviewSeverity.Major, true)]
     [TestCase(ReviewSeverity.Minor, false)]
     [TestCase(ReviewSeverity.Suggestion, false)]
+    [TestCase((ReviewSeverity)99, true)]
     public void Only_minor_and_nit_severities_are_not_open(ReviewSeverity severity, bool open) =>
         severity.IsOpen().Should().Be(open);
 
@@ -53,6 +54,10 @@ public class ReviewCategoryTests
     [TestCase("nit", false)]
     [TestCase("NIT", false)]
     [TestCase("suggestion", false)]
+    [TestCase("style", false)]
+    [TestCase("info", false)]
+    [TestCase(" minor ", false)]
+    [TestCase(" nit ", false)]
     [TestCase("blocking", true)]
     [TestCase("critical", true)]
     [TestCase("major", true)]
