@@ -297,7 +297,10 @@ public class WaitForDesktopStepActivity : Activity
         if (children.Any(c => c.Outcome != "completed")) return OutcomeFailed;
 
         // The parent receipt at fan-in is optional context; only an explicit non-success counts.
-        return string.IsNullOrWhiteSpace(receiptJson) ? OutcomeSucceeded : OutcomeForReceipt(receiptJson);
+        // Blocked at fan-in means only "a child was halted": a blocked parent receipt is a failed fan-in.
+        if (string.IsNullOrWhiteSpace(receiptJson)) return OutcomeSucceeded;
+        var own = OutcomeForReceipt(receiptJson);
+        return own == OutcomeBlocked ? OutcomeFailed : own;
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────

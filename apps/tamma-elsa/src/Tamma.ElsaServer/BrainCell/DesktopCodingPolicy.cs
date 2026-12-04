@@ -665,8 +665,6 @@ public static partial class DesktopCodingPolicy
             return Terminal(cleared, Halt, "wait_expired", "Nobody answered the debug hand-off in time.");
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
-        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
-            return AfterSettleAnswer(cleared, settle, s.PendingWait, choice);
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
             // The person answered a "not done" question: the counters start over and the run carries on.
@@ -678,6 +676,9 @@ public static partial class DesktopCodingPolicy
                 Attempts = new Dictionary<string, int>(),
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
             };
+        // A settle wait never offers retry, so this comes after the "not done" answer above.
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
+            return AfterSettleAnswer(cleared, settle, s.PendingWait, choice);
         return c switch
         {
             "retry" when string.IsNullOrWhiteSpace(answer) => NeedsDebugWait(cleared, "A retry needs the root cause as its answer. "),

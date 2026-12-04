@@ -84,7 +84,7 @@ On a v2 root the cycle never ends unfinished work on its own. The numbers in the
 
 1. A step that is not done goes to the stage that can fix it, with the previous receipt's notes in the brief.
 2. When the same stage has used its attempts, the cycle goes back to `plan`. The plan brief says which stage kept failing and quotes the last result. All attempt counts start over, and a plan decision (`plan-approval`) is asked again. A new plan cannot fix a failing `plan` step or a failing delivery action (`push`, `open_pull_request`, `merge`), so those skip this step and ask the person.
-3. When a stage runs out of attempts again after that re-plan, the cycle asks the person: `await_human`, kind `escalation`, reason `retries_exhausted` or `step_failed`, with the stage and the last result in the question. The choices are `retry` (continue, with the answer in the next brief) and `abort` (stop this work). After `retry` the counts start over, and the next time a stage is stuck the cycle re-plans first again.
+3. When a stage runs out of attempts again after that re-plan, the cycle asks the person: `await_human`, kind `escalation`, reason `retries_exhausted` or `step_failed`, with the stage and the last result in the question. The choices are `retry` (continue, with the answer in the next brief; after a moving base the cycle verifies first) and `abort` (stop this work). After `retry` the counts start over, and the next time a stage is stuck the cycle re-plans first again.
 4. `Blocked` asks the person the same way (reason `blocked`), every time. There is no limit on how often the person is asked.
 5. A moving base branch (`sync` keeps reporting `changed`) follows the same steps 2 and 3.
 
@@ -98,7 +98,7 @@ The only ends are:
 
 ## Delivery and decisions
 
-A v2 root can pause for a plan decision, action approval, or guidance on an escalation. It returns `await_human` with a wait ID and the available choices. The client submits its decision to `POST /internal/brain/v1/workflows/respond`. A question waits until it is answered: there is no timeout unless the issue has a `wait-timeout:N` label or the Init Cycle activity sets one in Studio; only then does an unanswered wait halt with `wait_expired`. A child escalates if a step requests approval.
+A v2 root can pause for a plan decision, action approval, or guidance on an escalation. It returns `await_human` with a wait ID and the available choices. The client submits its decision to `POST /internal/brain/v1/workflows/respond`. A question waits until it is answered: there is no timeout unless the issue has a `wait-timeout:N` label or the Init Cycle activity sets one in Studio; only then does an unanswered wait halt with `wait_expired`. One limit remains: [run retention](Brain-Cell-Model#run-retention) deletes a run that sat idle past its retention window, and a question answered after that finds no run. A child escalates if a step requests approval.
 
 A denied or skipped push or pull request falls back to local merge. If the merge is denied and a pull request is already open, the cycle completes with that delivery. If no pull request was opened, it returns `not_delivered`.
 

@@ -206,6 +206,26 @@ public class DesktopCycleKeepGoingTests
     }
 
     [Test]
+    public void Retry_after_a_moving_base_verifies_before_it_reviews()
+    {
+        var s = At(P.Sync) with { Replanned = true, Attempts = new Dictionary<string, int> { [P.Verify] = P.MaxRetriesFor(P.Verify) } };
+        s = P.Advance(s, W.OutcomeSucceeded, "{\"status\":\"succeeded\",\"changed\":true}");
+        s.PendingWait!.ReasonCode.Should().Be("retries_exhausted");
+
+        s = P.ApplyHumanResponse(s, false, "retry", "the base is quiet now");
+        s.Stage.Should().Be(P.Verify, "the last base change was never verified");
+        P.Advance(s, W.OutcomeSucceeded, null).Stage.Should().Be(P.Sync);
+    }
+
+    [Test]
+    public void A_blocked_parent_receipt_at_fan_in_is_not_a_halted_child()
+    {
+        var done = new[] { new DesktopChildResult("a", "completed") };
+        W.OutcomeForFanIn("{\"status\":\"blocked\"}", done, new[] { "a" }).Should().Be(W.OutcomeFailed);
+        W.OutcomeForFanIn(null, new[] { new DesktopChildResult("a", "halted") }, new[] { "a" }).Should().Be(W.OutcomeBlocked);
+    }
+
+    [Test]
     public void A_question_has_a_deadline_only_when_the_issue_asks_for_one()
     {
         P.Initial("{\"title\":\"t\"}", false, protocolVersion: "v2").HumanWaitTimeoutSeconds

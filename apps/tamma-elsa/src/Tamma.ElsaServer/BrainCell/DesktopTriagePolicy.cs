@@ -341,7 +341,12 @@ public static class DesktopTriagePolicy
         {
             // The answer to a "step keeps failing" question: carry on with the counters starting over, or stop.
             "retry" => cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() },
-            "abort" => Fail(cleared, "step_failed"),
+            "abort" => s.Stage switch
+            {
+                Unmark => Terminal(cleared, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
+                WriteLabels => Go(cleared with { ReasonCode = "labels_not_written" }, Unmark),
+                _ => Fail(cleared, "step_failed"),
+            },
             "answer" or "answered" => Go(cleared, Fold),
             "needs-human" or "needs_human" => ToLabels(cleared, "user_asked_for_human"),
             // skip (and anything else): carry on with the issue as written and note it.
@@ -434,12 +439,13 @@ public static class DesktopTriagePolicy
         var attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used };
         var next = s with { Attempts = attempts, IsRevision = true };
         if (used <= MaxRetries) return next;
+        // v2: ask the person and carry on from the answer, cleanup steps included.
+        if (s.IsV2) return AskStepFailing(next);
+        // v1 cannot be asked: fail closed as before.
         return s.Stage switch
         {
             Unmark => Terminal(next, Escalate, "marker_not_removed", "Triage could not remove the tracker marker."),
             WriteLabels => Go(next with { ReasonCode = "labels_not_written" }, Unmark),
-            // v2: ask the person and carry on from the answer. v1 cannot be asked: fail closed as before.
-            _ when s.IsV2 => AskStepFailing(next),
             _ => Fail(next, "step_failed"),
         };
     }

@@ -752,7 +752,16 @@ public static class DesktopCyclePolicy
                 if (s.Stage == Accept && normalized == "revise")
                     return answered with { Stage = Implement };
                 if (normalized == "retry")
-                    return answered with { Stage = s.Stage == Verify ? Repair : s.Stage };
+                    return answered with
+                    {
+                        Stage = s.Stage switch
+                        {
+                            Verify => Repair,
+                            // The base moved since the last verify: verify before sync and review.
+                            Sync => Verify,
+                            _ => s.Stage,
+                        },
+                    };
                 return Terminal(cleared, Escalate, wait.OriginalReasonCode ?? "user_aborted",
                     $"Escalation at stage '{s.Stage}' ended with choice '{normalized}'.");
 

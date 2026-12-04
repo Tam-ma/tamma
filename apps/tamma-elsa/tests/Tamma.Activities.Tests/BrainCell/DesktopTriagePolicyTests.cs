@@ -147,6 +147,23 @@ public class DesktopTriagePolicyTests
     }
 
     [Test]
+    public void Failing_cleanup_steps_ask_the_person_too()
+    {
+        var labels = To(Start() with { Stage = P.WriteLabels }, (Fail, null), (Fail, null), (Fail, null));
+        labels.IsTerminal.Should().BeFalse();
+        labels.PendingWait!.ReasonCode.Should().Be("step_failed");
+        P.ApplyHumanResponse(labels, false, "retry").Stage.Should().Be(P.WriteLabels);
+        var gaveUp = P.ApplyHumanResponse(labels, false, "abort");
+        gaveUp.Stage.Should().Be(P.Unmark);
+        gaveUp.ReasonCode.Should().Be("labels_not_written");
+
+        var unmark = To(Start() with { Stage = P.Unmark }, (Fail, null), (Fail, null), (Fail, null));
+        unmark.IsTerminal.Should().BeFalse();
+        P.ApplyHumanResponse(unmark, false, "retry").Stage.Should().Be(P.Unmark);
+        P.ApplyHumanResponse(unmark, false, "abort").ReasonCode.Should().Be("marker_not_removed");
+    }
+
+    [Test]
     public void V1_failing_step_ends_with_error_label_and_failing_label_write_escalates()
     {
         var s = To(Start("v1"), (Ok, null), (Fail, null), (Fail, null), (Fail, null));

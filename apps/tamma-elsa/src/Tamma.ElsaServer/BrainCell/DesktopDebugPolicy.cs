@@ -889,9 +889,6 @@ public static partial class DesktopDebugPolicy
         if (s.PendingWait is null)
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
 
-        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
-            return AfterSettleAnswer(cleared, settle, s.PendingWait!, choice);
-
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         if (c == ChoiceRetry)
             // The person answered a "not done" question: the counters start over and the flow carries on.
@@ -900,6 +897,10 @@ public static partial class DesktopDebugPolicy
                 IsRevision = true, Rehypothesized = false, FixRounds = 0,
                 Attempts = new Dictionary<string, int>(),
             };
+        // A settle wait never offers retry, so this comes after the "not done" answer above.
+        if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
+            return AfterSettleAnswer(cleared, settle, s.PendingWait!, choice);
+
         return (s.Stage, c) switch
         {
             (Intake, ChoiceAnswer) => Go(cleared, Intake),

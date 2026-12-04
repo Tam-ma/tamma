@@ -78,7 +78,7 @@ A v2 root run does not end unfinished on its own. When a stage is out of tries (
 
 A `blocked` step asks the person the same way (reason `blocked`). A question waits until it is answered; `WaitTimeoutSeconds` on the Init Coding activity is off (-1) by default.
 
-A **child** run (the usual case: the issue cycle runs coding as a child) and a **v1** run cannot ask the person. They keep the old ends (`retries_exhausted`, `needs_debug`, `blocked`, `action_needs_approval`). The parent issue cycle then carries on: it runs coding again as a revision, re-plans, and asks the person ([Work does not end unfinished](Workflow-Desktop-Issue-Cycle#work-does-not-end-unfinished)).
+A **child** run (the usual case: the issue cycle runs coding as a child) and a **v1** run do not ask these "stuck" questions. (The settle wait below is unchanged and still opens in a v2 child.) They keep the old ends (`retries_exhausted`, `needs_debug`, `blocked`, `action_needs_approval`). The parent issue cycle then carries on: it runs coding again as a revision, re-plans, and asks the person ([Work does not end unfinished](Workflow-Desktop-Issue-Cycle#work-does-not-end-unfinished)).
 
 ## Settle a capped review
 
