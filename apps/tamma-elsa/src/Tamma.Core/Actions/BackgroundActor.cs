@@ -208,6 +208,12 @@ public enum BackgroundActor
     /// execution logs) once a run has been idle for <c>BrainCell:RunRetentionHours</c>
     /// (default 48), the privacy policy's retention for Tamma AI run data.</summary>
     [Wire("desktop-cell-retention-service")] DesktopCellRetentionService,
+
+    /// <summary><c>Tamma.Api.Auth.LiveConnectionGuard</c> — 2026-12-04: every 10 seconds,
+    /// closes the open SignalR connections of accounts that have been deactivated or
+    /// deleted. A connection that only receives never calls a hub method, so the
+    /// per-call account check never runs for it.</summary>
+    [Wire("live-connection-guard")] LiveConnectionGuard,
 }
 
 /// <summary><see cref="BackgroundActor"/> wire helper.</summary>

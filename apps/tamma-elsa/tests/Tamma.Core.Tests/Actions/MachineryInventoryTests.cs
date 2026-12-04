@@ -136,6 +136,8 @@ public class MachineryInventoryTests
         "automation:orchestrator-agent-host",
         // 2026-12-01: Desktop-pool run retention — deletes idle Desktop runs, no human in the loop.
         "automation:desktop-cell-retention-service",
+        // 2026-12-04: closes the live connections of deactivated accounts, no human in the loop.
+        "automation:live-connection-guard",
 
         // ── Task handlers — all 10 platform-task:* ─────────────────────────
         "platform-task:RETIRE_SECRET_VERSION",
@@ -189,7 +191,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(83, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83");
+        MachineryInventory.Should().HaveCount(84, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83, + the live connection guard (2026-12-04) = 84");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

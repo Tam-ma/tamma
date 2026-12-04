@@ -994,6 +994,10 @@ public static partial class ActionCatalog
         // idle past the privacy retention window (default 48h); deletion is the point.
         Automation(BackgroundActor.DesktopCellRetentionService, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Desktop run retention", "Deletes Desktop-pool workflow instances, bookmarks and execution logs once a run has been idle past the retention window (default 48 hours).",
             "Tamma.ElsaServer.BrainCell.DesktopCellRetentionService", reversible: false),
+        // Mutating: it ends live connections and writes an audit event. The client can
+        // reconnect, and the reconnect is checked like any other request.
+        Automation(BackgroundActor.LiveConnectionGuard, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Live connection guard", "Closes the open live connections of accounts that have been deactivated or deleted.",
+            "Tamma.Api.Auth.LiveConnectionGuard"),
 
         // ── platform-task (8) — all platform-automation ──────────────────────
 

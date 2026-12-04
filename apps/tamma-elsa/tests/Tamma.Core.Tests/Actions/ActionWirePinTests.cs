@@ -186,7 +186,9 @@ public class ActionWirePinTests
             // Story 39-17 — per-tenant orchestrator agent host.
             "orchestrator-agent-host",
             // 2026-12-01 — Desktop-pool run retention (privacy: 48h).
-            "desktop-cell-retention-service");
+            "desktop-cell-retention-service",
+            // 2026-12-04 — closes the live connections of deactivated accounts.
+            "live-connection-guard");
     }
 
     [Test]
