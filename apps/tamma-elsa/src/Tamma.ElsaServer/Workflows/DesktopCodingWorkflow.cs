@@ -47,6 +47,7 @@ public class DesktopCodingWorkflow : WorkflowBase
         var waitQuestionVar = builder.WithVariable<string?>("PendingWaitQuestion", null).Persisted();
         var waitOptionsVar = builder.WithVariable<string?>("PendingWaitOptionsJson", null).Persisted();
         var waitTimeoutVar = builder.WithVariable<int>("PendingWaitTimeoutSeconds", WaitForHumanResponseActivity.DefaultTimeoutSeconds).Persisted();
+        var waitActionKeyVar = builder.WithVariable<string?>("PendingWaitActionKey", null).Persisted();
         var humanChoiceVar = builder.WithVariable<string?>("LastHumanChoice", null).Persisted();
         var humanAnswerVar = builder.WithVariable<string?>("LastHumanAnswer", null).Persisted();
         var humanTimedOutVar = builder.WithVariable<bool>("LastHumanTimedOut", false).Persisted();
@@ -73,6 +74,7 @@ public class DesktopCodingWorkflow : WorkflowBase
             WaitQuestion = new Output<string?>(waitQuestionVar),
             WaitOptionsJson = new Output<string?>(waitOptionsVar),
             WaitTimeoutSeconds = new Output<int>(waitTimeoutVar),
+            WaitActionKey = new Output<string?>(waitActionKeyVar),
         };
 
         var waitStep = new WaitForDesktopStepActivity
@@ -106,6 +108,7 @@ public class DesktopCodingWorkflow : WorkflowBase
             Question = new Input<string>(waitQuestionVar),
             OptionsJson = new Input<string?>(waitOptionsVar),
             TimeoutSeconds = new Input<int>(waitTimeoutVar),
+            ActionKey = new Input<string?>(waitActionKeyVar),
             Choice = new Output<string?>(humanChoiceVar),
             Answer = new Output<string?>(humanAnswerVar),
             TimedOut = new Output<bool>(humanTimedOutVar),

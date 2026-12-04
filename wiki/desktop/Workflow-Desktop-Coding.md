@@ -69,6 +69,20 @@ The Desktop version of `tdd-with-debug-retry`:
 - If a step's commit comes back `needs_approval` or `denied`, the run escalates (`action_needs_approval`, `action_denied`) instead of moving on with uncommitted work.
 - More than 40 steps halts the run.
 
+## Settle a capped review
+
+When a review runs out of rounds and the reviewer still asks for changes, the stage settles it instead of stopping. Each capped stage declares who settles (`settle: team | orchestrator`); a test fails when a capped stage has none. The rules are in `DesktopReviewSettle` (pure, like the other policies).
+
+- **Team:** the Orchestrator, the author and each reviewer. Each votes `accept`, `revise` or `person` with a reason, an optional `red_flag` and `objections` (open issue ids). Seats on the same account and model are one voter. The cell keeps only an identity hash, never the names or the reasons.
+- **Majority:** a strict majority of all voters decides, with at least 2 valid voters.
+- **Red flag:** an open blocking or major issue in a protected category (anything but performance, maintainability, style, test and documentation, so `security`, `safety`, `correctness`, `other` and unknown are protected), a missing issue list, or a valid vote with `red_flag`. A red flag, a tie or too few valid votes goes to the Orchestrator alone (`settle_orchestrator`). Its invalid answer goes to the person.
+- **Extra rounds:** at most 1 extra revision round from settle per review.
+- **Dial:** the decision is an action with a level: `review.settle.revise` 30, `review.settle.accept_minor` 45, `review.settle.accept_major` 60, `review.settle.accept_protected` 90. The run waits on an `action_approval` with that action, and the Desktop's dial decides whether the person is asked. An approved accept is checked again; the stricter action governs and is recorded.
+- **Event:** `DOCUMENT.REVIEW.SETTLED` with ids, counts, votes by slot, red-flag slots and `decidedBy`, and no free text. The run ledger gets `review.settled`.
+- Review stages may report `review_issues` (`{id, severity, category}`) for this.
+
+In `desktop-coding` the capped review is `red_review`: its rejections spend the green budget, and a rejection on the last green attempt (v2 runs) is settled. Accept keeps the red-test change; revise grants one more green attempt. A green that fails its own tests is not a review and still goes to debugging.
+
 ## Complete
 
 `complete` carries a body with the result. The evidence stays in the receipts and the run folder.

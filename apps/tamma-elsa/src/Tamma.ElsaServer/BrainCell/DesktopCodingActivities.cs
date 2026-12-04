@@ -69,6 +69,7 @@ public class DesktopCodingPrepareStepActivity : Activity
     [Output] public Output<string?> WaitQuestion { get; set; } = default!;
     [Output] public Output<string?> WaitOptionsJson { get; set; } = default!;
     [Output] public Output<int> WaitTimeoutSeconds { get; set; } = default!;
+    [Output] public Output<string?> WaitActionKey { get; set; } = default!;
 
     [JsonConstructor]
     public DesktopCodingPrepareStepActivity() { }
@@ -96,6 +97,7 @@ public class DesktopCodingPrepareStepActivity : Activity
             WaitQuestion.Set(context, wait.Question);
             WaitOptionsJson.Set(context, JsonSerializer.Serialize(wait.Options, DesktopStepMailbox.Json));
             WaitTimeoutSeconds.Set(context, wait.TimeoutSeconds);
+            WaitActionKey.Set(context, wait.ActionKey);
             await context.CompleteActivityWithOutcomesAsync(OutcomeAwaitHuman);
             return;
         }
@@ -123,6 +125,7 @@ public class DesktopCodingAdvanceActivity : CodeActivity
         var current = DesktopCodingPolicy.Deserialize(CodingStateJson.Get(context));
         var next = DesktopCodingPolicy.Advance(current, Outcome.GetOrDefault(context) ?? string.Empty, ReceiptJson.GetOrDefault(context));
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
+        DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
         StageChanged(context, current.Stage, next);
     }
 
@@ -152,6 +155,7 @@ public class DesktopCodingApplyHumanResponseActivity : CodeActivity
         var next = DesktopCodingPolicy.ApplyHumanResponse(
             current, TimedOut.GetOrDefault(context), Choice.GetOrDefault(context), Answer.GetOrDefault(context));
         NextCodingStateJson.Set(context, DesktopCodingPolicy.Serialize(next));
+        DesktopSettleEvents.Record(context, DesktopCodingPolicy.WorkflowId, current.Settle, next.Settle);
         DesktopCodingAdvanceActivity.StageChanged(context, current.Stage, next);
     }
 }
