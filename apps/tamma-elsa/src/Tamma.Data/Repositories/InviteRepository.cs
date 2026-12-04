@@ -7,6 +7,8 @@ public class InviteRepository(ControlPlaneDbContext db) : IInviteRepository
 {
     public async Task<UserInvite> CreateAsync(UserInvite invite)
     {
+        if (invite.Email is not null)
+            invite.Email = Tamma.Core.Identity.EmailNormalizer.Normalize(invite.Email);
         invite.CreatedAt = DateTime.UtcNow;
         db.UserInvites.Add(invite);
         await db.SaveChangesAsync();

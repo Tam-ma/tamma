@@ -51,13 +51,15 @@ public interface IUserRepository
     /// <summary>Updates the verification-token fields for a resend.</summary>
     /// <summary>
     /// Marks the email verified, in one save, if the row is still unverified,
-    /// active, and holds <paramref name="tokenHash"/> unexpired. With
-    /// <paramref name="keepPassword"/> false the password, the display name,
-    /// every active refresh token and every pending password-reset token are
-    /// discarded in that same save. Returns <c>null</c> when nothing was
-    /// changed.
+    /// active, and holds <paramref name="tokenHash"/> unexpired. The password
+    /// is kept only when <paramref name="keepPasswordHash"/> is non-null and
+    /// equals the hash the row holds at save time; otherwise the password, the
+    /// display name, every active refresh token and every pending
+    /// password-reset token are discarded in that same save. The row is
+    /// locked for the duration on Postgres. Returns <c>null</c> when nothing
+    /// was changed.
     /// </summary>
-    Task<EmailVerificationOutcome?> VerifyEmailAsync(Guid id, string tokenHash, bool keepPassword);
+    Task<EmailVerificationOutcome?> VerifyEmailAsync(Guid id, string tokenHash, string? keepPasswordHash);
 
     /// <summary>
     /// Sets a new password from a reset link, in one save: the reset token

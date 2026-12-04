@@ -63,15 +63,30 @@ public static class RegistrationBinding
     }
 
     /// <summary>
-    /// Host-only (no Domain), HttpOnly, and scoped to the auth routes: the
-    /// cookie goes back only to the API host that set it, only for auth calls.
+    /// HttpOnly, Secure, and scoped to the auth routes. The Domain follows the
+    /// session cookie's (<c>Cookie:Domain</c>, else <c>Auth:CookieDomain</c>):
+    /// the dashboard is served on more than one host and the emailed link
+    /// always points at one of them, so a host-only cookie would not come
+    /// back and every sign-up started on the other host would lose its
+    /// password. With no domain configured the cookie is host-only.
     /// </summary>
-    public static CookieOptions BuildCookieOptions(TimeSpan maxAge) => new()
+    public static CookieOptions BuildCookieOptions(IConfiguration config, TimeSpan maxAge)
     {
-        HttpOnly = true,
-        Secure = true,
-        SameSite = SameSiteMode.Lax,
-        Path = CookiePath,
-        MaxAge = maxAge,
-    };
+        var options = BuildDeleteOptions(config);
+        options.HttpOnly = true;
+        options.Secure = true;
+        options.SameSite = SameSiteMode.Lax;
+        options.MaxAge = maxAge;
+        return options;
+    }
+
+    /// <summary>Path and Domain must match the set for the browser to drop it.</summary>
+    public static CookieOptions BuildDeleteOptions(IConfiguration config)
+    {
+        var options = new CookieOptions { Path = CookiePath, Secure = true, HttpOnly = true };
+        var domain = config["Cookie:Domain"];
+        if (string.IsNullOrWhiteSpace(domain)) domain = config["Auth:CookieDomain"];
+        if (!string.IsNullOrWhiteSpace(domain)) options.Domain = domain;
+        return options;
+    }
 }

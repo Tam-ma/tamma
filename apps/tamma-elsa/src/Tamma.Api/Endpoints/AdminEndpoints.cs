@@ -236,6 +236,7 @@ public static class AdminEndpoints
         IUserRepository userRepo,
         IApiKeyRepository apiKeyRepo,
         ITenantMembershipRepository membershipRepo,
+        IRefreshTokenRepository refreshTokenRepo,
         ClaimsPrincipal principal,
         [FromServices] ILoggerFactory loggerFactory)
     {
@@ -301,6 +302,8 @@ public static class AdminEndpoints
 
         await userRepo.SoftDeleteAsync(id);
         await apiKeyRepo.RevokeAllByOwnerAsync(id.ToString());
+        // A deleted account's sessions end now, not at their next refresh.
+        await refreshTokenRepo.RevokeAllForUserAsync(id, RefreshTokenRevokedReasons.AdminForceLogout);
         // Cascade: remove all tenant memberships. Safe because the
         // sole-owner guard above ruled out orphaning any tenant.
         await membershipRepo.RemoveAllForUserAsync(id);
@@ -332,6 +335,9 @@ public static class AdminEndpoints
         if (string.IsNullOrEmpty(userId) || !Guid.TryParse(userId, out var inviterId))
             return Results.BadRequest(new { error = "Authenticated user identity required" });
 
+        if (!Tamma.Core.Identity.EmailNormalizer.TryNormalize(req.Email, out var inviteEmail))
+            return Results.BadRequest(new { error = "A valid email address is required" });
+
         var token = Guid.NewGuid().ToString("N");
         var tokenHash = Convert.ToHexString(System.Security.Cryptography.SHA256
             .HashData(System.Text.Encoding.UTF8.GetBytes(token))).ToLowerInvariant();
@@ -339,7 +345,7 @@ public static class AdminEndpoints
         var invite = await inviteRepo.CreateAsync(new UserInvite
         {
             TenantId = tenantContext.TenantId.Value,
-            Email = Tamma.Core.Identity.EmailNormalizer.Normalize(req.Email),
+            Email = inviteEmail,
             Role = req.Role,
             InviteTokenHash = tokenHash,
             InvitedBy = inviterId,

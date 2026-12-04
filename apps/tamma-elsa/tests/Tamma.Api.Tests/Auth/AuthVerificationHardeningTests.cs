@@ -239,11 +239,20 @@ public class AuthVerificationHardeningTests
         RegistrationBinding.Matches(_config, id, "hash-1", null).Should().BeFalse();
         RegistrationBinding.Matches(_config, id, "hash-1", "").Should().BeFalse();
 
-        var options = RegistrationBinding.BuildCookieOptions(TimeSpan.FromHours(24));
+        var options = RegistrationBinding.BuildCookieOptions(_config, TimeSpan.FromHours(24));
         options.HttpOnly.Should().BeTrue();
         options.Secure.Should().BeTrue();
-        options.Domain.Should().BeNull("host-only: never shared with sibling subdomains");
+        options.Domain.Should().BeNull("host-only when no cookie domain is configured");
         options.Path.Should().Be("/api/v1/auth");
+
+        // The dashboard is served on more than one host; with the session
+        // cookie's domain configured, the binding follows it so the link
+        // still finds the cookie.
+        var shared = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["Cookie:Domain"] = ".tamma.dev" })
+            .Build();
+        RegistrationBinding.BuildCookieOptions(shared, TimeSpan.FromHours(24)).Domain.Should().Be(".tamma.dev");
+        RegistrationBinding.BuildDeleteOptions(shared).Domain.Should().Be(".tamma.dev");
     }
 
     // ── 2. The platform-admin bootstrap claim waits for a verified email ────
@@ -312,6 +321,94 @@ public class AuthVerificationHardeningTests
         refused.Tags["reason"].Should().Be("account_deactivated");
         _emitter.Actions.Should().NotContain(a => a.Type == SensitiveActionCatalog.TokenRefreshed);
         _emitter.ShouldCarryNoSecrets(raw, Hash(raw));
+    }
+
+    [Test]
+    public async Task Refresh_IsRefusedForASoftDeletedAccount_WithTheGenericAnswer()
+    {
+        var user = await SeedVerifiedAsync("alice@example.com");
+        var raw = "refresh-" + Guid.NewGuid().ToString("N");
+        await _refreshTokens.CreateAsync(user.Id, Hash(raw), DateTime.UtcNow.AddDays(7));
+        await _users.SoftDeleteAsync(user.Id);
+        _db.ChangeTracker.Clear();
+
+        var ctx = NewContext();
+        var result = await AuthEndpoints.Refresh(
+            new RefreshRequest(raw), _refreshTokens, new JwtService(_config), _users,
+            _memberships.Object, _config, _loggers, ctx);
+        await result.ExecuteAsync(ctx);
+
+        ctx.Response.StatusCode.Should().Be(StatusCodes.Status401Unauthorized);
+        ctx.Response.Body.Position = 0;
+        (await new StreamReader(ctx.Response.Body).ReadToEndAsync())
+            .Should().Contain("Invalid refresh token", "same answer as an unknown token");
+        ctx.Response.Headers.SetCookie.ToString().Should().NotContain("tamma_session");
+        _emitter.Actions.Should().NotContain(a => a.Type == SensitiveActionCatalog.TokenRefreshed);
+    }
+
+    [Test]
+    public async Task AccessToken_IsRefused_WhenNoGateIsRegistered()
+    {
+        var http = new DefaultHttpContext { RequestServices = new ServiceCollection().BuildServiceProvider() };
+        var context = new TokenValidatedContext(
+            http,
+            new AuthenticationScheme(JwtBearerDefaults.AuthenticationScheme, null, typeof(JwtBearerHandler)),
+            new JwtBearerOptions())
+        {
+            Principal = PrincipalFor(Guid.NewGuid()),
+        };
+
+        await AccountStatusJwtEvents.OnTokenValidated(context);
+
+        context.Result!.Succeeded.Should().BeFalse("a missing check is not a pass");
+    }
+
+    [Test]
+    public async Task ResetAndResend_OverTheRateLimit_AnswerExactlyAsUsual()
+    {
+        await SeedVerifiedAsync("verified@example.com");
+        var normal = await RequestResetRawAsync("nobody@example.com");
+        for (var i = 0; i < 6; i++) await RequestResetRawAsync("verified@example.com");
+        _email.Sent.Clear();
+
+        var limited = await RequestResetRawAsync("verified@example.com");
+
+        limited.Should().Be(normal, "an over-limit answer must not single out addresses that have an account");
+        _email.Sent.Should().BeEmpty("over the limit nothing is sent");
+
+        await RegisterAsync("unverified@example.com");
+        for (var i = 0; i < 6; i++) await ResendStatusAsync("unverified@example.com");
+        _email.Sent.Clear();
+        (await ResendStatusAsync("unverified@example.com")).Should().Be(StatusCodes.Status200OK);
+        _email.Sent.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task HubCall_IsRefusedForADeactivatedAccount_AndTheConnectionIsDropped()
+    {
+        var user = await SeedVerifiedAsync("alice@example.com");
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var filter = new AccountStatusHubFilter(GateOver(cache));
+        var caller = new Mock<Microsoft.AspNetCore.SignalR.HubCallerContext>();
+        caller.SetupGet(c => c.User).Returns(PrincipalFor(user.Id));
+        caller.SetupGet(c => c.Features).Returns(new Microsoft.AspNetCore.Http.Features.FeatureCollection());
+        var hub = new Mock<Microsoft.AspNetCore.SignalR.Hub>().Object;
+        var invocation = new Microsoft.AspNetCore.SignalR.HubInvocationContext(
+            caller.Object, _services, hub,
+            typeof(object).GetMethod(nameof(ToString))!, Array.Empty<object?>());
+        var ran = 0;
+        ValueTask<object?> Next(Microsoft.AspNetCore.SignalR.HubInvocationContext _) { ran++; return new((object?)null); }
+
+        await filter.InvokeMethodAsync(invocation, Next);
+        ran.Should().Be(1, "an active account's call goes through");
+
+        await DeactivateAsync(user.Id);
+        using var freshCache = new MemoryCache(new MemoryCacheOptions());
+        var act = async () => await new AccountStatusHubFilter(GateOver(freshCache)).InvokeMethodAsync(invocation, Next);
+
+        await act.Should().ThrowAsync<Microsoft.AspNetCore.SignalR.HubException>();
+        ran.Should().Be(1, "the hub method did not run");
+        caller.Verify(c => c.Abort(), Times.Once);
     }
 
     [Test]
@@ -424,7 +521,7 @@ public class AuthVerificationHardeningTests
         var act = async () => await service.BeginImpersonationAsync(
             principal, Guid.NewGuid(), null, "support case 42", null, null);
 
-        await act.Should().ThrowAsync<InvalidOperationException>();
+        await act.Should().ThrowAsync<UnauthorizedAccessException>();
         (await _db.AdminImpersonations.CountAsync()).Should().Be(0, "no session row, no token");
         _emitter.Single(SensitiveActionCatalog.CredentialRefused).Tags["path"].Should().Be("impersonation");
     }
@@ -766,6 +863,16 @@ public class AuthVerificationHardeningTests
             new LoginRequest(email, password), _users, _passwords, new JwtService(_config),
             lockout ?? new LoginLockoutService(), _refreshTokens, _memberships.Object, _config, ctx);
         await result.ExecuteAsync(ctx);
+        _db.ChangeTracker.Clear();
+        return ctx.Response.StatusCode;
+    }
+
+    private async Task<int> ResendStatusAsync(string email)
+    {
+        var ctx = NewContext();
+        await (await AuthEndpoints.ResendVerification(
+            new ResendVerificationRequest(email), _users, _email, _config, _rateLimit, _loggers))
+            .ExecuteAsync(ctx);
         _db.ChangeTracker.Clear();
         return ctx.Response.StatusCode;
     }

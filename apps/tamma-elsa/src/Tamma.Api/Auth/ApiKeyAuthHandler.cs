@@ -749,23 +749,28 @@ public class ApiKeyAuthHandler(
     }
 
     /// <summary>
-    /// Audit a key refused because its owner is deactivated. Shares the
-    /// per-key heartbeat throttle so a client retrying a dead key cannot flood
-    /// the trail. Ids and outcome only. Never throws.
+    /// Audit a key refused because its owner is deactivated. At most one
+    /// event per key per five minutes, so a client retrying a dead key cannot
+    /// flood the trail; kept apart from the "key used" heartbeat so a recent
+    /// successful use never hides the refusal. Ids and outcome only. Never throws.
     /// </summary>
     private async Task EmitOwnerDeactivatedAsync(ApiKey apiKey, Guid userId, IServiceScope scope)
     {
         try
         {
-            var heartbeat = scope.ServiceProvider
-                .GetService<Tamma.Api.Services.Audit.IApiKeyAuditHeartbeat>();
-            if (heartbeat is not null && !heartbeat.ShouldEmit(apiKey.Id)) return;
+            var cache = scope.ServiceProvider
+                .GetService<Microsoft.Extensions.Caching.Memory.IMemoryCache>();
+            var throttleKey = "api-key-owner-refused:" + apiKey.Id.ToString("N");
+            if (cache is not null)
+            {
+                if (cache.TryGetValue(throttleKey, out _)) return;
+                Microsoft.Extensions.Caching.Memory.CacheExtensions.Set(
+                    cache, throttleKey, true, TimeSpan.FromMinutes(5));
+            }
 
-            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Context.RequestAborted);
-            cts.CancelAfter(TimeSpan.FromSeconds(2));
-            await AccountAudit.EmitCredentialRefusedAsync(
+            await AccountAudit.EmitBoundedAsync(
                 scope.ServiceProvider.GetService<Tamma.Api.Services.Audit.ISensitiveActionEmitter>(),
-                userId, "api_key", AccountStatusJwtEvents.Reason, cts.Token, apiKey.Id);
+                userId, "api_key", AccountStatusJwtEvents.Reason, Context.RequestAborted, apiKey.Id);
         }
         catch (Exception ex)
         {

@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Caching.Memory;
 using Tamma.Api.Services.Audit;
 using Tamma.Core.Audit;
@@ -59,12 +60,12 @@ public static class AccountStatusJwtEvents
         // Tokens whose subject is not an account id are not account credentials.
         if (!Guid.TryParse(sub, out var userId)) return;
 
-        var gate = ctx.HttpContext.RequestServices.GetService<IAccountStatusGate>();
-        if (gate is null) return;
-
         AccountStatus status;
         try
         {
+            // A missing registration throws here and is refused like any
+            // other failure to check.
+            var gate = ctx.HttpContext.RequestServices.GetRequiredService<IAccountStatusGate>();
             status = await gate.CheckAsync(userId, ctx.HttpContext.RequestAborted);
         }
         catch (Exception)
@@ -80,10 +81,64 @@ public static class AccountStatusJwtEvents
         // One event per fresh check, not one per request.
         if (!status.FromCache)
         {
-            await AccountAudit.EmitCredentialRefusedAsync(
+            await AccountAudit.EmitBoundedAsync(
                 AccountAudit.TryResolveEmitter(ctx.HttpContext), userId, "session", Reason,
                 ctx.HttpContext.RequestAborted);
         }
+    }
+}
+
+/// <summary>
+/// SignalR: the access token is only validated when a connection is opened,
+/// so a socket opened before a deactivation would keep working. This re-checks
+/// the account on every hub method call and drops the connection on refusal
+/// or when the account cannot be checked.
+/// </summary>
+public sealed class AccountStatusHubFilter(IAccountStatusGate gate) : Microsoft.AspNetCore.SignalR.IHubFilter
+{
+    public async ValueTask<object?> InvokeMethodAsync(
+        Microsoft.AspNetCore.SignalR.HubInvocationContext invocationContext,
+        Func<Microsoft.AspNetCore.SignalR.HubInvocationContext, ValueTask<object?>> next)
+    {
+        await EnsureAllowedAsync(invocationContext.Context);
+        return await next(invocationContext);
+    }
+
+    public async Task OnConnectedAsync(
+        Microsoft.AspNetCore.SignalR.HubLifetimeContext context,
+        Func<Microsoft.AspNetCore.SignalR.HubLifetimeContext, Task> next)
+    {
+        await EnsureAllowedAsync(context.Context);
+        await next(context);
+    }
+
+    private async Task EnsureAllowedAsync(Microsoft.AspNetCore.SignalR.HubCallerContext caller)
+    {
+        var sub = caller.User?.FindFirst(System.IdentityModel.Tokens.Jwt.JwtRegisteredClaimNames.Sub)?.Value
+            ?? caller.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+        if (!Guid.TryParse(sub, out var userId)) return;
+
+        bool refused;
+        AccountStatus status = default;
+        try
+        {
+            status = await gate.CheckAsync(userId, caller.ConnectionAborted);
+            refused = status.Refused;
+        }
+        catch (Exception)
+        {
+            refused = true;
+        }
+        if (!refused) return;
+
+        if (!status.FromCache)
+        {
+            await AccountAudit.EmitBoundedAsync(
+                AccountAudit.TryResolveEmitter(caller.GetHttpContext()), userId, "hub",
+                AccountStatusJwtEvents.Reason, caller.ConnectionAborted);
+        }
+        caller.Abort();
+        throw new Microsoft.AspNetCore.SignalR.HubException("Unauthorized");
     }
 }
 
@@ -98,6 +153,26 @@ public static class AccountAudit
     {
         try { return context?.RequestServices?.GetService<ISensitiveActionEmitter>(); }
         catch { return null; }
+    }
+
+    /// <summary>
+    /// For hot authentication paths: gives the audit sink two seconds and
+    /// never throws. The refusal has already happened either way.
+    /// </summary>
+    public static async Task EmitBoundedAsync(
+        ISensitiveActionEmitter? emitter, Guid userId, string path, string reason,
+        CancellationToken ct = default, Guid? apiKeyId = null)
+    {
+        try
+        {
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(2));
+            await EmitCredentialRefusedAsync(emitter, userId, path, reason, cts.Token, apiKeyId);
+        }
+        catch (Exception)
+        {
+            // Best-effort.
+        }
     }
 
     public static async Task EmitCredentialRefusedAsync(

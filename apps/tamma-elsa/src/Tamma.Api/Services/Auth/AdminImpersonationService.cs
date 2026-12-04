@@ -100,7 +100,7 @@ public sealed class AdminImpersonationService : IAdminImpersonationService
             await Tamma.Api.Auth.AccountAudit.EmitCredentialRefusedAsync(
                 _emitter, userId.Value, "impersonation",
                 Tamma.Api.Auth.AccountStatusJwtEvents.Reason, ct).ConfigureAwait(false);
-            throw new InvalidOperationException(
+            throw new UnauthorizedAccessException(
                 "Impersonator account is not active — refuse to mint an impersonation token.");
         }
 

@@ -296,10 +296,10 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
 
         var email = ghEmails
             .FirstOrDefault(e => e.Primary && e.Verified && !string.IsNullOrWhiteSpace(e.Email))?.Email;
-        if (email is null)
+        if (email is null || !Tamma.Core.Identity.EmailNormalizer.TryNormalize(email, out var normalizedEmail))
             return GitHubIdentity.Rejected(ReasonEmailUnverified, ghUser.Login);
 
-        return new GitHubIdentity(ghUser.Id, ghUser.Login, email.Trim().ToLowerInvariant(), null);
+        return new GitHubIdentity(ghUser.Id, ghUser.Login, normalizedEmail, null);
     }
 
     private async Task<T?> GetFromGitHubAsync<T>(string path, string accessToken, CancellationToken ct)

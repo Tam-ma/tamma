@@ -64,7 +64,8 @@ public class AdminDeleteUserTests
         var principal = PrincipalFor(user.Id);
 
         var result = await AdminEndpoints.DeleteUser(
-            user.Id, _userRepo, _apiKeyRepo, _membershipRepo, principal, _lf);
+            user.Id, _userRepo, _apiKeyRepo, _membershipRepo,
+            _scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>(), principal, _lf);
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status400BadRequest);
     }
 
@@ -75,7 +76,8 @@ public class AdminDeleteUserTests
         var principal = PrincipalFor(caller.Id);
 
         var result = await AdminEndpoints.DeleteUser(
-            Guid.NewGuid(), _userRepo, _apiKeyRepo, _membershipRepo, principal, _lf);
+            Guid.NewGuid(), _userRepo, _apiKeyRepo, _membershipRepo,
+            _scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>(), principal, _lf);
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status404NotFound);
     }
 
@@ -98,7 +100,8 @@ public class AdminDeleteUserTests
 
         var principal = PrincipalFor(caller.Id);
         var result = await AdminEndpoints.DeleteUser(
-            target.Id, _userRepo, _apiKeyRepo, _membershipRepo, principal, _lf);
+            target.Id, _userRepo, _apiKeyRepo, _membershipRepo,
+            _scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>(), principal, _lf);
 
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status409Conflict);
 
@@ -128,7 +131,8 @@ public class AdminDeleteUserTests
 
         var principal = PrincipalFor(caller.Id);
         var result = await AdminEndpoints.DeleteUser(
-            target.Id, _userRepo, _apiKeyRepo, _membershipRepo, principal, _lf);
+            target.Id, _userRepo, _apiKeyRepo, _membershipRepo,
+            _scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>(), principal, _lf);
 
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status200OK);
 
@@ -164,7 +168,8 @@ public class AdminDeleteUserTests
         // Sole-owner guard blocks first.
         var principal = PrincipalFor(caller.Id);
         var blocked = await AdminEndpoints.DeleteUser(
-            target.Id, _userRepo, _apiKeyRepo, _membershipRepo, principal, _lf);
+            target.Id, _userRepo, _apiKeyRepo, _membershipRepo,
+            _scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>(), principal, _lf);
         (await ExecuteAndGetStatus(blocked)).Should().Be(StatusCodes.Status409Conflict);
 
         // Promote member to owner (simulating a transfer-ownership call).
@@ -176,7 +181,8 @@ public class AdminDeleteUserTests
 
         // Now delete the original owner; should succeed.
         var result = await AdminEndpoints.DeleteUser(
-            target.Id, _userRepo, _apiKeyRepo, _membershipRepo, principal, _lf);
+            target.Id, _userRepo, _apiKeyRepo, _membershipRepo,
+            _scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>(), principal, _lf);
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status200OK);
 
         // Fresh owner still in place; target's membership cascaded.
@@ -208,7 +214,8 @@ public class AdminDeleteUserTests
 
         var principal = PrincipalFor(caller.Id);
         var result = await AdminEndpoints.DeleteUser(
-            target.Id, _userRepo, _apiKeyRepo, _membershipRepo, principal, _lf);
+            target.Id, _userRepo, _apiKeyRepo, _membershipRepo,
+            _scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>(), principal, _lf);
 
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status403Forbidden);
 
@@ -311,7 +318,8 @@ public class AdminDeleteUserTests
 
         var principal = PrincipalFor(caller.Id);
         var result = await AdminEndpoints.DeleteUser(
-            target.Id, _userRepo, _apiKeyRepo, _membershipRepo, principal, _lf);
+            target.Id, _userRepo, _apiKeyRepo, _membershipRepo,
+            _scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>(), principal, _lf);
 
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status200OK);
     }
@@ -324,7 +332,8 @@ public class AdminDeleteUserTests
 
         var principal = PrincipalFor(caller.Id);
         var result = await AdminEndpoints.DeleteUser(
-            target.Id, _userRepo, _apiKeyRepo, _membershipRepo, principal, _lf);
+            target.Id, _userRepo, _apiKeyRepo, _membershipRepo,
+            _scope.ServiceProvider.GetRequiredService<IRefreshTokenRepository>(), principal, _lf);
 
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status200OK);
         var deleted = await _db.Users

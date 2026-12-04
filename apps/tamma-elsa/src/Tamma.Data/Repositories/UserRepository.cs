@@ -54,6 +54,7 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
 
     public async Task<User> UpdateAsync(User user)
     {
+        user.Email = EmailNormalizer.Normalize(user.Email);
         user.UpdatedAt = DateTime.UtcNow;
         db.Users.Update(user);
         await db.SaveChangesAsync();
@@ -119,8 +120,37 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         await db.SaveChangesAsync();
     }
 
-    public async Task<EmailVerificationOutcome?> VerifyEmailAsync(Guid id, string tokenHash, bool keepPassword)
+    private const string NpgsqlProviderName = "Npgsql.EntityFrameworkCore.PostgreSQL";
+
+    private bool IsNpgsql =>
+        string.Equals(db.Database.ProviderName, NpgsqlProviderName, StringComparison.Ordinal);
+
+    /// <summary>
+    /// On Postgres, opens a transaction (unless the caller already has one) so
+    /// the row locks taken below are held until the save commits. The
+    /// in-memory provider has neither; unit tests never race one context.
+    /// </summary>
+    private async Task<Microsoft.EntityFrameworkCore.Storage.IDbContextTransaction?> BeginLockingTransactionAsync()
+        => IsNpgsql && db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync()
+            : null;
+
+    private async Task LockUserRowAsync(Guid id)
     {
+        if (!IsNpgsql) return;
+        await db.Database.ExecuteSqlInterpolatedAsync(
+            $"""SELECT 1 FROM users WHERE "Id" = {id} FOR UPDATE""");
+    }
+
+    public async Task<EmailVerificationOutcome?> VerifyEmailAsync(
+        Guid id, string tokenHash, string? keepPasswordHash)
+    {
+        // Lock the row first: a second verification, a deactivation or a
+        // GitHub hand-over running at the same moment waits for this save,
+        // then sees its result.
+        await using var tx = await BeginLockingTransactionAsync();
+        await LockUserRowAsync(id);
+
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id);
         if (user is null) return null;
 
@@ -137,9 +167,15 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         user.EmailVerificationExpiresAt = null;
         user.UpdatedAt = now;
 
+        // Keep the password only if it is still the one the caller's check
+        // was made against.
+        var keepPassword = keepPasswordHash is not null
+            && string.Equals(user.PasswordHash, keepPasswordHash, StringComparison.Ordinal);
+
         if (keepPassword || user.PasswordHash is null)
         {
             await db.SaveChangesAsync();
+            if (tx is not null) await tx.CommitAsync();
             return new EmailVerificationOutcome(PasswordDiscarded: false, RevokedSessions: 0);
         }
 
@@ -164,11 +200,22 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         foreach (var reset in resets) reset.ConsumedAt = now;
 
         await db.SaveChangesAsync();
+        if (tx is not null) await tx.CommitAsync();
         return new EmailVerificationOutcome(PasswordDiscarded: true, RevokedSessions: tokens.Count);
     }
 
     public async Task<int?> CompletePasswordResetAsync(Guid userId, Guid resetTokenId, string passwordHash)
     {
+        // Lock the account and the link so two uses of one link, or a
+        // deactivation at the same moment, cannot both go through.
+        await using var tx = await BeginLockingTransactionAsync();
+        await LockUserRowAsync(userId);
+        if (IsNpgsql)
+        {
+            await db.Database.ExecuteSqlInterpolatedAsync(
+                $"""SELECT 1 FROM password_reset_tokens WHERE "Id" = {resetTokenId} FOR UPDATE""");
+        }
+
         var reset = await db.PasswordResetTokens.FirstOrDefaultAsync(t => t.Id == resetTokenId);
         if (reset is null) return null;
         await db.Entry(reset).ReloadAsync();
@@ -203,6 +250,7 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         }
 
         await db.SaveChangesAsync();
+        if (tx is not null) await tx.CommitAsync();
         return tokens.Count;
     }
 

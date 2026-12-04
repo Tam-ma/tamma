@@ -285,7 +285,7 @@ public static class AuthEndpoints
         {
             httpContext.Response.Cookies.Append(
                 RegistrationBinding.CookieName, binding,
-                RegistrationBinding.BuildCookieOptions(VerificationLifetime));
+                RegistrationBinding.BuildCookieOptions(config, VerificationLifetime));
         }
 
         var verifyUrl = BuildVerificationUrl(config, verificationToken);
@@ -363,7 +363,8 @@ public static class AuthEndpoints
         httpContext.Request.Cookies.TryGetValue(RegistrationBinding.CookieName, out var presentedBinding);
         var keepPassword = RegistrationBinding.Matches(config, user.Id, user.PasswordHash, presentedBinding);
 
-        var outcome = await userRepo.VerifyEmailAsync(user.Id, tokenHash, keepPassword);
+        var outcome = await userRepo.VerifyEmailAsync(
+            user.Id, tokenHash, keepPassword ? user.PasswordHash : null);
         if (outcome is null)
         {
             // The row changed between the lookup and the save.
@@ -374,7 +375,7 @@ public static class AuthEndpoints
 
         // The binding is single-use.
         httpContext.Response.Cookies.Delete(
-            RegistrationBinding.CookieName, new CookieOptions { Path = RegistrationBinding.CookiePath });
+            RegistrationBinding.CookieName, RegistrationBinding.BuildDeleteOptions(config));
 
         var logger = loggerFactory.CreateLogger(typeof(AuthEndpoints).FullName!);
         logger.LogInformation(
@@ -651,12 +652,12 @@ public static class AuthEndpoints
         if (!EmailNormalizer.TryNormalize(req.Email, out var email))
             return Results.Ok(new { message = CannedResponseMessage });
 
-        // Rate limit before any DB work — return 429 outright. Story 18-1
-        // AC 8: 3 per hour per email. Audit finding 014.
+        // Story 18-1 AC 8: 3 per hour per email. Audit finding 014. Quota is
+        // only consumed when a mail was really sent, so an over-limit answer
+        // would itself say "this address has an unverified account". Over
+        // the limit therefore sends nothing and answers exactly as usual.
         if (rateLimit.IsLimited("resend-verification", email))
-            return Results.Json(
-                new { error = "Too many requests. Please try again later." },
-                statusCode: 429);
+            return Results.Ok(new { message = CannedResponseMessage });
 
         var user = await userRepo.GetByEmailAsync(email);
 
@@ -891,19 +892,18 @@ public static class AuthEndpoints
         if (token.ExpiresAt < DateTime.UtcNow)
             return Results.Json(new { error = "Refresh token has expired" }, statusCode: 401);
 
+        // A deactivated or deleted account gets no new tokens, and the ones it
+        // still holds are revoked so the refusal does not depend on this
+        // check being reached again. A deleted account's row is hidden by the
+        // soft-delete filter, so it arrives here as null. Same response as an
+        // unknown token.
         var user = token.User;
-        if (user is null)
-            return Results.Json(new { error = "User not found" }, statusCode: 401);
-
-        // A deactivated account gets no new tokens, and the ones it still
-        // holds are revoked so the refusal does not depend on this check
-        // being reached again. Same response as an unknown token.
-        if (!user.IsActive || user.DeletedAt is not null)
+        if (user is null || !user.IsActive || user.DeletedAt is not null)
         {
             await refreshTokenRepo.RevokeAllForUserAsync(
-                user.Id, RefreshTokenRevokedReasons.AdminForceLogout);
+                token.UserId, RefreshTokenRevokedReasons.AdminForceLogout);
             await AccountAudit.EmitCredentialRefusedAsync(
-                TryResolveEmitter(httpContext), user.Id, "refresh",
+                TryResolveEmitter(httpContext), token.UserId, "refresh",
                 AccountStatusJwtEvents.Reason, httpContext.RequestAborted);
             return Results.Json(new { error = "Invalid refresh token" }, statusCode: 401);
         }
@@ -1467,11 +1467,16 @@ public static class AuthEndpoints
             return Results.Ok(new { message = CannedResponseMessage });
         }
 
-        // Rate limit per Story 18-6. Audit finding 014.
+        // Rate limit per Story 18-6. Audit finding 014. Quota is only consumed
+        // when a mail was really sent, so a distinct over-limit answer would
+        // reveal that the address has an account. Over the limit sends
+        // nothing and answers exactly as usual.
         if (rateLimit.IsLimited("password-reset-request", email))
-            return Results.Json(
-                new { error = "Too many reset requests. Please try again later." },
-                statusCode: 429);
+        {
+            await EmitAccountEventAsync(
+                emitter, SensitiveActionCatalog.PasswordResetRequested, null, "outcome", "skipped_rate_limited", ct);
+            return Results.Ok(new { message = CannedResponseMessage });
+        }
 
         var user = await userRepo.GetByEmailAsync(email);
         var logger = loggerFactory.CreateLogger(typeof(AuthEndpoints).FullName!);
@@ -1620,18 +1625,17 @@ public static class AuthEndpoints
                 new { error = "Not a member of the target organization" },
                 statusCode: 403);
 
+        // A deactivated or deleted account (a deleted row is hidden by the
+        // soft-delete filter and reads as null) cannot move its session to
+        // another tenant or get a fresh refresh token; what it still holds is
+        // revoked.
         var user = await userRepo.GetByIdAsync(userId);
-        if (user is null)
-            return Results.Json(new { error = "User not found" }, statusCode: 401);
-
-        // A deactivated account cannot move its session to another tenant or
-        // get a fresh refresh token; what it still holds is revoked.
-        if (!user.IsActive || user.DeletedAt is not null)
+        if (user is null || !user.IsActive || user.DeletedAt is not null)
         {
             await refreshTokenRepo.RevokeAllForUserAsync(
-                user.Id, RefreshTokenRevokedReasons.AdminForceLogout);
+                userId, RefreshTokenRevokedReasons.AdminForceLogout);
             await AccountAudit.EmitCredentialRefusedAsync(
-                TryResolveEmitter(httpContext), user.Id, "switch_org",
+                TryResolveEmitter(httpContext), userId, "switch_org",
                 AccountStatusJwtEvents.Reason, httpContext.RequestAborted);
             return Results.Json(new { error = "User not found" }, statusCode: 401);
         }

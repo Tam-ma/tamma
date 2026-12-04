@@ -120,6 +120,11 @@ public static class AdminImpersonationsEndpoints
                 userAgent,
                 ct);
         }
+        catch (UnauthorizedAccessException)
+        {
+            // The operator's own account is deactivated.
+            return Results.Unauthorized();
+        }
         catch (ArgumentException ex)
         {
             // Service surfaces validation errors via ArgumentException —
