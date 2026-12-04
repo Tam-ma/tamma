@@ -50,7 +50,7 @@ public static class SensitiveActionCatalog
 
     /// <summary>An invite acceptance was refused. The <c>reason</c> tag says
     /// why: <c>unknown_token</c>, <c>account_not_found</c>,
-    /// <c>email_unverified</c>, <c>invite_without_email</c>,
+    /// <c>account_deactivated</c>, <c>email_unverified</c>, <c>invite_without_email</c>,
     /// <c>email_mismatch</c>, <c>already_accepted</c>, <c>expired</c>. Ids and
     /// reason only — never the token or an address.</summary>
     public const string TenantInviteAcceptRefused = "TENANT.INVITE_ACCEPT.REFUSED";

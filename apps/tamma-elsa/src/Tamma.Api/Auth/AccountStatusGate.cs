@@ -26,6 +26,12 @@ public interface IAccountStatusGate
     /// refuses at once instead of when a remembered "allowed" expires.
     /// </summary>
     void MarkRefused(Guid userId) { }
+
+    /// <summary>
+    /// Drops any remembered answer for the account, so the next check reads
+    /// the account again (and refuses if it cannot).
+    /// </summary>
+    void Forget(Guid userId) { }
 }
 
 /// <summary>
@@ -39,6 +45,8 @@ public sealed class AccountStatusGate(IServiceScopeFactory scopes, IMemoryCache 
     public static readonly TimeSpan CacheFor = TimeSpan.FromSeconds(30);
 
     public void MarkRefused(Guid userId) => cache.Set(KeyFor(userId), true, CacheFor);
+
+    public void Forget(Guid userId) => cache.Remove(KeyFor(userId));
 
     private static string KeyFor(Guid userId) => "account-status:" + userId.ToString("N");
 

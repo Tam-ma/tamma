@@ -135,6 +135,49 @@ public class InviteEmailMatchTests
     }
 
     [Test]
+    public async Task ADeactivatedOrDeletedAccount_IsRefused_EvenWithTheInvitedAddress()
+    {
+        // The access-token check may still remember the account as allowed.
+        var deactivated = await SeedUserAsync("alice@example.com");
+        (await _db.Users.FirstAsync(u => u.Id == deactivated.Id)).IsActive = false;
+        await _db.SaveChangesAsync();
+        _db.ChangeTracker.Clear();
+        var deleted = await SeedUserAsync("bob@example.com");
+        await _users.SoftDeleteAsync(deleted.Id);
+        _db.ChangeTracker.Clear();
+        var (aliceToken, aliceInvite) = await SeedInviteAsync("alice@example.com");
+        var (bobToken, _) = await SeedInviteAsync("bob@example.com");
+
+        var forDeactivated = await AcceptRawAsync(aliceToken, deactivated.Id);
+        var forDeleted = await AcceptRawAsync(bobToken, deleted.Id);
+        var unknown = await AcceptRawAsync("no-such-token", deactivated.Id);
+
+        forDeactivated.Should().Be(unknown);
+        forDeleted.Should().Be(unknown);
+        (await _memberships.GetRoleAsync(_tenantId, deactivated.Id)).Should().BeNull();
+        (await _memberships.GetRoleAsync(_tenantId, deleted.Id)).Should().BeNull();
+        (await ReloadAsync(aliceInvite.Id)).AcceptedAt.Should().BeNull();
+        _emitter.Actions.Select(a => a.Tags["reason"])
+            .Should().Equal("account_deactivated", "account_not_found", "unknown_token");
+    }
+
+    [TestCase("")]
+    [TestCase("   ")]
+    [TestCase("not-an-address")]
+    public async Task AnInviteWithAnUnusableAddress_IsRefused(string stored)
+    {
+        var user = await SeedUserAsync("alice@example.com");
+        var (token, invite) = await SeedInviteAsync("alice@example.com");
+        await SetRawEmailsAsync(user.Id, stored, invite.Id, stored);
+
+        var (status, body) = await AcceptAsync(token, user.Id);
+
+        status.Should().Be(StatusCodes.Status400BadRequest);
+        body.GetProperty("error").GetString().Should().Be(GenericError);
+        (await _memberships.GetRoleAsync(_tenantId, user.Id)).Should().BeNull();
+    }
+
+    [Test]
     public async Task AnInviteWithNoAddress_IsRefusedForEveryone()
     {
         var user = await SeedUserAsync("alice@example.com");

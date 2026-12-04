@@ -686,6 +686,9 @@ public static class OrgEndpoints
         // invite was not sent to learns nothing about it.
         var refusal = invite is null ? "unknown_token"
             : user is null ? "account_not_found"
+            // Checked on the row just read: the access-token check may still
+            // be remembering this account as allowed.
+            : !user.IsActive || user.DeletedAt is not null ? "account_deactivated"
             : !user.EmailVerified ? "email_unverified"
             : !EmailNormalizer.TryNormalize(invite.Email, out var invitedEmail) ? "invite_without_email"
             : !string.Equals(invitedEmail, EmailNormalizer.Normalize(user.Email), StringComparison.Ordinal)

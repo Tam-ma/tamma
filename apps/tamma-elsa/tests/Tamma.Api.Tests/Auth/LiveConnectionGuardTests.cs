@@ -168,6 +168,74 @@ public class LiveConnectionGuardTests
     }
 
     [Test]
+    public async Task WhenAccountsCannotBeChecked_ARememberedAllowedAnswerIsDropped()
+    {
+        var user = await SeedAsync("alice@example.com");
+        (await _gate.CheckAsync(user.Id)).FromCache.Should().BeFalse();
+        (await _gate.CheckAsync(user.Id)).FromCache.Should().BeTrue("remembered as allowed");
+        _registry.Track(Connection(user.Id).Object);
+        using var broken = new ServiceCollection().BuildServiceProvider();
+        var guard = new LiveConnectionGuard(
+            _registry, broken.GetRequiredService<IServiceScopeFactory>(), _gate,
+            NullLogger<LiveConnectionGuard>.Instance);
+
+        await guard.SweepOnceAsync();
+
+        (await _gate.CheckAsync(user.Id)).FromCache.Should().BeFalse(
+            "the reconnect must read the account again, not ride on the remembered answer");
+    }
+
+    [Test]
+    public async Task ASlowAuditSink_CannotHoldTheNextCheckBack()
+    {
+        var users = new List<User>();
+        for (var i = 0; i < 5; i++) users.Add(await SeedAsync($"user{i}@example.com"));
+        var connections = users.Select(u => Connection(u.Id)).ToList();
+        foreach (var c in connections) _registry.Track(c.Object);
+        foreach (var u in users) await DeactivateAsync(u.Id);
+        using var stuck = new ServiceCollection()
+            .AddSingleton(_db)
+            .AddSingleton<ISensitiveActionEmitter>(new NeverReturningEmitter())
+            .BuildServiceProvider();
+        var guard = new LiveConnectionGuard(
+            _registry, stuck.GetRequiredService<IServiceScopeFactory>(), _gate,
+            NullLogger<LiveConnectionGuard>.Instance);
+
+        var watch = System.Diagnostics.Stopwatch.StartNew();
+        await guard.SweepOnceAsync();
+
+        watch.Elapsed.Should().BeLessThan(LiveConnectionGuard.AuditBudget + TimeSpan.FromSeconds(3),
+            "the events of one check share one time limit, whatever the number of accounts");
+        foreach (var c in connections) c.Verify(x => x.Abort(), Times.Once);
+    }
+
+    [Test]
+    public void TheReadAndAuditLimits_LeaveTheWholeCheckInsideTheWindow()
+    {
+        (LiveConnectionGuard.Interval + LiveConnectionGuard.ReadTimeout + LiveConnectionGuard.AuditBudget
+                + LiveConnectionGuard.Interval)
+            .Should().BeLessThanOrEqualTo(AccountStatusGate.CacheFor);
+    }
+
+    [TestCase("service")]
+    [TestCase("installation")]
+    public void AnApiKeyThatIsNotAUsersKey_IsNotTracked_EvenWhenItsOwnerIdLooksLikeAnAccountId(string scope)
+    {
+        var key = new Mock<HubCallerContext>();
+        key.SetupGet(c => c.ConnectionId).Returns("key");
+        key.SetupGet(c => c.User).Returns(new ClaimsPrincipal(new ClaimsIdentity(
+            new[]
+            {
+                new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()),
+                new Claim("scope", scope),
+            }, "Test")));
+
+        _registry.Track(key.Object);
+
+        _registry.Count.Should().Be(0);
+    }
+
+    [Test]
     public async Task AConnectionThatAlreadyClosed_IsForgotten()
     {
         var user = await SeedAsync("alice@example.com");
@@ -283,6 +351,13 @@ public class LiveConnectionGuardTests
         caller.SetupGet(c => c.Features).Returns(new FeatureCollection());
         caller.SetupGet(c => c.ConnectionAborted).Returns(aborted);
         return caller;
+    }
+
+    private sealed class NeverReturningEmitter : ISensitiveActionEmitter
+    {
+        // Ignores cancellation, like a sink stuck on a dead connection.
+        public Task EmitAsync(SensitiveAction action, CancellationToken ct = default) =>
+            new TaskCompletionSource().Task;
     }
 
     private sealed class CapturingEmitter : ISensitiveActionEmitter
