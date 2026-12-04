@@ -72,7 +72,7 @@ public sealed record DesktopRequirementsState
 /// <code>
 /// assess (product_owner score-ambiguity) → proceed | clarify | escalate
 ///   proceed  → write
-///   escalate → @escalate (needs_person)
+///   escalate → handled like clarify (ask, or write on stated assumptions); never an end
 ///   clarify  → ask (clarify-requirements) → WAIT: answer | proceed | escalate
 ///                answer   → incorporate (incorporate-answers) → assess
 ///                proceed  → write, on stated assumptions
@@ -82,7 +82,12 @@ public sealed record DesktopRequirementsState
 ///   approve → @complete (carries the document hash and next_workflow_id: desktop-debug when
 ///             assess reported a bug whose cause is not known, else desktop-issue-cycle)
 ///   change  → incorporate → assess → …
-/// Waits expire after WaitTimeoutSeconds → @halt (wait_expired). Cancel → halt (cancelled).
+/// The flow does not end unfinished on its own. An assessment that says a person is needed
+/// (verdict escalate) is handled like clarify: ask the concrete questions, or write on stated
+/// assumptions. A step that keeps failing (MaxRetries) or is blocked asks the person
+/// (retry | abort) and the flow carries on from the answer. No step cap. A question waits until
+/// answered (no timeout unless one was set). Ends: approved, the person handing it off or
+/// stopping it at a question, cancel → halt (cancelled).
 /// </code>
 /// </summary>
 public static partial class DesktopRequirementsPolicy
@@ -103,8 +108,9 @@ public static partial class DesktopRequirementsPolicy
     public const string Halt = DesktopCyclePolicy.Halt;
 
     public const int DefaultMaxRounds = 3;
-    public const int DefaultWaitTimeoutSeconds = WaitForHumanResponseActivity.MaxTimeoutSeconds;
-    public const int MaxSteps = 40;
+    public const int DefaultWaitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout;
+    public const string ChoiceRetry = "retry";
+    public const string ChoiceStop = "abort";
     public const byte MaxRetries = 2;
 
     public const int MaxQuestions = 5;
@@ -141,7 +147,9 @@ public static partial class DesktopRequirementsPolicy
             MaxRounds = Math.Clamp(maxRounds <= 0 ? DefaultMaxRounds : maxRounds, 1, 10),
             WaitTimeoutSeconds = waitTimeoutSeconds is WaitForHumanResponseActivity.NoTimeout
                 ? WaitForHumanResponseActivity.NoTimeout
-                : Math.Clamp(waitTimeoutSeconds <= 0 ? DefaultWaitTimeoutSeconds : waitTimeoutSeconds, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds),
+                : waitTimeoutSeconds <= 0
+                    ? WaitForHumanResponseActivity.NoTimeout
+                    : Math.Clamp(waitTimeoutSeconds, 60, WaitForHumanResponseActivity.MaxTimeoutSeconds),
         };
 
     /// <summary>The cell keeps a fixed marker in place of the request; the computer has the request.</summary>
@@ -250,10 +258,8 @@ public static partial class DesktopRequirementsPolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, "wait_expired", "The step was not finished in time.");
-        if (next.Steps > MaxSteps)
-            return Terminal(next, Halt, "step_budget_exhausted", "The requirements flow used its step budget.");
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
-            return Terminal(next, Escalate, "blocked", "A step is blocked; a person needs to look.");
+            return AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked. Fix what blocks it on this computer and continue, or stop?");
         if (outcome != WaitForDesktopStepActivity.OutcomeSucceeded)
             return Retry(next);
 
@@ -265,8 +271,9 @@ public static partial class DesktopRequirementsPolicy
                 return receipt?.Requirements?.Verdict switch
                 {
                     VerdictProceed => Go(next, Write),
-                    VerdictEscalate => Terminal(next, Escalate, "needs_person", "A person needs to decide on this request."),
-                    VerdictClarify => AfterClarify(next),
+                    // "A person is needed" never ends the request: ask the concrete open questions,
+                    // or (no round left, nothing new to ask) write the requirements on stated assumptions.
+                    VerdictEscalate or VerdictClarify => AfterClarify(next),
                     _ => Retry(next),
                 };
 
@@ -314,6 +321,9 @@ public static partial class DesktopRequirementsPolicy
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
 
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        if (c == ChoiceRetry)
+            // The person answered a "not done" question: the counters start over and the flow carries on.
+            return cleared with { IsRevision = true, Attempts = new Dictionary<string, int>() };
         return (s.Stage, c) switch
         {
             (Ask, ChoiceAnswer) => Go(cleared with { IsChange = false }, Incorporate),
@@ -406,8 +416,37 @@ public static partial class DesktopRequirementsPolicy
         var next = s with { Attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used }, IsRevision = true };
         return used <= MaxRetries
             ? next
-            : Terminal(next, Escalate, "step_failed", $"The {s.Stage} step kept failing.");
+            : AskPerson(next, s.Stage, "step_failed", $"The {s.Stage} step keeps failing. Fix what stops it on this computer and continue, or stop?");
     }
+
+    /// <summary>
+    /// Pause for the person: the work is not done and the flow cannot get further by itself.
+    /// <c>retry</c> carries on at <paramref name="resumeAt"/> with the counters starting over; only the person stops it.
+    /// </summary>
+    private static DesktopRequirementsState AskPerson(DesktopRequirementsState s, string resumeAt, string reason, string question)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Stage = resumeAt,
+            WaitSeq = seq,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{resumeAt}-{seq}",
+                Kind = "escalation",
+                ReasonCode = reason,
+                Question = question,
+                Options = new[]
+                {
+                    new DesktopWaitOption(ChoiceRetry, "Continue: I added what is needed on this computer"),
+                    new DesktopWaitOption(ChoiceStop, "Stop this work"),
+                },
+                TimeoutSeconds = s.WaitTimeoutSeconds,
+                OriginalReasonCode = reason,
+            },
+        };
+    }
+
 
     private static DesktopRequirementsState PauseForAnswers(DesktopRequirementsState s, IReadOnlyList<DesktopWaitQuestion> questions)
     {

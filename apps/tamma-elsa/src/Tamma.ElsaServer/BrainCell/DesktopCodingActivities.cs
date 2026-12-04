@@ -20,8 +20,8 @@ public class DesktopCodingInitActivity : CodeActivity
     [Input(Description = "True when the desktop-debug child workflow is registered in this cell")]
     public Input<bool> DebugWorkflowAvailable { get; set; } = new(false);
 
-    [Input(Description = "Seconds the needs_debug wait stays open before the run halts with wait_expired")]
-    public Input<int> WaitTimeoutSeconds { get; set; } = new(WaitForHumanResponseActivity.DefaultTimeoutSeconds);
+    [Input(Description = "Seconds a question to the person stays open; -1 (default) waits until answered")]
+    public Input<int> WaitTimeoutSeconds { get; set; } = new(WaitForHumanResponseActivity.NoTimeout);
 
     [Output(Description = "Serialized DesktopCodingState JSON")]
     public Output<string> CodingStateJson { get; set; } = default!;

@@ -46,7 +46,12 @@ public class DesktopAcceptStageTests
         s.Stage.Should().Be(DesktopCyclePolicy.Implement);
         s = s with { Stage = DesktopCyclePolicy.Accept };
         s = DesktopCyclePolicy.Advance(s, WaitForDesktopStepActivity.OutcomeNeedsRevision, null); // 3 > 2: spent
-        s.PendingWait.Should().NotBeNull("out of budget on v2 asks a person");
+        s.Stage.Should().Be(DesktopCyclePolicy.Plan, "out of attempts goes back to plan first");
+        s.Replanned.Should().BeTrue();
+        s = s with { Stage = DesktopCyclePolicy.Accept };
+        for (var i = 0; i < 3; i++)
+            s = DesktopCyclePolicy.Advance(s with { Stage = DesktopCyclePolicy.Accept }, WaitForDesktopStepActivity.OutcomeNeedsRevision, null);
+        s.PendingWait.Should().NotBeNull("out of attempts again after the re-plan asks the person");
         s.PendingWait!.Options.Select(o => o.Id).Should().Equal("revise", "abort");
     }
 
@@ -100,6 +105,7 @@ public class DesktopAcceptStageTests
         var state = At(DesktopCyclePolicy.Accept) with
         {
             Attempts = new Dictionary<string, int> { [DesktopCyclePolicy.Review] = 2 },
+            Replanned = true,
         };
         state = DesktopCyclePolicy.Advance(state, WaitForDesktopStepActivity.OutcomeSucceeded, receipt);
 

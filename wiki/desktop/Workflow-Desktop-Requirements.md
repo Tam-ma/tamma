@@ -33,6 +33,10 @@ At `ask` the user picks one of:
 - **proceed**: skip the questions and write the document with the assumptions stated.
 - **escalate**: hand the request to a person.
 
+An `escalate` verdict from `assess` (a person must decide) never ends the request. It is handled like `clarify`: the flow asks the concrete open questions, or, when no round is left or there is nothing new to ask, writes the document on stated assumptions.
+
+A step that fails 3 times in a row, or is `blocked`, asks the person: `await_human`, kind `escalation`, reason `step_failed` or `blocked`, options `retry` and `abort`. `retry` runs the stage again with the counts starting over. There is no step cap.
+
 A follow-up round runs only when `incorporate` reported that the answers opened a real new question. A question asked before (same words, ignoring case and punctuation) is never asked again. After `MaxRounds` rounds (default 3) the flow writes the document on stated assumptions (`AfterClarify`, `DesktopRequirementsPolicy.cs:291`).
 
 At `approve`, **change** goes back to `incorporate` and then `assess`.
@@ -44,17 +48,15 @@ On the `Init Requirements` activity:
 | Input | Default | Meaning |
 |---|---|---|
 | `MaxRounds` | 3 | Most question rounds (1–10). |
-| `WaitTimeoutSeconds` | 86400 | How long a question or approval wait stays open (60–86400). |
+| `WaitTimeoutSeconds` | -1 (none) | How long a question or approval wait stays open (60–86400). By default a question waits until it is answered. |
 
 ## How it ends
 
 | End | Directive | When |
 |---|---|---|
 | Complete | `complete` with a body | The user approved. The body carries the document's kind, sha256 and size, `assumed`, and `next_workflow_id`: `desktop-debug` when the latest `assess` reported `cause_unknown`, otherwise `desktop-issue-cycle`. The client starts that workflow with it. |
-| Escalate | `escalate` (`needs_person`) | `assess` said escalate, or the user chose escalate. |
-| Escalate | `escalate` (`step_failed`, `blocked`) | A step failed 3 times, or was blocked. |
-| Halt | `halt` (`wait_expired`) | A wait or a step expired. |
-| Halt | `halt` (`step_budget_exhausted`) | More than 40 steps. |
+| Escalate | `escalate` (`needs_person`) | The user chose escalate at the questions, or `abort` at a "step keeps failing" question. |
+| Halt | `halt` (`wait_expired`) | The gateway closed a run whose client was away for the whole suspension window, or a wait with a set timeout ran out. |
 | Halt | `halt` (`cancelled`) | The owning seat called `POST /workflows/cancel`. |
 
 The workflow does not start `desktop-issue-cycle` or [`desktop-debug`](Workflow-Desktop-Debug) itself. Fan-out children must finish before their parent does, which would keep this run open for the whole build. The client starts the next workflow with the same `run_context`.

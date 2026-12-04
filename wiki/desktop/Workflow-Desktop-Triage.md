@@ -33,7 +33,7 @@ Triage never starts work. When the decision is a bug kind (`ui-bug`, `backend-bu
 
 ## Failures
 
-A step that fails 3 times ends at `labels.write` with `tamma:error`. If writing labels fails, the run still requests marker removal before it escalates. Expired runs also request marker removal when the client returns. An issue that already has a `tamma:` kind and automation label (a split child) ends at once with `already_triaged`.
+A step that fails 3 times asks the person (v2): `await_human`, kind `escalation`, reason `step_failed`, options `retry` (run the step again, counts start over) and `abort`. `abort`, or a v1 client that cannot be asked, ends at `labels.write` with `tamma:error`. v2 triage has no step cap; v1 keeps the 30-step cap. If writing labels fails, the run still requests marker removal before it escalates. Expired runs also request marker removal when the client returns. An issue that already has a `tamma:` kind and automation label (a split child) ends at once with `already_triaged`.
 
 ---
 

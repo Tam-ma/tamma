@@ -102,12 +102,35 @@ public class DesktopDebugPolicyTests
     }
 
     [Test]
-    public void Evidence_missing_three_times_escalates()
+    public void Evidence_missing_three_times_asks_the_person_and_carries_on()
     {
         var s = AtGather();
         for (var i = 0; i <= P.MaxRetries; i++) s = P.Advance(s, Ok, Receipt(new DebugReceipt { Evidence = P.EvidenceEnough }));
-        s.Stage.Should().Be(P.Escalate);
-        s.ReasonCode.Should().Be("evidence_missing");
+        s.Stage.Should().Be(P.Gather);
+        s.PendingWait!.ReasonCode.Should().Be("evidence_missing");
+        s.PendingWait.Options.Select(o => o.Id).Should().Equal(P.ChoiceRetry, P.ChoiceStop);
+        s.PendingWait.TimeoutSeconds.Should().Be(WaitForHumanResponseActivity.NoTimeout);
+
+        var carried = P.ApplyHumanResponse(s, false, P.ChoiceRetry);
+        carried.Stage.Should().Be(P.Gather);
+        carried.Attempts.Should().BeEmpty();
+        P.StepJsonFor(carried).Should().NotBeNull();
+
+        var stopped = P.ApplyHumanResponse(s, false, P.ChoiceStop);
+        stopped.Stage.Should().Be(P.Escalate);
+        stopped.ReasonCode.Should().Be("evidence_missing");
+    }
+
+    [Test]
+    public void A_blocked_step_asks_the_person_and_there_is_no_step_cap()
+    {
+        var s = P.Advance(AtGather(), WaitForDesktopStepActivity.OutcomeBlocked, null);
+        s.Stage.Should().Be(P.Gather);
+        s.PendingWait!.ReasonCode.Should().Be("blocked");
+        P.ApplyHumanResponse(s, false, P.ChoiceRetry).IsTerminal.Should().BeFalse();
+
+        var late = P.Advance(AtGather() with { Steps = 10_000 }, WaitForDesktopStepActivity.OutcomeFailed, null);
+        late.IsTerminal.Should().BeFalse();
     }
 
     // ── reproduce cap ───────────────────────────────────────────────────
@@ -297,7 +320,7 @@ public class DesktopDebugPolicyTests
     }
 
     [Test]
-    public void Masking_rejected_past_the_cap_escalates_with_its_own_reason()
+    public void Masking_rejected_past_the_cap_looks_for_another_cause_then_asks_the_person()
     {
         var s = AtVerify();
         for (var i = 0; i < P.DefaultMaxFixRounds; i++)
@@ -307,8 +330,22 @@ public class DesktopDebugPolicyTests
             s = P.Advance(s, Ok, FixReceipt());
         }
         s = P.Advance(s, Ok, VerifyReceipt(masking: new() { "catch_all" }));
-        s.Stage.Should().Be(P.Escalate);
-        s.ReasonCode.Should().Be("fix_masks_symptom");
+        s.Stage.Should().Be(P.Hypothesize, "the cause may be wrong: one more hypothesis round first");
+        s.Rehypothesized.Should().BeTrue();
+        s.FixRounds.Should().Be(0);
+        s.RootCause.Should().BeNull();
+        P.StepFor(s).Brief.Should().Contain("The cause may be wrong");
+
+        // The fix runs out of rounds again: now the person is asked, and the flow carries on from the answer.
+        s = s with { Stage = P.Verify, FixRounds = P.DefaultMaxFixRounds };
+        s = P.Advance(s, Ok, VerifyReceipt(masking: new() { "catch_all" }));
+        s.Stage.Should().Be(P.Fix);
+        s.PendingWait!.ReasonCode.Should().Be("fix_masks_symptom");
+        var carried = P.ApplyHumanResponse(s, false, P.ChoiceRetry);
+        carried.Stage.Should().Be(P.Fix);
+        carried.FixRounds.Should().Be(0);
+        carried.Rehypothesized.Should().BeFalse();
+        P.ApplyHumanResponse(s, false, P.ChoiceStop).Stage.Should().Be(P.Escalate);
     }
 
     [Test]

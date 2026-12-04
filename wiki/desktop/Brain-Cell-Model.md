@@ -51,11 +51,11 @@ Every POST is signed by the gateway: body size cap, pool and cell headers, times
 | `execute` | Run this step |
 | `spawn_sub_workflows` | Run these child steps (fan-out); report all of them at fan-in |
 | `await_children` | Wait for outstanding child results |
-| `await_human` | Resolve a plan decision, action approval or escalation |
+| `await_human` | Resolve a plan decision, action approval or escalation. An escalation is also how a workflow asks the person when it is stuck (`retry` carries on, `abort` stops) |
 | `complete` | The issue is done |
 | `not_delivered` | The verified change has no delivery path under the current policy |
-| `escalate` | A person must look at it; includes the stage and reason |
-| `halt` | Stopped, for example after 40 steps |
+| `escalate` | The work ended unfinished; includes the stage and reason. On v2 roots this comes from the person choosing to stop at a question, not from a retry or step limit |
+| `halt` | Stopped: cancelled by the person, or closed by the gateway after the suspension window. v1 clients also get it after the step cap |
 
 ## Run retention
 

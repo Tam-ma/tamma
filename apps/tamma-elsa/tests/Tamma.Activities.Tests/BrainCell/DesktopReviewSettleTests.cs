@@ -423,10 +423,10 @@ public class DesktopReviewSettleTests
     }
 
     [Test]
-    public void Debug_verify_rejections_past_the_cap_still_escalate()
+    public void Debug_verify_rejections_past_the_cap_do_not_settle_they_look_for_another_cause()
     {
         var s = AtFixReviewCap(rejectWith: "verify");
-        s.Stage.Should().Be(D.Escalate);
+        s.Stage.Should().Be(D.Hypothesize);
         s.Settle.Should().BeNull();
     }
 

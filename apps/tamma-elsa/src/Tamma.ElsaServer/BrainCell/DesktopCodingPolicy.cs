@@ -48,6 +48,12 @@ public sealed record DesktopCodingState
 
     public int DebugRounds { get; init; }
 
+    /// <summary>
+    /// The run ran out of attempts and went back to design. Cleared when the person answers.
+    /// While set, running out again asks the person instead of designing again.
+    /// </summary>
+    public bool Redesigned { get; init; }
+
     /// <summary>The <c>desktop-debug</c> child workflow is registered in this cell (root runs only use it).</summary>
     public bool DebugAvailable { get; init; }
 
@@ -62,7 +68,7 @@ public sealed record DesktopCodingState
 
     public PendingHumanWait? PendingWait { get; init; }
     public int WaitSeq { get; init; }
-    public int WaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.DefaultTimeoutSeconds;
+    public int WaitTimeoutSeconds { get; init; } = WaitForHumanResponseActivity.NoTimeout;
 
     public string? LastStage { get; init; }
     public string? ReasonCode { get; init; }
@@ -92,9 +98,17 @@ public sealed record DesktopCodingState
 ///
 /// green, or a verify failure sent back to green, fails MaxGreenAttempts (default 3) times
 ///   → root + desktop-debug registered: debug (child desktop-debug) → green with the root cause
+///     (a debug child that did not complete spends a debug round and is run again)
 ///   → root v2 otherwise:  await_human escalation reason needs_debug; retry carries the root cause → green
 ///   → child / v1:         @escalate needs_debug
-///   at most MaxDebugRounds (2) debug rounds, then @escalate retries_exhausted.
+/// A v2 root run does not end unfinished on its own. Out of attempts (MaxDebugRounds (2) debug
+///   rounds, or any other stage's 3) → back to design with the failure history, keeping the accepted
+///   red tests; out of attempts again → ask the person, and carry on from the answer with the
+///   counters starting over. blocked, or a commit that needs approval → ask the person.
+///   No step cap; a question waits until answered. Ends: @complete, the person stopping it
+///   (abort, cancel), a commit the person's rules deny.
+/// A child or a v1 run cannot be asked: it keeps the old ends (retries_exhausted, needs_debug,
+///   blocked, action_needs_approval; v1 also step_budget_exhausted). The parent issue cycle carries on.
 /// red_review rejects the red-test change on the last green attempt (v2) → settle (<see cref="SettleBy"/>,
 ///   <see cref="DesktopReviewSettle"/>): accept → keep the change and go on | revise → one more green
 ///   attempt | person → WAIT. A green that fails its own tests still goes to debugging: that is not a review.
@@ -132,6 +146,7 @@ public static partial class DesktopCodingPolicy
     public const string Escalate = DesktopCyclePolicy.Escalate;
     public const string Halt = DesktopCyclePolicy.Halt;
 
+    /// <summary>Ceiling on receipts for v1 clients only. v2 work has no step cap.</summary>
     public const int MaxSteps = 40;
     public const int DefaultMaxGreenAttempts = 3;
     public const int MaxDebugRounds = 2;
@@ -252,7 +267,7 @@ public static partial class DesktopCodingPolicy
         string? protocolVersion = null,
         bool debugAvailable = false,
         int maxGreenAttempts = DefaultMaxGreenAttempts,
-        int waitTimeoutSeconds = WaitForHumanResponseActivity.DefaultTimeoutSeconds)
+        int waitTimeoutSeconds = WaitForHumanResponseActivity.NoTimeout)
     {
         var issue = DesktopCyclePolicy.ParseIssue(issueJson);
         return new DesktopCodingState
@@ -267,7 +282,7 @@ public static partial class DesktopCodingPolicy
             MaxGreenAttempts = Math.Clamp(maxGreenAttempts <= 0 ? DefaultMaxGreenAttempts : maxGreenAttempts, 1, 10),
             WaitTimeoutSeconds = waitTimeoutSeconds > 0
                 ? Math.Clamp(waitTimeoutSeconds, 1, WaitForHumanResponseActivity.MaxTimeoutSeconds)
-                : WaitForHumanResponseActivity.DefaultTimeoutSeconds,
+                : WaitForHumanResponseActivity.NoTimeout,
         };
     }
 
@@ -505,18 +520,27 @@ public static partial class DesktopCodingPolicy
 
         if (outcome == WaitForDesktopStepActivity.OutcomeExpired)
             return Terminal(next, Halt, s.IsV2 ? "wait_expired" : "run_expired", "The step was not finished in time.");
-        if (next.Steps > MaxSteps)
+        if (!s.IsV2 && next.Steps > MaxSteps)
             return Terminal(next, Halt, "step_budget_exhausted", $"More than {MaxSteps} steps without finishing.");
 
         if (wasDebug)
-            return outcome == WaitForDesktopStepActivity.OutcomeSucceeded
-                ? RetryGreenWithRootCause(next, DebugNote)
-                : Terminal(next, Escalate, "debug_failed", "The debug run did not find the root cause.");
+        {
+            if (outcome == WaitForDesktopStepActivity.OutcomeSucceeded)
+                return RetryGreenWithRootCause(next, DebugNote);
+            if (!s.IsV2)
+                return Terminal(next, Escalate, "debug_failed", "The debug run did not find the root cause.");
+            // The debug child did not complete: that spends a debug round, and debugging runs again.
+            return DebugHandoff(next with { DebugRounds = s.DebugRounds + 1 });
+        }
 
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
-            return Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
+            return CanAsk(s)
+                ? AskPerson(next, s.Stage, "blocked", $"The {s.Stage} step is blocked.{LastResult(next.LastNotes)} What should Tamma do to get past it?")
+                : Terminal(next, Escalate, "blocked", $"The {s.Stage} step reported it is blocked.");
         if (outcome == WaitForDesktopStepActivity.OutcomeNeedsApproval)
-            return Terminal(next, Escalate, "action_needs_approval", $"The {s.Stage} step's commit needs approval.");
+            return CanAsk(s)
+                ? AskPerson(next, s.Stage, "action_needs_approval", $"The {s.Stage} step's commit needs your approval. Approve it on this computer and continue, or stop?")
+                : Terminal(next, Escalate, "action_needs_approval", $"The {s.Stage} step's commit needs approval.");
         if (outcome == WaitForDesktopStepActivity.OutcomeDenied)
             return Terminal(next, Escalate, "action_denied", $"The {s.Stage} step's commit was denied.");
 
@@ -543,7 +567,8 @@ public static partial class DesktopCodingPolicy
         switch (s.Stage)
         {
             case Design:
-                return Go(next, Red);
+                // After a re-design the accepted red tests stay: go straight to making them pass.
+                return s.RedTestsSha256 is null ? Go(next, Red) : Go(next, Green) with { IsRevision = true };
 
             case Red:
                 if (s.IsRevisionRun && receipt?.Coding?.TestsWritten == 0)
@@ -642,11 +667,22 @@ public static partial class DesktopCodingPolicy
             return Terminal(cleared, Escalate, "unexpected_response", "The run was not waiting for an answer.");
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
             return AfterSettleAnswer(cleared, settle, s.PendingWait, choice);
-        return (choice ?? string.Empty).Trim().ToLowerInvariant() switch
+        var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
+        if (c == "retry" && s.PendingWait.ReasonCode != "needs_debug")
+            // The person answered a "not done" question: the counters start over and the run carries on.
+            return cleared with
+            {
+                IsRevision = true,
+                Redesigned = false,
+                DebugRounds = 0,
+                Attempts = new Dictionary<string, int>(),
+                LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
+            };
+        return c switch
         {
             "retry" when string.IsNullOrWhiteSpace(answer) => NeedsDebugWait(cleared, "A retry needs the root cause as its answer. "),
             "retry" => RetryGreenWithRootCause(cleared, "Root cause: " + Truncate(answer!.Trim(), 2_000)),
-            _ => Terminal(cleared, Escalate, "needs_debug", "The implementation keeps failing; it needs debugging."),
+            _ => Terminal(cleared, Escalate, s.PendingWait.OriginalReasonCode ?? "needs_debug", "The person stopped this work."),
         };
     }
 
@@ -837,15 +873,73 @@ public static partial class DesktopCodingPolicy
         if (used >= MaxRetriesFor(s, from))
             return key == Green
                 ? DebugHandoff(next)
-                : Terminal(next, Escalate, "retries_exhausted", $"The {from} stage did not succeed after {used} attempts.");
+                : OutOfAttempts(next, from, to, $"The {from} stage did not succeed after {used} attempts.");
         return next with { Stage = to, IsRevision = true };
     }
+
+    /// <summary>A v2 root run can ask its person. A child hands back to its parent; v1 cannot be asked.</summary>
+    private static bool CanAsk(DesktopCodingState s) => s.IsV2 && !s.IsChild;
+
+    /// <summary>
+    /// A stage kept failing (no progress). v2 root: back to design with the failure history; if a
+    /// re-design already happened since the person last answered, ask the person. Never an end.
+    /// A child or a v1 run keeps the old end (the parent issue cycle carries on).
+    /// </summary>
+    private static DesktopCodingState OutOfAttempts(DesktopCodingState s, string from, string resumeAt, string message)
+    {
+        if (!CanAsk(s))
+            return Terminal(s, Escalate, "retries_exhausted", message);
+        if (!s.Redesigned && from != Design)
+            return s with
+            {
+                Stage = Design,
+                IsRevision = true,
+                Redesigned = true,
+                DebugRounds = 0,
+                Attempts = new Dictionary<string, int>(),
+                ProposedRedTestsSha256 = null,
+                ProposedRedChangeReason = null,
+                LastNotes = Truncate(
+                    message + " The design has to change. Write new design notes that avoid this failure; keep the red tests."
+                    + LastResult(s.LastNotes), 2_000),
+            };
+        return AskPerson(s, resumeAt, "retries_exhausted",
+            message + (from == Design ? string.Empty : " A new design did not fix it.") + LastResult(s.LastNotes) + " What should Tamma do differently?");
+    }
+
+    /// <summary>Pause for the person's answer; the run carries on at <paramref name="resumeAt"/> with it.</summary>
+    private static DesktopCodingState AskPerson(DesktopCodingState s, string resumeAt, string reason, string question)
+    {
+        var seq = s.WaitSeq + 1;
+        return s with
+        {
+            Stage = resumeAt,
+            WaitSeq = seq,
+            PendingWait = new PendingHumanWait
+            {
+                WaitId = $"wait-{resumeAt}-{seq}",
+                Kind = "escalation",
+                ReasonCode = reason,
+                Question = question,
+                Options = new[]
+                {
+                    new DesktopWaitOption("retry", "Continue with my answer"),
+                    new DesktopWaitOption("abort", "Stop this work"),
+                },
+                TimeoutSeconds = s.WaitTimeoutSeconds,
+                OriginalReasonCode = reason,
+            },
+        };
+    }
+
+    private static string LastResult(string? notes)
+        => string.IsNullOrWhiteSpace(notes) ? string.Empty : $" Last result: \"{Truncate(notes.Trim(), 500)}\".";
 
     /// <summary>The green budget is spent: hand off to debugging, or report needs_debug.</summary>
     private static DesktopCodingState DebugHandoff(DesktopCodingState s)
     {
         if (s.DebugRounds >= MaxDebugRounds)
-            return Terminal(s, Escalate, "retries_exhausted",
+            return OutOfAttempts(s, Green, Green,
                 $"The implementation still fails after {s.DebugRounds.ToString(CultureInfo.InvariantCulture)} debug rounds.");
         if (s.DebugAvailable && !s.IsChild)
             return s with { Stage = Debug, IsRevision = false };
