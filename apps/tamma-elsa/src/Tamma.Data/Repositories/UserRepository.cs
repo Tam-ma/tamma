@@ -148,6 +148,42 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         await db.SaveChangesAsync();
     }
 
+    public async Task<int?> ReclaimUnverifiedAccountForGitHubAsync(Guid id, long githubId, string githubLogin)
+    {
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id);
+        if (user is null || user.EmailVerified) return null;
+
+        var now = DateTime.UtcNow;
+        user.PasswordHash = null;
+        user.EmailVerified = true;
+        user.EmailVerificationTokenHash = null;
+        user.EmailVerificationExpiresAt = null;
+        user.AuthMethod = "github";
+        user.GitHubId = githubId;
+        user.GitHubLogin = githubLogin;
+        user.DisplayName = githubLogin;
+        user.UpdatedAt = now;
+
+        var tokens = await db.RefreshTokens
+            .Where(t => t.UserId == id && t.RevokedAt == null)
+            .ToListAsync();
+        foreach (var token in tokens)
+        {
+            token.RevokedAt = now;
+            // Closed CHECK list — the password credential is being discarded,
+            // which is what this reason already means.
+            token.RevokedReason = RefreshTokenRevokedReasons.PasswordReset;
+        }
+
+        var resets = await db.PasswordResetTokens
+            .Where(t => t.UserId == id && t.ConsumedAt == null)
+            .ToListAsync();
+        foreach (var reset in resets) reset.ConsumedAt = now;
+
+        await db.SaveChangesAsync();
+        return tokens.Count;
+    }
+
     public async Task UpdateLastActiveAsync(Guid id)
     {
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id);

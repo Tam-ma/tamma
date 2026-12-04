@@ -63,6 +63,18 @@ public interface IUserRepository
     /// <summary>Sets the GitHub identity fields after OAuth account linking.</summary>
     Task SetGitHubIdAsync(Guid id, long githubId, string githubLogin);
 
+    /// <summary>
+    /// Hands an account whose email was never verified to the GitHub user
+    /// who has just proven they own that email. In one save: clears the
+    /// password and the pending verification token, marks the email
+    /// verified, stores the GitHub identity, switches <c>auth_method</c> to
+    /// <c>github</c>, resets the display name to the GitHub login, and
+    /// revokes every active refresh token. Does nothing and returns
+    /// <c>null</c> when the account is missing or already verified.
+    /// Returns the number of refresh tokens revoked otherwise.
+    /// </summary>
+    Task<int?> ReclaimUnverifiedAccountForGitHubAsync(Guid id, long githubId, string githubLogin);
+
     /// <summary>Targeted update of the <c>last_active_at</c> timestamp.</summary>
     Task UpdateLastActiveAsync(Guid id);
 

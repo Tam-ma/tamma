@@ -387,8 +387,14 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddMemoryCache();
 // Bridge from oauth2-proxy (browser auth gateway) to Tamma's tamma_session
 // JWT. The middleware is wired in the request pipeline below; the
-// HttpClient feeds it /oauth2/userinfo lookups.
+// "oauth2-proxy" client asks the proxy for the session's GitHub access
+// token (/oauth2/auth); the "github-identity" client then asks GitHub who
+// that token belongs to.
 builder.Services.AddHttpClient("oauth2-proxy", client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
+builder.Services.AddHttpClient("github-identity", client =>
 {
     client.Timeout = TimeSpan.FromSeconds(5);
 });
@@ -1947,7 +1953,7 @@ app.UseCors("AllowDashboard");
 app.UseAuthentication();
 // After UseAuthentication and BEFORE UseAuthorization: if the request
 // arrived without a valid JWT but with a _oauth2_proxy cookie, mint a
-// tamma_session JWT from the proxy's /oauth2/userinfo response. CLI /
+// tamma_session JWT from the proxy session's GitHub identity. CLI /
 // API-key callers (no proxy cookie) pass through untouched. See
 // ProxyHeaderAuthMiddleware for the full rationale.
 app.UseMiddleware<Tamma.Api.Middleware.ProxyHeaderAuthMiddleware>();

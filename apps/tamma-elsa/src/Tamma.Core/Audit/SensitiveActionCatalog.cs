@@ -130,6 +130,15 @@ public static class SensitiveActionCatalog
     /// (<c>ApiKeyAuthHandler</c>), throttled to a heartbeat (never per-request).</summary>
     public const string ApiKeyUsed = "AUTH.APIKEY.USED";
 
+    /// <summary>A GitHub identity was attached to an existing account whose email
+    /// was already verified (<c>ProxyHeaderAuthMiddleware</c>).</summary>
+    public const string GitHubIdentityLinked = "AUTH.GITHUB_IDENTITY_LINKED.SUCCESS";
+
+    /// <summary>An account registered with a never-verified email was handed to the
+    /// GitHub user who proved ownership of that email: its password and sessions
+    /// were discarded (<c>ProxyHeaderAuthMiddleware</c>).</summary>
+    public const string AccountReclaimed = "AUTH.ACCOUNT_RECLAIMED.SUCCESS";
+
     /// <summary>Forward-looking: a password-reset completed.</summary>
     public const string PasswordReset = "AUTH.PASSWORD_RESET.SUCCESS";
 
@@ -240,6 +249,8 @@ public static class SensitiveActionCatalog
         Add(LoginFailure, AuditCategory.Auth, AuditSeverity.Notice, "CC6.1", "user", true);
         Add(TokenRefreshed, AuditCategory.Auth, AuditSeverity.Info, "CC6.1", "user", true);
         Add(ApiKeyUsed, AuditCategory.Auth, AuditSeverity.Info, "CC6.1", "api_key", true);
+        Add(GitHubIdentityLinked, AuditCategory.Auth, AuditSeverity.Notice, "CC6.1", "user", true);
+        Add(AccountReclaimed, AuditCategory.Auth, AuditSeverity.Warning, "CC6.1", "user", true);
         Add(PasswordReset, AuditCategory.Auth, AuditSeverity.Warning, "CC6.1", "user", false);
 
         // ── TENANT lifecycle — A1.2 (provisioning/de-provisioning) ──
