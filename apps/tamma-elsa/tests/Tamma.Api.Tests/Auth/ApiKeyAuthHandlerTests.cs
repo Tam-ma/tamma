@@ -602,6 +602,24 @@ public class ApiKeyAuthHandlerTests
     }
 
     [Test]
+    public async Task UserKey_WhoseOwnerIsDeactivated_IsRefused()
+    {
+        // A deactivated owner's key is refused the same way a deleted owner's
+        // is, with the same message, so a caller cannot tell the two apart.
+        var ownerUser = Guid.NewGuid();
+        var rawKey = ApiKeyPrefixGenerator.GenerateUserKey();
+        var apiKey = BuildKey(scope: "user", tenantId: null, ownerId: ownerUser);
+        SeedKeyLookup(rawKey, apiKey);
+        _userRepo.Setup(r => r.GetByIdAsync(ownerUser))
+            .ReturnsAsync(new User { Id = ownerUser, Email = "off@example.com", IsActive = false });
+
+        var (result, _) = await RunAsync($"Bearer {rawKey}");
+
+        result.Succeeded.Should().BeFalse();
+        result.Failure!.Message.Should().Be("Invalid API key scope");
+    }
+
+    [Test]
     public async Task UserKey_WhoseOwnerRowIsGone_IsRefused()
     {
         // The user-scope twin of the installation-branch rule: a key whose OWNER

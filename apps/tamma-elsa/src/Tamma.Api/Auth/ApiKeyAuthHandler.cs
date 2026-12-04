@@ -580,6 +580,16 @@ public class ApiKeyAuthHandler(
                         "Auth failure: user not found (or soft-deleted) for key keyId={KeyId}", apiKey.Id);
                     return AuthenticateResult.Fail("Invalid API key scope");
                 }
+                if (!user.IsActive || user.DeletedAt is not null)
+                {
+                    // A key outlives nothing: a deactivated owner's key is
+                    // refused the same way a deleted owner's is.
+                    Logger.LogWarning(
+                        "Auth failure: owner account deactivated keyId={KeyId} userId={UserId}",
+                        apiKey.Id, userId);
+                    await EmitOwnerDeactivatedAsync(apiKey, userId, scope);
+                    return AuthenticateResult.Fail("Invalid API key scope");
+                }
                 effectiveTenantId ??= headerTenantId;
                 var role = "member";
                 if (effectiveTenantId is Guid tid)
@@ -736,6 +746,32 @@ public class ApiKeyAuthHandler(
         await EmitApiKeyUsedHeartbeatAsync(apiKey, effectiveTenantId, scope);
 
         return AuthenticateResult.Success(ticket);
+    }
+
+    /// <summary>
+    /// Audit a key refused because its owner is deactivated. Shares the
+    /// per-key heartbeat throttle so a client retrying a dead key cannot flood
+    /// the trail. Ids and outcome only. Never throws.
+    /// </summary>
+    private async Task EmitOwnerDeactivatedAsync(ApiKey apiKey, Guid userId, IServiceScope scope)
+    {
+        try
+        {
+            var heartbeat = scope.ServiceProvider
+                .GetService<Tamma.Api.Services.Audit.IApiKeyAuditHeartbeat>();
+            if (heartbeat is not null && !heartbeat.ShouldEmit(apiKey.Id)) return;
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Context.RequestAborted);
+            cts.CancelAfter(TimeSpan.FromSeconds(2));
+            await AccountAudit.EmitCredentialRefusedAsync(
+                scope.ServiceProvider.GetService<Tamma.Api.Services.Audit.ISensitiveActionEmitter>(),
+                userId, "api_key", AccountStatusJwtEvents.Reason, cts.Token, apiKey.Id);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "AUTH.CREDENTIAL.REFUSED emission failed keyId={KeyId}; the refusal stands.", apiKey.Id);
+        }
     }
 
     /// <summary>

@@ -339,7 +339,7 @@ public static class AdminEndpoints
         var invite = await inviteRepo.CreateAsync(new UserInvite
         {
             TenantId = tenantContext.TenantId.Value,
-            Email = req.Email,
+            Email = Tamma.Core.Identity.EmailNormalizer.Normalize(req.Email),
             Role = req.Role,
             InviteTokenHash = tokenHash,
             InvitedBy = inviterId,

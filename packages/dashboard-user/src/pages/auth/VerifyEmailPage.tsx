@@ -4,13 +4,22 @@
  * When no token is present, falls back to a "check your email" state
  * (the user likely just registered). When the token is valid, transitions
  * to a success state with a CTA to continue. Errors surface inline.
+ *
+ * The API keeps the registration password only when the link is opened in
+ * the browser that registered. Anywhere else it answers
+ * `passwordResetRequired: true` and emails a set-a-password link, so this
+ * page tells the user to look for that email instead of "ready to use".
  */
 
 import { useEffect, useState, type JSX } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { apiClient } from '../../api/client';
 
-type State = 'idle' | 'verifying' | 'verified' | 'error';
+type State = 'idle' | 'verifying' | 'verified' | 'verified-set-password' | 'error';
+
+interface VerifyEmailResponse {
+  passwordResetRequired?: boolean;
+}
 
 export function VerifyEmailPage(): JSX.Element {
   const [params] = useSearchParams();
@@ -24,8 +33,12 @@ export function VerifyEmailPage(): JSX.Element {
     let cancelled = false;
     async function doVerify(): Promise<void> {
       try {
-        await apiClient.post('/api/v1/auth/verify-email', { token });
-        if (!cancelled) setState('verified');
+        const result = await apiClient.post<VerifyEmailResponse | undefined>(
+          '/api/v1/auth/verify-email',
+          { token },
+        );
+        if (cancelled) return;
+        setState(result?.passwordResetRequired === true ? 'verified-set-password' : 'verified');
       } catch (err) {
         if (cancelled) return;
         setError(err instanceof Error ? err.message : 'Verification failed');
@@ -72,6 +85,16 @@ export function VerifyEmailPage(): JSX.Element {
             >
               Continue
             </Link>
+          </>
+        )}
+
+        {state === 'verified-set-password' && (
+          <>
+            <p className="text-gray-900 font-medium">Email verified</p>
+            <p className="text-sm text-gray-500 mt-2">
+              For your security, set a password before signing in. We&apos;ve
+              sent a link to your email.
+            </p>
           </>
         )}
 

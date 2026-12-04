@@ -45,6 +45,10 @@ public class VerifyEmailProvisioningTriggerTests
 #pragma warning restore NUnit1032
     private IUserRepository _userRepo = null!;
     private ITenantRepository _tenantRepo = null!;
+    private IPlatformBootstrapRepository _bootstrapRepo = null!;
+    private IPasswordResetRepository _resetRepo = null!;
+    private Tamma.Api.Services.Email.IEmailService _emailService = null!;
+    private Microsoft.Extensions.Configuration.IConfiguration _config = null!;
 
     [SetUp]
     public async Task Setup()
@@ -55,6 +59,11 @@ public class VerifyEmailProvisioningTriggerTests
         _userRepo = _scope.ServiceProvider.GetRequiredService<IUserRepository>();
         _tenantRepo = _scope.ServiceProvider.GetRequiredService<ITenantRepository>();
         _loggerFactory = _scope.ServiceProvider.GetRequiredService<ILoggerFactory>();
+        _bootstrapRepo = _scope.ServiceProvider.GetRequiredService<IPlatformBootstrapRepository>();
+        _resetRepo = _scope.ServiceProvider.GetRequiredService<IPasswordResetRepository>();
+        // These users have no password, so verification never sends mail.
+        _emailService = new Moq.Mock<Tamma.Api.Services.Email.IEmailService>(Moq.MockBehavior.Strict).Object;
+        _config = _scope.ServiceProvider.GetRequiredService<Microsoft.Extensions.Configuration.IConfiguration>();
     }
 
     [TearDown]
@@ -181,7 +190,7 @@ public class VerifyEmailProvisioningTriggerTests
 
         var result = await AuthEndpoints.VerifyEmail(
             new VerifyEmailRequest(rawToken),
-            _userRepo, _loggerFactory, ctx);
+            _userRepo, _bootstrapRepo, _resetRepo, _emailService, _config, _loggerFactory, ctx);
 
         await result.ExecuteAsync(ctx);
         ctx.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
@@ -225,7 +234,7 @@ public class VerifyEmailProvisioningTriggerTests
 
         var result = await AuthEndpoints.VerifyEmail(
             new VerifyEmailRequest(rawToken),
-            _userRepo, _loggerFactory, ctx);
+            _userRepo, _bootstrapRepo, _resetRepo, _emailService, _config, _loggerFactory, ctx);
         await result.ExecuteAsync(ctx);
         ctx.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
 
@@ -265,7 +274,7 @@ public class VerifyEmailProvisioningTriggerTests
 
         await (await AuthEndpoints.VerifyEmail(
             new VerifyEmailRequest(rawToken),
-            _userRepo, _loggerFactory, ctx)).ExecuteAsync(ctx);
+            _userRepo, _bootstrapRepo, _resetRepo, _emailService, _config, _loggerFactory, ctx)).ExecuteAsync(ctx);
 
         (await ReadStatus(t1.Id)).Should().Be("provisioning");
         (await ReadStatus(t2.Id)).Should().Be("provisioning");
@@ -294,7 +303,7 @@ public class VerifyEmailProvisioningTriggerTests
 
         await (await AuthEndpoints.VerifyEmail(
             new VerifyEmailRequest(rawToken),
-            _userRepo, _loggerFactory, ctx)).ExecuteAsync(ctx);
+            _userRepo, _bootstrapRepo, _resetRepo, _emailService, _config, _loggerFactory, ctx)).ExecuteAsync(ctx);
 
         (await ReadStatus(tenant.Id)).Should().Be("provisioning",
             "no transition needed");
@@ -332,7 +341,7 @@ public class VerifyEmailProvisioningTriggerTests
 
         var result = await AuthEndpoints.VerifyEmail(
             new VerifyEmailRequest(rawToken),
-            _userRepo, _loggerFactory, ctx);
+            _userRepo, _bootstrapRepo, _resetRepo, _emailService, _config, _loggerFactory, ctx);
         await result.ExecuteAsync(ctx);
         ctx.Response.StatusCode.Should().Be(StatusCodes.Status200OK);
 

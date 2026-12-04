@@ -1,4 +1,5 @@
 using Microsoft.EntityFrameworkCore;
+using Tamma.Core.Identity;
 using Tamma.Data.Entities;
 
 namespace Tamma.Data.Repositories;
@@ -7,6 +8,8 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
 {
     public async Task<User> CreateAsync(User user)
     {
+        // Stored form is always trimmed + lowercase, whatever the caller passed.
+        user.Email = EmailNormalizer.Normalize(user.Email);
         user.CreatedAt = DateTime.UtcNow;
         user.UpdatedAt = DateTime.UtcNow;
         db.Users.Add(user);
@@ -18,7 +21,13 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         => await db.Users.FirstOrDefaultAsync(u => u.Id == id);
 
     public async Task<User?> GetByEmailAsync(string email)
-        => await db.Users.FirstOrDefaultAsync(u => u.Email == email);
+    {
+        // Lookups use the same normal form as CreateAsync, so a padded or
+        // mixed-case spelling finds the same row.
+        var normalized = EmailNormalizer.Normalize(email);
+        if (normalized.Length == 0) return null;
+        return await db.Users.FirstOrDefaultAsync(u => u.Email == normalized);
+    }
 
     public async Task<User?> GetByGitHubIdAsync(long githubId)
         => await db.Users.FirstOrDefaultAsync(u => u.GitHubId == githubId);
@@ -108,6 +117,106 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         user.EmailVerificationExpiresAt = null;
         user.UpdatedAt = DateTime.UtcNow;
         await db.SaveChangesAsync();
+    }
+
+    public async Task<EmailVerificationOutcome?> VerifyEmailAsync(Guid id, string tokenHash, bool keepPassword)
+    {
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id);
+        if (user is null) return null;
+
+        // Decide on what the database holds now, not on the caller's copy.
+        await db.Entry(user).ReloadAsync();
+        if (db.Entry(user).State == EntityState.Detached) return null;
+        if (user.EmailVerified || !user.IsActive || user.DeletedAt is not null) return null;
+        if (!string.Equals(user.EmailVerificationTokenHash, tokenHash, StringComparison.Ordinal)) return null;
+        if (user.EmailVerificationExpiresAt is null || user.EmailVerificationExpiresAt < DateTime.UtcNow) return null;
+
+        var now = DateTime.UtcNow;
+        user.EmailVerified = true;
+        user.EmailVerificationTokenHash = null;
+        user.EmailVerificationExpiresAt = null;
+        user.UpdatedAt = now;
+
+        if (keepPassword || user.PasswordHash is null)
+        {
+            await db.SaveChangesAsync();
+            return new EmailVerificationOutcome(PasswordDiscarded: false, RevokedSessions: 0);
+        }
+
+        // The verifier has not shown that they set this password, so nothing
+        // chosen at registration survives: password, display name, sessions
+        // and pending reset links all go in the same save as the flag.
+        user.PasswordHash = null;
+        user.DisplayName = null;
+
+        var tokens = await db.RefreshTokens
+            .Where(t => t.UserId == id && t.RevokedAt == null)
+            .ToListAsync();
+        foreach (var token in tokens)
+        {
+            token.RevokedAt = now;
+            token.RevokedReason = RefreshTokenRevokedReasons.PasswordReset;
+        }
+
+        var resets = await db.PasswordResetTokens
+            .Where(t => t.UserId == id && t.ConsumedAt == null)
+            .ToListAsync();
+        foreach (var reset in resets) reset.ConsumedAt = now;
+
+        await db.SaveChangesAsync();
+        return new EmailVerificationOutcome(PasswordDiscarded: true, RevokedSessions: tokens.Count);
+    }
+
+    public async Task<int?> CompletePasswordResetAsync(Guid userId, Guid resetTokenId, string passwordHash)
+    {
+        var reset = await db.PasswordResetTokens.FirstOrDefaultAsync(t => t.Id == resetTokenId);
+        if (reset is null) return null;
+        await db.Entry(reset).ReloadAsync();
+        if (db.Entry(reset).State == EntityState.Detached) return null;
+
+        var now = DateTime.UtcNow;
+        if (reset.UserId != userId || reset.ConsumedAt is not null || reset.ExpiresAt < now) return null;
+
+        var user = await db.Users.FirstOrDefaultAsync(u => u.Id == userId);
+        if (user is null) return null;
+        await db.Entry(user).ReloadAsync();
+        if (db.Entry(user).State == EntityState.Detached) return null;
+        if (!user.IsActive || user.DeletedAt is not null || !user.EmailVerified || user.AuthMethod == "github")
+            return null;
+
+        user.PasswordHash = passwordHash;
+        user.UpdatedAt = now;
+
+        // Every outstanding reset link dies with this one, and so does every session.
+        var resets = await db.PasswordResetTokens
+            .Where(t => t.UserId == userId && t.ConsumedAt == null)
+            .ToListAsync();
+        foreach (var pending in resets) pending.ConsumedAt = now;
+
+        var tokens = await db.RefreshTokens
+            .Where(t => t.UserId == userId && t.RevokedAt == null)
+            .ToListAsync();
+        foreach (var token in tokens)
+        {
+            token.RevokedAt = now;
+            token.RevokedReason = RefreshTokenRevokedReasons.PasswordReset;
+        }
+
+        await db.SaveChangesAsync();
+        return tokens.Count;
+    }
+
+    public async Task<bool> IsRefusedAsync(Guid id)
+    {
+        // Soft-deleted rows are hidden by the query filter; look past it so a
+        // deleted account reads as refused rather than as unknown.
+        var row = await db.Users
+            .IgnoreQueryFilters()
+            .AsNoTracking()
+            .Where(u => u.Id == id)
+            .Select(u => new { u.IsActive, u.DeletedAt })
+            .FirstOrDefaultAsync();
+        return row is not null && (!row.IsActive || row.DeletedAt is not null);
     }
 
     public async Task UpdateVerificationTokenAsync(Guid id, string tokenHash, DateTime expiresAt)
