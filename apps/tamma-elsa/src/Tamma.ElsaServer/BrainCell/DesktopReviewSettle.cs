@@ -323,21 +323,51 @@ public static partial class DesktopReviewSettle
         if (st is null) return null;
         return new SettleReceipt
         {
-            Decision = st.Decision?.Trim().ToLowerInvariant(),
+            Decision = ChoiceOrInvalid(st.Decision),
             Reason = Given(st.Reason),
             Vote = st.Vote is { ValueKind: not JsonValueKind.Null } ? JsonSerializer.SerializeToElement(true) : null,
             Votes = st.Votes?.Select(v => new SettleVoteReceipt
             {
                 Slot = v.Slot,
                 Identity = IdentityOf(v.Account, v.Model),
-                Vote = v.Vote?.Trim().ToLowerInvariant(),
+                Vote = ChoiceOrInvalid(v.Vote),
                 Reason = Given(v.Reason),
-                RedFlag = v.RedFlag is { ValueKind: not JsonValueKind.Null } rf ? rf.Clone() : null,
-                Objections = v.Objections is { ValueKind: not JsonValueKind.Null } ob ? ob.Clone() : null,
+                RedFlag = v.RedFlag switch
+                {
+                    null or { ValueKind: JsonValueKind.Null } => null,
+                    { ValueKind: JsonValueKind.True } => JsonSerializer.SerializeToElement(true),
+                    { ValueKind: JsonValueKind.False } => JsonSerializer.SerializeToElement(false),
+                    _ => JsonSerializer.SerializeToElement(Invalid),
+                },
+                Objections = v.Objections switch
+                {
+                    null or { ValueKind: JsonValueKind.Null } => null,
+                    { ValueKind: JsonValueKind.Array } ob when ob.GetArrayLength() <= MaxObjections
+                        && ob.EnumerateArray().All(e => e.ValueKind == JsonValueKind.String && IssueIdPattern().IsMatch(e.GetString() ?? string.Empty))
+                        => ob.Clone(),
+                    _ => JsonSerializer.SerializeToElement(Invalid),
+                },
                 Decision = v.Decision is { ValueKind: not JsonValueKind.Null } ? JsonSerializer.SerializeToElement(true) : null,
             }).ToList(),
         };
     }
+
+    private const string Invalid = "invalid";
+
+    /// <summary>A choice, or <c>invalid</c>: no other text is kept.</summary>
+    private static string? ChoiceOrInvalid(string? raw)
+    {
+        if (raw is null) return null;
+        var c = raw.Trim().ToLowerInvariant();
+        return Choices.Contains(c) ? c : Invalid;
+    }
+
+    /// <summary>
+    /// The review's issue list as the bridge stores it: the normalized list, or null when it is
+    /// missing or malformed (both a red flag). No raw strings are kept.
+    /// </summary>
+    public static List<ReviewIssueRef>? FilterIssues(IReadOnlyList<ReviewIssueRef>? issues)
+        => ReadIssues(issues)?.Select(i => new ReviewIssueRef { Id = i.Id, Severity = i.Severity, Category = i.Category }).ToList();
 
     /// <summary>An opaque identity for (account, model), compared without case; null when either is missing.</summary>
     public static string? IdentityOf(string? account, string? model)
@@ -387,7 +417,8 @@ public static partial class DesktopReviewSettle
             .Where(v => v?.Slot is not null)
             .GroupBy(v => v.Slot!, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-        var openIds = new HashSet<string>((s.Issues ?? Array.Empty<SettleIssue>()).Where(i => IsOpen(i.Severity)).Select(i => i.Id), StringComparer.Ordinal);
+        // Any issue the review left on the list can be named, including a minor one a member thinks is misgraded.
+        var openIds = new HashSet<string>((s.Issues ?? Array.Empty<SettleIssue>()).Select(i => i.Id), StringComparer.Ordinal);
 
         // Seats with one identity are one voter; a seat with no identity is a voter of its own.
         var voterOf = new Dictionary<string, int>(StringComparer.Ordinal);
@@ -532,8 +563,11 @@ public static partial class DesktopReviewSettle
         {
             if (s.Decision == Revise && s.ReviseAllowed) return (SettleOutcome.Revise, s);
             if (s.Decision != Accept) return (SettleOutcome.Escalate, s);
-            var asked = wait.ActionKey ?? ActionAcceptProtected;
-            var governing = Stricter(asked, ActionFor(Accept, s.Issues)!);
+            var derived = ActionFor(Accept, s.Issues)!;
+            var asked = wait.ActionKey is { } k && Levels.ContainsKey(k) ? k : null;
+            if (asked is null)
+                return (SettleOutcome.AskAgain, s with { ActionKey = derived, Level = LevelOf(derived), GoverningActionKey = null, GoverningLevel = null });
+            var governing = Stricter(asked, derived);
             var next = s with { GoverningActionKey = governing, GoverningLevel = LevelOf(governing) };
             return governing == asked
                 ? (SettleOutcome.Accept, next)
@@ -663,7 +697,7 @@ public static partial class DesktopReviewSettle
     private static ReadVote Read(SettleVoteReceipt v, IReadOnlySet<string> openIds, bool reviseAllowed)
     {
         var vote = v.Vote;
-        if (v.Decision is not null) return ReadVote.Invalid with { Vote = vote }; // the Orchestrator's form
+        if (v.Decision is not null) return ReadVote.Invalid with { Vote = vote is not null && Choices.Contains(vote) ? vote : null }; // the Orchestrator's form
         if (vote is null || !Choices.Contains(vote) || (vote == Revise && !reviseAllowed) || v.Reason is null)
             return ReadVote.Invalid with { Vote = vote is not null && Choices.Contains(vote) ? vote : null };
 
@@ -697,7 +731,7 @@ public static partial class DesktopReviewSettle
         _ => BrainRole.Reviewer,
     };
 
-    private static int OpenCount(ReviewSettle s) => s.Issues?.Count(i => IsOpen(i.Severity)) ?? 0;
+    private static int OpenCount(ReviewSettle s) => s.Issues?.Count ?? 0;
 
     private static string? Token(string? raw)
     {

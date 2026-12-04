@@ -302,7 +302,7 @@ public static partial class DesktopCodingPolicy
         return BrainCellWire.Serialize(new StepReceipt
         {
             Status = receipt.Status,
-            ReviewIssues = receipt.ReviewIssues,
+            ReviewIssues = DesktopReviewSettle.FilterIssues(receipt.ReviewIssues),
             Settle = DesktopReviewSettle.Filter(receipt.Settle),
             ActionOutcome = receipt.ActionOutcome,
             Documents = documents

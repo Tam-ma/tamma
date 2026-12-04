@@ -352,7 +352,7 @@ public static partial class DesktopDebugPolicy
         return BrainCellWire.Serialize(new StepReceipt
         {
             Status = receipt.Status,
-            ReviewIssues = receipt.ReviewIssues,
+            ReviewIssues = DesktopReviewSettle.FilterIssues(receipt.ReviewIssues),
             Settle = DesktopReviewSettle.Filter(receipt.Settle),
             TestsPassed = receipt.TestsPassed,
             LintPassed = receipt.LintPassed,

@@ -282,6 +282,61 @@ public class DesktopReviewSettleTests
         }).Should().BeNull("a seat votes once");
     }
 
+    [Test]
+    public void The_filter_keeps_only_closed_values_for_votes_flags_objections_decisions_and_issues()
+    {
+        var json = D.ReceiptJsonFor(new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            ReviewIssues = new() { Issue("LEAK-id@x", "LEAK-sev", "free text") },
+            Settle = new SettleReceipt
+            {
+                Decision = "LEAK-decision",
+                Votes = new()
+                {
+                    RawVote("author", "LEAK-vote", "a", decision: true),
+                    RawVote("orchestrator", "accept", "b", redFlag: "\"LEAK-flag\""),
+                    RawVote("reviewer-1", "accept", "c", objections: """["LEAK: free text"]"""),
+                },
+            },
+        })!;
+        json.Should().NotContain("LEAK");
+        var filtered = JsonSerializer.Deserialize<StepReceipt>(json, BrainCellWire.Options)!;
+        filtered.ReviewIssues.Should().BeNull("a malformed list is stored as missing: still a red flag");
+
+        var t = S.Tally(Begin(Issue("i1", "major", "style")), filtered.Settle!.Votes);
+        t.Votes.Should().OnlyContain(v => !v.Valid || v.Slot == "nobody");
+        t.Votes.Select(v => v.Vote).Should().OnlyContain(v => v == null || v == "accept");
+    }
+
+    [Test]
+    public void A_red_flag_may_name_a_minor_issue_the_member_thinks_is_misgraded()
+    {
+        var s = Begin(Issue("i1", "minor", "security"));
+        var t = S.Tally(s, new[]
+        {
+            Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"),
+            Vote("reviewer-1", "revise", "c", redFlag: "true", objections: """["i1"]"""),
+        });
+        t.Fallback.Should().Be(S.ByOrchestratorRedFlag);
+        t.RedFlagIssueIds.Should().Equal("i1");
+    }
+
+    [Test]
+    public void An_approval_without_a_known_action_asks_again_on_the_derived_one()
+    {
+        var s = S.Tally(Begin(Issue("i1", "blocking", "performance")),
+            new[] { Vote("orchestrator", "accept", "a"), Vote("author", "accept", "b"), Vote("reviewer-1", "accept", "c") });
+        var wait = S.WaitFor(s, S.TeamStage, 1, 60, "fix review");
+        foreach (var key in new[] { null, "invalid.key" })
+        {
+            var (outcome, next) = S.Respond(s, wait with { ActionKey = key }, "approve");
+            outcome.Should().Be(SettleOutcome.AskAgain, key ?? "null");
+            next.ActionKey.Should().Be(S.ActionAcceptMajor);
+            next.GoverningActionKey.Should().BeNull();
+        }
+    }
+
     // ── desktop-debug ───────────────────────────────────────────────────
 
     [Test]
