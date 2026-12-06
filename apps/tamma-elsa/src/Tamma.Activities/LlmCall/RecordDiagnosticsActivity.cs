@@ -139,6 +139,7 @@ public class RecordDiagnosticsActivity : CodeActivity<string>
                 ResponseText = response.ResponseText,
                 SuccessfulProvider = providerName,
                 ModelUsed = response.Model,
+                ModelResolved = response.ModelResolved,
                 PromptTokens = response.PromptTokens,
                 CompletionTokens = response.CompletionTokens,
                 TotalTokens = response.PromptTokens + response.CompletionTokens,

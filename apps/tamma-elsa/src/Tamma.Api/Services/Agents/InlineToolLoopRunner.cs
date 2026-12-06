@@ -1146,7 +1146,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
 
         var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        return ParseAnthropicResponse(result, statusCode, model);
+        return ParseAnthropicResponse(result, statusCode);
     }
 
     /// <summary>
@@ -1183,7 +1183,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
 
         var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        return ParseOpenAiResponse(result, statusCode, model);
+        return ParseOpenAiResponse(result, statusCode);
     }
 
     // =======================================================================
@@ -1303,10 +1303,22 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     // =======================================================================
 
     /// <summary>
+    /// The model the provider said ran, or null (port of tamma-desktop #561/#573). It is never
+    /// filled from the requested or resolved model: only a reported model is "the model that
+    /// ran", and an unreported one stays unknown.
+    /// </summary>
+    internal static string? ReportedModel(JsonElement result)
+        => result.ValueKind == JsonValueKind.Object
+           && result.TryGetProperty("model", out var m)
+           && m.ValueKind == JsonValueKind.String
+           && !string.IsNullOrWhiteSpace(m.GetString())
+            ? m.GetString()
+            : null;
+
+    /// <summary>
     /// Parse an Anthropic Messages API response into a NormalizedLlmResponse.
     /// </summary>
-    internal static NormalizedLlmResponse ParseAnthropicResponse(
-        JsonElement result, int statusCode, string fallbackModel)
+    internal static NormalizedLlmResponse ParseAnthropicResponse(JsonElement result, int statusCode)
     {
         var responseText = new StringBuilder();
         var toolCalls = new List<LlmToolCall>();
@@ -1354,7 +1366,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         {
             Success = true,
             ResponseText = responseText.ToString(),
-            Model = result.TryGetProperty("model", out var m) ? m.GetString() : fallbackModel,
+            Model = ReportedModel(result),
             PromptTokens = promptTokens,
             CompletionTokens = completionTokens,
             HttpStatusCode = statusCode,
@@ -1366,8 +1378,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// <summary>
     /// Parse an OpenAI Chat Completions API response into a NormalizedLlmResponse.
     /// </summary>
-    internal static NormalizedLlmResponse ParseOpenAiResponse(
-        JsonElement result, int statusCode, string fallbackModel)
+    internal static NormalizedLlmResponse ParseOpenAiResponse(JsonElement result, int statusCode)
     {
         string? responseText = null;
         var toolCalls = new List<LlmToolCall>();
@@ -1423,7 +1434,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         {
             Success = true,
             ResponseText = responseText,
-            Model = result.TryGetProperty("model", out var modEl) ? modEl.GetString() : fallbackModel,
+            Model = ReportedModel(result),
             PromptTokens = promptTokens,
             CompletionTokens = completionTokens,
             HttpStatusCode = statusCode,
@@ -1481,7 +1492,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
 
         var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        return ParseAnthropicResponse(result, statusCode, model);
+        return ParseAnthropicResponse(result, statusCode);
     }
 
     internal async Task<NormalizedLlmResponse> CallOpenAiCompatible(
@@ -1522,7 +1533,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
 
         var result = await response.Content.ReadFromJsonAsync<JsonElement>();
-        return ParseOpenAiResponse(result, statusCode, model);
+        return ParseOpenAiResponse(result, statusCode);
     }
 
     // =======================================================================

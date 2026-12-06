@@ -171,7 +171,10 @@ public class CallLlmActivity : Activity
         // A null body is a transport / raw-5xx (PostAsync nulled it) — transient.
         var httpStatus = response is null ? 0 : (response.HttpStatusCode ?? (response.Success ? 200 : 0));
         var success = response?.Success ?? false;
-        var model = response?.ModelUsed ?? (string.IsNullOrWhiteSpace(modelOverride) ? null : modelOverride);
+        // Port of tamma-desktop #561/#573: the model that ran is only what the provider
+        // reported; the requested override is recorded as requested, never in its place.
+        var model = response?.ModelReported;
+        var requestedModel = string.IsNullOrWhiteSpace(modelOverride) ? null : modelOverride;
         var errorMessage = success
             ? null
             : ComposeFailureMessage(response?.FailureCode, response?.FailureReason)
@@ -181,6 +184,8 @@ public class CallLlmActivity : Activity
         {
             ProviderName = providerName,
             Model = model,
+            ModelRequested = requestedModel,
+            ModelResolved = response?.ModelResolved,
             AttemptNumber = attemptNumber,
             Succeeded = success,
             HttpStatusCode = httpStatus,
@@ -197,6 +202,7 @@ public class CallLlmActivity : Activity
             Success = success,
             ResponseText = response?.Text,
             Model = model,
+            ModelResolved = response?.ModelResolved,
             PromptTokens = response?.Usage.PromptTokens ?? 0,
             CompletionTokens = response?.Usage.CompletionTokens ?? 0,
             HttpStatusCode = httpStatus,

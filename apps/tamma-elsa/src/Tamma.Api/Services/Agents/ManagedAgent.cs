@@ -463,6 +463,8 @@ public sealed class ManagedAgent : IManagedAgent
                 Version = ctx.Version,
                 Provider = ctx.Provider,
                 Model = ctx.Model,
+                ModelRequested = string.IsNullOrWhiteSpace(request.Model) ? null : request.Model,
+                ModelReported = loop.Response.Model,
                 Role = request.Role,
                 InputTokens = inTok,
                 OutputTokens = outTok,

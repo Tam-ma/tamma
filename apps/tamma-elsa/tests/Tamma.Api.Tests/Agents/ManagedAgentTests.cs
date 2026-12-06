@@ -422,6 +422,34 @@ public class ManagedAgentTests
         AssertExactlyOneTerminalFailed();
     }
 
+    // Port of tamma-desktop #561/#573: requested, resolved and reported are never filled
+    // from each other.
+    [TestCase("claude-sonnet-4-20250514")]
+    [TestCase(null)]
+    public async Task RunAsync_Success_KeepsTheModelKindsApart(string? reported)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        var loop = SuccessLoop(10, 5, "done");
+        loop.Response.Model = reported;
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(loop);
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeTrue();
+        run.Model.Should().Be("claude-sonnet-4", "the resolved model");
+        run.ModelRequested.Should().BeNull("the request named no model");
+        run.ModelReported.Should().Be(reported, "only what the provider said, never the resolved model");
+    }
+
     [Test]
     public async Task RunAsync_LoopExhausted_FailsWith_LoopExhausted()
     {
