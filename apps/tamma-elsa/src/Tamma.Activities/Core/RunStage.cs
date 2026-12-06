@@ -22,7 +22,7 @@ public sealed record RunStep(string? StageId, string? StepId, string? Workflow);
 /// The ambient <see cref="RunStep"/>. Set for each activity's execution by
 /// <see cref="StageTimingMiddleware"/>; a sub-workflow learns its stage from the property the
 /// dispatcher copies onto it (<see cref="PropertyKey"/>), seeded by
-/// <see cref="RunStageWorkflowMiddleware"/>.
+/// <see cref="RunAmbientsWorkflowMiddleware"/>.
 /// </summary>
 public static class RunStage
 {
@@ -66,14 +66,24 @@ public interface IRunStageActivity
     string StageKind { get; }
 }
 
-/// <summary>Seeds <see cref="RunStage.Current"/> for a workflow execution from the stage it was started for.</summary>
-public class RunStageWorkflowMiddleware(WorkflowMiddlewareDelegate next) : WorkflowExecutionMiddleware(next)
+/// <summary>
+/// Sets the run ambients (<see cref="RunCorrelation.Current"/> and <see cref="RunStage.Current"/>) for a
+/// workflow execution. Inserted at the FRONT of the workflow pipeline: Elsa's activity scheduler runs
+/// every activity before it calls the next component, so a middleware appended after it would set the
+/// ambients only once the activities had already run.
+/// </summary>
+public static class RunAmbientsWorkflowMiddleware
 {
-    public override async ValueTask InvokeAsync(WorkflowExecutionContext context)
-    {
-        var step = new RunStep(RunStage.FromProperties(context.Properties), null, context.Workflow.Identity.DefinitionId);
-        await RunStage.WithAsync(step, async () => await Next(context).ConfigureAwait(false)).ConfigureAwait(false);
-    }
+    /// <summary>The middleware component.</summary>
+    public static Func<WorkflowMiddlewareDelegate, WorkflowMiddlewareDelegate> Create() =>
+        next => async context =>
+        {
+            var correlation = string.IsNullOrWhiteSpace(context.CorrelationId) ? context.Id : context.CorrelationId;
+            var step = new RunStep(RunStage.FromProperties(context.Properties), null, context.Workflow.Identity.DefinitionId);
+            await RunCorrelation.WithAsync(correlation, async () =>
+                await RunStage.WithAsync(step, async () => await next(context).ConfigureAwait(false)).ConfigureAwait(false))
+                .ConfigureAwait(false);
+        };
 }
 
 /// <summary>
@@ -86,8 +96,9 @@ public class RunStageWorkflowMiddleware(WorkflowMiddlewareDelegate next) : Workf
 ///     its first execution and <see cref="StageTimingEvents.Ended"/> when it completes or faults,
 ///     however many times it was suspended and resumed in between.</description></item>
 /// </list>
-/// The events go through the same tenant-scoped drain as every other engine event. A stage of a
-/// cancelled instance gets no end row (cancellation does not run the pipeline).
+/// The events go through the same tenant-scoped drain as every other engine event. A stage
+/// cancelled while it is suspended gets no end row (cancellation does not run the pipeline); one
+/// cancelled while its code is running ends as faulted.
 /// </summary>
 public static class StageTimingMiddleware
 {
@@ -108,6 +119,10 @@ public static class StageTimingMiddleware
             var workflow = context.WorkflowExecutionContext.Workflow.Identity.DefinitionId;
             var inherited = RunStage.Current?.StageId ?? RunStage.FromProperties(context.WorkflowExecutionContext.Properties);
             var kind = StageKind(context.Activity);
+            // A dispatch that does not wait hands nothing back: not a stage, and its sub-workflow
+            // keeps the outer stage. Decided before it runs, so the child never gets an orphan stage id.
+            if (context.Activity is DispatchWorkflow dispatch && LiteralWait(dispatch) is false)
+                kind = null;
             var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
 
             var firstRun = kind is not null && !context.Properties.ContainsKey(StartedAtKey);
@@ -181,6 +196,17 @@ public static class StageTimingMiddleware
         WaitForAgentRunActivity a => new(null, null, Read(context, a.Role), Read(context, a.Action), Read(context, a.TaskIndex)),
         _ => new(null, null, null, null, null),
     };
+
+    /// <summary>A dispatch's <c>WaitForCompletion</c> before it runs: its literal value, false when unset (as Elsa
+    /// treats it), null when it is computed (then read after it runs).</summary>
+    private static bool? LiteralWait(DispatchWorkflow dispatch)
+        => dispatch.WaitForCompletion is null ? false
+            : dispatch.WaitForCompletion.Expression?.Value switch
+            {
+                bool b => b,
+                null when dispatch.WaitForCompletion.Expression?.Type == "Literal" => false,
+                _ => null,
+            };
 
     /// <summary>Whether a dispatch waits for its sub-workflow; null (treated as a stage) when it cannot be read.</summary>
     private static bool? ReadWait(ActivityExecutionContext context, DispatchWorkflow dispatch)

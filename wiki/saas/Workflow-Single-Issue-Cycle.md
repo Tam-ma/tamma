@@ -205,7 +205,9 @@ Each stage of a cycle records when it started and ended (port of Desktop #552). 
 - **Nested stages.** A sub-workflow knows which stage of the cycle started it. Its own stages carry that stage as `parentStageId`.
 - **Model turns.** Every model turn (`AGENT.RUN.*`) records its `stageId`, its `stepId` (the activity that made the call), the `workflow` it ran in, its `role`, `action` and `phase`, and, when it ends, `durationMs`. A repair turn (`LLM.REPAIR.*`) carries the same stage, step and workflow.
 - **Waits.** A wait has its own events: an agent run's wait (`AGENT_RUN.WAIT_SUSPENDED`), a provider-limit wait (`AGENT_RUN.PROVIDER_LIMIT.WAITING`), a merge wait (`CYCLE.PR.MERGE.WAIT`), and an approval's delay (`delayMs` on `ACTION.GATE.AUTHORIZATION_DECIDED`).
-- **Not recorded.** A stage of a cancelled cycle gets no end event. A sub-workflow started without waiting for it is not a stage.
+- **Cancelled stages.** A stage cancelled while it waits gets no end event. One cancelled while its own code runs ends as `faulted`.
+- **Not a stage.** A sub-workflow started without waiting for it is not a stage. It keeps the stage it was started from, so its turns are counted there.
+- **Same instant.** Rows written in the same millisecond have no set order; read `after` and `attempt`, not the row order.
 
 ## The draft step: why it exists
 

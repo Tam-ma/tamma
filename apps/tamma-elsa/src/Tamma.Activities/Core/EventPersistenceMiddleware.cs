@@ -463,13 +463,14 @@ public static class EventPersistencePipelineExtensions
             pipeline.Use(EventPersistenceMiddleware.Create());
         });
         workflows.WithDefaultWorkflowExecutionPipeline(pipeline =>
-            // Story 43-14 (D5) — seed the ambient RunCorrelation FIRST (outermost),
-            // so it is set for the whole execution including the event drain and any
-            // sub-workflow dispatched from within this run.
-            pipeline
-                .UseMiddleware<RunCorrelationWorkflowMiddleware>()
-                .UseMiddleware<RunStageWorkflowMiddleware>()
-                .UseMiddleware<EventPersistenceWorkflowMiddleware>());
+        {
+            // Story 43-14 (D5) — the ambient RunCorrelation (and the run stage) are set for the whole
+            // execution, so a sub-workflow dispatched from within this run carries them along.
+            // The run ambients go in FRONT of Elsa's activity scheduler, which runs every activity
+            // before calling the next component (appended, they were set only after the activities ran).
+            pipeline.Insert(0, RunAmbientsWorkflowMiddleware.Create());
+            pipeline.UseMiddleware<EventPersistenceWorkflowMiddleware>();
+        });
         // Story 40-4 — record CYCLE.ENDED when a single-issue-cycle instance finishes normally
         // (the task-loop re-entry attempt boundary). An Elsa notification handler, because the
         // instance is marked finished only after the pipeline above returns.

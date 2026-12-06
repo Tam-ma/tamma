@@ -133,6 +133,21 @@ public class ManagedAgentTests
     }
 
     [Test]
+    public async Task AFailedTurn_RecordsItsStageAndItsDuration()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        _budget.Setup(b => b.IsWithinBudgetAsync(It.IsAny<Guid?>(), It.IsAny<decimal>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(false);
+
+        await _sut.RunAsync(Req(Guid.NewGuid(), role: "developer", action: "implement") with { StageId = "TddForTask" });
+
+        var failed = _events.Appended.Single(e => e.Type == AgentRunEventTypes.Failed);
+        System.Text.Json.JsonDocument.Parse(failed.Tags!).RootElement.GetProperty("stageId").GetString().Should().Be("TddForTask");
+        System.Text.Json.JsonDocument.Parse(failed.Data!).RootElement.GetProperty("durationMs").GetInt64().Should().BeGreaterThanOrEqualTo(0);
+    }
+
+    [Test]
     public async Task RunAsync_StartedEvent_FiresBeforeRunner()
     {
         var agentId = Guid.NewGuid();

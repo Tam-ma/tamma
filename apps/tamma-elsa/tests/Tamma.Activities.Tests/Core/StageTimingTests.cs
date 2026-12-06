@@ -39,7 +39,8 @@ public class StageTimingTests
     {
         _time = new FakeTimeProvider(DateTimeOffset.Parse("2026-12-06T10:00:00Z"));
         _capture = new CapturingHandler();
-        TestStage.Seen.Clear();
+        lock (TestStage.Seen) TestStage.Seen.Clear();
+        lock (TestStage.SeenCorrelation) TestStage.SeenCorrelation.Clear();
     }
 
     [TearDown]
@@ -130,6 +131,29 @@ public class StageTimingTests
     }
 
     [Test]
+    public async Task AStageThatFails_RecordsItsEndAsFaulted()
+    {
+        await using var sp = BuildProvider();
+        await RunAsync(sp, Wrap(new FailingStage { Id = "TddForTask" }), WorkflowStatus.Finished);
+
+        var end = Single(StageTimingEvents.Ended);
+        end.GetProperty("data").GetProperty("outcome").GetString().Should().Be("faulted");
+        end.GetProperty("status").GetString().Should().Be("error");
+        Single(StageTimingEvents.Started).GetProperty("tags").GetProperty("stageId").GetString().Should().Be("TddForTask");
+    }
+
+    [Test]
+    public async Task TheWorkflowAmbients_AreSetWhileActivitiesRun()
+    {
+        await using var sp = BuildProvider();
+        var child = Wrap(new TestStage { Id = "CallPlanner" });
+        await RunAsync(sp, child, Running, new Dictionary<string, object> { [RunStage.PropertyKey] = "GeneratePlan" });
+
+        TestStage.SeenCorrelation.Should().ContainSingle().Which.Should().NotBeNullOrEmpty(
+            "RunCorrelation.Current must be set while an activity runs, or a dispatch inside it carries no correlation");
+    }
+
+    [Test]
     public async Task ADispatchInsideAStage_CarriesTheStageToTheSubWorkflow()
     {
         var inner = new RecordingDispatcher();
@@ -213,6 +237,7 @@ public class StageTimingTests
         {
             elsa.AddActivity<SetCellTenant>();
             elsa.AddActivity<TestStage>();
+            elsa.AddActivity<FailingStage>();
             elsa.UseWorkflows(w => w.UseTammaEventPersistence());
         });
         var config = new ConfigurationBuilder()
@@ -227,17 +252,27 @@ public class StageTimingTests
     {
         public const string BookmarkName = "test-stage";
         public static readonly List<RunStep> Seen = new();
+        public static readonly List<string?> SeenCorrelation = new();
 
         public string StageKind => "test";
 
         protected override ValueTask ExecuteAsync(ActivityExecutionContext context)
         {
             if (RunStage.Current is { } step) lock (Seen) Seen.Add(step);
+            lock (SeenCorrelation) SeenCorrelation.Add(RunCorrelation.Current);
             context.CreateBookmark(new CreateBookmarkArgs { BookmarkName = BookmarkName, Callback = OnResumeAsync });
             return default;
         }
 
         private static async ValueTask OnResumeAsync(ActivityExecutionContext context) => await context.CompleteActivityAsync();
+    }
+
+    /// <summary>A stage that throws.</summary>
+    public class FailingStage : CodeActivity, IRunStageActivity
+    {
+        public string StageKind => "test";
+
+        protected override void Execute(ActivityExecutionContext context) => throw new InvalidOperationException("boom");
     }
 
     /// <summary>The cell tenant property, so the drain scopes the rows.</summary>
