@@ -25,6 +25,39 @@ public static class CodeReviewPanelHelper
         AgentRole.Architect,
     ];
 
+    /// <summary>
+    /// The member event's model data: the reviewer-model choice (author model, chosen model,
+    /// whether it is listed and independent) plus the model the review run reports it used.
+    /// When both the author's and the used model are known, <c>reviewerIndependent</c> is
+    /// what actually happened. Null when there is nothing to record. Pure.
+    /// </summary>
+    public static string? MemberModelJson(string? choiceJson, string? usedModel)
+    {
+        var data = new Dictionary<string, object?>();
+        if (!string.IsNullOrWhiteSpace(choiceJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(choiceJson);
+                if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                    foreach (var p in doc.RootElement.EnumerateObject())
+                        data[p.Name] = p.Value.Clone();
+            }
+            catch (JsonException)
+            {
+                data.Clear();
+            }
+        }
+        if (Tamma.Core.CodeReview.ModelIds.IsModelId(usedModel))
+        {
+            data["reviewerModelUsed"] = usedModel;
+            if (data.TryGetValue("authorModel", out var a) && a is JsonElement { ValueKind: JsonValueKind.String } author
+                && Tamma.Core.CodeReview.ModelIds.IsModelId(author.GetString()))
+                data["reviewerIndependent"] = !Tamma.Core.CodeReview.ModelIds.SameModel(author.GetString()!, usedModel!);
+        }
+        return data.Count == 0 ? null : JsonSerializer.Serialize(data);
+    }
+
     /// <summary>One seat: the reviewer role and the action its review runs.</summary>
     public sealed record Seat(string Role, string Action);
 

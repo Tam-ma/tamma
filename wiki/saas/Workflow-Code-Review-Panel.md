@@ -68,6 +68,20 @@ What the cycle does with each result is on the [Single Issue Cycle](Workflow-Sin
 - The answer must end with a verdict object. An answer with no readable verdict fails the run. An answer whose verdict objects disagree (for example a real "request changes" followed by a quoted "approve") is read as `request_changes`, never as `approve`.
 - A diff too large to show in full cannot be approved.
 
+## A reviewer runs on a different model than the author
+
+The cycle passes the model of its last coding run (`authorModel`; result.json `agent_model`, runner 1.12.0+). Each reviewer takes the first model in `Tamma:Review:Models` that is not the author's. The default list is `claude-opus-5-5,claude-sonnet-5-5`. Two ids name the same model when they match without case and without a `[suffix]` such as `[1m]`. The review plan carries that `model`, and runner 1.12.0+ runs the review on it.
+
+- When the author's model is not known, the reviewer takes the first listed model. The event then records `reviewerIndependent: null`.
+- When every listed model is the author's, the review runs on the runner's default model. The event records `reviewerModelListed: false, reviewerIndependent: false`, so the fallback is visible.
+- `CODE_REVIEW.MEMBER.REVIEWED` records `authorModel`, `reviewerModel`, `reviewerModelListed`, `reviewerModelUsed` (what the run reported), `reviewerIndependent` and `sameProviderFallback`. When both models are known, `reviewerIndependent` reflects what actually ran.
+- **A review never goes back to the provider that wrote the code when another is available** (the Desktop bridge rule; the Orchestrator's call for SaaS). A runner review can only run on `claude-code`, so the best it can do is a different Claude model. `sameProviderFallback: true` says so.
+- A coding run that reports no model (failed, timed out, older runner) keeps the earlier run's model as the author's.
+- List full model ids (`claude-opus-5-5`), not aliases (`opus`): the runner records the full id, and an alias would never match it.
+- If the repo's key cannot use the chosen model, the review run fails (`model_unavailable`) and the panel cannot approve. Change `Tamma:Review:Models` to a model the key can use.
+
+[Final Acceptance](Workflow-Final-Acceptance)'s verify run uses the same choice.
+
 ## Findings are posted on the pull request
 
 The workflow posts one summary comment with a row per reviewer and a list of every finding. Findings that name a file and a line are also posted as review comments on that line (up to 30). If the platform refuses a line comment, the finding is still in the summary.
@@ -95,6 +109,7 @@ GitLab's runner has no read-only review mode. There the panel is skipped: the wo
 | `tenantId` | string | Owning tenant |
 | `panelRulesJson` | string | Optional panel rules. Default: the four-role panel above |
 | `round` | int | Optional rework round (default 0). Each round's review runs get their own session ids, so a re-review after a gap fix never reuses the first run |
+| `authorModel` | string | Optional. The model that wrote the change; each reviewer runs on a different one |
 
 ## Outputs
 
