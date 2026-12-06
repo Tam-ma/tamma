@@ -67,6 +67,15 @@ public sealed record ManagedAgentRequest
     /// <summary>Workflow phase for <c>ResolveForPhaseAsync</c> (32-2).</summary>
     public string? Phase { get; init; }
 
+    /// <summary>Run timing (Desktop #552) — the run stage, step and workflow this turn belongs to.</summary>
+    public string? StageId { get; init; }
+
+    /// <summary>Run timing — the engine activity that made this call.</summary>
+    public string? StepId { get; init; }
+
+    /// <summary>Run timing — the workflow definition the calling activity runs in.</summary>
+    public string? Workflow { get; init; }
+
     /// <summary>The task / user prompt. Always set.</summary>
     public required string Prompt { get; init; }
 
@@ -150,5 +159,8 @@ public sealed record ManagedAgentRequest
             // Story 39-9 (D10) — additive pass-throughs (default empty ⇒ no change).
             DocumentValidation = documentValidation,
             IssueId = request.IssueId,
+            StageId = request.StageId,
+            StepId = request.StepId,
+            Workflow = request.Workflow,
         };
 }

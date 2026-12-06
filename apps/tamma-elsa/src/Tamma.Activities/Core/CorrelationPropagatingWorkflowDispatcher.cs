@@ -54,6 +54,12 @@ public sealed class CorrelationPropagatingWorkflowDispatcher : IWorkflowDispatch
                 request.CorrelationId = ambient;
             }
         }
+        // Run timing — the sub-workflow learns which stage of the outer run started it.
+        if (RunStage.Current?.StageId is { Length: > 0 } stage)
+        {
+            request.Properties ??= new Dictionary<string, object>();
+            request.Properties.TryAdd(RunStage.PropertyKey, stage);
+        }
         return _inner.DispatchAsync(request, options, cancellationToken);
     }
 

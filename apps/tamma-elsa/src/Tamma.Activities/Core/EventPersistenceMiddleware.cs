@@ -349,6 +349,9 @@ public static class EventPersistenceMiddleware
                ?? CoerceTenantId(context.GetVariable<object?>("TenantId") ?? context.GetVariable<object?>("AccountId"));
     }
 
+    /// <summary>The tenant this activity's events are saved under (for a tenant tag on an event built outside an activity).</summary>
+    internal static Guid? ResolveTenantIdFor(ActivityExecutionContext context) => ResolveTenantId(context);
+
     /// <summary>The brain cell's tenant (<see cref="BrainCellTenantProperty"/>), when the run is a cell run.</summary>
     internal static Guid? CellTenant(IDictionary<string, object> properties)
         => properties.TryGetValue(BrainCellTenantProperty, out var raw) ? CoerceTenantId(raw) : null;
@@ -453,13 +456,19 @@ public static class EventPersistencePipelineExtensions
     public static WorkflowsFeature UseTammaEventPersistence(this WorkflowsFeature workflows)
     {
         workflows.WithDefaultActivityExecutionPipeline(pipeline =>
-            pipeline.Use(EventPersistenceMiddleware.Create()));
+        {
+            // Run timing (Desktop #552) — outermost, so the stage ambient covers the whole
+            // execution (a sub-workflow dispatch inside it carries the stage along).
+            pipeline.Insert(0, StageTimingMiddleware.Create());
+            pipeline.Use(EventPersistenceMiddleware.Create());
+        });
         workflows.WithDefaultWorkflowExecutionPipeline(pipeline =>
             // Story 43-14 (D5) — seed the ambient RunCorrelation FIRST (outermost),
             // so it is set for the whole execution including the event drain and any
             // sub-workflow dispatched from within this run.
             pipeline
                 .UseMiddleware<RunCorrelationWorkflowMiddleware>()
+                .UseMiddleware<RunStageWorkflowMiddleware>()
                 .UseMiddleware<EventPersistenceWorkflowMiddleware>());
         // Story 40-4 — record CYCLE.ENDED when a single-issue-cycle instance finishes normally
         // (the task-loop re-entry attempt boundary). An Elsa notification handler, because the

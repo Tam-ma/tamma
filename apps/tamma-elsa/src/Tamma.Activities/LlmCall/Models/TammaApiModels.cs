@@ -184,6 +184,17 @@ public sealed record LlmCallApiRequest
     /// <summary>Story 39-9 (D10) — the issue id, additive/optional, for the
     /// <c>LLM.*</c> event tags (AC6).</summary>
     [JsonPropertyName("issueId")] public string? IssueId { get; init; }
+
+    /// <summary>Run timing (Desktop #552) — the stage of the run this turn belongs to (the outer
+    /// run's stage activity id). Stamped by <c>TammaApiClient.CallLlmAsync</c> from
+    /// <c>RunStage.Current</c> when the caller set none.</summary>
+    [JsonPropertyName("stageId")] public string? StageId { get; init; }
+
+    /// <summary>Run timing — the activity that made this call (its step).</summary>
+    [JsonPropertyName("stepId")] public string? StepId { get; init; }
+
+    /// <summary>Run timing — the workflow definition the calling activity runs in.</summary>
+    [JsonPropertyName("workflow")] public string? Workflow { get; init; }
 }
 
 /// <summary>

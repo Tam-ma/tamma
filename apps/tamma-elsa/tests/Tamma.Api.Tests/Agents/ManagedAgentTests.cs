@@ -103,6 +103,36 @@ public class ManagedAgentTests
     }
 
     [Test]
+    public async Task EveryTurnRecord_CarriesItsStageStepAndAction_AndTheEndRecordsItsDuration()
+    {
+        // Run timing (Desktop #552): a turn's time can be put under a stage, a step and a role.
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerSuccess(inTok: 10, outTok: 5, text: "done");
+
+        await _sut.RunAsync(Req(Guid.NewGuid(), role: "developer", action: "implement") with
+        {
+            StageId = "GeneratePlan",
+            StepId = "CallPlanner",
+            Workflow = "plan-generation",
+        });
+
+        foreach (var type in new[] { AgentRunEventTypes.Started, AgentRunEventTypes.Success })
+        {
+            var tags = System.Text.Json.JsonDocument.Parse(_events.Appended.Single(e => e.Type == type).Tags!).RootElement;
+            tags.GetProperty("role").GetString().Should().Be("developer");
+            tags.GetProperty("action").GetString().Should().Be("implement");
+            tags.GetProperty("stageId").GetString().Should().Be("GeneratePlan");
+            tags.GetProperty("stepId").GetString().Should().Be("CallPlanner");
+            tags.GetProperty("workflow").GetString().Should().Be("plan-generation");
+        }
+        var data = System.Text.Json.JsonDocument.Parse(_events.Appended.Single(e => e.Type == AgentRunEventTypes.Success).Data!).RootElement;
+        data.GetProperty("durationMs").GetInt64().Should().BeGreaterThanOrEqualTo(0);
+    }
+
+    [Test]
     public async Task RunAsync_StartedEvent_FiresBeforeRunner()
     {
         var agentId = Guid.NewGuid();

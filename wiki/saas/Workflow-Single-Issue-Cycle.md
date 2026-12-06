@@ -192,6 +192,21 @@ Two events describe the end of a cycle attempt. They answer different questions.
 
 There is exactly one outcome row per attempt, even when two writers try to record it. An attempt that ended in `needsHuman`, `deferred` or `split` is recorded as a normal end; `error`, a fault, a cancellation or an end that reported nothing is recorded as a failure. An attempt with an outcome row and no delivery row finished without delivering.
 
+## Where a cycle's time went
+
+Each stage of a cycle records when it started and ended (port of Desktop #552). A stage is a step that hands work off and waits for it: a sub-workflow the cycle starts and waits on (`GeneratePlan`, `ReviewPlan`, `ReviewPanel`, …) or an agent run (`TddForTask`, `AcceptanceRework`, …). Its id is the activity id.
+
+| Event | Data |
+|-------|------|
+| `WORKFLOW.STAGE.STARTED` | `stageId`, `stageName`, `kind` (`sub_workflow` or `agent_run`), `workflow`, `attempt`, and when known `after`, `parentStageId`, `childWorkflow`, `role`, `action`, `taskIndex` |
+| `WORKFLOW.STAGE.ENDED` | `stageId`, `attempt`, `outcome` (`completed` or `faulted`), `durationMs` (waits included) |
+
+- **A stage run again.** `attempt` counts how many times the stage has started in this cycle. `after` names the stage that ended just before it, with that stage's outcome. For a stage run again, this is what sent it back: for example, `GeneratePlan` attempt 2 after `ReviewPlan`. An agent run also records `taskIndex`, which tells a new task apart from a re-run of the same task. A run sent again after a provider limit, and a task re-entered after a crash, have their own events (`AGENT_RUN.PROVIDER_LIMIT.*`, `AGENT_RUN.TASK_REENTERED`).
+- **Nested stages.** A sub-workflow knows which stage of the cycle started it. Its own stages carry that stage as `parentStageId`.
+- **Model turns.** Every model turn (`AGENT.RUN.*`) records its `stageId`, its `stepId` (the activity that made the call), the `workflow` it ran in, its `role`, `action` and `phase`, and, when it ends, `durationMs`. A repair turn (`LLM.REPAIR.*`) carries the same stage, step and workflow.
+- **Waits.** A wait has its own events: an agent run's wait (`AGENT_RUN.WAIT_SUSPENDED`), a provider-limit wait (`AGENT_RUN.PROVIDER_LIMIT.WAITING`), a merge wait (`CYCLE.PR.MERGE.WAIT`), and an approval's delay (`delayMs` on `ACTION.GATE.AUTHORIZATION_DECIDED`).
+- **Not recorded.** A stage of a cancelled cycle gets no end event. A sub-workflow started without waiting for it is not a stage.
+
 ## The draft step: why it exists
 
 The cycle opens its pull request as a **draft** at step 8, deliberately — the plan `.md` files are committed before any code, and presenting that as ready-for-review would be misleading.

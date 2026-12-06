@@ -171,6 +171,11 @@ public sealed class ManagedAgent : IManagedAgent
             CorrelationId = request.CorrelationId,
             IssueId = request.IssueId,
             ModelRequested = string.IsNullOrWhiteSpace(request.Model) ? null : request.Model,
+            Action = request.Action,
+            Phase = request.Phase,
+            StageId = request.StageId,
+            StepId = request.StepId,
+            Workflow = request.Workflow,
         };
 
         try
@@ -681,30 +686,29 @@ public sealed class ManagedAgent : IManagedAgent
     {
         try
         {
-            object tagsObj = failureCode is null
-                ? new
-                {
-                    agentId = ctx.AgentId?.ToString(),
-                    version = ctx.Version,
-                    provider = ctx.Provider,
-                    model = ctx.Model,
-                    role = ctx.Role,
-                    correlationId = ctx.CorrelationId,
-                    credentialSource = ctx.CredentialSource,
-                    tenantId = ctx.TenantId?.ToString(),
-                }
-                : new
-                {
-                    agentId = ctx.AgentId?.ToString(),
-                    version = ctx.Version,
-                    provider = ctx.Provider,
-                    model = ctx.Model,
-                    role = ctx.Role,
-                    correlationId = ctx.CorrelationId,
-                    credentialSource = ctx.CredentialSource,
-                    tenantId = ctx.TenantId?.ToString(),
-                    failureCode,
-                };
+            var tagsObj = new Dictionary<string, object?>
+            {
+                ["agentId"] = ctx.AgentId?.ToString(),
+                ["version"] = ctx.Version,
+                ["provider"] = ctx.Provider,
+                ["model"] = ctx.Model,
+                ["role"] = ctx.Role,
+                ["correlationId"] = ctx.CorrelationId,
+                ["credentialSource"] = ctx.CredentialSource,
+                ["tenantId"] = ctx.TenantId?.ToString(),
+                // Run timing (Desktop #552): the step and role of every turn.
+                ["action"] = ctx.Action,
+                ["phase"] = ctx.Phase,
+                ["stageId"] = ctx.StageId,
+                ["stepId"] = ctx.StepId,
+                ["workflow"] = ctx.Workflow,
+            };
+            if (failureCode is not null) tagsObj["failureCode"] = failureCode;
+
+            // A finished turn records how long it took (the start event has no duration).
+            var data = type == AgentRunEventTypes.Started
+                ? "{}"
+                : JsonSerializer.Serialize(new { durationMs = ctx.Clock.ElapsedMilliseconds });
 
             await _events.AppendAsync(new DomainEvent
             {
@@ -717,7 +721,7 @@ public sealed class ManagedAgent : IManagedAgent
                     workflowVersion = "1.0.0",
                     eventSource = "system",
                 }),
-                Data = "{}",
+                Data = data,
                 CreatedAt = DateTime.UtcNow,
             }).ConfigureAwait(false);
         }
@@ -809,6 +813,9 @@ public sealed class ManagedAgent : IManagedAgent
                 role = ctx.Role,
                 action = request.Action,
                 repairTurn,
+                stageId = ctx.StageId,
+                stepId = ctx.StepId,
+                workflow = ctx.Workflow,
                 correlationId = ctx.CorrelationId,
                 tenantId = ctx.TenantId?.ToString(),
             };
@@ -1071,6 +1078,13 @@ public sealed class ManagedAgent : IManagedAgent
         public required string CorrelationId { get; init; }
         public string? IssueId { get; init; }
         public string? ModelRequested { get; init; }
+        // Run timing (Desktop #552): where in the run this turn is, and how long it took.
+        public string? Action { get; init; }
+        public string? Phase { get; init; }
+        public string? StageId { get; init; }
+        public string? StepId { get; init; }
+        public string? Workflow { get; init; }
+        public Stopwatch Clock { get; } = Stopwatch.StartNew();
         public string? Provider { get; set; }
         public string? Model { get; set; }
         public Guid? AgentId { get; set; }
