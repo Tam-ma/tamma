@@ -146,6 +146,15 @@ public class AgentResultCollectorServiceTests
         result.Phases.Should().Equal(new AgentRunPhase("setup", 1200), new AgentRunPhase("agent", 90000));
     }
 
+    [TestCase("claude-opus-5-5", "claude-opus-5-5")]
+    [TestCase("not a model", null)]
+    public void TheAgentModel_TravelsOnTheWire_AndOnlyAsAModelId(string wire, string? expected)
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            $$"""{"success":true,"agentSuccess":true,"agentModel":"{{wire}}"}""");
+        AgentResultCollectorService.MapResponse(parsed!, "claude-code").AgentModel.Should().Be(expected);
+    }
+
     [Test]
     public void FailureKind_TravelsOnTheWireUnderItsCamelCaseName()
     {

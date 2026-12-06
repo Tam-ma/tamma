@@ -61,4 +61,26 @@ public class ReviewVerdictContractTests
         doc.RootElement.TryGetProperty("plan", out _).Should().BeFalse(
             "the runner does not read the plan, and a large one breaks the 65,535-character dispatch input");
     }
+
+    [Test]
+    public void ReviewPlan_NamesTheReviewersModel_OnlyWhenItIsAModelId()
+    {
+        using (var doc = System.Text.Json.JsonDocument.Parse(
+            ResolveReviewPromptActivity.BuildReviewPlanJson("Review it.", null, "main", 3, "u", "{}", "claude-sonnet-5-5")))
+            doc.RootElement.GetProperty("model").GetString().Should().Be("claude-sonnet-5-5");
+        foreach (var model in new[] { null, "", "--model=x" })
+        {
+            using var doc = System.Text.Json.JsonDocument.Parse(
+                ResolveReviewPromptActivity.BuildReviewPlanJson("Review it.", null, "main", 3, "u", "{}", model));
+            doc.RootElement.TryGetProperty("model", out _).Should().BeFalse($"'{model}' is not a model id");
+        }
+    }
+
+    [Test]
+    public void TheChoice_IsRecordedWithTheAuthorsModel()
+    {
+        var json = ResolveReviewPromptActivity.ChoiceJson("claude-opus-5-5",
+            Tamma.Core.CodeReview.ReviewerModels.Choose("claude-opus-5-5", Tamma.Core.CodeReview.ReviewerModels.Defaults));
+        json.Should().Be("""{"authorModel":"claude-opus-5-5","reviewerModel":"claude-sonnet-5-5","reviewerModelListed":true,"reviewerIndependent":true,"sameProviderFallback":true}""");
+    }
 }
