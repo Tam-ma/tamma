@@ -143,6 +143,14 @@ namespace Tamma.Data.Migrations.ControlPlane
                         .HasColumnType("character varying(32)")
                         .HasDefaultValue("single-use");
 
+                    b.Property<string>("ShapeDisplay")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("ShapeKey")
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
                     b.Property<string>("State")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -959,6 +967,79 @@ namespace Tamma.Data.Migrations.ControlPlane
                     b.ToTable("api_keys", null, t =>
                         {
                             t.HasCheckConstraint("ck_api_keys_scope", "\"Scope\" IN ('platform','user','installation','service','tenant')");
+                        });
+                });
+
+            modelBuilder.Entity("Tamma.Data.Entities.ApprovalMemoryEntry", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasDefaultValueSql("gen_random_uuid()");
+
+                    b.Property<string>("ActionKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamp with time zone")
+                        .HasDefaultValueSql("now()");
+
+                    b.Property<Guid>("DecidedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Decision")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid?>("FromAuthorizationId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("RemovedAtUtc")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RemovedBy")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<Guid?>("RemovedByUserId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ShapeDisplay")
+                        .IsRequired()
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)");
+
+                    b.Property<string>("ShapeKey")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("character varying(80)");
+
+                    b.Property<Guid?>("TenantId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("TenantId", "UserId", "ShapeKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_approval_memory_active")
+                        .HasFilter("\"RemovedAtUtc\" IS NULL");
+
+                    NpgsqlIndexBuilderExtensions.AreNullsDistinct(b.HasIndex("TenantId", "UserId", "ShapeKey"), false);
+
+                    b.ToTable("approval_memory", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_approval_memory_decision", "\"Decision\" IN ('allow','refuse')");
+
+                            t.HasCheckConstraint("ck_approval_memory_principal", "num_nonnulls(\"TenantId\", \"UserId\") <= 1");
+
+                            t.HasCheckConstraint("ck_approval_memory_removed_by", "\"RemovedBy\" IS NULL OR \"RemovedBy\" IN ('person','replaced')");
                         });
                 });
 

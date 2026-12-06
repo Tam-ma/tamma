@@ -327,7 +327,10 @@ internal static class KnownUngovernedEndpoints
     // project-setup — 283 → 286: POST /api/project-setup/{start,conventions} (machinery) and
     // POST /api/v1/git/{owner}/{repo}/project-setup/bootstrap (enforced), all BORN .Governs-BOUND
     // — PinnedCount and PinHistory unmodified.
-    internal const int PinnedInScopeCount = 286;
+    // Approval memory — 286 → 287: DELETE /api/actions/approval-memory/{id:guid} is a NEW
+    // in-scope mutating endpoint, BORN .Governs-BOUND to machinery member
+    // effect:governance.approval-memory.remove — PinnedCount and PinHistory are unmodified.
+    internal const int PinnedInScopeCount = 287;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set

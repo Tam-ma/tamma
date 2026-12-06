@@ -1,10 +1,12 @@
 using System.Security.Claims;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
 using Tamma.Api.Auth;
 using Tamma.Api.Services.Actions;
 using Tamma.Core.Actions;
 using Tamma.Data;
+using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Endpoints;
@@ -14,7 +16,8 @@ namespace Tamma.Api.Endpoints;
 /// <param name="Reason">Optional free-text, recorded on the row.</param>
 public sealed record DecideAuthorizationRequest(
     [property: JsonPropertyName("decision")] string? Decision,
-    [property: JsonPropertyName("reason")] string? Reason = null);
+    [property: JsonPropertyName("reason")] string? Reason = null,
+    [property: JsonPropertyName("remember")] bool Remember = false);
 
 /// <summary>
 /// Story 43-9 (AC13) — the HUMAN surface of the authorization ledger:
@@ -136,6 +139,8 @@ public static class ActionAuthorizationEndpoints
                 consumedAtUtc = a.ConsumedAtUtc,
                 autonomyLevelAtRequest = a.AutonomyLevelAtRequest,
                 reason = a.Reason,
+                // What "always approve / always deny" would remember; null = cannot be.
+                shape = string.IsNullOrEmpty(a.ShapeDisplay) ? null : a.ShapeDisplay,
                 // A row can be past its expiry while still saying `pending` —
                 // expiry is enforced by the transition predicates, not by a
                 // sweeper — so the surface says so rather than showing a decision
@@ -156,7 +161,8 @@ public static class ActionAuthorizationEndpoints
         IGovernancePrincipalResolver principals,
         ActionGateEventsService events,
         ClaimsPrincipal caller,
-        CancellationToken ct)
+        CancellationToken ct,
+        [FromServices] IApprovalMemoryStore? memory = null)
     {
         if (body is null || string.IsNullOrWhiteSpace(body.Decision))
         {
@@ -237,10 +243,65 @@ public static class ActionAuthorizationEndpoints
                 .ConfigureAwait(false);
         }
 
+        // "Always allow / always refuse this" (port of tamma-desktop #581): remember the
+        // answer under the shape the ask recorded. An ask with no shape (always-ask, an
+        // unknown tool, a write, a host or URL, inline code…) can never be remembered, and
+        // the response says so; the decision itself stands either way.
+        ApprovalMemoryEntry? rememberedEntry = null;
+        string? rememberError = null;
+        if (body.Remember)
+        {
+            const string CannotRemember = "This request cannot be remembered, so only this one answer was recorded.";
+            RememberedAnswer? answer = null;
+            try
+            {
+                answer = memory is null
+                    ? null
+                    : await memory.RememberAsync(gp.TenantId, gp.UserId, row.Id, granted, actor, ct)
+                        .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception)
+            {
+                // The decision is already recorded; only remembering it failed (for example
+                // two people remembering the same shape at once).
+                rememberError = "The answer was recorded, but remembering it failed. Try “always” again.";
+            }
+            if (answer is not null)
+            {
+                try
+                {
+                    await events.EmitMemoryChangedAsync(answer.Entry, removed: false, actor, answer.ReplacedEntryId)
+                        .ConfigureAwait(false);
+                    rememberedEntry = answer.Entry;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception)
+                {
+                    // A remembered allow must not stand without its record: take it back.
+                    await memory!.RemoveAsync(gp.TenantId, gp.UserId, answer.Entry.Id, actor, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    rememberError = "The answer was recorded, but remembering it failed. Try “always” again.";
+                }
+            }
+            else
+            {
+                rememberError ??= CannotRemember;
+            }
+        }
+
         return Results.Ok(new
         {
             id = row.Id,
             state = row.State,
+            remembered = rememberedEntry is null ? null : new
+            {
+                id = rememberedEntry.Id,
+                shape = rememberedEntry.ShapeDisplay,
+                decision = rememberedEntry.Decision,
+            },
+            rememberError,
+            shape = string.IsNullOrEmpty(row.ShapeDisplay) ? null : row.ShapeDisplay,
             correlationId = row.CorrelationId,
             targetKind = row.TargetKind,
             targetKey = row.TargetKey,
@@ -249,5 +310,66 @@ public static class ActionAuthorizationEndpoints
             expiresAtUtc = row.ExpiresAtUtc,
             reason = row.Reason,
         });
+    }
+
+    /// <summary>
+    /// <c>GET /api/actions/approval-memory</c> — the caller's principal's remembered answers
+    /// (port of tamma-desktop #581), newest first.
+    /// </summary>
+    public static async Task<IResult> ListApprovalMemory(
+        IGovernancePrincipalResolver principals,
+        ClaimsPrincipal caller,
+        CancellationToken ct,
+        [FromServices] IApprovalMemoryStore? memory = null)
+    {
+        if (memory is null) return Results.Ok(new { entries = Array.Empty<object>() });
+        var gp = await principals.ResolveAsync(caller, ct).ConfigureAwait(false);
+        var entries = await memory.ListAsync(gp.TenantId, gp.UserId, ct).ConfigureAwait(false);
+        return Results.Ok(new
+        {
+            entries = entries.Select(e => new
+            {
+                id = e.Id,
+                shape = e.ShapeDisplay,
+                actionKey = e.ActionKey,
+                decision = e.Decision,
+                decidedByUserId = e.DecidedByUserId,
+                createdAtUtc = e.CreatedAtUtc,
+                fromAuthorizationId = e.FromAuthorizationId,
+            }),
+        });
+    }
+
+    /// <summary>
+    /// <c>DELETE /api/actions/approval-memory/{id}</c> — stop a remembered answer from
+    /// answering. The row is kept (removed, by whom, when) and the removal is an event.
+    /// </summary>
+    public static async Task<IResult> RemoveApprovalMemory(
+        Guid id,
+        IGovernancePrincipalResolver principals,
+        ActionGateEventsService events,
+        ClaimsPrincipal caller,
+        CancellationToken ct,
+        [FromServices] IApprovalMemoryStore? memory = null)
+    {
+        if (caller.GetUserId() is not Guid actor)
+        {
+            return Results.BadRequest(new
+            {
+                code = "APPROVAL_MEMORY.NO_ACTOR",
+                error = "the caller has no resolvable user id, so the removal could not be attributed to a person.",
+            });
+        }
+        var gp = await principals.ResolveAsync(caller, ct).ConfigureAwait(false);
+        var removed = memory is null
+            ? null
+            : await memory.RemoveAsync(gp.TenantId, gp.UserId, id, actor, ct).ConfigureAwait(false);
+        if (removed is null)
+        {
+            // Same non-disclosing answer for missing, already removed, or another principal's.
+            return Results.NotFound(new { code = "APPROVAL_MEMORY.NOT_FOUND", id });
+        }
+        await events.EmitMemoryChangedAsync(removed, removed: true, actor).ConfigureAwait(false);
+        return Results.Ok(new { id = removed.Id, removedAtUtc = removed.RemovedAtUtc });
     }
 }
