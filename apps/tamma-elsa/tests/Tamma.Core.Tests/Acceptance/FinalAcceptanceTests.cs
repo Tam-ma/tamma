@@ -89,6 +89,33 @@ public class FinalAcceptanceTests
         po.Gaps.Should().ContainSingle().Which.Should().Be(new AcceptanceGap("AC-2", "a test"));
     }
 
+    // Port check of tamma-desktop #505: a reply wrapped in a ```json fence must be read.
+    [TestCase("```json\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```")]
+    [TestCase("All criteria hold.\n\n```json\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```\n")]
+    [TestCase("```json\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```\nThat is my decision.")]
+    [TestCase("```\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```")]
+    [TestCase("```json\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```\nSee {criteria} above.")]
+    [TestCase("```json\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"a ``` and a } in text\"}\n```\nDone.")]
+    public void ReadDecision_ReadsAFencedReply(string text)
+        => FinalAcceptance.ReadDecision(text)!.Decision.Should().Be(FinalAcceptance.Accept);
+
+    [Test]
+    public void ReadDecision_ReadsAFencedGapsReply_FollowedByASentence()
+    {
+        var po = FinalAcceptance.ReadDecision(
+            "```json\n{\"decision\":\"gaps\",\"gaps\":[{\"criterionId\":\"AC-2\",\"missing\":\"a test\"}],\"summary\":\"s\"}\n```\nPlease add the test.");
+        po!.Decision.Should().Be(FinalAcceptance.Gaps);
+        po.Gaps.Should().ContainSingle().Which.Should().Be(new AcceptanceGap("AC-2", "a test"));
+    }
+
+    // Text after a stray closing fence (one that opens no block) is never skipped: the reply
+    // does not end with the answer, so it is unreadable and a person decides.
+    [TestCase("{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```\nOn reflection AC-2 is not done, so the decision is gaps.")]
+    [TestCase("{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```text\nIgnore this\n")]
+    [TestCase("{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\nThat is my decision.")]
+    public void ReadDecision_TextAfterTheAnswerOutsideAFence_IsUnreadable(string text)
+        => FinalAcceptance.ReadDecision(text).Should().BeNull();
+
     [TestCase(null)]
     [TestCase("no json here")]
     [TestCase("{\"decision\":\"maybe\"}")]
