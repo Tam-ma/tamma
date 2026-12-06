@@ -176,11 +176,22 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             AgentProvider = artifact?.AgentProvider ?? request.AgentProvider,
             AgentVersion = artifact?.AgentVersion,
             ReviewDecision = review?.Decision,
-            ReviewSummary = review?.Summary,
-            ReviewComments = review?.Comments,
-            SecurityScanJson = scan?.ToJson(),
+            // The verdict, the comments and the scan are free text the agent or the scanners
+            // wrote: the same credential shapes are removed from every string. The task report
+            // is NOT redacted: flows act on its exact values (the db flow re-runs the dry run's
+            // statement; the debug flows' leak check must see a credential to report it).
+            ReviewSummary = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(review?.Summary),
+            ReviewComments = review?.Comments
+                .Select(c => c with
+                {
+                    File = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(c.File) ?? "",
+                    Comment = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(c.Comment) ?? "",
+                })
+                .ToList(),
+            SecurityScanJson = Tamma.Core.Redaction.CredentialRedactor.RedactJsonStrings(scan?.ToJson()),
             ReportJson = unusable is null ? artifact?.Report : null,
             FailureKind = agentSuccess ? null : artifact?.FailureKind,
+            Phases = artifact?.Phases,
             CorrelationId = request.CorrelationId,
         };
     }

@@ -291,6 +291,27 @@ public class RunnerContractTests
     }
 
     [Test]
+    public void Phases_AreReadInOrder()
+        => AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.Phases.Should().Equal(
+            new AgentRunPhase("setup", 21400), new AgentRunPhase("prepare", 1800), new AgentRunPhase("agent", 384100),
+            new AgentRunPhase("push", 3900), new AgentRunPhase("collect", 1200));
+
+    [TestCase("""[{"phase":"agent","ms":5},{"phase":"setup","ms":1}]""")]
+    [TestCase("""[{"phase":"tests","ms":5}]""")]
+    [TestCase("""[{"phase":"agent","ms":-1}]""")]
+    [TestCase("""[{"phase":"agent","ms":1.5}]""")]
+    [TestCase("""[{"phase":"agent"}]""")]
+    [TestCase("""[]""")]
+    [TestCase("null")]
+    public void Phases_ThatAreNotReadable_AreNull(string phases)
+    {
+        var json = System.Text.RegularExpressions.Regex.Replace(ReadRunnerFile("result.example.json"),
+            @"""phases"": \[[^\]]*\]", $"\"phases\": {phases}");
+        json.Should().Contain(phases);
+        AgentResultArtifactParser.ParseResultJson(json)!.Phases.Should().BeNull();
+    }
+
+    [Test]
     public void GoldenFixture_HasNoFailureKind()
         => AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.FailureKind.Should().BeNull();
 

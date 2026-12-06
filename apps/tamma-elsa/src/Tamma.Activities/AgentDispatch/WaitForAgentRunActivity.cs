@@ -624,6 +624,11 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["commitSha"] = result.CommitSha,
             ["commitsCount"] = result.CommitsCount,
             ["filesChanged"] = result.FilesChanged,
+            // Run timing: how long each runner phase took, and which agent CLI ran.
+            ["phases"] = result.Phases,
+            ["durationSeconds"] = result.DurationSeconds,
+            ["agentProvider"] = result.AgentProvider,
+            ["agentVersion"] = result.AgentVersion,
             // A provider limit here may not end the task: AGENT_RUN.PROVIDER_LIMIT.* follows.
             ["failureKind"] = result.FailureKind,
         });

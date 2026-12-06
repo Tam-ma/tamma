@@ -138,6 +138,15 @@ public class AgentResultCollectorServiceTests
     }
 
     [Test]
+    public void Phases_TravelOnTheWire_AndReachTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":true,"phases":[{"phase":"setup","ms":1200},{"phase":"agent","ms":90000}]}""");
+        var result = AgentResultCollectorService.MapResponse(parsed!, "claude-code");
+        result.Phases.Should().Equal(new AgentRunPhase("setup", 1200), new AgentRunPhase("agent", 90000));
+    }
+
+    [Test]
     public void FailureKind_TravelsOnTheWireUnderItsCamelCaseName()
     {
         var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(

@@ -121,7 +121,8 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
                 : System.Text.Json.JsonSerializer.Serialize(response.ReviewComments),
             SecurityScanJson: response.SecurityScanJson,
             ReportJson: response.ReportJson,
-            FailureKind: response.AgentSuccess ? null : AgentFailureKinds.Normalize(response.FailureKind));
+            FailureKind: response.AgentSuccess ? null : AgentFailureKinds.Normalize(response.FailureKind),
+            Phases: response.Phases);
     }
 
     private static bool TryParseRepository(string? repository)
