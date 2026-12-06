@@ -53,6 +53,7 @@ public class WaitForDesktopStepActivity : Activity
     public const string FanInBookmarkName = "tamma-brain-fan-in";
 
     private const string ChildIdsProperty = "Tamma:BrainCell:ChildIds";
+    private const string StepWaitStartedAtMsProperty = "Tamma:BrainCell:StepWaitStartedAtMs";
 
     private readonly ILogger<WaitForDesktopStepActivity>? _logger;
 
@@ -104,6 +105,7 @@ public class WaitForDesktopStepActivity : Activity
                 ChildRequests = children,
                 AwaitAll = AwaitAll.GetOrDefault(context),
             });
+            StartWait(context, stage, "fan_out", children.Count);
             _logger?.LogInformation("Brain step {Stage}: fan-out of {Count} children requested", stage, children.Count);
             return;
         }
@@ -124,6 +126,7 @@ public class WaitForDesktopStepActivity : Activity
             BookmarkId = bookmark.Id,
             StepJson = stepJson,
         });
+        StartWait(context, stage, "step", null);
         _logger?.LogInformation("Brain step {Stage}: suspended awaiting the client receipt", stage);
         await ValueTask.CompletedTask;
     }
@@ -146,6 +149,7 @@ public class WaitForDesktopStepActivity : Activity
                 DesktopRunEventKinds.HumanWaitExpired,
                 stageId: stage,
                 reasonCode: "suspension_expired");
+            EndWait(context, stage, OutcomeExpired);
 
             _logger?.LogInformation("Brain step {Stage}: client suspension window expired; terminating workflow", stage);
             await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
@@ -169,9 +173,29 @@ public class WaitForDesktopStepActivity : Activity
                 actionOutcome: actionOutcome);
         }
 
+        EndWait(context, stage, outcome);
         _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
     }
+
+    /// <summary>The cell starts waiting on the Desktop client: record it (DCB) and when.</summary>
+    private static void StartWait(ActivityExecutionContext context, string stage, string mode, int? children)
+    {
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        context.SetProperty(StepWaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
+        var data = new Dictionary<string, object?> { ["stageId"] = stage, ["mode"] = mode };
+        if (children is not null) data["children"] = children;
+        DesktopEventLedger.EmitToEventStream(context, BrainWaitEvents.StepWaiting, stage, data);
+    }
+
+    /// <summary>The wait ended (receipt, fan-in or expiry): record the outcome and how long it took.</summary>
+    private static void EndWait(ActivityExecutionContext context, string stage, string outcome)
+        => DesktopEventLedger.EmitToEventStream(context, BrainWaitEvents.StepReceived, stage, new Dictionary<string, object?>
+        {
+            ["stageId"] = stage,
+            ["outcome"] = outcome,
+            ["waitedMs"] = DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)),
+        });
 
     /// <summary>The bridge started the children; now wait at fan-in.</summary>
     private async ValueTask OnChildrenSpawnedAsync(ActivityExecutionContext context)
@@ -184,6 +208,7 @@ public class WaitForDesktopStepActivity : Activity
             Outcome.Set(context, OutcomeFailed);
             ReceiptJson.Set(context, (string?)null);
             ChildResultsJson.Set(context, "[]");
+            EndWait(context, stage, OutcomeFailed);
             await context.CompleteActivityWithOutcomesAsync(OutcomeFailed);
             return;
         }
@@ -219,6 +244,7 @@ public class WaitForDesktopStepActivity : Activity
                 DesktopRunEventKinds.HumanWaitExpired,
                 stageId: stage,
                 reasonCode: "suspension_expired");
+            EndWait(context, stage, OutcomeExpired);
 
             _logger?.LogInformation("Brain fan-in step {Stage}: client suspension window expired; terminating workflow", stage);
             await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
@@ -233,6 +259,7 @@ public class WaitForDesktopStepActivity : Activity
         Outcome.Set(context, outcome);
         ReceiptJson.Set(context, receipt);
         ChildResultsJson.Set(context, childrenJson);
+        EndWait(context, stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
     }
 
