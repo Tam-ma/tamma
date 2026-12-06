@@ -214,6 +214,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "The structured report the plan asked the agent to write (.tamma/report.json), as JSON; null when the run produced none")]
     public Output<string?> ReportJson { get; set; } = default!;
 
+    [Output(Description = "Why the agent stopped, for a failed run: quota_exhausted, rate_limited, model_unavailable (work so far pushed as partial) or agent_failed; null otherwise")]
+    public Output<string?> FailureKind { get; set; } = default!;
+
     [Output(Description = "The agent-run bookmark name (LifecycleBookmarks.ForAgentRun)")]
     public Output<string?> BookmarkName { get; set; } = default!;
 
@@ -584,6 +587,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         ReviewCommentsJson.Set(context, r.ReviewCommentsJson);
         SecurityScanJson.Set(context, r.SecurityScanJson);
         ReportJson.Set(context, r.ReportJson);
+        FailureKind.Set(context, r.FailureKind);
         context.SetVariable("LastAgentExecutionResult", r);
     }
 }

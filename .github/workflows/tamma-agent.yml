@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.9.2
+# tamma-runner-version: 1.10.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -73,17 +73,17 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.9.2'
+  TAMMA_RUNNER_VERSION: '1.10.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '2dac6120fbaaa26300d62801fd2cd651f2f1df77e25edfac54ef34c71f92b856'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: 'a278f10eba8ea9a63ee1953dcded640a9c0513acfd12b11ef467343f37851433'
-  TAMMA_SHA256_COLLECT_RESULTS: '889e175207b36414705e4e4fe8bb28304cbd2a5ece33414c7efce528396c6bb5'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '6c1197fd89d2560e0921b683fbf6876bf3c63c368f95bc0e06a8425e03c23714'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '441066695fbbd20938c7d631c8811d7e55fc94a1473c978dd12bce6e8b00d53b'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '43264e5fd8b0142a2e1367f1378e8b176e62125c6d9941dd2c71a300f831095f'
+  TAMMA_SHA256_COLLECT_RESULTS: '0eb33fc32f3cbf09e9e8c3414d66b8acbc95fb202c16e2b3d246cf1663ed87cf'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '938be3fa5c3b3c63bedb0ef0807b951dcd312d6387f9371829ae9d15a0d33576'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
 jobs:
@@ -201,7 +201,7 @@ jobs:
           set -euo pipefail
           # Git ignores only untracked paths. Refuse to write the prompt and plan
           # over tracked files or links before they can enter a commit.
-          scratch=("$TAMMA_DIR"/{plan.json,agent-config.json,plan-slice.json,role-prompt.md,INSTRUCTIONS.md,report.json})
+          scratch=("$TAMMA_DIR"/{plan.json,agent-config.json,plan-slice.json,role-prompt.md,INSTRUCTIONS.md,report.json,failure-kind})
           tracked="$(git ls-files -- "${scratch[@]}")" || exit 1
           if [ -n "$tracked" ] || [ -L "$TAMMA_DIR" ]; then
             echo "::error::The runner's prompt and plan files must be untracked scratch files."
@@ -214,7 +214,7 @@ jobs:
             fi
           done
           mkdir -p "$TAMMA_DIR"
-          rm -f "$TAMMA_DIR/hygiene.json" "$TAMMA_DIR/report.json"
+          rm -f "$TAMMA_DIR/hygiene.json" "$TAMMA_DIR/report.json" "$TAMMA_DIR/failure-kind"
 
           # Keep Tamma's scratch files out of the agent's commit. `git add -A`
           # runs later; .git/info/exclude hides these untracked files from it
@@ -610,6 +610,11 @@ jobs:
       # Nothing changed → no commit, no push, no error.
       # A staged secret file (secret-paths.v1.json) → no commit, no push; the
       # step fails and result.json reports blocked-secret (repo-hygiene contract).
+      # An agent that stopped at a provider limit (usage limit or credits, rate
+      # limit, model not available: .tamma/failure-kind) may have done useful
+      # work: it is committed as partial and pushed, after the same secret
+      # check, so the next run continues from it (port of tamma-desktop #539).
+      # Any other agent failure commits nothing.
       - name: Commit and push
         id: push
         # A review never commits or pushes (run-claude-code.sh also fails a review
@@ -617,8 +622,9 @@ jobs:
         # deps-scan only reads: a lock file an audit rewrote is never pushed.
         # review-migration and the db-* tasks change no file in the repository.
         # investigate (the debug flows) only reads too: it returns a report, never a commit.
-        if: always() && steps.agent.outcome == 'success' && !contains(fromJSON('["review","security-scan","deps-scan","investigate","review-migration","db-read","db-dry-run","db-write","db-apply"]'), inputs.task)
+        if: always() && (steps.agent.outcome == 'success' || steps.agent.outcome == 'failure') && !contains(fromJSON('["review","security-scan","deps-scan","investigate","review-migration","db-read","db-dry-run","db-write","db-apply"]'), inputs.task)
         env:
+          AGENT_OUTCOME: ${{ steps.agent.outcome }}
           BRANCH_NAME: ${{ inputs.branch_name }}
           ISSUE_NUMBER: ${{ inputs.issue_number }}
           SESSION_ID: ${{ inputs.tamma_session_id }}
@@ -626,6 +632,30 @@ jobs:
           TAMMA_PUSH_TOKEN: ${{ inputs.task == 'resolve-conflicts' && github.token || '' }}
         run: |
           set -euo pipefail
+          PARTIAL=""
+          if [ "$AGENT_OUTCOME" != "success" ]; then
+            kind="$(tr -dc 'a-z_' 2>/dev/null < "$TAMMA_DIR/failure-kind" || true)"
+            case "$kind" in
+              quota_exhausted|rate_limited|model_unavailable) PARTIAL="$kind" ;;
+              *) echo "The agent did not finish, so nothing is committed or pushed."; exit 0 ;;
+            esac
+            if [ "$TASK" = "resolve-conflicts" ]; then
+              echo "A conflict resolution that did not finish is never pushed."
+              exit 0
+            fi
+            # The agent step stopped before its own checks ran, so the debug-fix
+            # check runs here: partial work that deleted the plan's regression
+            # test is never pushed.
+            if [ "$(jq -r '.kind // ""' "$TAMMA_DIR/plan.json" 2>/dev/null)" = "debug-fix" ]; then
+              while IFS= read -r f; do
+                if [ -n "$f" ] && [ ! -e "$f" ]; then
+                  echo "The partial work deleted the regression test ${f}, so nothing is committed or pushed."
+                  exit 0
+                fi
+              done < <(jq -r '.regressionTestFiles // [] | .[] | strings' "$TAMMA_DIR/plan.json" 2>/dev/null)
+            fi
+          fi
+
           git config user.name "tamma-agent[bot]"
           git config user.email "tamma-agent[bot]@users.noreply.github.com"
 
@@ -666,8 +696,14 @@ jobs:
             echo "::error::Commit blocked by hygiene-check. Nothing was committed or pushed."
             exit 1
           fi
-          git commit -q -m "tamma(${TASK}): issue #${ISSUE_NUMBER}" \
-                     -m "Tamma-Session: ${SESSION_ID}"
+          if [ -n "$PARTIAL" ]; then
+            git commit -q -m "tamma(${TASK}): issue #${ISSUE_NUMBER} (partial: stopped at ${PARTIAL})" \
+                       -m "Tamma-Session: ${SESSION_ID}
+          Tamma-Partial: ${PARTIAL}"
+          else
+            git commit -q -m "tamma(${TASK}): issue #${ISSUE_NUMBER}" \
+                       -m "Tamma-Session: ${SESSION_ID}"
+          fi
           if [ "$TASK" = "resolve-conflicts" ]; then
             # The credential helper runs only for this push and reads the step's token.
             # shellcheck disable=SC2016
@@ -711,7 +747,8 @@ jobs:
                 tamma_session_id: $session, files_changed: [], pr_number: null, commit_sha: "",
                 error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
                 agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
-                agent_version: null, review: null, security_scan: null, report: null, hygiene: null
+                agent_version: null, review: null, security_scan: null, report: null, hygiene: null,
+                failure_kind: null
               }' > "$TAMMA_DIR/result.json"
             exit 0
           fi
