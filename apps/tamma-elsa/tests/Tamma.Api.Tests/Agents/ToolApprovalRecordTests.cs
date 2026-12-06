@@ -103,6 +103,7 @@ public class ToolApprovalRecordTests
             repair: null, trailContext: Trail(), CancellationToken.None);
 
         ledger.Targets.Should().ContainSingle().Which.Should().Be("tool:frobnicate_the_widget");
+        ledger.ConsumeCalls.Should().Be(0, "a grant can never make a tool with no executor run");
         var requested = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.ApprovalRequestedType).Subject;
         requested.Data.Should().Contain("\"rule\":\"unknown_tool\"").And.Contain("\"to\":\"person\"")
             .And.Contain("frobnicate_the_widget");
@@ -280,9 +281,14 @@ public class ToolApprovalRecordTests
         public ActionAuthorization? Decided { get; init; }
         public bool ThrowOnRequest { get; init; }
         public List<string> Targets { get; } = new();
+        public int ConsumeCalls { get; private set; }
 
         public Task<ActionAuthorization?> TryConsumeAsync(Guid? tenantId, Guid? userId, string correlationId,
-            string actionKeyWire, CancellationToken ct = default) => Task.FromResult<ActionAuthorization?>(null);
+            string actionKeyWire, CancellationToken ct = default)
+        {
+            ConsumeCalls++;
+            return Task.FromResult<ActionAuthorization?>(null);
+        }
 
         public Task<ActionAuthorization> RequestAsync(Guid? tenantId, Guid? userId, string correlationId,
             string targetKind, string targetKey, string? reason, int? autonomyLevelAtRequest, TimeSpan? ttl = null,

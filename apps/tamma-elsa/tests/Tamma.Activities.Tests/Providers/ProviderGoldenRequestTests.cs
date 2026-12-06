@@ -106,11 +106,9 @@ public class ProviderGoldenRequestTests
         sanitizer: null,
         autonomyGate: new Tamma.Api.Services.Agents.CatalogDefaultToolLoopAutonomyGate());
 
-    // Tool result the loop feeds back when no IToolExecutorRegistry is wired. The golden
-    // multi-turn cases below call a made-up tool (get_weather) with no catalog action, so
-    // since 2026-12-06 the gate refuses it first and the model gets the denial instead.
-    private const string NoRegistryToolResult =
-        "Tool execution not available (registry not configured)";
+    // The golden multi-turn cases below call a made-up tool (get_weather) with no catalog
+    // action, so since 2026-12-06 the gate refuses it and the model gets the unknown-tool
+    // denial (no registry is wired, and none is reached).
 
     // ── 1. InlineToolLoopRunner — Anthropic dialect ─────────────────────────
 
@@ -167,7 +165,7 @@ public class ProviderGoldenRequestTests
             """{"model":"claude-sonnet-4-20250514","max_tokens":512,"temperature":0.2,"system":"You are a test.","messages":[{"role":"user","content":"Do the thing."}],"tools":[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}""");
 
         handler.Captured[1].Body.Should().Be(
-            """{"model":"claude-sonnet-4-20250514","max_tokens":512,"temperature":0.2,"system":"You are a test.","messages":[{"role":"user","content":"Do the thing."},{"role":"assistant","content":[{"type":"text","text":"Let me check."},{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{"city":"Berlin"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Tool call denied by autonomy policy: \u0027get_weather\u0027 (action \u0027tool:get_weather\u0027) requires minimum autonomy 101, above the current autonomy level 70. This action cannot run automatically; continue without it."}]}],"tools":[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}""");
+            """{"model":"claude-sonnet-4-20250514","max_tokens":512,"temperature":0.2,"system":"You are a test.","messages":[{"role":"user","content":"Do the thing."},{"role":"assistant","content":[{"type":"text","text":"Let me check."},{"type":"tool_use","id":"toolu_1","name":"get_weather","input":{"city":"Berlin"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"toolu_1","content":"Tool call denied: \u0027get_weather\u0027 is not a known tool (it maps to no catalog action), so it cannot run. Use one of the tools you were given; continue without it."}]}],"tools":[{"name":"get_weather","description":"Get weather","input_schema":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}]}""");
     }
 
     // ── 2. InlineToolLoopRunner — OpenAI-compatible dialect ─────────────────
@@ -221,7 +219,7 @@ public class ProviderGoldenRequestTests
         // expected body stays readable).
         var escapedQuote = new string(new[] { '\\', 'u', '0', '0', '2', '2' });
         handler.Captured[1].Body.Should().Be(
-            """{"model":"gpt-4o","max_tokens":512,"temperature":0.2,"messages":[{"role":"system","content":"You are a test."},{"role":"user","content":"Do the thing."},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{__Q__city__Q__:__Q__Berlin__Q__}"}}]},{"role":"tool","tool_call_id":"call_1","content":"Tool call denied by autonomy policy: \u0027get_weather\u0027 (action \u0027tool:get_weather\u0027) requires minimum autonomy 101, above the current autonomy level 70. This action cannot run automatically; continue without it."}],"tools":[{"type":"function","function":{"name":"get_weather","description":"Get weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]}"""
+            """{"model":"gpt-4o","max_tokens":512,"temperature":0.2,"messages":[{"role":"system","content":"You are a test."},{"role":"user","content":"Do the thing."},{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{__Q__city__Q__:__Q__Berlin__Q__}"}}]},{"role":"tool","tool_call_id":"call_1","content":"Tool call denied: \u0027get_weather\u0027 is not a known tool (it maps to no catalog action), so it cannot run. Use one of the tools you were given; continue without it."}],"tools":[{"type":"function","function":{"name":"get_weather","description":"Get weather","parameters":{"type":"object","properties":{"city":{"type":"string"}},"required":["city"]}}}]}"""
                 .Replace("__Q__", escapedQuote));
     }
 

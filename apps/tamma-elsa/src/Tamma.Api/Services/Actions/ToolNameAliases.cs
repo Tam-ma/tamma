@@ -97,8 +97,9 @@ internal static class ToolNameAliases
     /// emitted name governable, and MCP is the one family for which the epic's
     /// D2 bargain ("unclassified is allowed at runtime because it is unmergeable
     /// in CI") has no CI half — no harness can enumerate a remote server's tools.
-    /// Left uncatalogued, an <c>mcp__*</c> name sails through the Seam B gate as
-    /// <c>uncatalogued</c> forever. Resolved here, it lands on a real catalog
+    /// Left uncatalogued, an <c>mcp__*</c> name would be refused as an unknown tool
+    /// (since 2026-12-06; it was allowed as <c>uncatalogued</c> before). Resolved
+    /// here, it lands on a real catalog
     /// member that ships <c>AutonomyDial.AlwaysHuman</c> and that an admin can
     /// re-open with one policy row.
     ///
