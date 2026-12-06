@@ -926,6 +926,40 @@ public class TammaApiClient
     /// like every other call site.</para>
     /// </summary>
     [PerformsEffect(ExternalEffect.EngineEventsAppend)]
+    /// <summary>
+    /// The providers the tenant can call (<c>GET /api/engine/llm/usable-providers</c>), or null
+    /// when the API cannot say (any failure) — the caller then keeps its own chain.
+    /// </summary>
+    public virtual async Task<IReadOnlyList<string>?> GetUsableProvidersAsync(string? tenantId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tenantId)) return null;
+        var url = $"{_baseUrl}/api/engine/llm/usable-providers";
+        BeginRequest();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            AddTenantHeader(request, tenantId);
+            AddCorrelationHeader(request);
+            using var response = await _httpClient.SendAsync(request, ct).ConfigureAwait(false);
+            await RecordHealthAsync(response.IsSuccessStatusCode, (int)response.StatusCode, null, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Tamma API GET /api/engine/llm/usable-providers returned {Status}", (int)response.StatusCode);
+                return null;
+            }
+            var body = await response.Content.ReadFromJsonAsync<UsableProvidersResponse>(JsonOpts, ct).ConfigureAwait(false);
+            return body?.Providers;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
+        {
+            _logger.LogWarning(ex, "Tamma API GET /api/engine/llm/usable-providers failed");
+            await RecordHealthAsync(false, null, ex.GetType().Name, ct).ConfigureAwait(false);
+            return null;
+        }
+    }
+
+    private sealed record UsableProvidersResponse(List<string>? Providers);
+
     public async Task<bool> AppendEventsAsync(
         IReadOnlyList<Models.EngineEventRecord> events,
         Guid? tenantId = null,

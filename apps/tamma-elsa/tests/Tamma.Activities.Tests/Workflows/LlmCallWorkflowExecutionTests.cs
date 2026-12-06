@@ -223,7 +223,54 @@ public class LlmCallWorkflowExecutionTests
         api.Event(ReviewerProviderEvents.Recorded)!["data"]!["sameProviderFallback"]!.GetValue<bool>().Should().BeTrue();
     }
 
+    [Test]
+    public async Task AReviewer_PicksAnotherProviderTheTenantSetUp_WhenTheRolesChainHasOnlyTheAuthors()
+    {
+        // Desktop #503: the reviewer picks from the tenant's set-up providers, not only the role's chain.
+        var api = new FakeLlmApi().Script("anthropic", Ok("from the author's provider")).Script("openai", Ok("reviewed"));
+        api.Usable = ["anthropic", "openai"];
+
+        var output = await RunAsync(api, chain: ["anthropic"], avoidProvider: "anthropic", tenantId: Tenant);
+
+        output["providerUsed"].Should().Be("openai");
+        api.CallsTo("anthropic").Should().Be(0);
+        api.UsableTenant.Should().Be(Tenant, "the list is read for the acting tenant");
+        api.Event(ReviewerProviderEvents.Recorded)!["data"]!["independent"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Test]
+    public async Task AReviewer_KeepsTheRolesChain_WhenTheTenantsProvidersCannotBeRead()
+    {
+        var api = new FakeLlmApi().Script("anthropic", Ok("reviewed"));
+        api.Usable = null; // the API answers 500
+
+        var output = await RunAsync(api, chain: ["anthropic"], avoidProvider: "anthropic", tenantId: Tenant);
+
+        output["providerUsed"].Should().Be("anthropic");
+    }
+
+    [Test]
+    public async Task ACallThatIsNotAReview_NeverAsksForTheTenantsProviders()
+    {
+        var api = new FakeLlmApi().Script("anthropic", Ok("hi"));
+        api.Usable = ["openai"];
+
+        await RunAsync(api, chain: ["anthropic"], tenantId: Tenant);
+
+        api.UsableTenant.Should().BeNull();
+    }
+
+    private const string Tenant = "5a7c1e92-3d4b-4f60-8e21-9b0c7d6a5f43";
+
     // ── Harness ─────────────────────────────────────────────────────────────
+
+    private static Dictionary<string, object> Inputs(string inputJson, string? avoidProvider, string? tenantId)
+    {
+        var input = new Dictionary<string, object> { ["InputJson"] = inputJson };
+        if (avoidProvider is not null) input["avoidProvider"] = avoidProvider;
+        if (tenantId is not null) input["tenantId"] = tenantId;
+        return input;
+    }
 
     private static object Ok(string text) => new
     {
@@ -245,7 +292,7 @@ public class LlmCallWorkflowExecutionTests
 
     private static object Raw(HttpStatusCode status) => status;
 
-    private static async Task<IDictionary<string, object>> RunAsync(FakeLlmApi api, string[] chain, decimal budgetCapUsd = 0m, string? avoidProvider = null)
+    private static async Task<IDictionary<string, object>> RunAsync(FakeLlmApi api, string[] chain, decimal budgetCapUsd = 0m, string? avoidProvider = null, string? tenantId = null)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -288,9 +335,7 @@ public class LlmCallWorkflowExecutionTests
             new LlmCallWorkflow(),
             new RunWorkflowOptions
             {
-                Input = avoidProvider is null
-                    ? new Dictionary<string, object> { ["InputJson"] = inputJson }
-                    : new Dictionary<string, object> { ["InputJson"] = inputJson, ["avoidProvider"] = avoidProvider },
+                Input = Inputs(inputJson, avoidProvider, tenantId),
             },
             CancellationToken.None);
 
@@ -322,8 +367,19 @@ public class LlmCallWorkflowExecutionTests
 
         public JsonNode? Event(string type) { lock (Events) return Events.LastOrDefault(e => e["eventType"]?.GetValue<string>() == type); }
 
+        /// <summary>The tenant's usable providers the API answers with; null answers 500.</summary>
+        public string[]? Usable { get; set; } = [];
+
+        /// <summary>The tenant the usable providers were asked for; null when never asked.</summary>
+        public string? UsableTenant { get; private set; }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath == "/api/engine/llm/usable-providers")
+            {
+                UsableTenant = request.Headers.TryGetValues("X-Tenant-Id", out var t) ? t.FirstOrDefault() : "";
+                return Usable is null ? new HttpResponseMessage(HttpStatusCode.InternalServerError) : Json(new { providers = Usable });
+            }
             if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/api/engine/events")
             {
                 var events = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!["events"]!.AsArray();

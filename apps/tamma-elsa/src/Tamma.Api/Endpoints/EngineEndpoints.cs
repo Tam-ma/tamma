@@ -6,6 +6,7 @@ using System.Globalization;
 using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Engine;
 using Tamma.Api.Services.Engine;
+using Tamma.Api.Services.Providers;
 using Tamma.Api.Services.Engine.Lifecycle;
 using Tamma.Api.Services.Engine.Replay;
 using Tamma.Data;
@@ -1243,6 +1244,20 @@ public static class EngineEndpoints
     /// engine-registration mis-port) to the TS contract: a parameter-free
     /// GET that returns <c>{available: bool}</c>.
     /// </summary>
+    /// <summary>
+    /// <c>GET /api/engine/llm/usable-providers</c> — the providers the acting tenant can call
+    /// (<see cref="ITenantProviderAvailability"/>), so a document reviewer can pick one that did not
+    /// write the document (port of Desktop #503). Names only, never a key.
+    /// </summary>
+    public static async Task<IResult> UsableProviders(
+        ITenantContext tc, ITenantProviderAvailability availability, CancellationToken ct)
+    {
+        if (tc.TenantId is not Guid tenantId || tenantId == Guid.Empty)
+            return Results.Ok(new { providers = Array.Empty<string>() });
+        var providers = await availability.ListUsableAsync(tenantId, ct).ConfigureAwait(false);
+        return Results.Ok(new { providers });
+    }
+
     public static IResult AgentAvailable(IConfiguration config)
     {
         var available = !string.IsNullOrWhiteSpace(config["Anthropic:ApiKey"]);
