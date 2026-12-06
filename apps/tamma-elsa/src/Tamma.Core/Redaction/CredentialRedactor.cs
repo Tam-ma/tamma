@@ -100,6 +100,45 @@ public static class CredentialRedactor
     }
 
     /// <summary>
+    /// <see cref="RedactKeepLines"/> on every string value of a JSON document; keys, numbers
+    /// and the shape stay as they are. Null stays null; text that is not JSON is withheld.
+    /// </summary>
+    public static string? RedactJsonStrings(string? json)
+    {
+        if (string.IsNullOrEmpty(json)) return json;
+        System.Text.Json.Nodes.JsonNode? root;
+        try
+        {
+            root = System.Text.Json.Nodes.JsonNode.Parse(json);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return System.Text.Json.JsonSerializer.Serialize(Withheld);
+        }
+        if (root is null) return json;
+        return RedactNode(root)?.ToJsonString() ?? "null";
+    }
+
+    private static System.Text.Json.Nodes.JsonNode? RedactNode(System.Text.Json.Nodes.JsonNode? node)
+    {
+        switch (node)
+        {
+            case System.Text.Json.Nodes.JsonObject obj:
+                foreach (var key in obj.Select(p => p.Key).ToList())
+                    obj[key] = RedactNode(obj[key]?.DeepClone());
+                return obj;
+            case System.Text.Json.Nodes.JsonArray arr:
+                for (var i = 0; i < arr.Count; i++)
+                    arr[i] = RedactNode(arr[i]?.DeepClone());
+                return arr;
+            case System.Text.Json.Nodes.JsonValue value when value.TryGetValue<string>(out var s):
+                return System.Text.Json.Nodes.JsonValue.Create(RedactKeepLines(s));
+            default:
+                return node;
+        }
+    }
+
+    /// <summary>
     /// True when the text holds a credential-shaped substring: a bearer token, a known
     /// provider key prefix, or user:password in a URL. Used by the debug flows' leak
     /// check (<c>Tamma.Core.Debugging.RedactionCheck</c>). A regex timeout counts as a hit.

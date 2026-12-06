@@ -176,10 +176,18 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             AgentProvider = artifact?.AgentProvider ?? request.AgentProvider,
             AgentVersion = artifact?.AgentVersion,
             ReviewDecision = review?.Decision,
-            ReviewSummary = review?.Summary,
-            ReviewComments = review?.Comments,
-            SecurityScanJson = scan?.ToJson(),
-            ReportJson = unusable is null ? artifact?.Report : null,
+            // The verdict, the comments, the scan and the report are free text the agent or
+            // the scanners wrote: the same credential shapes are removed from every string.
+            ReviewSummary = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(review?.Summary),
+            ReviewComments = review?.Comments
+                .Select(c => c with
+                {
+                    File = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(c.File) ?? "",
+                    Comment = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(c.Comment) ?? "",
+                })
+                .ToList(),
+            SecurityScanJson = Tamma.Core.Redaction.CredentialRedactor.RedactJsonStrings(scan?.ToJson()),
+            ReportJson = Tamma.Core.Redaction.CredentialRedactor.RedactJsonStrings(unusable is null ? artifact?.Report : null),
             CorrelationId = request.CorrelationId,
         };
     }

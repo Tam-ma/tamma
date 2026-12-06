@@ -243,6 +243,25 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_RemovesCredentialShapes_FromTheReviewAndTheReport()
+    {
+        const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";
+        SeedResultArtifact($@"{{ ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"",
+            ""review"": {{ ""decision"": ""request_changes"", ""summary"": ""found {fakeToken} in config"",
+                ""comments"": [{{ ""file"": ""cfg.ts"", ""line"": 3, ""comment"": ""remove {fakeToken}"", ""severity"": ""major"" }}] }},
+            ""report"": {{ ""count"": 2, ""note"": ""token={fakeToken}"" }} }}");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.ReviewDecision.Should().Be("request_changes");
+        result.ReviewSummary.Should().NotContain(fakeToken);
+        result.ReviewComments!.Single().Comment.Should().Be("remove [REDACTED]");
+        result.ReviewComments!.Single().File.Should().Be("cfg.ts");
+        result.ReportJson.Should().NotContain(fakeToken).And.Contain("\"count\":2");
+    }
+
+    [Test]
     public async Task Aggregate_RemovesCredentialShapes_FromTheLogTailAndTheError()
     {
         // Synthetic value with a real token shape; the runner only removes its own env values.
