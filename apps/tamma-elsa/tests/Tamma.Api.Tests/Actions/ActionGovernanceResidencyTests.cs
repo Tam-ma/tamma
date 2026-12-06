@@ -66,7 +66,7 @@ public class ActionGovernanceResidencyTests
         match.Success.Should().BeTrue("the Epic 19 startup wipe literal must exist in Program.cs");
 
         var dropList = match.Groups["tables"].Value;
-        foreach (var table in new[] { "action_assignments", "action_authorizations", "action_level_overrides" })
+        foreach (var table in new[] { "action_assignments", "action_authorizations", "action_level_overrides", "approval_memory" })
         {
             dropList.Should().NotContain(table,
                 because: "Story 43-5 AC5 / Story 43-18 AC1 — {0} is SAFETY POLICY, not operational data: "
@@ -154,6 +154,28 @@ public class ActionGovernanceResidencyTests
         Regex.IsMatch(text, "\"Level\"\\s*(>=|<=|>|<|BETWEEN|%)", RegexOptions.IgnoreCase)
             .Should().BeFalse(
                 "no numeric CHECK on Level may be frozen into the migration (43-18 AC1)");
+    }
+
+    [Test]
+    public void ApprovalMemoryMigration_IsIdempotent()
+    {
+        // action_authorizations and approval_memory survive the startup wipe while the
+        // migration history is rebuilt, so this migration re-runs against existing columns
+        // and an existing table (it died with 42701 on "ShapeDisplay" before).
+        var path = Directory
+            .GetFiles(
+                Path.Combine(RepoRoot(), "src", "Tamma.Data", "Migrations", "ControlPlane"),
+                "*_AddApprovalMemory.cs")
+            .Single(f => !f.EndsWith(".Designer.cs", StringComparison.Ordinal));
+        var text = File.ReadAllText(path);
+
+        Regex.Matches(text, "ADD COLUMN IF NOT EXISTS").Count.Should().Be(2);
+        Regex.Matches(text, "CREATE TABLE IF NOT EXISTS").Count.Should().Be(1);
+        Regex.Matches(text, "CREATE UNIQUE INDEX IF NOT EXISTS").Count.Should().Be(1);
+        text.Should().NotContain("migrationBuilder.AddColumn");
+        text.Should().NotContain("migrationBuilder.CreateTable(");
+        text.Should().NotContain("REFERENCES tenants");
+        text.Should().NotContain("REFERENCES users");
     }
 
     [Test]

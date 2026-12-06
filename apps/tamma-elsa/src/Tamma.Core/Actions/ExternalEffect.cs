@@ -640,6 +640,12 @@ public enum ExternalEffect
     /// workflow for the caller's tenant (machinery).</summary>
     [Wire("workflow.tenant.start")] WorkflowTenantStart,
 
+    /// <summary><c>DELETE /api/actions/approval-memory/{id}</c> —
+    /// <c>ActionAuthorizationEndpoints.RemoveApprovalMemory</c>. Stops a person's remembered
+    /// answer to a tool approval from answering (port of tamma-desktop #581). MACHINERY, as
+    /// for the other policy writes: a person administering approvals is never dial-governed.</summary>
+    [Wire("governance.approval-memory.remove")] GovernanceApprovalMemoryRemove,
+
 }
 
 /// <summary><see cref="ExternalEffect"/> wire helper.</summary>

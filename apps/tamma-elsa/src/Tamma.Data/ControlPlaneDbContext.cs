@@ -825,6 +825,9 @@ public class ControlPlaneDbContext : DbContext
     /// </summary>
     public DbSet<ActionAuthorization> ActionAuthorizations => Set<ActionAuthorization>();
 
+    /// <summary>Remembered answers to tool approvals (port of tamma-desktop #581).</summary>
+    public DbSet<ApprovalMemoryEntry> ApprovalMemory => Set<ApprovalMemoryEntry>();
+
     /// <summary>
     /// Story 43-18 (AC1) — platform-scope overrides of the catalog's shipped
     /// zone levels (<c>ActionDescriptor.DefaultMinAutonomy</c>). CP-resident,

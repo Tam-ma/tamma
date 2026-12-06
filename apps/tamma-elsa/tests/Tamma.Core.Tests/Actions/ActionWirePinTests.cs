@@ -143,7 +143,8 @@ public class ActionWirePinTests
             "billing.subscription.change",
             "billing.subscription.cancel",
             "billing.subscription.seats",
-            "workflow.tenant.start");
+            "workflow.tenant.start",
+            "governance.approval-memory.remove");
     }
 
     [Test]
