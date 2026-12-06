@@ -391,6 +391,99 @@ public class ManagedAgentTests
         AssertExactlyOneTerminalFailed();
     }
 
+    // Port of tamma-desktop #540: a used-up limit is not asked again; a short rate limit is.
+    [TestCase(429, "Anthropic API error 429: {\"error\":{\"type\":\"insufficient_quota\"}}", "QUOTA_EXHAUSTED", 402)]
+    [TestCase(400, "Anthropic API error 400: Your credit balance is too low to access the Anthropic API.", "QUOTA_EXHAUSTED", 402)]
+    [TestCase(429, "OpenAI-compatible API error 429: Rate limit reached on tokens per min (TPM). Please try again in 1.5s.", "PROVIDER_ERROR", 429)]
+    [TestCase(500, "Anthropic API error 500: overloaded", "PROVIDER_ERROR", 500)]
+    [TestCase(429, "OpenAI-compatible API error 429: You exceeded your current quota, please check your plan and billing details. Please retry in 36.5s.", "PROVIDER_ERROR", 429)]
+    [TestCase(403, "Anthropic API error 403: {\"error\":{\"type\":\"insufficient_quota\"}}", "QUOTA_EXHAUSTED", 402)]
+    // A 400 or 403 counts only credits or a plan window: these are not limits.
+    [TestCase(400, "Anthropic API error 400: Context length limit reached", "PROVIDER_ERROR", 400)]
+    [TestCase(400, "Anthropic API error 400: max_tokens limit reached", "PROVIDER_ERROR", 400)]
+    [TestCase(400, "OpenAI-compatible API error 400: tools.0.parameters: property 'quota' is invalid", "PROVIDER_ERROR", 400)]
+    [TestCase(403, "Anthropic API error 403: billing account is disabled for this key", "PROVIDER_ERROR", 403)]
+    public async Task RunAsync_ProviderLimit_IsClassified(int status, string message, string code, int bodyStatus)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InlineToolLoopResult
+            {
+                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = status, ErrorMessage = message },
+                Turns = 1,
+            });
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(code);
+        run.HttpStatusCode.Should().Be(bodyStatus);
+        AssertExactlyOneTerminalFailed();
+    }
+
+    // Port of tamma-desktop #561/#573: requested, resolved and reported are never filled
+    // from each other.
+    [TestCase("claude-sonnet-4-20250514")]
+    [TestCase(null)]
+    public async Task RunAsync_Success_KeepsTheModelKindsApart(string? reported)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        var loop = SuccessLoop(10, 5, "done");
+        loop.Response.Model = reported;
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(loop);
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeTrue();
+        run.Model.Should().Be("claude-sonnet-4", "the resolved model");
+        run.ModelRequested.Should().BeNull("the request named no model");
+        run.ModelReported.Should().Be(reported, "only what the provider said, never the resolved model");
+    }
+
+    // A failed run keeps the caller's model override, so the wire still says what was asked.
+    [Test]
+    public async Task RunAsync_Failure_KeepsTheRequestedModel()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InlineToolLoopResult
+            {
+                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = 500, ErrorMessage = "boom" },
+                Turns = 1,
+            });
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer") with { Model = "claude-opus-4" });
+
+        run.Success.Should().BeFalse();
+        run.ModelRequested.Should().Be("claude-opus-4");
+        run.ModelReported.Should().BeNull("no provider said what ran");
+    }
+
     [Test]
     public async Task RunAsync_LoopExhausted_FailsWith_LoopExhausted()
     {

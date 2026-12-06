@@ -358,7 +358,10 @@ public class CallLlmInlineActivity : CodeActivity
         var diagnostic = new ProviderAttemptDiagnostic
         {
             ProviderName = providerName,
-            Model = response.ModelUsed ?? model,
+            // Port of tamma-desktop #561/#573: requested, resolved and reported stay apart.
+            Model = response.ModelReported,
+            ModelRequested = string.IsNullOrWhiteSpace(model) ? null : model,
+            ModelResolved = response.ModelResolved,
             AttemptNumber = attemptNumber,
             Succeeded = response.Success,
             HttpStatusCode = httpStatus,
@@ -379,7 +382,8 @@ public class CallLlmInlineActivity : CodeActivity
         {
             Success = response.Success,
             ResponseText = response.Text,
-            Model = response.ModelUsed ?? model,
+            Model = response.ModelReported,
+            ModelResolved = response.ModelResolved,
             PromptTokens = response.Usage.PromptTokens,
             CompletionTokens = response.Usage.CompletionTokens,
             HttpStatusCode = httpStatus,
@@ -420,6 +424,8 @@ public class CallLlmInlineActivity : CodeActivity
             return DiagnosticFailureCodes.ContentValidation;
         if (string.Equals(wireFailureCode, "BUDGET_EXCEEDED", StringComparison.Ordinal))
             return DiagnosticFailureCodes.Budget;
+        if (string.Equals(wireFailureCode, "QUOTA_EXHAUSTED", StringComparison.Ordinal))
+            return DiagnosticFailureCodes.Quota;
         if (httpStatus == 429)
             return DiagnosticFailureCodes.RateLimit;
         if (httpStatus == 0 || (httpStatus >= 500 && httpStatus <= 599))
@@ -443,7 +449,7 @@ public class CallLlmInlineActivity : CodeActivity
         var diagnostic = new ProviderAttemptDiagnostic
         {
             ProviderName = providerName,
-            Model = model,
+            ModelRequested = string.IsNullOrWhiteSpace(model) ? null : model,
             AttemptNumber = attemptNumber,
             Succeeded = false,
             HttpStatusCode = 0,

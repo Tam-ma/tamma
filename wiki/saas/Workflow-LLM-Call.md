@@ -26,6 +26,7 @@ One model call for a role and action. It renders the prompt from the registry, p
 8. **For Each Provider** (line 384), until one succeeds:
    - skip when this run already marked the provider's circuit open, or the budget is spent;
    - **Retry Loop** (line 807): **Call LLM** → **Record Diagnostics** → on success, build the output; on HTTP 429, 502, 503, 504 or a network error, try again, up to 3 attempts (line 93); any other error moves to the next provider.
+   - A **used-up limit** is not retried on the same provider: when the provider's error says its credits, plan or a daily-or-longer window is used up (`insufficient_quota`, a credit balance, a usage or daily limit, requests or tokens per day), the API answers `QUOTA_EXHAUSTED` with status 402, so the call moves straight to the next provider. A short rate limit (per minute, "try again in 2s", any retry time of an hour or less) keeps its 429 and is retried. On a 400 or 403 only credits or a plan window count, because there words like "quota" or "limit reached" can name a schema field or a context limit. Provider error bodies are kept up to 2,000 characters so a late retry hint is still read. The engine's diagnostics record the failure as `quota` (`ManagedAgent.cs`, `Tamma.Core/Text/ProviderLimit.cs`).
    - An **empty reply** is an error, not a success: when the model finishes with nothing to read (blank text, `{}`, `[]`, `null`, empty code fences, an empty `<think>` block, only invisible characters) and ran no tool, the API answers `EMPTY_REPLY` with status 422, so the call moves to the next provider. A run whose work was done through tool calls still completes if its last reply is empty (`ManagedAgent.cs`, `Tamma.Core/Text/EmptyReply.cs`).
 9. **Call Succeeded?** (line 584). No → **Build Failure Output** (line 592, "All providers in the chain failed" with the per-attempt diagnostics).
 10. **Set Outputs** (line 612).
@@ -58,6 +59,8 @@ One model call for a role and action. It renders the prompt from the registry, p
 | `costUsd`, `tokensUsed` | Usage |
 | `toolLoopTokens`, `toolLoopTurns`, `toolLoopExhausted` | Tool loop usage |
 | `contentValidation` | Content check result |
+
+**Model fields.** Each model field is one of three kinds, and none is filled from another: **requested** (`modelRequested`, the caller's override), **resolved** (`modelResolved`, what Tamma asked the provider for; it prices the call) and **reported** (`modelReported`, what the provider said ran). `modelUsed` in `workflowOutput`, and `model` on each attempt's diagnostic, mean reported: when the provider did not say, they are empty and the model that ran is unknown. Diagnostics count such calls under an "unknown" model. A failed run still returns `modelRequested`. The SaaS chat proxy (`/api/v1/llm/chat`) answers `model` = the resolved model (OpenAI clients need one), plus `modelResolved` and `modelReported` (null when the provider did not say).
 
 ## Dispatches
 

@@ -70,6 +70,7 @@ public class ScriptedLlmProviderTests
         var response = responder.Respond(call);
 
         response.Success.Should().BeTrue();
+        response.Model.Should().BeNull("no provider ran, so none reported a model");
         // The payload must PASS the real registered validator — the registry's
         // own first VALID example guarantees it by the drift suite's self-check.
         var validation = DocumentTypeRegistry.Resolve("plan")

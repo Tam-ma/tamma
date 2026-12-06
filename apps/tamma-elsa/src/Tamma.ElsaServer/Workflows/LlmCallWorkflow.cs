@@ -899,6 +899,7 @@ public class LlmCallWorkflow : WorkflowBase
                                 ResponseText = resp?.ResponseText,
                                 SuccessfulProvider = currentProviderVar.Get(context),
                                 ModelUsed = resp?.Model,
+                                ModelResolved = resp?.ModelResolved,
                                 PromptTokens = resp?.PromptTokens ?? 0,
                                 CompletionTokens = resp?.CompletionTokens ?? 0,
                                 TotalTokens = (resp?.PromptTokens ?? 0) + (resp?.CompletionTokens ?? 0),
