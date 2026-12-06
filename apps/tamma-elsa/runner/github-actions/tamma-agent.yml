@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.11.0
+# tamma-runner-version: 1.12.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -73,17 +73,17 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.11.0'
+  TAMMA_RUNNER_VERSION: '1.12.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '1c6e8630fbf46106750eddc92bd9192238c1de3efa0e7cf51d01a33c743a700a'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '3bdc1d66c61ef094be72aba3a927c9d1e4553464fcfcf769395f95aa8ec7e09a'
-  TAMMA_SHA256_COLLECT_RESULTS: 'c853a0b53267f6f5ddb47d8f3cc2ee923a0fde9933ef9ebfc50a453180a030e6'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '1058ba6d57eb819d8c7db3392cfdcd710b356199f218caf2053f20aa626b9bda'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '263bf0cb23477bf4209525bb91e9afae975b1e6a7add910c8128fb035a5c901f'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '74c0d99ab87946cd30cd4c78a6e834003809e6ecfec0be85228892c667253be9'
+  TAMMA_SHA256_COLLECT_RESULTS: 'c4be1dae15dfe248649415b645f73185cd82af93afc08c4ccef9695b57e194d8'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '888bf2ef1c39f7fe95e87052ad39ba9b52bee14a49243a3ce19ed09822e6fbf9'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
 jobs:
@@ -523,6 +523,8 @@ jobs:
           OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
           AGENT_PROVIDER: ${{ inputs.agent_provider }}
           TAMMA_TASK: ${{ inputs.task }}
+          # The base the red tests are measured against when the plan names none (run-claude-code.sh).
+          TAMMA_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           # db flow (db-* tasks only): the database connection string from the repository
           # secret the plan names. Tamma sends only the name, and only TAMMA_DB_* names.
           TAMMA_DB_CREDENTIAL: ${{ startsWith(inputs.task, 'db-') && startsWith(fromJSON(inputs.plan_json).credentialName, 'TAMMA_DB_') && secrets[fromJSON(inputs.plan_json).credentialName] || '' }}

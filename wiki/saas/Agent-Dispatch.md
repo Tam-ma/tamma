@@ -113,6 +113,8 @@ A new run uses the same branch and session, so it starts from the partial work t
 
 ## Where a run's time went
 
+An `implement` run may not change the tests the issue's branch wrote before it (runner 1.12.0+, port of Desktop #553). The runner, not the agent, hashes each test file the branch added or changed against its base (whole files, line ends made LF) before the agent starts, and again after. A changed or deleted one fails the run with `red-tests-edited: <files>`, nothing is pushed (not even partial work), and the issue cycle's debug retry gets the message. `fix` runs are not guarded. See the runner README, "The tests a coding run must keep".
+
 The runner reports how long each phase took (`result.json` `phases`, runner 1.11.0+): `setup` (checkout and the install check), `prepare`, `agent` (the agent works and runs the tests), `scan`, `push` and `collect`, each in milliseconds and in order. A skipped step has no entry. `AGENT_RUN.RECEIVED` records `phases`, `durationSeconds`, `agentProvider` and `agentVersion` (the CLI's own `--version` answer), so every run's timing and agent CLI are in the tenant's event stream. The agent can write the runner's temp folder, so the timings are advisory; only the six names and whole numbers get through.
 
 ## Role and action on a run

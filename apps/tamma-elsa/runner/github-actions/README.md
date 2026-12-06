@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.11.0 to enable code review and security scan" with the upgrade
+runner to 1.12.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -411,6 +411,28 @@ version on the `AGENT_RUN.RECEIVED` event.
 The agent runs on the same machine and can write `$RUNNER_TEMP`, so the
 timings are advisory: only the six names and whole numbers get through, never
 other text.
+
+## The tests a coding run must keep (runner 1.12.0+)
+
+The tests an issue's branch wrote before an `implement` run define done, so the
+run may not change them (port of tamma-desktop #553). Before the agent starts,
+`run-claude-code.sh` hashes each test file the branch added or changed against
+its base: the merge base with the plan's `baseBranch`, else the repository's
+default branch, else `main`. Each file is hashed whole, with line ends made LF,
+so a CRLF checkout is not an edit. A test file is named by the common layouts
+(`test/`, `tests/`, `__tests__/`, `spec/`, `e2e/`, `testdata/`, `__mocks__/`,
+`__fixtures__/`, `Foo.Tests/`; `*.test.*`, `*.spec.*`, `*_test.*`, `*_spec.*`,
+`test_*.py`, `conftest.py`, `*Test(s).cs/java/kt/swift`).
+
+After the agent, the runner hashes them again. If one changed or was deleted,
+the run fails with `red-tests-edited: <files>` and nothing is pushed, even when
+the agent stopped at a provider limit. The issue cycle's debug retry gets that
+message. New test files, and test files the branch did not change, are not
+guarded. When the base cannot be found, the run fails before the agent starts.
+
+The hashes stay in the script's memory, so the agent cannot rewrite them. `fix`
+runs (review or acceptance rework, debugging fixes) are not guarded: changing a
+test can be what they were asked to do.
 
 ## History
 

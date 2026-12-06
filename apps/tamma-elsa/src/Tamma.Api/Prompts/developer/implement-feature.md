@@ -2,7 +2,7 @@
 variables: workItemJson, currentTask, conventions
 enableTools: true
 maxTokens: 16384
-version: 3
+version: 4
 ---
 Implement the current task of the plan for the work item below.
 
@@ -24,7 +24,7 @@ Work in the checkout: read the code with your tools, edit the files in place, an
 
 When the task or the work item carries design notes, follow them: handle each expected failure the way they say and never swallow an error; log through the project's existing logger at the level they name, once per error, with context and without secrets or personal data; add the traces or metrics they name through the project's existing tracer; and handle the data, migrations and compatibility they describe.
 
-Tests written for the task before this step define done: make them pass by changing the code. Do not edit them to pass. If one is wrong, change it only when you must, and say in the report which test and why.
+Tests written for the task before this step define done: make them pass by changing the code. Do not edit them: Tamma checks they are unchanged, and a run that changed one fails. If one is wrong, leave it as it is and stop: say in the report which test and why.
 
 Do not commit, push or open a pull request, and do not print secrets or environment variables. When the task cannot be done as described, stop and say why instead of changing something else.
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.11.0
+# tamma-runner-version: 1.12.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -31,6 +31,93 @@ fail() {
   printf '%s\n' "$2" >> "$LOG"
   echo "::error::$2"
   exit "$1"
+}
+
+# ── Red tests (port of tamma-desktop #553) ─────────────────────────────────
+# The tests this issue's branch wrote before a coding run define done, so the
+# run may not change them. Tamma, not the agent, hashes them: each test file the
+# branch added or changed against its base, whole, with line ends made LF (a
+# CRLF checkout is not an edit). The hashes stay in this script's memory, where
+# the agent cannot rewrite them, and are compared after the agent ran.
+#
+# A test file is named by the common test layouts: a test folder (test/, tests/,
+# __tests__/, spec/, e2e/, testdata/, __mocks__/, __fixtures__/, Foo.Tests/) or a
+# test file name (*.test.*, *.spec.*, *_test.*, *_spec.*, test_*.py,
+# conftest.py, *Test(s).cs/java/kt/swift).
+is_test_path() {
+  local path="/$1" base="${1##*/}"
+  case "$path" in
+    */test/*|*/tests/*|*/__tests__/*|*/spec/*|*/specs/*|*/e2e/*|*/testdata/*|*/__mocks__/*|*/__fixtures__/*) return 0 ;;
+    *.Tests/*|*.Test/*|*.UnitTests/*|*.IntegrationTests/*|*.Specs/*) return 0 ;;
+  esac
+  case "$base" in
+    *.test.*|*.spec.*|*_test.*|*_spec.*|test_*.py|conftest.py) return 0 ;;
+    *Test.cs|*Tests.cs|*Test.java|*Tests.java|*Test.kt|*Tests.kt|*Test.swift|*Tests.swift) return 0 ;;
+  esac
+  return 1
+}
+
+# One file's hash: its bytes with every CR removed; a link hashes its target
+# text; a missing file is "missing".
+red_test_hash() {
+  if [ -L "$1" ]; then
+    printf 'link:%s' "$(readlink "$1")" | sha256_stdin
+  elif [ -f "$1" ]; then
+    tr -d '\r' < "$1" | sha256_stdin
+  else
+    printf 'missing'
+  fi
+}
+
+sha256_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
+}
+
+# The commit the branch started from: the merge base with the plan's base
+# branch, else the repository's default branch, else main. Prints nothing when
+# none can be found.
+red_tests_base() {
+  local branch
+  branch="$(jq -r '.baseBranch // empty' "${TAMMA_DIR}/plan.json" 2>/dev/null || true)"
+  [ -n "$branch" ] || branch="${TAMMA_DEFAULT_BRANCH:-}"
+  [ -n "$branch" ] || branch=main
+  if ! git rev-parse --verify --quiet "origin/${branch}^{commit}" >/dev/null 2>&1; then
+    git fetch --no-tags --quiet origin "$branch" >/dev/null 2>&1 || true
+  fi
+  git merge-base "origin/${branch}" HEAD 2>/dev/null || true
+}
+
+# "<hash>  <path>" for each test file the branch added or changed since $1,
+# sorted by path.
+red_test_hashes() {
+  local f
+  git -c core.quotepath=off diff --name-only -z --no-renames --diff-filter=AMT "$1" HEAD -- 2>/dev/null \
+    | while IFS= read -r -d '' f; do
+        case "$f" in *$'\n'*) continue ;; esac
+        is_test_path "$f" || continue
+        printf '%s  %s\n' "$(red_test_hash "$f")" "$f"
+      done | LC_ALL=C sort -k2
+}
+
+# The guarded paths whose hash changed, comma-separated (empty when none did).
+red_tests_edited() {
+  local line hash path edited=""
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    hash="${line%%  *}"
+    path="${line#*  }"
+    if [ "$(red_test_hash "$path")" != "$hash" ]; then
+      edited="${edited}${edited:+, }${path}"
+    fi
+  done <<< "$1"
+  printf '%s' "$edited"
+}
+
+# Which runs are guarded: an implement run (one plan task). A fix run is review
+# or acceptance rework, or a debugging fix, where changing a test can be the
+# point (a reviewer found it weak, a regression test is added); it is not guarded.
+guards_red_tests() {
+  [ "${TAMMA_TASK:-implement}" = "implement" ]
 }
 
 # ── Review verdict ─────────────────────────────────────────────────────────
@@ -205,6 +292,15 @@ agent_failed_stop() {
   esac
 }
 
+# Test seam (red-tests.test.sh): print the guarded red tests and their hashes.
+#   run-claude-code.sh --red-tests
+if [ "${1:-}" = "--red-tests" ]; then
+  base="$(red_tests_base)"
+  [ -n "$base" ] || { echo "no base" >&2; exit 64; }
+  red_test_hashes "$base"
+  exit 0
+fi
+
 # Test seam (RunnerContractTests): print the failure kind.
 #   run-claude-code.sh --failure-kind <claude-output.json> <agent-stderr-file>
 if [ "${1:-}" = "--failure-kind" ]; then
@@ -327,6 +423,16 @@ case "${TAMMA_TASK:-implement}" in
     [ "$IS_REVIEW" = true ] || CLAUDE_ARGS+=(--setting-sources user) ;;
 esac
 
+# The red tests, hashed before the agent starts (see is_test_path above).
+RED_TESTS=""
+if guards_red_tests; then
+  RED_BASE="$(red_tests_base)"
+  [ -n "$RED_BASE" ] || fail 70 "The runner cannot find the branch's base commit, so it cannot protect the tests written before this step. Check that the base branch exists on origin."
+  RED_TESTS="$(red_test_hashes "$RED_BASE")" \
+    || fail 70 "The runner could not list the test files the branch wrote, so it cannot protect them."
+  echo "Protecting $(printf '%s' "$RED_TESTS" | grep -c .) test file(s) the branch wrote before this step." >> "$LOG"
+fi
+
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
 # The CLI's stderr on its own, so the failure kind reads the CLI's errors and
 # not the install output above; it is appended to the log after the run (or on
@@ -359,6 +465,13 @@ if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
   jq -r '.result // ""' "$OUTPUT_JSON" >> "$LOG" 2>/dev/null || true
 fi
 printf '%s\n' "$TOKENS" > "${TAMMA_DIR}/tokens"
+
+# Before anything else, even a provider-limit stop (whose work would be pushed
+# as partial): a run that changed the red tests fails, and nothing is pushed.
+if [ -n "$RED_TESTS" ]; then
+  RED_EDITED="$(red_tests_edited "$RED_TESTS")"
+  [ -z "$RED_EDITED" ] || fail 70 "red-tests-edited: ${RED_EDITED}. The tests written for this issue before this step define done and must not change. Change the code instead; if a test is wrong, stop and say which one and why."
+fi
 
 [ "$AGENT_EXIT" -eq 0 ] || agent_failed_stop "claude-code exited with ${AGENT_EXIT}."
 
