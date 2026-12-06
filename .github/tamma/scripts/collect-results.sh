@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.9.2
+# tamma-runner-version: 1.10.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -29,7 +29,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -146,6 +146,28 @@ case "$AGENT_OUTCOME" in
     ;;
 esac
 
+# ── Failure kind ─────────────────────────────────────────────────────────
+# run-claude-code.sh writes .tamma/failure-kind when the agent stops: a provider
+# limit (quota_exhausted, rate_limited, model_unavailable) or anything else
+# (agent_failed). Reported only for a run whose agent did not succeed, and only
+# as one of those four words; otherwise null.
+FAILURE_KIND=""
+if [ "$AGENT_OUTCOME" != "success" ] && [ -f "${TAMMA_DIR}/failure-kind" ]; then
+  FAILURE_KIND="$(head -c 40 "${TAMMA_DIR}/failure-kind" | tr -dc 'a-z_')"
+  case "$FAILURE_KIND" in
+    (quota_exhausted|rate_limited|model_unavailable|agent_failed) : ;;
+    (*) FAILURE_KIND="" ;;
+  esac
+fi
+# A provider-limit stop tries to push its work as partial; say when that push failed.
+case "$FAILURE_KIND" in
+  (quota_exhausted|rate_limited|model_unavailable)
+    if [ "$PUSH_OUTCOME" = "failure" ]; then
+      ERROR_MESSAGE="${ERROR_MESSAGE:+${ERROR_MESSAGE} }The partial work was not pushed."
+    fi
+    ;;
+esac
+
 # remote_head_unchanged <what> <result-word>: a review's verdict and a scan's
 # report are for one commit. The branch head on the remote must still be the
 # commit this run checked out, or the result is for a branch that no longer
@@ -245,6 +267,7 @@ printf '%s' "$PROVIDER" > "${INPUT_DIR}/agent_provider"
 printf '%s' "$AGENT_VERSION" > "${INPUT_DIR}/agent_version"
 printf '%s' "$HYGIENE_OUTCOME" > "${INPUT_DIR}/hygiene_outcome"
 printf '%s' "$PUSH_OUTCOME" > "${INPUT_DIR}/push_outcome"
+printf '%s' "$FAILURE_KIND" > "${INPUT_DIR}/failure_kind"
 printf '%s' "$REVIEW_JSON" > "${INPUT_DIR}/review.json"
 printf '%s' "$SECURITY_SCAN_JSON" > "${INPUT_DIR}/security_scan.json"
 printf '%s' "$REPORT_JSON" > "${INPUT_DIR}/report.json"
@@ -280,6 +303,7 @@ if command -v jq >/dev/null 2>&1; then
     --rawfile hygiene_outcome "${INPUT_DIR}/hygiene_outcome" \
     --argjson hygiene_secrets "$HYGIENE_SECRETS" \
     --rawfile push_outcome "${INPUT_DIR}/push_outcome" \
+    --rawfile failure_kind "${INPUT_DIR}/failure_kind" \
     '{
       success: $success,
       task: $task,
@@ -308,7 +332,8 @@ if command -v jq >/dev/null 2>&1; then
           elif $push_outcome == "success" then "pushed"
           else "failed" end),
         counts: { secret: $hygiene_secrets }
-      } end)
+      } end),
+      failure_kind: (if $failure_kind == "" then null else $failure_kind end)
     }' > "${RESULT_PATH}.raw"
 
   # ── Redaction ────────────────────────────────────────────────────────────
@@ -367,6 +392,9 @@ else
   safe_task="$(printf '%s' "$TASK" | tr -cd 'A-Za-z0-9._-')"
   safe_provider="$(printf '%s' "$PROVIDER" | tr -cd 'A-Za-z0-9._-')"
   safe_sha="$(printf '%s' "$COMMIT_SHA" | tr -cd '0-9a-f')"
+  # FAILURE_KIND is one of four fixed words or empty (checked above).
+  failure_kind_json=null
+  [ -z "$FAILURE_KIND" ] || failure_kind_json="\"${FAILURE_KIND}\""
   cat > "$RESULT_PATH" <<EOF
 {
   "success": false,
@@ -386,7 +414,8 @@ else
   "review": null,
   "security_scan": null,
   "report": null,
-  "hygiene": null
+  "hygiene": null,
+  "failure_kind": ${failure_kind_json}
 }
 EOF
 fi

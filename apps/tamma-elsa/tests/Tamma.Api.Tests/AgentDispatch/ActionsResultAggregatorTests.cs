@@ -279,6 +279,25 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_AFailedRun_CarriesWhyTheAgentStopped()
+    {
+        SeedResultArtifact(@"{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""failure_kind"": ""quota_exhausted"" }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.AgentSuccess.Should().BeFalse();
+        result.FailureKind.Should().Be("quota_exhausted");
+    }
+
+    [Test]
+    public async Task Aggregate_ASucceededRun_CarriesNoFailureKind()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""failure_kind"": ""quota_exhausted"" }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.FailureKind.Should().BeNull();
+    }
+
+    [Test]
     public async Task Aggregate_FallsBackToGitState_WhenArtifactMissing()
     {
         // Post-swap fallback: FilesChanged from the branch file-change read,

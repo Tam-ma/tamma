@@ -84,7 +84,8 @@ public static class AgentResultArtifactParser
                 Review: ReadReview(root),
                 SecurityScan: ReadSecurityScan(root),
                 Report: ReadReport(root),
-                Hygiene: ReadHygiene(root));
+                Hygiene: ReadHygiene(root),
+                FailureKind: AgentFailureKinds.Normalize(ReadString(root, "failure_kind")));
         }
         catch (JsonException)
         {
