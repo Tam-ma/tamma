@@ -233,4 +233,30 @@ public class CredentialRedactorTests
     [TestCase("max_tokens: 4096 reached")]
     public void RedactKeepLines_LeavesTheRunnersOwnMessagesAlone(string message)
         => CredentialRedactor.RedactKeepLines(message).Should().Be(message);
+
+    [Test]
+    public void RedactJsonStrings_RedactsEveryStringValue_AndKeepsTheShape()
+    {
+        const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";
+        var json = $$"""{"count":3,"ok":true,"note":"saw {{fakeToken}}","items":[{"path":"a.ts","text":"Bearer FAKEbearer0123456789"}],"none":null}""";
+
+        var output = CredentialRedactor.RedactJsonStrings(json)!;
+
+        output.Should().NotContain(fakeToken).And.NotContain("FAKEbearer0123456789");
+        using var doc = System.Text.Json.JsonDocument.Parse(output);
+        doc.RootElement.GetProperty("count").GetInt32().Should().Be(3);
+        doc.RootElement.GetProperty("ok").GetBoolean().Should().BeTrue();
+        doc.RootElement.GetProperty("items")[0].GetProperty("path").GetString().Should().Be("a.ts");
+        doc.RootElement.GetProperty("none").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
+        CredentialRedactor.RedactJsonStrings(null).Should().BeNull();
+    }
+
+    [TestCase("""{"a":"x","a":"y"}""")]
+    [TestCase("not json")]
+    public void RedactJsonStrings_WhatCannotBeWalked_IsWithheld(string json)
+        => CredentialRedactor.RedactJsonStrings(json).Should().Be(System.Text.Json.JsonSerializer.Serialize(CredentialRedactor.Withheld));
+
+    [Test]
+    public void RedactJsonStrings_KeepsCharactersAsWritten()
+        => CredentialRedactor.RedactJsonStrings("""{"t":"café <b>&'"}""").Should().Be("""{"t":"café <b>&'"}""");
 }
