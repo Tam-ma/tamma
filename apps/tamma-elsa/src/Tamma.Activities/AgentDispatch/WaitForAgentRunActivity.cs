@@ -67,6 +67,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     public const int TimeoutSafetyMinutes = 5;
 
     private const string DispatchedAtProperty = "Tamma:AgentRunDispatchedAt";
+    private const string ProviderProperty = "Tamma:AgentRunProvider";
+    private const string LimitWaitsProperty = "Tamma:AgentRunLimitWaits";
+    private const string LimitWaitedSecondsProperty = "Tamma:AgentRunLimitWaitedSeconds";
 
     private readonly ILogger<WaitForAgentRunActivity>? _logger;
 
@@ -258,12 +261,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         TammaEventEmitter.EmitStart(context, this, this, _logger);
 
         var request = BuildRequest(context);
-        var bookmarkName = ComputeBookmarkName(context);
-        BookmarkName.Set(context, bookmarkName);
-        var waitMinutes = EffectiveWaitTimeoutMinutes(request.TimeoutMinutes);
-
-        const string mode = ExecutionModeNames.GitHubActions;
-        context.SetVariable("AgentExecutionMode", mode);
+        BookmarkName.Set(context, ComputeBookmarkName(context));
+        context.SetVariable("AgentExecutionMode", ExecutionModeNames.GitHubActions);
+        context.SetProperty(DispatchedAtProperty, startedAt.ToString("O", CultureInfo.InvariantCulture));
 
         var capabilities = context.GetService<Tamma.Activities.BrainCell.ICellCapabilityPolicy>();
         if (capabilities is { AllowsGitHubActionsDispatch: false })
@@ -273,6 +273,19 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             await FailAsync(context, request, startedAt, ExecutionModeNames.UnsupportedInPool, unsupportedMsg);
             return;
         }
+
+        await DispatchAndSuspendAsync(context, request, startedAt);
+    }
+
+    /// <summary>
+    /// Dispatch the run, then suspend on the result bookmark, the deadline and the reconcile
+    /// timer. Used for the first run and for a re-dispatch after a provider limit.
+    /// </summary>
+    private async ValueTask DispatchAndSuspendAsync(ActivityExecutionContext context, AgentExecutionRequest request, DateTime startedAt)
+    {
+        const string mode = ExecutionModeNames.GitHubActions;
+        var bookmarkName = ComputeBookmarkName(context);
+        var waitMinutes = EffectiveWaitTimeoutMinutes(request.TimeoutMinutes);
 
         // ── GitHub Actions: dispatch, then suspend ────────────────────────
         var dispatch = context.GetService<IAgentDispatchService>();
@@ -311,8 +324,6 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             return;
         }
 
-        context.SetProperty(DispatchedAtProperty, startedAt.ToString("O", CultureInfo.InvariantCulture));
-
         var buffer = context.GetService<PendingAgentRunCompletionBuffer>();
 
         // Bind the buffer to THIS dispatch: a completion buffered for an earlier dispatch of the
@@ -350,6 +361,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         {
             ["bookmarkName"] = bookmarkName,
             ["deadlineMinutes"] = waitMinutes,
+            ["agentProvider"] = request.AgentProvider,
         });
         _logger?.LogInformation(
             "Agent run dispatched for {Repository}/{Branch} (session={SessionId}); suspended on {Bookmark}, deadline +{Minutes}min",
@@ -436,12 +448,102 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             }
         }
 
-        SetResult(context, result);
-        EmitEnd(context, result, Elapsed(context));
         EmitReceived(context, result, AgentRunCompletionSignal.ReadWakePath(input),
             readable ? monitorResult.WorkflowRunId : null, readable ? monitorResult.Conclusion : null);
+        if (!result.Success && await TryContinueAfterProviderLimitAsync(context, request, result))
+            return;
+
+        SetResult(context, result);
+        EmitEnd(context, result, Elapsed(context));
         await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
     }
+
+    /// <summary>
+    /// A run that stopped at a provider limit does not end the task while another way exists
+    /// (<see cref="ProviderLimitRetry"/>): switch provider and re-dispatch now, or wait and
+    /// re-dispatch on the same provider. Each step is an event. Returns false when a person
+    /// decides (the usual <c>Received</c> failure path) or the failure is not a provider limit.
+    /// </summary>
+    private async ValueTask<bool> TryContinueAfterProviderLimitAsync(
+        ActivityExecutionContext context, AgentExecutionRequest request, AgentExecutionResult result)
+    {
+        var waits = ReadInt(context, LimitWaitsProperty);
+        var waited = TimeSpan.FromSeconds(ReadInt(context, LimitWaitedSecondsProperty));
+        var step = ProviderLimitRetry.Decide(
+            result.FailureKind, request.AgentProvider, RunnerAgentProviders.OthersThan(request.AgentProvider),
+            (int)waits, waited, resetAt: null, DateTimeOffset.UtcNow);
+        if (step is null) return false;
+
+        var data = new Dictionary<string, object?>
+        {
+            ["failureKind"] = result.FailureKind,
+            ["step"] = step.Kind,
+            ["agentProvider"] = request.AgentProvider,
+            ["nextProvider"] = step.Kind == ProviderLimitRetry.Person ? null : step.Provider,
+            ["waits"] = waits,
+            ["waitedSeconds"] = (long)waited.TotalSeconds,
+            ["reason"] = step.Reason,
+        };
+
+        if (step.Kind == ProviderLimitRetry.Person)
+        {
+            _logger?.LogWarning("Provider limit for session {SessionId}: {Reason}", request.SessionId, step.Reason);
+            EmitWait(context, ProviderLimitEventTypes.Escalated, data, step.Reason);
+            return false;
+        }
+
+        // The stopped run's deadline and reconcile timer belong to it; the next run arms its own.
+        DropRunTimers(context);
+        context.SetProperty(ProviderProperty, step.Provider);
+
+        if (step.Kind == ProviderLimitRetry.Switch)
+        {
+            _logger?.LogInformation("Provider limit for session {SessionId}: {Reason}", request.SessionId, step.Reason);
+            EmitWait(context, ProviderLimitEventTypes.Redispatched, data);
+            await DispatchAndSuspendAsync(context, BuildRequest(context), DateTime.UtcNow);
+            return true;
+        }
+
+        var resumeAt = DateTimeOffset.UtcNow + step.Delay;
+        data["delaySeconds"] = (long)step.Delay.TotalSeconds;
+        data["basis"] = step.Basis;
+        data["resumeAt"] = resumeAt.ToString("O", CultureInfo.InvariantCulture);
+        context.SetProperty(LimitWaitsProperty, (waits + 1).ToString(CultureInfo.InvariantCulture));
+        context.SetProperty(LimitWaitedSecondsProperty,
+            ((long)(waited + step.Delay).TotalSeconds).ToString(CultureInfo.InvariantCulture));
+        _logger?.LogInformation("Provider limit for session {SessionId}: waiting {Delay} ({Basis}) — {Reason}",
+            request.SessionId, step.Delay, step.Basis, step.Reason);
+        EmitWait(context, ProviderLimitEventTypes.Waiting, data);
+        context.DelayFor(step.Delay, OnLimitWaitOverAsync);
+        return true;
+    }
+
+    /// <summary>The provider-limit wait is over: re-dispatch on the same provider from the pushed work.</summary>
+    private async ValueTask OnLimitWaitOverAsync(ActivityExecutionContext context)
+    {
+        var request = BuildRequest(context);
+        EmitWait(context, ProviderLimitEventTypes.Redispatched, new()
+        {
+            ["step"] = ProviderLimitRetry.Wait,
+            ["agentProvider"] = request.AgentProvider,
+            ["nextProvider"] = request.AgentProvider,
+            ["waits"] = ReadInt(context, LimitWaitsProperty),
+            ["waitedSeconds"] = ReadInt(context, LimitWaitedSecondsProperty),
+        });
+        await DispatchAndSuspendAsync(context, request, DateTime.UtcNow);
+    }
+
+    /// <summary>Remove this activity's pending deadline and reconcile timers.</summary>
+    private static void DropRunTimers(ActivityExecutionContext context)
+    {
+        var bookmarks = context.WorkflowExecutionContext.Bookmarks;
+        foreach (var b in bookmarks.Where(b => b.ActivityInstanceId == context.Id
+                     && b.CallbackMethodName is nameof(OnTimeoutAsync) or nameof(OnReconcileAsync)).ToList())
+            bookmarks.Remove(b);
+    }
+
+    private static long ReadInt(ActivityExecutionContext context, string property)
+        => long.TryParse(context.GetProperty<object?>(property)?.ToString(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var v) ? v : 0;
 
     private async ValueTask FailAsync(
         ActivityExecutionContext context, AgentExecutionRequest request, DateTime startedAt, string mode, string message,
@@ -531,7 +633,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         return new TammaEvent
         {
             EventType = type,
-            Status = AgentRunWaitEventTypes.StatusFor(type),
+            Status = ProviderLimitEventTypes.All.Contains(type)
+                ? ProviderLimitEventTypes.StatusFor(type)
+                : AgentRunWaitEventTypes.StatusFor(type),
             Error = error,
             Tags = tags,
             Data = data,
@@ -557,7 +661,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             Task: Task.Get(context),
             PlanJson: PlanJson.Get(context),
             SessionId: SessionId.Get(context),
-            AgentProvider: AgentProvider.Get(context),
+            AgentProvider: context.GetProperty<object?>(ProviderProperty)?.ToString() is { Length: > 0 } switched
+                ? switched
+                : AgentProvider.Get(context),
             AgentConfigJson: AgentConfigJson.GetOrDefault(context),
             WorkflowFileName: "tamma-agent.yml",
             TimeoutMinutes: TimeoutMinutes.Get(context),
