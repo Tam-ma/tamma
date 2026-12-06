@@ -128,6 +128,7 @@ the cleanup; the runner wipes its temp directory at the next job.
    tests, and a documented `case` seam for adding others.
 5. Commits and pushes to `branch_name`. **It does not open a pull request**: in a
    Tamma cycle the PR already exists, so a per-task run only adds commits.
+   An agent that stopped at a provider limit still pushes its work (below).
 6. Always writes `.tamma/result.json`, uploads it as the `tamma-result` artifact
    (1-day retention), comments on the issue (not for a review or a scan), and fails
    the run if the agent failed.
@@ -261,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.9.2 to enable code review and security scan" with the upgrade
+runner to 1.10.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -372,6 +373,25 @@ byte-identical to the files here. Changing one side alone fails Tamma's build.
 - Job permissions are `contents: write`, `pull-requests: write`, `issues: write` —
   nothing else. A review or scan job gets `contents: read` and
   `pull-requests: read` only.
+
+## A run stopped by a provider limit keeps its work (runner 1.10.0+)
+
+When the agent fails, `run-claude-code.sh` reads the CLI's error text (the
+error answer and the CLI's stderr, never a good answer) and writes one word to
+`.tamma/failure-kind`:
+
+| `failure_kind` | When | What is pushed |
+|---|---|---|
+| `quota_exhausted` | the usage limit or credits are used up | the work so far, as partial |
+| `rate_limited` | a rate limit or an overloaded provider (429, 529) | the work so far, as partial |
+| `model_unavailable` | the model is not available to the key | the work so far, as partial |
+| `agent_failed` | any other failure | nothing |
+
+A partial commit is `tamma(<task>): issue #<n> (partial: stopped at <kind>)` with
+the trailers `Tamma-Session` and `Tamma-Partial: <kind>`. It goes through the same
+secret-file check as any commit. A conflict resolution (`task=resolve-conflicts`)
+that did not finish is never pushed. The run still fails, and `result.json`
+carries `failure_kind` (null when the agent succeeded) so Tamma knows why.
 
 ## History
 

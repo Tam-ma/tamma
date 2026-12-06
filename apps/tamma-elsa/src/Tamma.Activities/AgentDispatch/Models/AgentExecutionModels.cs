@@ -96,7 +96,9 @@ public sealed record AgentExecutionResult(
     string? SecurityScanJson = null,
     // The structured report the plan asked the agent to write (.tamma/report.json), as
     // JSON; null when the run produced none.
-    string? ReportJson = null)
+    string? ReportJson = null,
+    // Why the agent stopped, for a failed run (AgentFailureKinds); null otherwise.
+    string? FailureKind = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -205,7 +207,36 @@ public sealed record AgentResultArtifact(
     Tamma.Core.Security.SecurityScanReport? SecurityScan = null,
     // The structured report the plan asked for (.tamma/report.json), as JSON; null when none.
     string? Report = null,
-    AgentHygieneReceipt? Hygiene = null);
+    AgentHygieneReceipt? Hygiene = null,
+    // Why the agent stopped (AgentFailureKinds), for a run whose agent failed; null otherwise.
+    string? FailureKind = null);
+
+/// <summary>
+/// Why a runner's agent stopped (result.json <c>failure_kind</c>, port of tamma-desktop #539).
+/// The three provider limits mean the run's work so far was committed as partial
+/// (trailer <c>Tamma-Partial</c>) and pushed, so a later run continues from it.
+/// </summary>
+public static class AgentFailureKinds
+{
+    /// <summary>The provider's usage limit or credits are used up.</summary>
+    public const string QuotaExhausted = "quota_exhausted";
+    /// <summary>The provider's rate limit was hit.</summary>
+    public const string RateLimited = "rate_limited";
+    /// <summary>The model is not available to the key.</summary>
+    public const string ModelUnavailable = "model_unavailable";
+    /// <summary>Any other agent failure; nothing was pushed.</summary>
+    public const string AgentFailed = "agent_failed";
+
+    /// <summary>The known word, or null for anything else.</summary>
+    public static string? Normalize(string? value) => value switch
+    {
+        QuotaExhausted or RateLimited or ModelUnavailable or AgentFailed => value,
+        _ => null,
+    };
+
+    /// <summary>True for a provider limit: the run's work so far was pushed as partial.</summary>
+    public static bool IsProviderLimit(string? value) => value is QuotaExhausted or RateLimited or ModelUnavailable;
+}
 
 /// <summary>
 /// The runner's secret-file check before it commits (tamma-desktop

@@ -120,7 +120,8 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
                 ? null
                 : System.Text.Json.JsonSerializer.Serialize(response.ReviewComments),
             SecurityScanJson: response.SecurityScanJson,
-            ReportJson: response.ReportJson);
+            ReportJson: response.ReportJson,
+            FailureKind: response.AgentSuccess ? null : AgentFailureKinds.Normalize(response.FailureKind));
     }
 
     private static bool TryParseRepository(string? repository)

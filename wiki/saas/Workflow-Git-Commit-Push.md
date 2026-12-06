@@ -79,6 +79,17 @@ A `run.finished` run event with the outcome is also recorded.
 
 The SaaS engine's TDD commit step (`CommitChangesActivity`) runs the same path check over the files it is asked to commit. A secret file stops the commit with `TDD.COMMIT.BLOCKED_SECRET` and records `GIT.COMMIT.BLOCKED` with counts only.
 
+## Partial work after a provider limit (runner 1.10.0+)
+
+The GitHub Actions runner commits only when its agent succeeded, with one exception (port of Tamma Desktop #539). When the agent stopped because the provider's usage limit or credits ran out (`quota_exhausted`), a rate limit was hit (`rate_limited`) or the model is not available to the key (`model_unavailable`), the runner commits the work so far as partial and pushes it, so the next run continues from it:
+
+- the commit message ends `(partial: stopped at <kind>)` and carries the trailer `Tamma-Partial: <kind>`;
+- the secret-file check runs first, as for any commit;
+- a conflict resolution that did not finish is never pushed;
+- any other agent failure (`agent_failed`) commits nothing.
+
+The run still counts as failed. `result.json` carries `failure_kind`, and `WaitForAgentRunActivity` exposes it as `FailureKind` (null when the agent succeeded).
+
 ---
 
 _See also: [Repo Hygiene](/desktop/workflows/repo-hygiene) | [Security Scan](/saas/workflows/security-scan) | [Workflows Index](/saas/workflows)_

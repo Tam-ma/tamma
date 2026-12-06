@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.9.2
+# tamma-runner-version: 1.10.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -9,6 +9,7 @@
 #   .tamma/tokens            integer token count (0 if unknown)
 #   .tamma/agent-version     agent CLI version string
 #   .tamma/agent-error.txt   one-line reason, ONLY when this script fails
+#   .tamma/failure-kind      why the agent stopped (closed code), ONLY when it failed
 # Committing, pushing and result.json assembly belong to the workflow and to
 # collect-results.sh — never to this script.
 #
@@ -157,6 +158,57 @@ review_deny_rules() {
   printf '%s' "$rules"
 }
 
+# ── Failure kind ───────────────────────────────────────────────────────────
+# Why the agent stopped, as one closed code read from the CLI's own error text
+# (port of tamma-desktop #539): the provider's usage limit or credits are used
+# up (quota_exhausted), the model is not available to this key
+# (model_unavailable), or its rate limit was hit (rate_limited). A run stopped
+# by one of these may have done useful work, so the workflow pushes it for the
+# next run to continue. Anything else is agent_failed. Only the error text is
+# read (the result of an error answer, and the CLI's stderr), never a good
+# answer, so code that merely mentions a "rate limit" does not count.
+#   failure_kind <claude-output.json> <agent-stderr-file>
+failure_kind() {
+  local output="$1" errors="$2" text=""
+  if [ -s "$output" ] && command -v jq >/dev/null 2>&1 \
+     && [ "$(jq -r '.is_error // false' "$output" 2>/dev/null)" = "true" ]; then
+    text="$(jq -r '.result // ""' "$output" 2>/dev/null | head -c 4000)"
+  fi
+  if [ -f "$errors" ]; then
+    text="${text}
+$(tail -c 4000 "$errors")"
+  fi
+  if printf '%s' "$text" | grep -Eqi 'usage limit|credit balance|insufficient_quota|out of (usage|credits?)|(daily|weekly|monthly|session|spend|plan) limit|add [0-9]+ credits'; then
+    echo quota_exhausted
+  elif printf '%s' "$text" | grep -Eqi 'not_found_error|model[^.]{0,80}(not found|does not exist|not available|unavailable|not supported)'; then
+    echo model_unavailable
+  elif printf '%s' "$text" | grep -Eqi 'rate[ _-]?limit|too many requests|overloaded|(^|[^0-9])(429|529)([^0-9]|$)'; then
+    echo rate_limited
+  else
+    echo agent_failed
+  fi
+}
+
+# agent_failed_stop <reason>: record why the agent stopped, then fail.
+agent_failed_stop() {
+  local kind
+  kind="$(failure_kind "$OUTPUT_JSON" "$AGENT_STDERR")"
+  printf '%s\n' "$kind" > "${TAMMA_DIR}/failure-kind"
+  case "$kind" in
+    quota_exhausted) fail 70 "$1 The provider's usage limit or credits are used up (quota_exhausted)." ;;
+    model_unavailable) fail 70 "$1 The model is not available to this key (model_unavailable)." ;;
+    rate_limited) fail 70 "$1 The provider's rate limit was hit (rate_limited)." ;;
+    *) fail 70 "$1" ;;
+  esac
+}
+
+# Test seam (RunnerContractTests): print the failure kind.
+#   run-claude-code.sh --failure-kind <claude-output.json> <agent-stderr-file>
+if [ "${1:-}" = "--failure-kind" ]; then
+  failure_kind "${2:-}" "${3:-}"
+  exit 0
+fi
+
 # Test seam (RunnerContractTests): print the review's deny rules.
 #   run-claude-code.sh --review-deny-rules <checkout> <home> <runner-temp>
 if [ "${1:-}" = "--review-deny-rules" ]; then
@@ -264,12 +316,16 @@ case "${TAMMA_TASK:-implement}" in
 esac
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
+# The CLI's stderr on its own, so the failure kind reads the CLI's errors and
+# not the install output above; it is appended to the log after the run.
+AGENT_STDERR="${TAMMA_DIR}/agent-stderr.txt"
 set +e
 # The prompt arrives on stdin: INSTRUCTIONS.md carries an untrusted plan slice
 # and can exceed the OS argument limit.
 claude --print --output-format json "${CLAUDE_ARGS[@]}" \
-  < "${TAMMA_DIR}/INSTRUCTIONS.md" > "$OUTPUT_JSON" 2>> "$LOG"
+  < "${TAMMA_DIR}/INSTRUCTIONS.md" > "$OUTPUT_JSON" 2> "$AGENT_STDERR"
 AGENT_EXIT=$?
+cat "$AGENT_STDERR" >> "$LOG" 2>/dev/null
 set -e
 
 # Token accounting is best-effort: a missing/unparseable usage block must not
@@ -286,13 +342,13 @@ if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
 fi
 printf '%s\n' "$TOKENS" > "${TAMMA_DIR}/tokens"
 
-[ "$AGENT_EXIT" -eq 0 ] || fail 70 "claude-code exited with ${AGENT_EXIT}."
+[ "$AGENT_EXIT" -eq 0 ] || agent_failed_stop "claude-code exited with ${AGENT_EXIT}."
 
 # `is_error` is the agent's own verdict; a zero exit with is_error:true is still
 # a failed task.
 if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
   if [ "$(jq -r '.is_error // false' "$OUTPUT_JSON" 2>/dev/null)" = "true" ]; then
-    fail 70 "claude-code reported an error result."
+    agent_failed_stop "claude-code reported an error result."
   fi
 fi
 
