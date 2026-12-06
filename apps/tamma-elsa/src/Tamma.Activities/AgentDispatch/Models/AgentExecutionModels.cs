@@ -98,7 +98,9 @@ public sealed record AgentExecutionResult(
     // JSON; null when the run produced none.
     string? ReportJson = null,
     // Why the agent stopped, for a failed run (AgentFailureKinds); null otherwise.
-    string? FailureKind = null)
+    string? FailureKind = null,
+    // How long each runner phase took, in order; null when the runner did not report it.
+    IReadOnlyList<AgentRunPhase>? Phases = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -209,7 +211,21 @@ public sealed record AgentResultArtifact(
     string? Report = null,
     AgentHygieneReceipt? Hygiene = null,
     // Why the agent stopped (AgentFailureKinds), for a run whose agent failed; null otherwise.
-    string? FailureKind = null);
+    string? FailureKind = null,
+    // How long each runner phase took (result.json phases); null when absent or unreadable.
+    IReadOnlyList<AgentRunPhase>? Phases = null);
+
+/// <summary>
+/// One runner phase and how long it took (result.json <c>phases</c>, runner 1.11.0+). The
+/// phases are <see cref="Names"/>, in that order; a skipped step has no entry. The agent runs
+/// the tests inside <c>agent</c>.
+/// </summary>
+public sealed record AgentRunPhase(
+    [property: System.Text.Json.Serialization.JsonPropertyName("phase")] string Phase,
+    [property: System.Text.Json.Serialization.JsonPropertyName("ms")] long Ms)
+{
+    public static readonly IReadOnlyList<string> Names = new[] { "setup", "prepare", "agent", "scan", "push", "collect" };
+}
 
 /// <summary>
 /// Why a runner's agent stopped (result.json <c>failure_kind</c>, port of tamma-desktop #539).
