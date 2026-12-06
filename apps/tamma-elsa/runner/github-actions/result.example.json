@@ -25,5 +25,6 @@
     "outcome": "clean",
     "workflow_outcome": "pushed",
     "counts": { "secret": 0 }
-  }
+  },
+  "failure_kind": null
 }
