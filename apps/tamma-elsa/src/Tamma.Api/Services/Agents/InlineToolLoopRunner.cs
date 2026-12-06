@@ -594,11 +594,25 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
                     // No cover — mint (idempotently) the pending ask a person
                     // decides on, so ONE approval covers the rest of the run.
+                    // The ask carries what was asked and why (tamma-desktop #552): the
+                    // command with secrets hidden, the turn, the role, the dial and the
+                    // level the action needs, and the gate's own reason.
                     if (_authorizationBroker is not null && actionKeyWire is not null)
                     {
-                        await _authorizationBroker
-                            .EnsurePendingAsync(actionKeyWire, workflowInstanceId, gateDecision.MinAutonomy, cancellationToken)
+                        var ask = new ToolApprovalAsk(
+                            actionKeyWire, workflowInstanceId, gateDecision.Dial, gateDecision.MinAutonomy,
+                            gateDecision.Reason, tc.ToolName,
+                            ToolApprovalAsk.ShownCommand(tc.ToolName, tc.ArgumentsJson),
+                            trailContext?.Role, step + 1);
+                        var pending = await _authorizationBroker
+                            .EnsurePendingAsync(ask, cancellationToken)
                             .ConfigureAwait(false);
+                        if (pending is not null && _actionGateEvents is not null)
+                        {
+                            await _actionGateEvents.EmitApprovalRequestedAsync(
+                                pending.TenantId, pending.UserId, pending.Id, ask)
+                                .ConfigureAwait(false);
+                        }
                     }
 
                     // A denial under enforcement is never swallowed silently
