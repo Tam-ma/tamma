@@ -168,26 +168,37 @@ public class ToolLoopAutonomyGateTests
 
     // ── Resolution behaviour ────────────────────────────────────────────────
 
-    [Test]
-    public void An_uncatalogued_tool_name_is_allowed_at_runtime_epic_D2()
+    [TestCase(AutonomyDial.Min)]
+    [TestCase(AutonomyDial.Max)]
+    public void An_uncatalogued_tool_name_is_denied_to_a_person_at_every_dial(int dial)
     {
-        // Unclassified is allowed at RUNTIME, unmergeable in CI (the startup
-        // validator + sweeps are the merge gate) — a catalog gap must never
-        // stall a live workflow.
-        //
-        // The exemplar was `mcp__some_server__some_tool` until 2026-07-30. It is
-        // now a genuinely unknown name, because MCP names are no longer
-        // uncatalogued — see
-        // An_mcp_tool_name_is_NOT_uncatalogued_it_resolves_to_the_mcp_effect below.
-        // Epic D2 itself is unchanged and still pinned here.
-        var gate = new CatalogDefaultToolLoopAutonomyGate(
-            dial: AutonomyDial.Min, minAutonomyOverride: _ => AutonomyDial.AlwaysHuman);
+        // Owner rule (2026-12-06): every command maps to an action, with no
+        // fallback; a missing action is a defect to fix. Until 2026-12-06 an
+        // unknown name was ALLOWED at runtime (epic D2). Tamma Desktop treats an
+        // unknown tool as always-ask (101), and so does this gate now: the call is
+        // refused and a person decides, at any dial. The boot validator still keeps
+        // every registered executor in the catalog, so this branch is reached only
+        // by a name nothing registered.
+        var gate = new CatalogDefaultToolLoopAutonomyGate(dial);
 
-        var decision = gate.Evaluate("frobnicate_the_widget", "{}");
+        var decision = gate.Evaluate(" frobnicate_the_widget", "{}");
 
-        decision.Outcome.Should().Be(ToolLoopGateOutcome.Allowed);
-        decision.Reason.Should().Be("uncatalogued");
-        decision.ActionKey.Should().BeNull();
+        decision.Outcome.Should().Be(ToolLoopGateOutcome.Denied);
+        decision.Reason.Should().Be(CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
+        decision.MinAutonomy.Should().Be(AutonomyDial.AlwaysHuman);
+        decision.ActionKey.Should().Be(new ActionKey(ActionNamespace.Tool, "frobnicate_the_widget"),
+            "the pending ask names the tool that was called");
+    }
+
+    [TestCase("")]
+    [TestCase("   ")]
+    public void A_blank_tool_name_is_denied_as_an_unknown_tool(string name)
+    {
+        var decision = new CatalogDefaultToolLoopAutonomyGate(AutonomyDial.Max).Evaluate(name, "{}");
+
+        decision.Outcome.Should().Be(ToolLoopGateOutcome.Denied);
+        decision.Reason.Should().Be(CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
+        decision.ActionKey.Should().Be(new ActionKey(ActionNamespace.Tool, "unknown"));
     }
 
     /// <summary>
@@ -206,8 +217,8 @@ public class ToolLoopAutonomyGateTests
     /// caught" would be false.</para>
     ///
     /// <para>Deliberately narrow: this changes the <c>mcp__*</c> family ONLY.
-    /// Making all uncatalogued names deny would be a far larger behaviour change
-    /// and is NOT what this decision does — the test above is its guard.</para>
+    /// Since 2026-12-06 every other unknown name is denied too (the
+    /// owner's every-command-maps-to-an-action rule; see the test above).</para>
     /// </summary>
     [TestCase("mcp__some_server__some_tool")]
     [TestCase("mcp__github__create_issue")]
@@ -221,7 +232,7 @@ public class ToolLoopAutonomyGateTests
         decision.ActionKey.Should().Be(
             new ActionKey(ActionNamespace.Effect, ExternalEffect.McpToolInvoke.ToWire()),
             "every mcp__server__tool name lands on the ONE coarse catalog member");
-        decision.Reason.Should().NotBe("uncatalogued");
+        decision.Reason.Should().NotBe(CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
         decision.Outcome.Should().Be(ToolLoopGateOutcome.Denied,
             "effect:mcp.tool.invoke ships level 80 (unbounded execution); at dial 1 the "
             + "shipped default denies until an admin opts in or the dial reaches 80");

@@ -201,8 +201,10 @@ public class ResolverBackedToolLoopGateTests
     }
 
     [Test]
-    public void UncataloguedNames_StayAllowed_UnderTheResolverBackedGate()
+    public void UncataloguedNames_AreDeniedToAPerson_UnderTheResolverBackedGate()
     {
+        // Owner rule (2026-12-06): a tool with no catalog action is never allowed
+        // silently; a person decides (always-ask, as in Tamma Desktop).
         var snapshot = With(principalGroups: new(StringComparer.Ordinal)
         {
             ["model-invocation"] = new(AutonomyDial.AlwaysHuman, null, null, null),
@@ -210,8 +212,9 @@ public class ResolverBackedToolLoopGateTests
 
         var decision = Gate(snapshot).Evaluate("frobnicate_the_widget", "{}");
 
-        decision.Outcome.Should().Be(ToolLoopGateOutcome.Allowed);
-        decision.Reason.Should().Be("uncatalogued");
+        decision.Outcome.Should().Be(ToolLoopGateOutcome.Denied);
+        decision.Reason.Should().Be(CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
+        decision.MinAutonomy.Should().Be(AutonomyDial.AlwaysHuman);
     }
 
     // ── The MCP governance decision (2026-07-30) through the resolver ────────
