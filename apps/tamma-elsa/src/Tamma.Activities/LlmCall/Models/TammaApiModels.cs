@@ -210,6 +210,9 @@ public sealed record LlmCallApiResponse
     [JsonPropertyName("credentialSource")] public string? CredentialSource { get; init; }
     [JsonPropertyName("providerUsed")] public string? ProviderUsed { get; init; }
     [JsonPropertyName("modelUsed")] public string? ModelUsed { get; init; }
+    [JsonPropertyName("modelRequested")] public string? ModelRequested { get; init; }
+    [JsonPropertyName("modelResolved")] public string? ModelResolved { get; init; }
+    [JsonPropertyName("modelReported")] public string? ModelReported { get; init; }
     [JsonPropertyName("cost")] public LlmCallCostDto Cost { get; init; } = new();
     [JsonPropertyName("toolCalls")] public IReadOnlyList<LlmCallToolCallDto> ToolCalls { get; init; }
         = Array.Empty<LlmCallToolCallDto>();

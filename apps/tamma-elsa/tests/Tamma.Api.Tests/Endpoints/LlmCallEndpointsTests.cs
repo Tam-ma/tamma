@@ -243,6 +243,7 @@ public class LlmCallEndpointsTests
             Version = 3,
             Provider = "anthropic",
             Model = "claude-sonnet-4",
+            ModelReported = "claude-sonnet-4-20250514",
             Role = "developer",
             InputTokens = 100,
             OutputTokens = 50,
@@ -263,7 +264,9 @@ public class LlmCallEndpointsTests
         body!.Success.Should().BeTrue();
         body.Text.Should().Be("the answer");
         body.ProviderUsed.Should().Be("anthropic");
-        body.ModelUsed.Should().Be("claude-sonnet-4");
+        body.ModelUsed.Should().Be("claude-sonnet-4-20250514", "the model the provider said ran");
+        body.ModelReported.Should().Be("claude-sonnet-4-20250514");
+        body.ModelResolved.Should().Be("claude-sonnet-4");
         body.Role.Should().Be("developer");
         body.CredentialSource.Should().Be("platform");
         body.AgentId.Should().Be(agentId);

@@ -358,7 +358,10 @@ public class CallLlmInlineActivity : CodeActivity
         var diagnostic = new ProviderAttemptDiagnostic
         {
             ProviderName = providerName,
-            Model = response.ModelUsed ?? model,
+            // Port of tamma-desktop #561/#573: requested, resolved and reported stay apart.
+            Model = response.ModelReported,
+            ModelRequested = string.IsNullOrWhiteSpace(model) ? null : model,
+            ModelResolved = response.ModelResolved,
             AttemptNumber = attemptNumber,
             Succeeded = response.Success,
             HttpStatusCode = httpStatus,
@@ -379,7 +382,8 @@ public class CallLlmInlineActivity : CodeActivity
         {
             Success = response.Success,
             ResponseText = response.Text,
-            Model = response.ModelUsed ?? model,
+            Model = response.ModelReported,
+            ModelResolved = response.ModelResolved,
             PromptTokens = response.Usage.PromptTokens,
             CompletionTokens = response.Usage.CompletionTokens,
             HttpStatusCode = httpStatus,
@@ -445,7 +449,7 @@ public class CallLlmInlineActivity : CodeActivity
         var diagnostic = new ProviderAttemptDiagnostic
         {
             ProviderName = providerName,
-            Model = model,
+            ModelRequested = string.IsNullOrWhiteSpace(model) ? null : model,
             AttemptNumber = attemptNumber,
             Succeeded = false,
             HttpStatusCode = 0,

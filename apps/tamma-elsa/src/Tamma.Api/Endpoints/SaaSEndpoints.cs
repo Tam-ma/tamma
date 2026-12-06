@@ -86,11 +86,15 @@ public static class SaaSEndpoints
         // observable.
         // 46-1 AC7: the display-name-shaped "claude-sonnet-4.5" fallback label
         // is corrected to the dash-formed API id (see LlmProxyService.DefaultModel).
-        var modelOut = response.Model ?? body.Model ?? "claude-sonnet-4-5";
+        // `model` is the model Tamma asked the provider for (always set on success); OpenAI
+        // clients expect it. `modelReported` is what the provider said ran, null when it
+        // did not say. Neither is filled from the other.
         return Results.Ok(new
         {
             id = $"chat_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}",
-            model = modelOut,
+            model = response.ModelResolved,
+            modelResolved = response.ModelResolved,
+            modelReported = response.Model,
             choices = new[]
             {
                 new
