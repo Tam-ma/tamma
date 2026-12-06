@@ -102,6 +102,32 @@ public sealed class OrchestratorSession
     }
 
     /// <summary>Append a user/workflow prompt message and increment the turn counter.</summary>
+    /// <summary>Puts the handoff message right after the leading system messages, replacing an older one.</summary>
+    public void SetHandoff(string text)
+    {
+        lock (_gate)
+            SetHandoff(_messages, text);
+    }
+
+    /// <summary>Puts <paramref name="text"/> after the leading system messages of a transcript, replacing an older handoff.</summary>
+    public static void SetHandoff(List<ConversationMessage> messages, string text)
+    {
+        messages.RemoveAll(m => string.Equals(m.Role, "system", StringComparison.OrdinalIgnoreCase)
+                                && m.Content is { } c && c.StartsWith(OrchestratorHandoff.Marker, StringComparison.Ordinal));
+        var at = messages.FindIndex(m => !string.Equals(m.Role, "system", StringComparison.OrdinalIgnoreCase));
+        messages.Insert(at < 0 ? messages.Count : at, new ConversationMessage { Role = "system", Content = text });
+    }
+
+    /// <summary>Appends the messages of a turn that ran on a copy of the session (one turn).</summary>
+    public void AppendTurnMessages(IEnumerable<ConversationMessage> messages)
+    {
+        lock (_gate)
+        {
+            _messages.AddRange(messages);
+            _turnsSinceCompaction++;
+        }
+    }
+
     public void AppendUserTurn(string content)
     {
         lock (_gate)

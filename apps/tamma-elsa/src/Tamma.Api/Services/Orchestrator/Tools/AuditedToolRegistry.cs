@@ -164,6 +164,10 @@ public sealed class AuditedToolRegistry : IToolExecutorRegistry
                 tags["issueId"] = _context.IssueId;
             if (_context.ActingUserId is { } uid && uid != Guid.Empty)
                 tags["userId"] = uid.ToString("D");
+            // The workflow / assignment this call concerns, so a model taking over can find it by tag.
+            var refs = OrchestratorToolRefs.From(toolName, argumentsJson, result.Success ? result.Output : null);
+            if (refs.WorkflowInstanceId is { } wid) tags["workflowInstanceId"] = wid;
+            if (refs.DocumentId is { } did) tags["documentId"] = did;
 
             var data = new Dictionary<string, object?>
             {
@@ -183,6 +187,24 @@ public sealed class AuditedToolRegistry : IToolExecutorRegistry
                 Metadata = """{"workflowVersion":"1.0.0","eventSource":"orchestrator-agent"}""",
                 Data = JsonSerializer.Serialize(data),
             }).ConfigureAwait(false);
+
+            if (refs.Dispatched && refs.WorkflowInstanceId is not null)
+            {
+                await _events.AppendAsync(new DomainEvent
+                {
+                    Type = OrchestratorEvents.WorkflowDispatched,
+                    TenantId = _context.TenantId,
+                    Tags = JsonSerializer.Serialize(tags),
+                    Metadata = """{"workflowVersion":"1.0.0","eventSource":"orchestrator-agent"}""",
+                    Data = JsonSerializer.Serialize(new Dictionary<string, object?>
+                    {
+                        ["workflowInstanceId"] = refs.WorkflowInstanceId,
+                        ["workflowName"] = refs.WorkflowName,
+                        ["initialTask"] = refs.InitialTask,
+                        ["correlationId"] = _context.CorrelationId,
+                    }),
+                }).ConfigureAwait(false);
+            }
         }
         catch (Exception ex)
         {
