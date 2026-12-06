@@ -11,7 +11,10 @@ title: "Workflow: Final Acceptance"
 
 Final acceptance checks that the delivered change does what the issue asked, criterion by criterion, before anything is delivered. The [Single Issue Cycle](Workflow-Single-Issue-Cycle) runs it after the [Code Review Panel](Workflow-Code-Review-Panel) approves and before the pull request is marked ready for the merge gate. [Split Parent Acceptance](Workflow-Split-Parent-Acceptance) runs it on a split parent once all its children are closed. Tamma Desktop runs the same check as the `accept` stage of the [Desktop Issue Cycle](../desktop/Workflow-Desktop-Issue-Cycle).
 
-It checks only the acceptance criteria written at triage (the accepted `acceptance-criteria` document). It never invents, adds, splits or rewords criteria. An issue with no criteria goes to a person.
+It checks two lists:
+
+- **The acceptance criteria written at triage** (`AC-n`, the accepted `acceptance-criteria` document). It never invents, adds, splits or rewords criteria. An issue with no criteria goes to a person.
+- **What the person asked for, item by item** (`ASK-n`, `Tamma.Core/Acceptance/AskedItems.cs`). The items are built from the person's own words, with no model involved: the issue body's list items (or its sentences when it has no list), then each sentence of their answers to the clarifying questions. Headings, questions, fenced code and answers that leave the choice to Tamma ("I don't know", "your call") are not items. The same words always give the same items. An item is checked even when no criterion covers it, so a goal that triage's criteria or the clarified requirement left out still blocks acceptance until it is built.
 
 ## Flow
 
@@ -39,9 +42,9 @@ Read accepted acceptance criteria, triage decision, findings
 | Step | Role / action | What it does |
 |------|---------------|--------------|
 | Read inputs | — | Reads the accepted `acceptance-criteria`, `triage-decision` and `findings` documents for the issue |
-| Verify | `tester` / `verify-acceptance` | A read-only review run of the Tamma runner (`task=review`). The runner puts the branch diff in the prompt. For every criterion: `met`, `unmet` or `untested`, with evidence. A criterion the tester did not report counts as `untested`; a result for an id that is not a triage criterion is dropped |
+| Verify | `tester` / `verify-acceptance` | A read-only review run of the Tamma runner (`task=review`). The runner puts the branch diff in the prompt. For every criterion and asked item: `met`, `unmet` or `untested`, with evidence. An asked item that the change, its docs or its tests call out of scope or not supported is `unmet`. An entry the tester did not report counts as `untested`; a result for any other id is dropped |
 | Decide | `product_owner` / `review-acceptance` | Gets the request, the triage context, the criteria and the tester's results. Answers `accept`, `gaps` (with what is missing per criterion) or `unsure` |
-| Guard | — | `accept` only when the product owner accepts **and** the tester reported 0 `unmet` and 0 `untested`. Every `unmet` or `untested` criterion is a gap. Gaps with no revision budget left, `unsure`, or an unreadable answer become `needs_human` |
+| Guard | — | `accept` only when the product owner accepts **and** the tester reported 0 `unmet` and 0 `untested`. Every `unmet` or `untested` criterion or asked item is a gap. Gaps with no revision budget left, `unsure`, or an unreadable answer become `needs_human` |
 | Record | — | Comments on the issue with the per-criterion table and the gaps, adds one label and removes the other two |
 | Author reply | — | When the product owner is unsure and the verifier found every criterion met, waits for the issue author to reply with `/tamma accept` as a standalone command. The wait ends after `FinalAcceptance:ReplyTimeoutMinutes` (default 3 days) |
 
@@ -62,6 +65,7 @@ Read accepted acceptance criteria, triage decision, findings
 | `branchName`, `baseBranch` | string | The PR branch and the branch it targets |
 | `prNumber`, `prUrl` | int, string | The pull request |
 | `workItemJson` | string | The original request |
+| `requestAnswers` | string | Optional. The person's answers to the clarifying questions, as `clarifying-questions` returned them. They are added to the request the verifier and product owner read, and their sentences become asked items |
 | `conventions` | string | Repository conventions |
 | `tenantId` | string | Owning tenant |
 | `testResults` | string | What CI said (passed, or did not run) |
@@ -77,7 +81,7 @@ Read accepted acceptance criteria, triage decision, findings
 | `decision` | `accept`, `gaps`, `needs_human` or `error` |
 | `detail` | Plain-language reason |
 | `gapsJson` | `[{criterionId, missing}]` |
-| `criteria`, `met`, `unmet`, `untested` | Counts |
+| `criteria`, `met`, `unmet`, `untested` | Counts (`criteria` includes the asked items) |
 | `headSha` | The commit the verifier checked |
 | `recorded` | Whether the result is on the issue. The cycle routes only recorded results |
 
@@ -90,7 +94,7 @@ Read accepted acceptance criteria, triage decision, findings
 
 ## Events
 
-`ACCEPTANCE.CRITERIA.MISSING`, `ACCEPTANCE.VERIFIED.SUCCESS` / `ACCEPTANCE.VERIFIED.FAILED` (counts: met, unmet, untested), `ACCEPTANCE.DECIDED.ACCEPTED` / `ACCEPTANCE.DECIDED.GAPS` / `ACCEPTANCE.DECIDED.NEEDS_HUMAN`, `ACCEPTANCE.RECORDED.SUCCESS` / `ACCEPTANCE.RECORDED.FAILED`.
+`ACCEPTANCE.CRITERIA.MISSING`, `ACCEPTANCE.VERIFIED.SUCCESS` / `ACCEPTANCE.VERIFIED.FAILED` (counts: criteria, asked, met, unmet, untested; the person's words are never in the event), `ACCEPTANCE.DECIDED.ACCEPTED` / `ACCEPTANCE.DECIDED.GAPS` / `ACCEPTANCE.DECIDED.NEEDS_HUMAN`, `ACCEPTANCE.RECORDED.SUCCESS` / `ACCEPTANCE.RECORDED.FAILED`.
 
 ---
 

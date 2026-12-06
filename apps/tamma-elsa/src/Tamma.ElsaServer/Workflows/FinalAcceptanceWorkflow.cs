@@ -72,6 +72,10 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var runKey = builder.WithVariable<string>("RunKey", "").Persisted();
         // Optional text that replaces the diff in the verifier's prompt (a split parent has no single diff).
         var diffNote = builder.WithVariable<string>("DiffNote", "").Persisted();
+        // The person's answers to the clarifying questions (optional). With the issue body they
+        // give the asked items (ASK-n) that are checked next to the criteria.
+        var requestAnswers = builder.WithVariable<string>("RequestAnswers", "").Persisted();
+        var countAsked = builder.WithVariable<int>("CountAsked", 0).Persisted();
 
         var criteriaFound = builder.WithVariable<bool>("CriteriaFound", false).Persisted();
         var criteriaDocJson = builder.WithVariable<string>("CriteriaDocJson", "{}").Persisted();
@@ -106,6 +110,9 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var replyReceived = builder.WithVariable<bool>("ReplyReceived", false).Persisted();
         var replyTimedOut = builder.WithVariable<bool>("ReplyTimedOut", false).Persisted();
 
+        IReadOnlyList<(string Id, string Text)> CheckList(Elsa.Expressions.Models.ExpressionExecutionContext ctx)
+            => FinalAcceptance.CheckList(criteriaDocJson.Get(ctx), workItemJson.Get(ctx), requestAnswers.Get(ctx));
+
         string IssueId(Elsa.Expressions.Models.ExpressionExecutionContext ctx)
             => $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}";
 
@@ -130,6 +137,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 reviewedSha.Set(ctx, ctx.GetInput<string>("reviewedSha") ?? "");
                 round.Set(ctx, ctx.GetInput<int>("round"));
                 diffNote.Set(ctx, ctx.GetInput<string>("diffNote") ?? "");
+                requestAnswers.Set(ctx, ctx.GetInput<string>("requestAnswers") ?? "");
                 runKey.Set(ctx, Guid.NewGuid().ToString("N"));
                 return (object)(ctx.GetInput<string>("repository") ?? "");
             }),
@@ -158,9 +166,12 @@ public class FinalAcceptanceWorkflow : WorkflowBase
 
         var hasCriteria = new FlowDecision(ctx =>
         {
-            var criteria = criteriaFound.Get(ctx) ? FinalAcceptance.ReadCriteria(criteriaDocJson.Get(ctx)) : Array.Empty<(string, string)>();
+            var criteria = criteriaFound.Get(ctx)
+                ? FinalAcceptance.CheckList(criteriaDocJson.Get(ctx), workItemJson.Get(ctx), requestAnswers.Get(ctx))
+                : Array.Empty<(string, string)>();
             criteriaText.Set(ctx, FinalAcceptance.FormatCriteria(criteria));
             countCriteria.Set(ctx, criteria.Count);
+            countAsked.Set(ctx, FinalAcceptance.CountAsked(criteria));
             return criteria.Count > 0;
         })
         { Id = "HasAcceptanceCriteria", Name = "Has Acceptance Criteria?" };
@@ -233,7 +244,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             Role = new Input<string?>(_ => AgentRole.Tester.ToWire()),
             Action = new Input<string?>(_ => AgentAction.VerifyAcceptance.ToWire()),
             ExtraVariablesJson = new Input<string?>(ctx => JsonSerializer.Serialize(VerifyVariables(
-                workItemJson.Get(ctx), criteriaText.Get(ctx), testResults.Get(ctx), diffNote.Get(ctx)))),
+                RequestText(workItemJson.Get(ctx), requestAnswers.Get(ctx)), criteriaText.Get(ctx), testResults.Get(ctx), diffNote.Get(ctx)))),
             ReviewPlanJson = new Output<string?>(verifyPlanJson),
             Error = new Output<string?>(promptError),
         };
@@ -267,7 +278,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var verifyReadable = new FlowDecision(ctx => runSuccess.Get(ctx)
             && (runDecision.Get(ctx) is "approve" or "request_changes")
             && (runDecision.Get(ctx) == "approve" || !FinalAcceptance.AllMet(FinalAcceptance.ReadVerification(
-                FinalAcceptance.ReadCriteria(criteriaDocJson.Get(ctx)), runCommentsJson.Get(ctx))))
+                CheckList(ctx), runCommentsJson.Get(ctx))))
             && VerifiesReviewedHead(verifiedSha.Get(ctx), reviewedSha.Get(ctx)))
         { Id = "VerifyReadable", Name = "Verifier Gave A Result?" };
         verifyReadable.SetDisplayText("Verifier Gave A Result?");
@@ -299,7 +310,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             Variable = resultsJson,
             Value = new Input<object?>(ctx =>
             {
-                var criteria = FinalAcceptance.ReadCriteria(criteriaDocJson.Get(ctx));
+                var criteria = CheckList(ctx);
                 var results = FinalAcceptance.ReadVerification(criteria, runCommentsJson.Get(ctx));
                 countMet.Set(ctx, FinalAcceptance.Count(results, FinalAcceptance.Met));
                 countUnmet.Set(ctx, FinalAcceptance.Count(results, FinalAcceptance.Unmet));
@@ -311,7 +322,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
 
         var emitVerified = Emit("EmitVerified", "Emit ACCEPTANCE.VERIFIED.SUCCESS",
             _ => AcceptanceEvents.VerifiedSuccess, ctx => countUnmet.Get(ctx) + countUntested.Get(ctx) == 0 ? "all_met" : "not_all_met",
-            _ => null, ctx => CountsJson(countCriteria.Get(ctx), countMet.Get(ctx), countUnmet.Get(ctx), countUntested.Get(ctx)),
+            _ => null, ctx => CountsJson(countCriteria.Get(ctx), countAsked.Get(ctx), countMet.Get(ctx), countUnmet.Get(ctx), countUntested.Get(ctx)),
             issueNumber, prNumber, repository, tenantId);
 
         var poDecide = new DispatchWorkflow
@@ -326,7 +337,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
                 ["variables"] = new Dictionary<string, object>
                 {
-                    ["request"] = workItemJson.Get(ctx) ?? "",
+                    ["request"] = RequestText(workItemJson.Get(ctx), requestAnswers.Get(ctx)),
                     ["triageContext"] = TriageContext(
                         triageFound.Get(ctx) ? triageDocJson.Get(ctx) : null,
                         findingsFound.Get(ctx) ? findingsDocJson.Get(ctx) : null),
@@ -346,10 +357,10 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             Variable = decision,
             Value = new Input<object?>(ctx =>
             {
-                var criteria = FinalAcceptance.ReadCriteria(criteriaDocJson.Get(ctx));
+                var criteria = CheckList(ctx);
                 var results = FinalAcceptance.ReadVerification(criteria, runCommentsJson.Get(ctx));
                 var po = FinalAcceptance.ReadDecision(ReadLlmResponse(llmResult.Get(ctx)));
-                var outcome = FinalAcceptance.Decide(results, po, canRevise.Get(ctx));
+                var outcome = FinalAcceptance.Decide(results, po, canRevise.Get(ctx), criteria);
                 var isUnsure = po?.Decision == FinalAcceptance.Unsure && FinalAcceptance.AllMet(results);
                 unsure.Set(ctx, isUnsure);
                 detail.Set(ctx, outcome.Detail);
@@ -362,7 +373,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
 
         var emitDecided = Emit("EmitDecided", "Emit ACCEPTANCE.DECIDED.*",
             ctx => AcceptanceEvents.ForDecision(decision.Get(ctx)), ctx => decision.Get(ctx),
-            ctx => detail.Get(ctx), ctx => CountsJson(countCriteria.Get(ctx), countMet.Get(ctx), countUnmet.Get(ctx), countUntested.Get(ctx)),
+            ctx => detail.Get(ctx), ctx => CountsJson(countCriteria.Get(ctx), countAsked.Get(ctx), countMet.Get(ctx), countUnmet.Get(ctx), countUntested.Get(ctx)),
             issueNumber, prNumber, repository, tenantId);
 
         DispatchWorkflow Record(string id, string name)
@@ -624,8 +635,18 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         _ => false,
     };
 
-    private static string CountsJson(int criteria, int met, int unmet, int untested)
-        => $"{{\"criteria\":{criteria},\"met\":{met},\"unmet\":{unmet},\"untested\":{untested}}}";
+    /// <summary>Counts only: the person's words stay out of the event payload.</summary>
+    private static string CountsJson(int criteria, int asked, int met, int unmet, int untested)
+        => $"{{\"criteria\":{criteria},\"asked\":{asked},\"met\":{met},\"unmet\":{unmet},\"untested\":{untested}}}";
+
+    /// <summary>
+    /// What the verifier and the product owner read as the request: the work item as filed,
+    /// then the person's answers to the clarifying questions, when there are any. Pure.
+    /// </summary>
+    public static string RequestText(string? workItemJson, string? answers)
+        => string.IsNullOrWhiteSpace(answers)
+            ? workItemJson ?? ""
+            : $"{workItemJson}\n\nThe person's answers to Tamma's clarifying questions:\n\n{answers.Trim()}";
 
     private static string Cap(string s, int max) => s.Length <= max ? s : s[..max] + "\n[truncated]";
 
