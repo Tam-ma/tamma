@@ -1,0 +1,353 @@
+using System.Net;
+using System.Security.Claims;
+using System.Text.Json;
+using FluentAssertions;
+using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Logging.Abstractions;
+using Moq;
+using NUnit.Framework;
+using Tamma.Api.Endpoints;
+using Tamma.Api.Services.Actions;
+using Tamma.Api.Services.Agents;
+using Tamma.Activities.LlmCall.Models;
+using Tamma.Activities.LlmCall.Tools;
+using Tamma.Activities.ToolExecution;
+using Tamma.Core.Actions;
+using Tamma.Core.Documents.Policy;
+using Tamma.Data.Entities;
+using Tamma.Data.Repositories;
+
+namespace Tamma.Api.Tests.Agents;
+
+/// <summary>
+/// An approval request is recorded with what was asked and why, and its answer is joined to
+/// it with the delay (ported from Tamma Desktop's run timing, tamma-desktop #552). Before this,
+/// a denied tool call minted a pending authorization whose only reason was the fixed text
+/// "tool-loop autonomy-gate denial (Seam B)", with the action's threshold stored as "the dial
+/// position at request time", and nothing recorded which command, step or role asked, or why
+/// the gate said no.
+/// </summary>
+[TestFixture]
+public class ToolApprovalRecordTests
+{
+    private const string Model = "claude-sonnet-4-20250514";
+    private const string Password = "hunter2-not-real";
+    private const string DbSecret = "s3cret-not-real";
+
+    private static readonly string Command =
+        $"PGPASSWORD={Password} psql postgres://app:{DbSecret}@db.internal/app -c 'select 1'";
+
+    [Test]
+    public async Task ADeniedToolCall_RecordsTheAsk_WithTheRedactedCommand_TheRealReason_TheDial_TheStepAndTheRole()
+    {
+        var ledger = new CapturingLedger();
+        var events = new RecordingEventRepository();
+        var runner = NewRunner(
+            new SequencedHandler(
+                ToolUse(("tc-1", "shell_execute", JsonSerializer.Serialize(new { command = Command }))),
+                EndTurn("done")),
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"),
+            new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(ledger, new FixedPrincipalResolver(TenantId, null)));
+
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        var ask = ledger.Requests.Should().ContainSingle().Subject;
+        ask.AutonomyLevelAtRequest.Should().Be(70, "the field is the dial position at request time, not the action's threshold");
+        ask.Reason.Should().Contain("below-min-autonomy")
+            .And.Contain("shell_execute")
+            .And.Contain("developer")
+            .And.Contain("turn 1")
+            .And.Contain("needs 85")
+            .And.Contain("psql");
+        ask.Reason.Should().NotContain(Password).And.NotContain(DbSecret);
+
+        var requested = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.ApprovalRequestedType).Subject;
+        requested.Tags.Should().Contain(ledger.Row.Id.ToString()).And.Contain("corr-approval").And.Contain("developer");
+        requested.Data.Should().Contain("below-min-autonomy").And.Contain("\"dial\":70").And.Contain("\"minAutonomy\":85")
+            .And.Contain("\"turn\":1").And.Contain("psql");
+        (requested.Data + requested.Tags).Should().NotContain(Password).And.NotContain(DbSecret);
+    }
+
+    [Test]
+    public async Task TheAskEvent_CarriesTheTenant_AndIsWrittenOncePerPendingAuthorization()
+    {
+        var ledger = new CapturingLedger();
+        var events = new RecordingEventRepository();
+        var shell = ToolUse(("tc-1", "shell_execute", JsonSerializer.Serialize(new { command = Command })));
+        var again = ToolUse(("tc-2", "shell_execute", JsonSerializer.Serialize(new { command = "psql -c 'select 2'" })));
+        var runner = NewRunner(
+            new SequencedHandler(shell, again, EndTurn("done")),
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"),
+            new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(ledger, new FixedPrincipalResolver(TenantId, null)));
+
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        ledger.Requests.Should().HaveCount(2, "each denied call still reaches the idempotent ledger");
+        var requested = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.ApprovalRequestedType,
+            "a second denied call in the same run joins the same pending authorization").Subject;
+        requested.TenantId.Should().Be(TenantId);
+    }
+
+    [Test]
+    public async Task WhenTheLedgerIsDown_TheAskIsStillRecorded_WithoutAnAuthorizationId()
+    {
+        var ledger = new CapturingLedger { ThrowOnRequest = true };
+        var events = new RecordingEventRepository();
+        var runner = NewRunner(
+            new SequencedHandler(
+                ToolUse(("tc-1", "shell_execute", JsonSerializer.Serialize(new { command = Command }))),
+                EndTurn("done")),
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"),
+            new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(ledger, new FixedPrincipalResolver(TenantId, null)));
+
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        var requested = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.ApprovalRequestedType).Subject;
+        requested.TenantId.Should().Be(TenantId);
+        requested.Tags.Should().NotContain("authorizationId");
+        requested.Data.Should().Contain("psql").And.Contain("\"turn\":1").And.NotContain(Password);
+    }
+
+    [Test]
+    public void ALongCommand_IsCut_AndTheReasonFitsTheColumn()
+    {
+        var shown = ToolApprovalAsk.ShownCommand("shell_execute",
+            JsonSerializer.Serialize(new { command = "echo " + new string('a', 3000) }));
+        shown.Length.Should().BeLessOrEqualTo(ToolApprovalAsk.MaxShownLength + 1);
+
+        var ask = new ToolApprovalAsk("tool:shell_execute", "corr", 70, 85, "below-min-autonomy",
+            "shell_execute", shown, new string('r', 900), 1);
+        ask.Reason.Length.Should().BeLessOrEqualTo(ToolApprovalAsk.MaxReasonLength);
+    }
+
+    [Test]
+    public void AHugeCommand_IsNotShown()
+        => ToolApprovalAsk.ShownCommand("shell_execute",
+                JsonSerializer.Serialize(new { command = "PGPASSWORD=" + Password + " " + new string('a', 20_000) }))
+            .Should().NotContain(Password).And.StartWith("shell_execute");
+
+    [TestCase("curl -u admin:" + Password + " https://example.com/api")]
+    [TestCase("mysql -uroot -p" + Password + " app")]
+    [TestCase("tool login --password=" + Password)]
+    [TestCase("tool login --password " + Password)]
+    [TestCase("curl -H 'Authorization: Bearer " + Password + "' https://example.com")]
+    [TestCase("PGPASSWORD=" + Password + " psql app")]
+    // Shapes the review of #644 found leaking.
+    [TestCase("curl -u \"admin:" + Password + "\" https://x")]
+    [TestCase("curl -u 'admin:" + Password + "' https://x")]
+    [TestCase("curl -uadmin:" + Password + " https://x")]
+    [TestCase("docker login -u me -p " + Password)]
+    [TestCase("sshpass -p " + Password + " ssh host")]
+    [TestCase("redis-cli --url redis://:" + Password + "@h:6379")]
+    [TestCase("REDIS_URL=redis://:" + Password + "@h ./run")]
+    [TestCase("tool --db-password " + Password)]
+    [TestCase("tool --client-secret=" + Password)]
+    [TestCase("npm config set //registry.npmjs.org/:_authToken " + Password)]
+    [TestCase("aws configure set aws_secret_access_key " + Password)]
+    [TestCase("cat <<\\EOF > a\nDB=" + Password + "\nEOF")]
+    [TestCase("cat <<'END-DATA' > a\nDB=" + Password + "\nEND-DATA")]
+    [TestCase("curl -H 'Cookie: session=" + Password + "' https://x")]
+    [TestCase("vault login " + Password)]
+    [TestCase("echo " + Password + " | sudo -S apt-get update")]
+    [TestCase("echo " + Password + " | docker login -u me --password-stdin")]
+    [TestCase("psql postgres://u:pa@" + Password + "@h/db")]
+    [TestCase("PASSWORD=ab'" + Password + " ./run")]
+    [TestCase("cat <<EOF > .env\nDB_PASSWORD=" + Password + "\nEOF")]
+    [TestCase("psql 'host=db user=app password=" + Password + "' -c 'select 1'")]
+    [TestCase("dotnet run -- \"Host=db;Password=" + Password + ";Database=app\"")]
+    public void TheShownCommand_HidesSecretsByTheirShape(string command)
+        => ToolApprovalAsk.ShownCommand("shell_execute", JsonSerializer.Serialize(new { command }))
+            .Should().NotContain(Password);
+
+    [Test]
+    public void TheShownCommand_KeepsTheRestOfTheCommand_AroundAHiddenPassword()
+        => ToolApprovalAsk.ShownCommand("shell_execute", JsonSerializer.Serialize(new { command = Command }))
+            .Should().Contain("psql").And.Contain("select 1").And.NotContain(Password).And.NotContain(DbSecret);
+
+    [Test]
+    public void TheShownCommand_KeepsWhatWasRun()
+        => ToolApprovalAsk.ShownCommand("shell_execute", JsonSerializer.Serialize(new { command = "npm test -- --watch=false" }))
+            .Should().Be("npm test -- --watch=false");
+
+    [Test]
+    public void AToolWithoutACommand_ShowsItsName()
+        => ToolApprovalAsk.ShownCommand("mcp__server__tool", "{\"token\":\"" + Password + "\"}")
+            .Should().Be("mcp__server__tool");
+
+    [Test]
+    public async Task TheAnswer_IsJoinedToTheAsk_WithWhoAnsweredAndTheDelay()
+    {
+        var requestedAt = new DateTime(2026, 12, 6, 10, 0, 0, DateTimeKind.Utc);
+        var row = new ActionAuthorization
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, CorrelationId = "corr-approval",
+            TargetKind = "action", TargetKey = "tool:shell_execute", State = "granted",
+            RequestedAtUtc = requestedAt, DecidedAtUtc = requestedAt.AddSeconds(42),
+            Scope = "correlation-standing",
+        };
+        var ledger = new CapturingLedger { Decided = row };
+        var events = new RecordingEventRepository();
+        var actor = Guid.NewGuid();
+        var caller = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, actor.ToString()) }, "test"));
+
+        var result = await ActionAuthorizationEndpoints.Decide(
+            row.Id, new DecideAuthorizationRequest("granted"), ledger,
+            new FixedPrincipalResolver(TenantId, null), new ActionGateEventsService(events), caller, CancellationToken.None);
+
+        result.Should().NotBeNull();
+        var decided = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.AuthorizationDecidedType).Subject;
+        decided.Tags.Should().Contain(row.Id.ToString()).And.Contain("corr-approval").And.Contain(actor.ToString());
+        decided.Data.Should().Contain("\"outcome\":\"granted\"").And.Contain("\"delayMs\":42000");
+    }
+
+    // ── fakes ──────────────────────────────────────────────────────────────
+
+    private static readonly Guid TenantId = Guid.NewGuid();
+
+    private static AgentTrailContext Trail() => new()
+    {
+        TenantId = TenantId, Role = "developer", Provider = "anthropic", Model = Model, CorrelationId = "corr-approval",
+    };
+
+    private static IToolLoopAutonomyGate DenyShellGate(int dial, int minAutonomy, string reason)
+    {
+        var gate = new Mock<IToolLoopAutonomyGate>();
+        gate.Setup(g => g.Evaluate(It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns((string name, string? _) => name == "shell_execute"
+                ? new ToolLoopGateDecision(ToolLoopGateOutcome.Denied,
+                    new ActionKey(ActionNamespace.Tool, "shell_execute"), minAutonomy, dial, reason)
+                : new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, null, null, dial, "at-or-above-min-autonomy"));
+        return gate.Object;
+    }
+
+    private sealed class CapturingLedger : IActionAuthorizationLedger
+    {
+        public List<(string? Reason, int? AutonomyLevelAtRequest)> RequestList { get; } = new();
+        public IReadOnlyList<(string? Reason, int? AutonomyLevelAtRequest)> Requests => RequestList;
+        public ActionAuthorization Row { get; } = new()
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, CorrelationId = "corr-approval", TargetKind = "action",
+            TargetKey = "tool:shell_execute", State = "pending", RequestedAtUtc = DateTime.UtcNow,
+        };
+        public ActionAuthorization? Decided { get; init; }
+        public bool ThrowOnRequest { get; init; }
+
+        public Task<ActionAuthorization?> TryConsumeAsync(Guid? tenantId, Guid? userId, string correlationId,
+            string actionKeyWire, CancellationToken ct = default) => Task.FromResult<ActionAuthorization?>(null);
+
+        public Task<ActionAuthorization> RequestAsync(Guid? tenantId, Guid? userId, string correlationId,
+            string targetKind, string targetKey, string? reason, int? autonomyLevelAtRequest, TimeSpan? ttl = null,
+            string scope = "single-use", CancellationToken ct = default)
+        {
+            RequestList.Add((reason, autonomyLevelAtRequest));
+            if (ThrowOnRequest) throw new InvalidOperationException("ledger unavailable");
+            return Task.FromResult(Row);
+        }
+
+        public Task<ActionAuthorization> MintStandingGrantAsync(Guid? tenantId, Guid? userId, string correlationId,
+            string targetKind, string targetKey, Guid decidedByUserId, string? reason, TimeSpan? ttl = null,
+            CancellationToken ct = default) => throw new NotSupportedException();
+
+        public Task<ActionAuthorization?> DecideAsync(Guid? tenantId, Guid? userId, Guid id, bool granted,
+            Guid decidedByUserId, string? reason, CancellationToken ct = default)
+        {
+            if (Decided is not null) Decided.DecidedByUserId = decidedByUserId;
+            return Task.FromResult(Decided);
+        }
+
+        public Task<IReadOnlyList<ActionAuthorization>> ListDecidedSinceAsync(Guid? tenantId, Guid? userId,
+            DateTime sinceUtc, CancellationToken ct = default) => throw new NotSupportedException();
+    }
+
+    private sealed class FixedPrincipalResolver(Guid? tenantId, Guid? userId) : IGovernancePrincipalResolver
+    {
+        public Task<GovernancePrincipal> ResolveAsync(ClaimsPrincipal? caller = null, CancellationToken ct = default)
+            => Task.FromResult(new GovernancePrincipal(tenantId, userId));
+    }
+
+    private sealed class RecordingEventRepository : IEventRepository
+    {
+        public List<DomainEvent> Appended { get; } = new();
+        public Task<DomainEvent> AppendAsync(DomainEvent evt) { Appended.Add(evt); return Task.FromResult(evt); }
+        public Task<DomainEvent?> GetByIdAsync(Guid id) => Task.FromResult<DomainEvent?>(null);
+        public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit)
+            => Task.FromResult(new List<DomainEvent>());
+        public Task<DomainEvent?> GetLastByTypeAsync(Guid tenantId, string type) => Task.FromResult<DomainEvent?>(null);
+        public Task ClearAsync(Guid tenantId) => Task.CompletedTask;
+        public Task<(IReadOnlyList<DomainEvent> Events, int Total)> QueryWithPaginationAsync(
+            Guid? tenantId, string? type, int? issueNumber, int limit, int offset)
+            => Task.FromResult<(IReadOnlyList<DomainEvent>, int)>((Array.Empty<DomainEvent>(), 0));
+        public Task<(IReadOnlyList<DomainEvent> Events, int Total)> ListByTenantAsync(
+            Guid tenantId, string? typePrefix, int limit, int offset)
+            => Task.FromResult<(IReadOnlyList<DomainEvent>, int)>((Array.Empty<DomainEvent>(), 0));
+    }
+
+    private static InlineToolLoopRunner NewRunner(HttpMessageHandler handler, IToolLoopAutonomyGate gate,
+        ActionGateEventsService events, ToolLoopAuthorizationBroker broker)
+    {
+        var factory = new Mock<IHttpClientFactory>();
+        factory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler, disposeHandler: false));
+        var executors = new IToolExecutor[] { new StubTool("shell_execute") };
+        return new InlineToolLoopRunner(
+            NullLogger<InlineToolLoopRunner>.Instance, factory.Object, configuration: null,
+            sanitizer: null, autonomyGate: gate,
+            toolRegistry: new ToolExecutorRegistry(executors, NullLogger<ToolExecutorRegistry>.Instance),
+            actionGateEvents: events, authorizationBroker: broker);
+    }
+
+    private sealed class StubTool(string name) : IToolExecutor
+    {
+        public string ToolName => name;
+        public string Description => name;
+        public Dictionary<string, object> InputSchema => new();
+        public ToolDescriptor Descriptor => ToolDescriptor.Default;
+        public Task<ToolExecutionResult> ExecuteAsync(string toolCallId, string argumentsJson, CancellationToken cancellationToken = default)
+            => Task.FromResult(new ToolExecutionResult(toolCallId, name, true, "ok", 1));
+    }
+
+    private static LlmProviderConfig Config() => new()
+    {
+        Name = "anthropic", BaseUrl = "https://api.anthropic.com", ApiKey = "test-key", TimeoutSeconds = 120,
+    };
+
+    private static string EndTurn(string text) => JsonSerializer.Serialize(new
+    {
+        content = new[] { new { type = "text", text } }, stop_reason = "end_turn",
+        usage = new { input_tokens = 5, output_tokens = 2 }, model = Model,
+    });
+
+    private static string ToolUse(params (string Id, string Name, string ArgsJson)[] calls) => JsonSerializer.Serialize(new
+    {
+        content = calls.Select(c => new
+        {
+            type = "tool_use", id = c.Id, name = c.Name, input = JsonSerializer.Deserialize<JsonElement>(c.ArgsJson),
+        }).ToArray<object>(),
+        stop_reason = "tool_use", usage = new { input_tokens = 10, output_tokens = 5 }, model = Model,
+    });
+
+    private sealed class SequencedHandler(params string[] bodies) : HttpMessageHandler
+    {
+        private int _index;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = _index < bodies.Length ? bodies[_index] : bodies[^1];
+            _index++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json"),
+            });
+        }
+    }
+}

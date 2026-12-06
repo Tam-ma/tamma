@@ -71,14 +71,14 @@ public sealed class ToolLoopAuthorizationBroker
 
     /// <summary>
     /// Idempotently mint the PENDING authorization row a person decides on. Returns
-    /// the row id (for the denial message), or null when the ledger is unavailable.
+    /// the row (its id goes in the denial message), or null when the ledger is unavailable.
     /// The open-row unique index makes N calls in one run converge on ONE row.
     /// </summary>
-    public async Task<Guid?> EnsurePendingAsync(
-        string actionKeyWire, string correlationId, int? autonomyLevelAtRequest,
-        CancellationToken ct = default)
+    public async Task<Data.Entities.ActionAuthorization?> EnsurePendingAsync(
+        ToolApprovalAsk ask, CancellationToken ct = default)
     {
-        if (string.IsNullOrWhiteSpace(actionKeyWire) || string.IsNullOrWhiteSpace(correlationId))
+        ArgumentNullException.ThrowIfNull(ask);
+        if (string.IsNullOrWhiteSpace(ask.ActionKey) || string.IsNullOrWhiteSpace(ask.CorrelationId))
         {
             return null;
         }
@@ -86,11 +86,13 @@ public sealed class ToolLoopAuthorizationBroker
         try
         {
             var principal = await _principals.ResolveAsync(caller: null, ct).ConfigureAwait(false);
-            var row = await _ledger.RequestAsync(
-                principal.TenantId, principal.UserId, correlationId,
-                targetKind: "action", targetKey: actionKeyWire,
-                reason: "tool-loop autonomy-gate denial (Seam B)",
-                autonomyLevelAtRequest: autonomyLevelAtRequest, ttl: null,
+            // The row carries the real reason (what was asked, by whom, why the gate said no)
+            // and the dial at request time, which is what AutonomyLevelAtRequest means.
+            return await _ledger.RequestAsync(
+                principal.TenantId, principal.UserId, ask.CorrelationId,
+                targetKind: "action", targetKey: ask.ActionKey,
+                reason: ask.Reason,
+                autonomyLevelAtRequest: ask.Dial, ttl: null,
                 // Review 5c — the tool-loop ask is inherently "cover this run":
                 // shell fires tens of times per run, so a single-use grant would
                 // force one human ask per call. Minting the pending row STANDING
@@ -99,7 +101,6 @@ public sealed class ToolLoopAuthorizationBroker
                 // to exist. Non-tool-loop asks (Seam C) keep the single-use default.
                 scope: "correlation-standing", ct: ct)
                 .ConfigureAwait(false);
-            return row.Id;
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception ex)
@@ -108,7 +109,7 @@ public sealed class ToolLoopAuthorizationBroker
             // (the call was rejected), just without an actionable authorization id.
             _logger?.LogWarning(ex,
                 "ToolLoopAuthorizationBroker: could not mint the pending authorization for {Action}.",
-                actionKeyWire);
+                ask.ActionKey);
             return null;
         }
     }
