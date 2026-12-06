@@ -274,6 +274,8 @@ public class WaitForAgentRunActivityTests
         CallbackOf(waiting, "OnReconcileAsync").Should().BeNull();
         var waitEvent = PostedEvents(ProviderLimitEventTypes.Waiting).Should().ContainSingle().Subject;
         waitEvent.GetProperty("data").GetProperty("delaySeconds").GetInt64().Should().Be(300);
+        waitEvent.GetProperty("data").GetProperty("waits").GetInt64().Should().Be(1, "the counts include this wait");
+        waitEvent.GetProperty("data").GetProperty("waitedSeconds").GetInt64().Should().Be(300);
         waitEvent.GetProperty("data").GetProperty("basis").GetString().Should().Be("backoff");
         waitEvent.GetProperty("data").GetProperty("failureKind").GetString().Should().Be("quota_exhausted");
         waitEvent.GetProperty("tags").GetProperty("tenantId").GetString().Should().Be(Tenant);
@@ -292,6 +294,58 @@ public class WaitForAgentRunActivityTests
 
         Terminal(done).Should().Be("Received");
         Output(done, "success").Should().Be("True");
+    }
+
+    [Test]
+    public async Task ALimitFoundByTheReconcileTimer_LeavesOneResultBookmark_AfterTheRedispatch()
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.QuotaExhausted);
+        await using var sp = BuildProvider("github_actions");
+        var (suspended, wf) = await RunAsync(sp);
+        _buffer.Record(ExpectedBookmark, Completion(341, "failure", runCreatedAt: DateTime.UtcNow.AddSeconds(1)));
+
+        var waiting = await ResumeAsync(sp, wf, suspended.WorkflowState, CallbackOf(suspended, "OnReconcileAsync")!.Id,
+            new Dictionary<string, object>());
+        waiting.WorkflowState.Bookmarks.Should().ContainSingle("only the wait remains; the stopped run's result bookmark is gone")
+            .Which.CallbackMethodName.Should().Be("OnLimitWaitOverAsync");
+
+        var redispatched = await ResumeAsync(sp, wf, waiting.WorkflowState, CallbackOf(waiting, "OnLimitWaitOverAsync")!.Id,
+            new Dictionary<string, object>());
+        redispatched.WorkflowState.Bookmarks.Where(b => b.Name == ExpectedBookmark).Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task ALateCopyOfTheStoppedRun_DoesNotEndTheNextRun()
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.QuotaExhausted);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var waiting = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(351, "failure"));
+        var redispatched = await ResumeAsync(sp, wf, waiting.WorkflowState, CallbackOf(waiting, "OnLimitWaitOverAsync")!.Id,
+            new Dictionary<string, object>());
+
+        var afterCopy = await ResumeAsync(sp, wf, redispatched.WorkflowState, ResultBookmarkId(redispatched), Completion(351, "failure"));
+
+        afterCopy.WorkflowState.Status.Should().Be(WorkflowStatus.Running, "run 351 was already handled");
+        PostedEvents(ProviderLimitEventTypes.Waiting).Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task ARedispatchThatCannotBeSent_IsRecordedAsEscalated()
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.QuotaExhausted);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var waiting = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(361, "failure"));
+        _dispatch.Setup(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AgentDispatchResult(false, null, "502 bad gateway", DateTime.UtcNow));
+
+        var result = await ResumeAsync(sp, wf, waiting.WorkflowState, CallbackOf(waiting, "OnLimitWaitOverAsync")!.Id,
+            new Dictionary<string, object>());
+
+        Terminal(result).Should().Be("Failed");
+        PostedEvents(ProviderLimitEventTypes.Escalated).Should().ContainSingle()
+            .Which.GetProperty("error").GetString().Should().Contain("502 bad gateway");
     }
 
     [Test]

@@ -105,6 +105,10 @@ A run that stopped at a provider limit does not end the task while another way e
 2. **Wait, then run again.** For `quota_exhausted` or `rate_limited`, the task waits and is then dispatched again on the same provider. The wait is the provider's reset time when known (not reported today), otherwise a backoff: 5, 10, 20, 40, then 60 minutes. The stopped run's deadline is removed during the wait; the next run gets its own.
 3. **A person.** For `model_unavailable` with no other provider, or a limit still in place after 7 days of waiting, the activity takes `Received` with the failure, as before.
 
+A provider already stopped by a limit is not tried again until the task has waited, so two limited providers never hand the task back and forth. Every bookmark of the stopped run is removed, and a late copy of its completion is ignored. A re-dispatch that cannot be sent takes `Failed` and also records `AGENT_RUN.PROVIDER_LIMIT.ESCALATED`.
+
+`AGENT_RUN.RECEIVED` for the stopped run carries its `failureKind`; a provider limit there is not the end of the task when a `PROVIDER_LIMIT` event follows. `waits` and `waitedSeconds` on these events include the wait they describe.
+
 A new run uses the same branch and session, so it starts from the partial work the stopped run pushed. Each step is recorded on the task's stream: `AGENT_RUN.PROVIDER_LIMIT.WAITING` (`delaySeconds`, `basis`, `resumeAt`), `AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED` (`step` = `switch` or `wait`) and `AGENT_RUN.PROVIDER_LIMIT.ESCALATED` (status `error`).
 
 ## Role and action on a run

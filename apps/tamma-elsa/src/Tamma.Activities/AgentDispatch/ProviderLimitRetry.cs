@@ -89,9 +89,16 @@ public static class RunnerAgentProviders
 {
     public static readonly IReadOnlyList<string> Supported = new[] { "claude-code" };
 
-    /// <summary>The providers other than <paramref name="current"/>, in <see cref="Supported"/> order.</summary>
-    public static IReadOnlyList<string> OthersThan(string current)
-        => Supported.Where(p => !string.Equals(p, current, StringComparison.Ordinal)).ToArray();
+    /// <summary>The providers not in <paramref name="tried"/>, in <see cref="Supported"/> order.</summary>
+    public static IReadOnlyList<string> Untried(IEnumerable<string> tried)
+        => Untried(Supported, tried);
+
+    /// <summary>The providers of <paramref name="supported"/> not in <paramref name="tried"/>, in order.</summary>
+    public static IReadOnlyList<string> Untried(IReadOnlyList<string> supported, IEnumerable<string> tried)
+    {
+        var used = tried.ToHashSet(StringComparer.Ordinal);
+        return supported.Where(p => !used.Contains(p)).ToArray();
+    }
 }
 
 /// <summary>

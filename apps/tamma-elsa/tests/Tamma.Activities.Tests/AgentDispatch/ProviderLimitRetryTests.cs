@@ -66,7 +66,21 @@ public class ProviderLimitRetryTests
 
     [Test]
     public void TheRunnerHasOneProviderToday()
-        => RunnerAgentProviders.OthersThan("claude-code").Should().BeEmpty();
+        => RunnerAgentProviders.Untried(new[] { "claude-code" }).Should().BeEmpty();
+
+    [Test]
+    public void TwoLimitedProviders_DoNotHandTheTaskBackAndForth()
+    {
+        var supported = new[] { "claude-code", "codex" };
+        var first = ProviderLimitRetry.Decide(AgentFailureKinds.QuotaExhausted, "claude-code",
+            RunnerAgentProviders.Untried(supported, new[] { "claude-code" }), 0, TimeSpan.Zero, null, Now)!;
+        first.Kind.Should().Be(ProviderLimitRetry.Switch);
+        first.Provider.Should().Be("codex");
+
+        var second = ProviderLimitRetry.Decide(AgentFailureKinds.QuotaExhausted, "codex",
+            RunnerAgentProviders.Untried(supported, new[] { "claude-code", "codex" }), 0, TimeSpan.Zero, null, Now)!;
+        second.Kind.Should().Be(ProviderLimitRetry.Wait, "every provider is limited, so the task waits");
+    }
 
     [Test]
     public void EventNames_HaveTheCanonicalShape()
