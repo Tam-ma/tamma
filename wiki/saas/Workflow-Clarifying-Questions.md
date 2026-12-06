@@ -222,6 +222,7 @@ The SLA is a durable `DelayFor` bookmark (EF-persisted, re-armed by `Elsa.Schedu
 | `sessionId` | string | Session identifier |
 | `status` | string | `clarified`, `timed_out`, `delivery_failed` (the questions could not be posted, so nothing waited), or `failed` |
 | `clarifiedRequirement` | string | The disambiguated requirement JSON (success path) |
+| `answers` | string | The person's answers as they wrote them. The Single Issue Cycle passes them to [Final Acceptance](Workflow-Final-Acceptance), which checks each thing they ask for. Empty on a re-entry that did not wait for answers |
 | `resolved` | bool | Whether the ambiguity was resolved |
 
 ## Events Emitted
