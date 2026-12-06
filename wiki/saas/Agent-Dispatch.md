@@ -97,6 +97,20 @@ A plan can ask the agent to write `.tamma/report.json`. The runner passes it bac
 
 A failed run's `result.json` carries `failure_kind`: `quota_exhausted`, `rate_limited` or `model_unavailable` (a provider limit; the runner tries to push the work so far as a partial commit) or `agent_failed` (anything else; nothing was pushed). It is null when the agent succeeded, and an unknown word reads as null. `WaitForAgentRunActivity` exposes it as `FailureKind`. See [Git Commit Push](Workflow-Git-Commit-Push) for the partial commit (runner 1.10.0+).
 
+### After a provider limit
+
+A run that stopped at a provider limit does not end the task while another way exists. `WaitForAgentRunActivity` takes these steps in order:
+
+1. **Another provider.** If the runner can run another agent provider, the task is dispatched again on it at once. The runner has one provider today (`claude-code`), so this step has nothing to switch to yet.
+2. **Wait, then run again.** For `quota_exhausted` or `rate_limited`, the task waits and is then dispatched again on the same provider. The wait is the provider's reset time when known (not reported today), otherwise a backoff: 5, 10, 20, 40, then 60 minutes. The stopped run's deadline is removed during the wait; the next run gets its own.
+3. **A person.** For `model_unavailable` with no other provider, or a limit still in place after 7 days of waiting, the activity takes `Received` with the failure, as before.
+
+A provider already stopped by a limit is not tried again until the task has waited, so two limited providers never hand the task back and forth. Every bookmark of the stopped run is removed, and a late copy of its completion is ignored. A re-dispatch that cannot be sent takes `Failed` and also records `AGENT_RUN.PROVIDER_LIMIT.ESCALATED`.
+
+`AGENT_RUN.RECEIVED` for the stopped run carries its `failureKind`; a provider limit there is not the end of the task when a `PROVIDER_LIMIT` event follows. `waits` and `waitedSeconds` on these events include the wait they describe.
+
+A new run uses the same branch and session, so it starts from the partial work the stopped run pushed. Each step is recorded on the task's stream: `AGENT_RUN.PROVIDER_LIMIT.WAITING` (`delaySeconds`, `basis`, `resumeAt`), `AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED` (`step` = `switch` or `wait`) and `AGENT_RUN.PROVIDER_LIMIT.ESCALATED` (status `error`).
+
 ## Where a run's time went
 
 The runner reports how long each phase took (`result.json` `phases`, runner 1.11.0+): `setup` (checkout and the install check), `prepare`, `agent` (the agent works and runs the tests), `scan`, `push` and `collect`, each in milliseconds and in order. A skipped step has no entry. `AGENT_RUN.RECEIVED` records `phases`, `durationSeconds`, `agentProvider` and `agentVersion` (the CLI's own `--version` answer), so every run's timing and agent CLI are in the tenant's event stream. The agent can write the runner's temp folder, so the timings are advisory; only the six names and whole numbers get through.
