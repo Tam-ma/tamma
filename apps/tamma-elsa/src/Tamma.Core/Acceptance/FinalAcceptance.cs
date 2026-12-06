@@ -19,8 +19,9 @@ public sealed record AcceptanceOutcome(string Decision, IReadOnlyList<Acceptance
 /// The rules of final acceptance (workflow <c>final-acceptance</c>, Desktop stage <c>accept</c>).
 /// Pure, so both products share them and tests can pin them.
 /// <list type="bullet">
-///   <item>Only the criteria triage wrote are checked. A result for an id that is not one of
-///   them is dropped. A criterion with no result counts as <c>untested</c>.</item>
+///   <item>The criteria triage wrote are checked, and so is each thing the person asked for
+///   in the issue and their answers (<see cref="CheckList"/>, ids <c>ASK-n</c>). A result for
+///   any other id is dropped. An entry with no result counts as <c>untested</c>.</item>
 ///   <item>Accept only when the product owner accepts and the verifier reported 0 unmet and
 ///   0 untested. Otherwise it is a gap.</item>
 ///   <item>Gaps go back to implement while the revision budget lasts. Out of budget, or an
@@ -102,6 +103,27 @@ public static class FinalAcceptance
         }
         return list;
     }
+
+    /// <summary>
+    /// Everything final acceptance checks: the criteria triage wrote, then each thing the
+    /// person asked for in the issue and in their answers (<see cref="AskedItems"/>), so a goal
+    /// the criteria left out is still checked and its gap blocks acceptance. Empty when there
+    /// are no criteria: the run then goes to a person, as before.
+    /// </summary>
+    public static IReadOnlyList<(string Id, string Text)> CheckList(string? criteriaDocumentJson, string? workItemJson, string? answersText)
+    {
+        var criteria = ReadCriteria(criteriaDocumentJson);
+        if (criteria.Count == 0) return criteria;
+        var ids = new HashSet<string>(criteria.Select(c => c.Id), StringComparer.Ordinal);
+        var asked = AskedItems.Build(AskedItems.FromIssue(workItemJson, answersText))
+            .Where(a => !ids.Contains(a.Id))
+            .Select(a => (a.Id, a.Line));
+        return criteria.Concat(asked).ToList();
+    }
+
+    /// <summary>How many of the check list's entries are asked items (ids <c>ASK-n</c>).</summary>
+    public static int CountAsked(IReadOnlyList<(string Id, string Text)> checkList)
+        => checkList.Count(c => c.Id.StartsWith("ASK-", StringComparison.Ordinal));
 
     /// <summary>The criteria as a numbered list for the prompts.</summary>
     public static string FormatCriteria(IReadOnlyList<(string Id, string Text)> criteria)

@@ -466,6 +466,9 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
                 WithLabel(new SetOutput { Id = "OutputSessionId", Name = "Output Session Id", OutputName = new("sessionId"), OutputValue = new(ctx => (object)sessionId.Get(ctx).ToString()) }, "Output Session Id"),
                 WithLabel(new SetOutput { Id = "OutputStatus", Name = "Output Status", OutputName = new("status"), OutputValue = new(ctx => (object)(outputStatus.Get(ctx) ?? "")) }, "Output Status"),
                 WithLabel(new SetOutput { Id = "OutputClarifiedRequirement", Name = "Output Clarified Requirement", OutputName = new("clarifiedRequirement"), OutputValue = new(ctx => (object)(clarifiedJson.Get(ctx) ?? "{}")) }, "Output Clarified Requirement"),
+                // The person's answers as they wrote them, so final acceptance can check each
+                // thing they asked for (empty on a re-entry that skipped the wait).
+                WithLabel(new SetOutput { Id = "OutputAnswers", Name = "Output Answers", OutputName = new("answers"), OutputValue = new(ctx => (object)(answers.Get(ctx) ?? "")) }, "Output Answers"),
                 WithLabel(new SetOutput { Id = "OutputResolved", Name = "Output Resolved", OutputName = new("resolved"), OutputValue = new(ctx => (object)resolved.Get(ctx)) }, "Output Resolved"),
                 WithLabel(new SetOutput { Id = "OutputOutcome", Name = "Output Outcome", OutputName = new("outcome"), OutputValue = new(ctx => (object)(exitOutcome.Get(ctx) ?? "")) }, "Output Outcome"),
                 WithLabel(new SetOutput { Id = "OutputDocumentId", Name = "Output Document Id", OutputName = new("documentId"), OutputValue = new(ctx => (object)(exitDocId.Get(ctx) ?? "")) }, "Output Document Id"),
