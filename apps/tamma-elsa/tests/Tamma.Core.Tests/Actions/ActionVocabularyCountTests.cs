@@ -60,7 +60,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_116_members()
+    public void ExternalEffect_has_117_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -129,7 +129,8 @@ public class ActionVocabularyCountTests
         // 111 → 112 (+ effect:workflow.tenant.start, the tenant workflow start route — machinery).
         // 112 → 113 (hosting: + effect:hosting.change, the hosting flow's start gate).
         // 113 → 116 (project-setup: + effect:git.project-setup.bootstrap, project.setup.{start,conventions} — the last two are machinery).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(116);
+        // 116 → 117 (+ effect:governance.approval-memory.remove — machinery).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(117);
     }
 
     [Test]
@@ -194,7 +195,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_309()
+    public void TotalCatalogMembers_is_310()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -258,7 +259,8 @@ public class ActionVocabularyCountTests
         // 306 → 307 — agent-action 108 → 109 (desktop-coding: verify-change).
         // 307 → 308 (+ agent-action:review-prose).
         // 308 → 309 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
-        ActionCatalog.All.Should().HaveCount(309);
-        ActionCatalog.ByKey.Should().HaveCount(309);
+        // 309 → 310 (+ effect:governance.approval-memory.remove).
+        ActionCatalog.All.Should().HaveCount(310);
+        ActionCatalog.ByKey.Should().HaveCount(310);
     }
 }

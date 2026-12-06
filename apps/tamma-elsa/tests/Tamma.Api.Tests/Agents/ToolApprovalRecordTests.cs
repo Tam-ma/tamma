@@ -249,6 +249,293 @@ public class ToolApprovalRecordTests
         decided.Data.Should().Contain("\"outcome\":\"granted\"").And.Contain("\"delayMs\":42000");
     }
 
+    // ── Remembered answers (port of tamma-desktop #581) ────────────────────
+
+    private static string NpmTest(string n) => JsonSerializer.Serialize(new { command = $"npm test | tail -n {n}" });
+
+    private async Task<(CapturingLedger Ledger, RecordingEventRepository Events, FakeMemory Memory, RecordingTool Tool)> RunWithMemory(
+        FakeMemory memory, IToolLoopAutonomyGate gate, string argsJson)
+    {
+        var ledger = new CapturingLedger();
+        var events = new RecordingEventRepository();
+        var tool = new RecordingTool("shell_execute");
+        var runner = NewRunner(
+            new SequencedHandler(ToolUse(("tc-1", "shell_execute", argsJson)), EndTurn("done")),
+            gate, new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(ledger, new FixedPrincipalResolver(TenantId, null), memory: memory),
+            tool);
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+        return (ledger, events, memory, tool);
+    }
+
+    [Test]
+    public async Task ARememberedAllow_RunsTheCall_WithoutAskingAgain_AndRecordsWhy()
+    {
+        var key = ApprovalShape.For("tool:shell_execute", "shell_execute", NpmTest("20"), "below-min-autonomy").Key!;
+        var memory = new FakeMemory { Entry = Entry(key, "allow") };
+
+        var (ledger, events, _, tool) = await RunWithMemory(memory,
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"), NpmTest("5"));
+
+        tool.Calls.Should().Be(1, "the same shape with other values is answered from memory");
+        ledger.Requests.Should().BeEmpty("nobody is asked");
+        var answered = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.AnsweredFromMemoryType).Subject;
+        answered.TenantId.Should().Be(TenantId);
+        answered.Tags.Should().Contain(memory.Entry!.Id.ToString()).And.Contain("allow");
+    }
+
+    [Test]
+    public async Task ARememberedRefusal_RefusesTheCall_WithoutAsking()
+    {
+        var key = ApprovalShape.For("tool:shell_execute", "shell_execute", NpmTest("20"), "below-min-autonomy").Key!;
+        var (ledger, events, _, tool) = await RunWithMemory(new FakeMemory { Entry = Entry(key, "refuse") },
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"), NpmTest("20"));
+
+        tool.Calls.Should().Be(0);
+        ledger.Requests.Should().BeEmpty();
+        events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.AnsweredFromMemoryType);
+    }
+
+    [Test]
+    public async Task AnAlwaysAskAction_IsNeverAnsweredFromMemory()
+    {
+        var memory = new FakeMemory { AnswerEveryShape = true };
+        var (ledger, _, _, tool) = await RunWithMemory(memory,
+            DenyShellGate(dial: 70, minAutonomy: 101, reason: "always-human"), NpmTest("20"));
+
+        memory.Recalls.Should().Be(0, "an always-ask action has no shape, so memory is not even read");
+        tool.Calls.Should().Be(0);
+        ledger.Requests.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task AnAskThatCanBeRemembered_RecordsItsShapeOnThePendingRow()
+    {
+        var memory = new FakeMemory();
+        var (ledger, events, _, _) = await RunWithMemory(memory,
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"), NpmTest("20"));
+
+        ledger.Requests.Should().ContainSingle();
+        memory.ShapesSet.Should().ContainSingle().Which.Display.Should().Be("npm test · tail -n <1 arg>");
+    }
+
+    [Test]
+    public async Task AMemoryFailure_AsksAPerson()
+    {
+        var (ledger, _, _, tool) = await RunWithMemory(new FakeMemory { ThrowOnRecall = true },
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"), NpmTest("20"));
+
+        tool.Calls.Should().Be(0);
+        ledger.Requests.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task AlwaysAllow_OnDecide_RemembersTheAnswer_AndRecordsIt()
+    {
+        var row = new ActionAuthorization
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, CorrelationId = "corr-approval", TargetKind = "action",
+            TargetKey = "tool:shell_execute", State = "granted", RequestedAtUtc = DateTime.UtcNow,
+            DecidedAtUtc = DateTime.UtcNow, Scope = "correlation-standing",
+            ShapeKey = "v1:abc", ShapeDisplay = "npm test · tail -n <1 arg>",
+        };
+        var memory = new FakeMemory { RememberResult = Entry("v1:abc", "allow") };
+        var events = new RecordingEventRepository();
+        var actor = Guid.NewGuid();
+        var caller = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, actor.ToString()) }, "test"));
+
+        var result = await ActionAuthorizationEndpoints.Decide(
+            row.Id, new DecideAuthorizationRequest("granted", Remember: true), new CapturingLedger { Decided = row },
+            new FixedPrincipalResolver(TenantId, null), new ActionGateEventsService(events), caller,
+            CancellationToken.None, memory);
+
+        memory.Remembered.Should().ContainSingle().Which.Should().Be((row.Id, true, actor));
+        events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.MemoryRememberedType)
+            .Which.TenantId.Should().Be(TenantId);
+        JsonSerializer.Serialize(OkValue(result))
+            .Should().Contain("npm test");
+    }
+
+    [Test]
+    public async Task AlwaysAllow_OnAnAskThatCannotBeRemembered_SaysSo()
+    {
+        var row = new ActionAuthorization
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, CorrelationId = "corr-approval", TargetKind = "action",
+            TargetKey = "tool:shell_execute", State = "granted", RequestedAtUtc = DateTime.UtcNow,
+            DecidedAtUtc = DateTime.UtcNow, Scope = "correlation-standing",
+        };
+        var memory = new FakeMemory();
+        var events = new RecordingEventRepository();
+        var caller = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()) }, "test"));
+
+        var result = await ActionAuthorizationEndpoints.Decide(
+            row.Id, new DecideAuthorizationRequest("granted", Remember: true), new CapturingLedger { Decided = row },
+            new FixedPrincipalResolver(TenantId, null), new ActionGateEventsService(events), caller,
+            CancellationToken.None, memory);
+
+        events.Appended.Should().NotContain(e => e.Type == ActionGateEventsService.MemoryRememberedType);
+        JsonSerializer.Serialize(OkValue(result))
+            .Should().Contain("cannot be remembered");
+    }
+
+    [Test]
+    public async Task ABreakGlassDecision_IsNeverAnsweredFromMemory()
+    {
+        // Review of #646: under break-glass the tenant's policy was not read, so memory must
+        // not answer; the call goes to a person.
+        var memory = new FakeMemory { AnswerEveryShape = true };
+        var gate = new Mock<IToolLoopAutonomyGate>();
+        gate.Setup(g => g.Evaluate(It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns(new ToolLoopGateDecision(ToolLoopGateOutcome.Denied,
+                new ActionKey(ActionNamespace.Tool, "shell_execute"), 85, 70, "below-min-autonomy",
+                BreakGlassState.Engaged(DateTimeOffset.UtcNow.AddHours(1), "incident")));
+
+        var (ledger, _, _, tool) = await RunWithMemory(memory, gate.Object, NpmTest("20"));
+
+        memory.Recalls.Should().Be(0);
+        tool.Calls.Should().Be(0);
+        ledger.Requests.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task AnAskWithNoShape_MarksTheRow_SoALaterAskCannotGiveItOne()
+    {
+        // Review of #646: the first ask (curl) has no shape; the row records the empty marker.
+        var memory = new FakeMemory();
+        await RunWithMemory(memory, DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"),
+            JsonSerializer.Serialize(new { command = "curl https://example.com" }));
+
+        memory.ShapesSet.Should().ContainSingle().Which.Should().Be((string.Empty, string.Empty));
+    }
+
+    [Test]
+    public async Task AFailureToRemember_KeepsTheDecision_AndSaysSo()
+    {
+        var row = new ActionAuthorization
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, CorrelationId = "corr-approval", TargetKind = "action",
+            TargetKey = "tool:shell_execute", State = "granted", RequestedAtUtc = DateTime.UtcNow,
+            DecidedAtUtc = DateTime.UtcNow, Scope = "correlation-standing",
+            ShapeKey = "v1:abc", ShapeDisplay = "npm test",
+        };
+        var memory = new FakeMemory { ThrowOnRemember = true };
+        var caller = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()) }, "test"));
+
+        var result = await ActionAuthorizationEndpoints.Decide(
+            row.Id, new DecideAuthorizationRequest("granted", Remember: true), new CapturingLedger { Decided = row },
+            new FixedPrincipalResolver(TenantId, null), new ActionGateEventsService(new RecordingEventRepository()), caller,
+            CancellationToken.None, memory);
+
+        JsonSerializer.Serialize(OkValue(result)).Should().Contain("remembering it failed");
+    }
+
+    [Test]
+    public async Task ARememberedAllow_WhoseRecordCannotBeWritten_IsTakenBack()
+    {
+        var row = new ActionAuthorization
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, CorrelationId = "corr-approval", TargetKind = "action",
+            TargetKey = "tool:shell_execute", State = "granted", RequestedAtUtc = DateTime.UtcNow,
+            DecidedAtUtc = DateTime.UtcNow, Scope = "correlation-standing",
+            ShapeKey = "v1:abc", ShapeDisplay = "npm test",
+        };
+        var entry = Entry("v1:abc", "allow");
+        var memory = new FakeMemory { RememberResult = entry };
+        var events = new RecordingEventRepository { ThrowOnTypes = { ActionGateEventsService.MemoryRememberedType } };
+        var caller = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()) }, "test"));
+
+        var result = await ActionAuthorizationEndpoints.Decide(
+            row.Id, new DecideAuthorizationRequest("granted", Remember: true), new CapturingLedger { Decided = row },
+            new FixedPrincipalResolver(TenantId, null), new ActionGateEventsService(events), caller,
+            CancellationToken.None, memory);
+
+        memory.Removed.Should().ContainSingle().Which.Should().Be(entry.Id);
+        JsonSerializer.Serialize(OkValue(result)).Should().Contain("remembering it failed");
+    }
+
+    private static object? OkValue(IResult r)
+    {
+        ((IStatusCodeHttpResult)r).StatusCode.Should().Be(200);
+        return ((IValueHttpResult)r).Value;
+    }
+
+    private static ApprovalMemoryEntry Entry(string key, string decision) => new()
+    {
+        Id = Guid.NewGuid(), TenantId = TenantId, ShapeKey = key, ShapeDisplay = "npm test · tail -n <1 arg>",
+        ActionKey = "tool:shell_execute", Decision = decision, DecidedByUserId = Guid.NewGuid(),
+        CreatedAtUtc = DateTime.UtcNow,
+    };
+
+    private sealed class FakeMemory : IApprovalMemoryStore
+    {
+        public ApprovalMemoryEntry? Entry { get; init; }
+        public bool AnswerEveryShape { get; init; }
+        public bool ThrowOnRecall { get; init; }
+        public ApprovalMemoryEntry? RememberResult { get; init; }
+        public int Recalls { get; private set; }
+        public List<(string Key, string Display)> ShapesSet { get; } = new();
+        public List<(Guid Id, bool Allow, Guid Actor)> Remembered { get; } = new();
+
+        public Task SetShapeIfUnsetAsync(Guid authorizationId, string shapeKey, string shapeDisplay, CancellationToken ct = default)
+        {
+            ShapesSet.Add((shapeKey, shapeDisplay));
+            return Task.CompletedTask;
+        }
+
+        public Task<ApprovalMemoryEntry?> RecallAsync(Guid? tenantId, Guid? userId, string shapeKey, CancellationToken ct = default)
+        {
+            Recalls++;
+            if (ThrowOnRecall) throw new InvalidOperationException("memory unavailable");
+            if (AnswerEveryShape) return Task.FromResult<ApprovalMemoryEntry?>(ApprovalMemoryEntryFor(shapeKey));
+            return Task.FromResult(Entry is not null && Entry.ShapeKey == shapeKey && tenantId == Entry.TenantId ? Entry : null);
+        }
+
+        private static ApprovalMemoryEntry ApprovalMemoryEntryFor(string key) => new()
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, ShapeKey = key, ShapeDisplay = "x", ActionKey = "tool:shell_execute",
+            Decision = "allow", DecidedByUserId = Guid.NewGuid(), CreatedAtUtc = DateTime.UtcNow,
+        };
+
+        public bool ThrowOnRemember { get; init; }
+        public List<Guid> Removed { get; } = new();
+
+        public Task<RememberedAnswer?> RememberAsync(Guid? tenantId, Guid? userId, Guid authorizationId, bool allow,
+            Guid decidedByUserId, CancellationToken ct = default)
+        {
+            Remembered.Add((authorizationId, allow, decidedByUserId));
+            if (ThrowOnRemember) throw new InvalidOperationException("unique index");
+            return Task.FromResult(RememberResult is null ? null : new RememberedAnswer(RememberResult, null));
+        }
+
+        public Task<IReadOnlyList<ApprovalMemoryEntry>> ListAsync(Guid? tenantId, Guid? userId, CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<ApprovalMemoryEntry>>(Array.Empty<ApprovalMemoryEntry>());
+
+        public Task<ApprovalMemoryEntry?> RemoveAsync(Guid? tenantId, Guid? userId, Guid entryId, Guid removedByUserId,
+            CancellationToken ct = default)
+        {
+            Removed.Add(entryId);
+            return Task.FromResult<ApprovalMemoryEntry?>(null);
+        }
+    }
+
+    private sealed class RecordingTool(string name) : IToolExecutor
+    {
+        public int Calls { get; private set; }
+        public string ToolName => name;
+        public string Description => name;
+        public Dictionary<string, object> InputSchema => new();
+        public ToolDescriptor Descriptor => ToolDescriptor.Default;
+        public Task<ToolExecutionResult> ExecuteAsync(string toolCallId, string argumentsJson, CancellationToken cancellationToken = default)
+        {
+            Calls++;
+            return Task.FromResult(new ToolExecutionResult(toolCallId, name, true, "ok", 1));
+        }
+    }
+
     // ── fakes ──────────────────────────────────────────────────────────────
 
     private static readonly Guid TenantId = Guid.NewGuid();
@@ -324,7 +611,13 @@ public class ToolApprovalRecordTests
     private sealed class RecordingEventRepository : IEventRepository
     {
         public List<DomainEvent> Appended { get; } = new();
-        public Task<DomainEvent> AppendAsync(DomainEvent evt) { Appended.Add(evt); return Task.FromResult(evt); }
+        public HashSet<string> ThrowOnTypes { get; } = new();
+        public Task<DomainEvent> AppendAsync(DomainEvent evt)
+        {
+            if (ThrowOnTypes.Contains(evt.Type)) throw new InvalidOperationException("event store down");
+            Appended.Add(evt);
+            return Task.FromResult(evt);
+        }
         public Task<DomainEvent?> GetByIdAsync(Guid id) => Task.FromResult<DomainEvent?>(null);
         public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit)
             => Task.FromResult(new List<DomainEvent>());
@@ -339,11 +632,11 @@ public class ToolApprovalRecordTests
     }
 
     private static InlineToolLoopRunner NewRunner(HttpMessageHandler handler, IToolLoopAutonomyGate gate,
-        ActionGateEventsService events, ToolLoopAuthorizationBroker broker)
+        ActionGateEventsService events, ToolLoopAuthorizationBroker broker, IToolExecutor? shell = null)
     {
         var factory = new Mock<IHttpClientFactory>();
         factory.Setup(f => f.CreateClient(It.IsAny<string>())).Returns(() => new HttpClient(handler, disposeHandler: false));
-        var executors = new IToolExecutor[] { new StubTool("shell_execute") };
+        var executors = new IToolExecutor[] { shell ?? new StubTool("shell_execute") };
         return new InlineToolLoopRunner(
             NullLogger<InlineToolLoopRunner>.Instance, factory.Object, configuration: null,
             sanitizer: null, autonomyGate: gate,

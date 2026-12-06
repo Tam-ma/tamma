@@ -44,6 +44,7 @@ public static class ActionCatalogGovernanceServiceCollectionExtensions
         {
             services.TryAddSingleton<IActionAssignmentRepository, EfActionAssignmentRepository>();
             services.TryAddSingleton<IActionAuthorizationLedger, EfActionAuthorizationLedger>();
+            services.TryAddSingleton<IApprovalMemoryStore, EfApprovalMemoryStore>();
             services.TryAddSingleton<IActionLevelOverrideRepository, EfActionLevelOverrideRepository>();
         }
 

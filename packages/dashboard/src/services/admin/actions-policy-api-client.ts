@@ -244,6 +244,11 @@ export interface ActionAuthorization {
   autonomyLevelAtRequest: number | null;
   reason: string | null;
   /**
+   * The shape "always approve / always deny" would remember (e.g.
+   * `npm test · tail -n <1 arg>`), or null when this ask can never be remembered.
+   */
+  shape?: string | null;
+  /**
    * A row can be past its expiry while still saying `pending` (expiry is
    * enforced at the transition, not by a sweeper) — when true, a decide
    * would 409, so hide/disable the decision buttons.
@@ -268,9 +273,24 @@ export interface DecideAuthorizationResult {
   decidedByUserId: string | null;
   expiresAtUtc: string | null;
   reason: string | null;
+  /** Set when the answer was remembered for its shape. */
+  remembered?: { id: string; shape: string; decision: 'allow' | 'refuse' } | null;
+  /** Set when remembering was asked for but this ask cannot be remembered. */
+  rememberError?: string | null;
 }
 
 export type AuthorizationDecision = 'granted' | 'denied';
+
+/** One remembered answer (GET /api/actions/approval-memory). */
+export interface ApprovalMemoryEntry {
+  id: string;
+  shape: string;
+  actionKey: string;
+  decision: 'allow' | 'refuse';
+  decidedByUserId: string;
+  createdAtUtc: string;
+  fromAuthorizationId: string | null;
+}
 
 // === Client ==================================================================
 
@@ -385,10 +405,27 @@ export const actionsPolicyApi = {
     id: string,
     decision: AuthorizationDecision,
     reason?: string,
+    remember?: boolean,
   ): Promise<DecideAuthorizationResult> {
     return fetchJSON<DecideAuthorizationResult>(
       `/actions/authorizations/${encodeURIComponent(id)}/decide`,
-      { method: 'POST', body: JSON.stringify({ decision, reason: reason ?? null }) },
+      {
+        method: 'POST',
+        body: JSON.stringify({ decision, reason: reason ?? null, remember: remember === true }),
+      },
+    );
+  },
+
+  /** GET /api/actions/approval-memory — the team's remembered answers, newest first. */
+  listApprovalMemory(): Promise<{ entries: ApprovalMemoryEntry[] }> {
+    return fetchJSON<{ entries: ApprovalMemoryEntry[] }>('/actions/approval-memory');
+  },
+
+  /** DELETE /api/actions/approval-memory/{id} — stop a remembered answer from answering. */
+  removeApprovalMemory(id: string): Promise<{ id: string; removedAtUtc: string | null }> {
+    return fetchJSON<{ id: string; removedAtUtc: string | null }>(
+      `/actions/approval-memory/${encodeURIComponent(id)}`,
+      { method: 'DELETE' },
     );
   },
 };

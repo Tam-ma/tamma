@@ -94,4 +94,14 @@ public class ActionAuthorization
 
     /// <summary>The dial position at request time (audit).</summary>
     public int? AutonomyLevelAtRequest { get; set; }
+
+    /// <summary>
+    /// The shape of the request a person can remember an answer for
+    /// (<c>Tamma.Core.Actions.ApprovalShape</c>), or null when it can never be remembered.
+    /// Set when the row is opened; later asks that join the open row do not change it.
+    /// </summary>
+    public string? ShapeKey { get; set; }
+
+    /// <summary>What the remembered shape looks like to a person, e.g. <c>npm test · tail -n &lt;1 arg&gt;</c>.</summary>
+    public string? ShapeDisplay { get; set; }
 }
