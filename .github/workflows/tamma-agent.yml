@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.10.0
+# tamma-runner-version: 1.11.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -73,17 +73,17 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.10.0'
+  TAMMA_RUNNER_VERSION: '1.11.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '441066695fbbd20938c7d631c8811d7e55fc94a1473c978dd12bce6e8b00d53b'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '43264e5fd8b0142a2e1367f1378e8b176e62125c6d9941dd2c71a300f831095f'
-  TAMMA_SHA256_COLLECT_RESULTS: '0eb33fc32f3cbf09e9e8c3414d66b8acbc95fb202c16e2b3d246cf1663ed87cf'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '938be3fa5c3b3c63bedb0ef0807b951dcd312d6387f9371829ae9d15a0d33576'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '1c6e8630fbf46106750eddc92bd9192238c1de3efa0e7cf51d01a33c743a700a'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '3bdc1d66c61ef094be72aba3a927c9d1e4553464fcfcf769395f95aa8ec7e09a'
+  TAMMA_SHA256_COLLECT_RESULTS: 'c853a0b53267f6f5ddb47d8f3cc2ee923a0fde9933ef9ebfc50a453180a030e6'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '1058ba6d57eb819d8c7db3392cfdcd710b356199f218caf2053f20aa626b9bda'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
 jobs:
@@ -107,6 +107,15 @@ jobs:
       issues: write
 
     steps: &tamma-steps
+      # ── 0. Start the run clock. ──
+      # Each step below writes "<phase> <epoch ms>" when it starts; collect-results.sh
+      # turns the marks into result.json "phases". Outside the checkout, so the
+      # agent's commit never carries it. A skipped step writes no mark.
+      - name: Start run clock
+        run: |
+          rm -f "$RUNNER_TEMP/tamma-phases" || true
+          { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'setup %s\n' "$d"; } > "$RUNNER_TEMP/tamma-phases" || true
+
       # ── 1. Check out the branch Tamma already created for this issue. ──
       # fetch-depth: 0 fetches every branch, so a review can diff against the
       # base branch without credentials. Credentials are kept only for the push
@@ -198,6 +207,7 @@ jobs:
           BRANCH_NAME: ${{ inputs.branch_name }}
           SESSION_ID: ${{ inputs.tamma_session_id }}
         run: |
+          { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'prepare %s\n' "$d"; } >> "$RUNNER_TEMP/tamma-phases" || true
           set -euo pipefail
           # Git ignores only untracked paths. Refuse to write the prompt and plan
           # over tracked files or links before they can enter a commit.
@@ -521,6 +531,7 @@ jobs:
           TAMMA_CLAUDE_CODE_VERSION: ${{ vars.TAMMA_CLAUDE_CODE_VERSION || 'latest' }}
           TAMMA_CLAUDE_EXTRA_ARGS: ${{ vars.TAMMA_CLAUDE_EXTRA_ARGS }}
         run: |
+          { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'agent %s\n' "$d"; } >> "$RUNNER_TEMP/tamma-phases" || true
           set -euo pipefail
           if [ "$TAMMA_TASK" = "resolve-conflicts" ] && [ -f "$TAMMA_DIR/sync-up-to-date" ]; then
             exit 0
@@ -601,6 +612,7 @@ jobs:
           TAMMA_SCAN_DOTNET: ${{ vars.TAMMA_SCAN_DOTNET }}
           TAMMA_SCAN_NPM_REGISTRY: ${{ vars.TAMMA_SCAN_NPM_REGISTRY }}
         run: |
+          { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'scan %s\n' "$d"; } >> "$RUNNER_TEMP/tamma-phases" || true
           set -euo pipefail
           "${TAMMA_RUN_SCRIPTS_DIR}/run-security-scan.sh"
 
@@ -631,6 +643,7 @@ jobs:
           TASK: ${{ inputs.task }}
           TAMMA_PUSH_TOKEN: ${{ inputs.task == 'resolve-conflicts' && github.token || '' }}
         run: |
+          { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'push %s\n' "$d"; } >> "$RUNNER_TEMP/tamma-phases" || true
           set -euo pipefail
           PARTIAL=""
           if [ "$AGENT_OUTCOME" != "success" ]; then
@@ -748,7 +761,7 @@ jobs:
                 error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
                 agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
                 agent_version: null, review: null, security_scan: null, report: null, hygiene: null,
-                failure_kind: null
+                failure_kind: null, phases: null
               }' > "$TAMMA_DIR/result.json"
             exit 0
           fi
