@@ -396,6 +396,13 @@ public class ManagedAgentTests
     [TestCase(400, "Anthropic API error 400: Your credit balance is too low to access the Anthropic API.", "QUOTA_EXHAUSTED", 402)]
     [TestCase(429, "OpenAI-compatible API error 429: Rate limit reached on tokens per min (TPM). Please try again in 1.5s.", "PROVIDER_ERROR", 429)]
     [TestCase(500, "Anthropic API error 500: overloaded", "PROVIDER_ERROR", 500)]
+    [TestCase(429, "OpenAI-compatible API error 429: You exceeded your current quota, please check your plan and billing details. Please retry in 36.5s.", "PROVIDER_ERROR", 429)]
+    [TestCase(403, "Anthropic API error 403: {\"error\":{\"type\":\"insufficient_quota\"}}", "QUOTA_EXHAUSTED", 402)]
+    // A 400 or 403 counts only credits or a plan window: these are not limits.
+    [TestCase(400, "Anthropic API error 400: Context length limit reached", "PROVIDER_ERROR", 400)]
+    [TestCase(400, "Anthropic API error 400: max_tokens limit reached", "PROVIDER_ERROR", 400)]
+    [TestCase(400, "OpenAI-compatible API error 400: tools.0.parameters: property 'quota' is invalid", "PROVIDER_ERROR", 400)]
+    [TestCase(403, "Anthropic API error 403: billing account is disabled for this key", "PROVIDER_ERROR", 403)]
     public async Task RunAsync_ProviderLimit_IsClassified(int status, string message, string code, int bodyStatus)
     {
         SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");

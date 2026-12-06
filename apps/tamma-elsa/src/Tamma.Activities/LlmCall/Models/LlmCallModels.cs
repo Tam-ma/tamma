@@ -198,6 +198,10 @@ public static class DiagnosticFailureCodes
     /// <summary>A budget-exhaustion failure.</summary>
     public const string Budget = "budget";
 
+    /// <summary>The provider's credits, plan or a daily-or-longer window is used up
+    /// (<c>QUOTA_EXHAUSTED</c>). Counts as a provider failure for the breaker.</summary>
+    public const string Quota = "quota";
+
     /// <summary>
     /// Story 39-9 (AC5, D6) — the SHARED pure predicate both diagnostic recorders use
     /// to decide whether a diagnostic counts as a PROVIDER failure for the circuit

@@ -420,6 +420,8 @@ public class CallLlmInlineActivity : CodeActivity
             return DiagnosticFailureCodes.ContentValidation;
         if (string.Equals(wireFailureCode, "BUDGET_EXCEEDED", StringComparison.Ordinal))
             return DiagnosticFailureCodes.Budget;
+        if (string.Equals(wireFailureCode, "QUOTA_EXHAUSTED", StringComparison.Ordinal))
+            return DiagnosticFailureCodes.Quota;
         if (httpStatus == 429)
             return DiagnosticFailureCodes.RateLimit;
         if (httpStatus == 0 || (httpStatus >= 500 && httpStatus <= 599))

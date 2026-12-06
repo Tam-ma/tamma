@@ -170,6 +170,24 @@ public class InlineToolLoopRunnerTests
         result.Exhausted.Should().BeFalse();
     }
 
+    // A provider's limit body keeps its retry hint and status even when they come late
+    // (Gemini puts them after the first 500 characters): ProviderLimit reads this text.
+    [Test]
+    public async Task RunAsync_ProviderHttpError_KeepsALongLimitBody()
+    {
+        var body = "{\"error\":{\"message\":\"You exceeded your current quota, please check your plan and billing details. "
+            + new string('x', 900) + " Please retry in 36.5s.\",\"status\":\"RESOURCE_EXHAUSTED\"}}";
+        var runner = NewRunner(FactoryFor(new StatusHandler(HttpStatusCode.TooManyRequests, body)), registry: null);
+
+        var result = await runner.RunAsync(
+            "anthropic", Config(), Model, "system", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-6", repair: null, trailContext: null, CancellationToken.None);
+
+        result.Response.ErrorMessage.Should().Contain("Please retry in 36.5s").And.Contain("RESOURCE_EXHAUSTED");
+        Tamma.Core.Text.ProviderLimit.Classify(result.Response.ErrorMessage)
+            .Should().Be(Tamma.Core.Text.ProviderLimitKind.RateLimited);
+    }
+
     // ─────────────────────────────────────────────────────────────────────
     // Helpers
     // ─────────────────────────────────────────────────────────────────────
