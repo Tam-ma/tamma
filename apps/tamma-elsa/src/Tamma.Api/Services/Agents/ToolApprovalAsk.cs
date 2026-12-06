@@ -34,6 +34,15 @@ public sealed record ToolApprovalAsk(
     /// <summary>The longest shown command kept on the record.</summary>
     public const int MaxShownLength = 500;
 
+    /// <summary>The authorization row's reason column holds at most this many characters.</summary>
+    public const int MaxReasonLength = 1000;
+
+    /// <summary>
+    /// A longer command is not shown at all. Secrets are hidden before the command is cut, so
+    /// the cut can never split a secret, and a bounded input keeps the regex work bounded.
+    /// </summary>
+    public const int MaxCommandLength = 8000;
+
     /// <summary>The reason stored on the authorization row: one plain line a person can act on.</summary>
     public string Reason
     {
@@ -45,40 +54,81 @@ public sealed record ToolApprovalAsk(
                     : string.Create(CultureInfo.InvariantCulture, $"needs {m}")
                 : "has no level";
             var who = string.IsNullOrWhiteSpace(Role) ? "the agent" : Role;
-            return string.Create(CultureInfo.InvariantCulture,
+            var line = string.Create(CultureInfo.InvariantCulture,
                 $"{GateReason}: {who} asked to run {ToolName} at turn {Turn}; {ActionKey} {needs}, the dial is {Dial}. Command: {Shown}");
+            return line.Length <= MaxReasonLength ? line : line[..(MaxReasonLength - 1)] + "…";
         }
     }
 
-    // Secrets by shape. Each keeps the flag and hides the value.
+    // ── Secrets by shape. Each keeps the flag or name and hides the value. Hiding too much
+    //    is safe; hiding too little is not, so the shapes are broad on purpose.
     private static readonly TimeSpan Budget = TimeSpan.FromMilliseconds(200);
+
+    /// <summary>A secret-sounding word inside a flag, variable or key name.</summary>
+    private const string SecretWord =
+        "(?:password|passwd|passphrase|pass|pwd|secret|token|api[_-]?key|apikey|private[_-]?key|access[_-]?key|auth|cookie|session|credential|bearer)";
+
+    /// <summary>A value: a quoted string or a run of non-space characters.</summary>
+    private const string Value = @"(?:'[^'\n]*'|""[^""\n]*""|[^\s;]+)";
+
+    // A heredoc body, whatever its delimiter (<<EOF, <<-EOF, <<'END-DATA', <<"X", <<\EOF).
     private static readonly Regex Heredoc = new(
-        @"<<-?\s*(['""]?)(?<d>[A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n.*?(?:\n[ \t]*\k<d>[ \t]*(?=\n|$)|$)",
+        @"<<-?[ \t]*(?:\\|(?<q>['""]))?(?<d>[^\s'""<>|;&()]+)\k<q>?[^\n]*\n.*?(?:\n[ \t]*\k<d>[ \t]*(?=\n|$)|$)",
         RegexOptions.Compiled | RegexOptions.Singleline, Budget);
-    private static readonly Regex UserFlag = new(
-        @"(?<flag>(?:^|\s)(?:-u|--user)(?:\s+|=))(?<user>[^\s:'""]+):\S+",
-        RegexOptions.Compiled, Budget);
-    private static readonly Regex SecretFlag = new(
-        @"(?<flag>--(?:password|passwd|pass|token|secret|api-key|apikey|access-token|auth)(?:\s+|=))(?:'[^']*'|""[^""]*""|\S+)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase, Budget);
-    private static readonly Regex MysqlPassword = new(
-        @"(?<head>\b(?:mysql|mysqldump|mariadb|mysqladmin)\b[^\n|;&]*?\s)-p(?!\s)\S+",
-        RegexOptions.Compiled, Budget);
-    private static readonly Regex SecretAssignment = new(
-        @"(?<name>\b[A-Za-z0-9_]*(?:PASSWORD|PASSWD|PASS|PWD|TOKEN|SECRET|API_KEY|APIKEY|CREDENTIAL)[A-Za-z0-9_]*)=(?:'[^']*'|""[^""]*""|[^\s;'""]+)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase, Budget);
-    private static readonly Regex AuthHeader = new(
-        @"(?<head>Authorization:\s*(?:Bearer|Basic|Token)?\s*)[^'""\s]+",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase, Budget);
-    private static readonly Regex BareToken = new(
-        @"\b(?:glpat-[A-Za-z0-9\-_]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_\-]+)",
-        RegexOptions.Compiled, Budget);
     private static readonly Regex PrivateKey = new(
         @"-----BEGIN[A-Z ]*PRIVATE KEY-----.*?(?:-----END[A-Z ]*PRIVATE KEY-----|$)",
         RegexOptions.Compiled | RegexOptions.Singleline, Budget);
+
+    // Whatever is piped into a command that reads a password from stdin.
+    private static readonly Regex PipedPassword = new(
+        @"(?<head>\b(?:echo|printf)\s+(?:-[a-zA-Z]+\s+)*)" + Value
+        + @"(?<tail>\s*\|\s*(?:sudo\b[^|\n]*\s-S\b|[^|\n]*--password-stdin|chpasswd|passwd))",
+        RegexOptions.Compiled, Budget);
+
+    // URL credentials: scheme://user:pw@ and scheme://:pw@ (the password may hold '@').
     private static readonly Regex UrlCredentials = new(
-        @"(?<head>[a-z][a-z0-9+.-]*://[^\s:/@]+:)[^\s@/]+@",
+        @"(?<head>[a-z][a-z0-9+.-]*://[^\s:/@'""]*:)[^\s'""]*@",
         RegexOptions.Compiled | RegexOptions.IgnoreCase, Budget);
+
+    // -u user:pw, -uuser:pw, --user=user:pw, quoted or not (also hides -u 1000:1000; harmless).
+    private static readonly Regex UserFlag = new(
+        @"(?<flag>(?:^|\s)(?:-u|--user)(?:\s+|=)?)(?<q>['""]?)(?<user>[^\s:'""]*):[^\s'""]+\k<q>",
+        RegexOptions.Compiled, Budget);
+
+    // -p value and -pvalue for any program (passwords for mysql, docker, sshpass…).
+    private static readonly Regex ShortPasswordFlag = new(
+        @"(?<flag>(?:^|\s)-p)(?:\s+(?!-)|(?=[^\s-]))" + Value,
+        RegexOptions.Compiled, Budget);
+
+    // --password x, --db-password=x, --client-secret x, --token=x …
+    private static readonly Regex SecretFlag = new(
+        @"(?<flag>--[A-Za-z0-9_-]*" + SecretWord + @"[A-Za-z0-9_-]*(?:\s+(?!-)|=))" + Value,
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, Budget);
+
+    // NAME=value and name: value where the name holds a secret word (PGPASSWORD=, api_key: …).
+    private static readonly Regex SecretAssignment = new(
+        @"(?<name>[A-Za-z0-9_.-]*" + SecretWord + @"[A-Za-z0-9_.-]*\s*[=:]\s*)" + Value,
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, Budget);
+
+    // A secret-named key given as the next word: `_authToken x`, `aws_secret_access_key x`.
+    private static readonly Regex SecretKeyThenValue = new(
+        @"(?<name>(?:^|[\s/:])[A-Za-z0-9_.-]*" + SecretWord + @"[A-Za-z0-9_.-]*\s+)(?![-|;&])" + Value,
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, Budget);
+
+    // Headers that carry credentials: Authorization, Cookie, X-…-Token/Key/Auth.
+    private static readonly Regex SecretHeader = new(
+        @"(?<head>\b(?:Proxy-)?Authorization:|\b(?:Set-)?Cookie:|\bX-[A-Za-z0-9-]*(?:Token|Key|Auth|Secret)[A-Za-z0-9-]*:)[^'""\n]*",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase, Budget);
+
+    // `vault login <token>` style logins.
+    private static readonly Regex LoginToken = new(
+        @"(?<head>\b(?:vault|bao)\s+login\s+)(?!-)" + Value,
+        RegexOptions.Compiled, Budget);
+
+    // Bare tokens with a known shape (JWT, GitLab, Vault).
+    private static readonly Regex BareToken = new(
+        @"\b(?:glpat-[A-Za-z0-9\-_]{20,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_\-]+|hv[sbr]\.[A-Za-z0-9_-]{20,})",
+        RegexOptions.Compiled, Budget);
 
     /// <summary>
     /// The command a person sees for a tool call: the shell command with secrets hidden by
@@ -89,27 +139,36 @@ public sealed record ToolApprovalAsk(
     {
         var command = ReadCommand(argumentsJson);
         if (string.IsNullOrWhiteSpace(command)) return toolName;
+        if (command.Length > MaxCommandLength)
+        {
+            return string.Create(CultureInfo.InvariantCulture,
+                $"{toolName} (command not shown: {command.Length} characters)");
+        }
+
         string shown;
         try
         {
             shown = Heredoc.Replace(command, m => m.Value[..(m.Value.IndexOf('\n') + 1)] + "<heredoc body hidden>");
-            shown = UserFlag.Replace(shown, m => $"{m.Groups["flag"].Value}{m.Groups["user"].Value}:***");
-            shown = SecretFlag.Replace(shown, m => $"{m.Groups["flag"].Value}***");
-            shown = MysqlPassword.Replace(shown, m => $"{m.Groups["head"].Value}-p***");
-            shown = SecretAssignment.Replace(shown, m => $"{m.Groups["name"].Value}=***");
-            shown = AuthHeader.Replace(shown, m => $"{m.Groups["head"].Value}***");
-            shown = UrlCredentials.Replace(shown, m => $"{m.Groups["head"].Value}***@");
-            shown = BareToken.Replace(shown, "***");
             shown = PrivateKey.Replace(shown, "<private key hidden>");
+            shown = PipedPassword.Replace(shown, m => $"{m.Groups["head"].Value}***{m.Groups["tail"].Value}");
+            shown = UrlCredentials.Replace(shown, m => $"{m.Groups["head"].Value}***@");
+            shown = UserFlag.Replace(shown, m => $"{m.Groups["flag"].Value}{m.Groups["q"].Value}{m.Groups["user"].Value}:***{m.Groups["q"].Value}");
+            shown = ShortPasswordFlag.Replace(shown, m => $"{m.Groups["flag"].Value} ***");
+            shown = SecretFlag.Replace(shown, m => $"{m.Groups["flag"].Value}***");
+            shown = SecretHeader.Replace(shown, m => $"{m.Groups["head"].Value} ***");
+            shown = SecretAssignment.Replace(shown, m => $"{m.Groups["name"].Value}***");
+            shown = SecretKeyThenValue.Replace(shown, m => $"{m.Groups["name"].Value}***");
+            shown = LoginToken.Replace(shown, m => $"{m.Groups["head"].Value}***");
+            shown = BareToken.Replace(shown, "***");
+            // Then the platform's credential patterns (bearer tokens, key prefixes, URL
+            // credentials, key=value). Not ToolOutputHelper's: its connection-string rule
+            // hides everything after "Password=" to the end of the line, losing the command.
+            shown = Tamma.Core.Redaction.CredentialRedactor.Clean(shown, maxLength: MaxCommandLength);
         }
         catch (RegexMatchTimeoutException)
         {
-            return $"{toolName} (command hidden: it could not be checked for secrets in time)";
+            return $"{toolName} (command not shown: it could not be checked for secrets in time)";
         }
-        // Then the platform's credential patterns (bearer tokens, key prefixes, URL
-        // credentials, key=value). Not ToolOutputHelper's: its connection-string rule hides
-        // everything after "Password=" to the end of the line, which loses the command.
-        shown = Tamma.Core.Redaction.CredentialRedactor.Clean(shown, maxLength: 4 * MaxShownLength);
         return shown.Length <= MaxShownLength ? shown : shown[..MaxShownLength] + "…";
     }
 

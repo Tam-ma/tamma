@@ -357,6 +357,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         var loopSw = System.Diagnostics.Stopwatch.StartNew();
         var completedTurns = 0;
 
+        // Pending authorizations whose ask is already recorded in this run: later denied
+        // calls join the same row (the ledger is idempotent per run), so the ask is
+        // recorded once, not once per call.
+        var recordedAsks = new HashSet<Guid>();
+
         for (var step = 0; step < loopConfig.MaxSteps; step++)
         {
             var turnSw = System.Diagnostics.Stopwatch.StartNew();
@@ -607,10 +612,14 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                         var pending = await _authorizationBroker
                             .EnsurePendingAsync(ask, cancellationToken)
                             .ConfigureAwait(false);
-                        if (pending is not null && _actionGateEvents is not null)
+                        // Recorded even when the ledger is down (no authorization id then),
+                        // so the ask is never lost; once per pending row otherwise.
+                        if (_actionGateEvents is not null
+                            && (pending is null || recordedAsks.Add(pending.Id)))
                         {
                             await _actionGateEvents.EmitApprovalRequestedAsync(
-                                pending.TenantId, pending.UserId, pending.Id, ask)
+                                pending?.TenantId ?? trailContext?.TenantId, pending?.UserId,
+                                pending?.Id, ask)
                                 .ConfigureAwait(false);
                         }
                     }

@@ -72,12 +72,98 @@ public class ToolApprovalRecordTests
         (requested.Data + requested.Tags).Should().NotContain(Password).And.NotContain(DbSecret);
     }
 
+    [Test]
+    public async Task TheAskEvent_CarriesTheTenant_AndIsWrittenOncePerPendingAuthorization()
+    {
+        var ledger = new CapturingLedger();
+        var events = new RecordingEventRepository();
+        var shell = ToolUse(("tc-1", "shell_execute", JsonSerializer.Serialize(new { command = Command })));
+        var again = ToolUse(("tc-2", "shell_execute", JsonSerializer.Serialize(new { command = "psql -c 'select 2'" })));
+        var runner = NewRunner(
+            new SequencedHandler(shell, again, EndTurn("done")),
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"),
+            new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(ledger, new FixedPrincipalResolver(TenantId, null)));
+
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        ledger.Requests.Should().HaveCount(2, "each denied call still reaches the idempotent ledger");
+        var requested = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.ApprovalRequestedType,
+            "a second denied call in the same run joins the same pending authorization").Subject;
+        requested.TenantId.Should().Be(TenantId);
+    }
+
+    [Test]
+    public async Task WhenTheLedgerIsDown_TheAskIsStillRecorded_WithoutAnAuthorizationId()
+    {
+        var ledger = new CapturingLedger { ThrowOnRequest = true };
+        var events = new RecordingEventRepository();
+        var runner = NewRunner(
+            new SequencedHandler(
+                ToolUse(("tc-1", "shell_execute", JsonSerializer.Serialize(new { command = Command }))),
+                EndTurn("done")),
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"),
+            new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(ledger, new FixedPrincipalResolver(TenantId, null)));
+
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        var requested = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.ApprovalRequestedType).Subject;
+        requested.TenantId.Should().Be(TenantId);
+        requested.Tags.Should().NotContain("authorizationId");
+        requested.Data.Should().Contain("psql").And.Contain("\"turn\":1").And.NotContain(Password);
+    }
+
+    [Test]
+    public void ALongCommand_IsCut_AndTheReasonFitsTheColumn()
+    {
+        var shown = ToolApprovalAsk.ShownCommand("shell_execute",
+            JsonSerializer.Serialize(new { command = "echo " + new string('a', 3000) }));
+        shown.Length.Should().BeLessOrEqualTo(ToolApprovalAsk.MaxShownLength + 1);
+
+        var ask = new ToolApprovalAsk("tool:shell_execute", "corr", 70, 85, "below-min-autonomy",
+            "shell_execute", shown, new string('r', 900), 1);
+        ask.Reason.Length.Should().BeLessOrEqualTo(ToolApprovalAsk.MaxReasonLength);
+    }
+
+    [Test]
+    public void AHugeCommand_IsNotShown()
+        => ToolApprovalAsk.ShownCommand("shell_execute",
+                JsonSerializer.Serialize(new { command = "PGPASSWORD=" + Password + " " + new string('a', 20_000) }))
+            .Should().NotContain(Password).And.StartWith("shell_execute");
+
     [TestCase("curl -u admin:" + Password + " https://example.com/api")]
     [TestCase("mysql -uroot -p" + Password + " app")]
     [TestCase("tool login --password=" + Password)]
     [TestCase("tool login --password " + Password)]
     [TestCase("curl -H 'Authorization: Bearer " + Password + "' https://example.com")]
     [TestCase("PGPASSWORD=" + Password + " psql app")]
+    // Shapes the review of #644 found leaking.
+    [TestCase("curl -u \"admin:" + Password + "\" https://x")]
+    [TestCase("curl -u 'admin:" + Password + "' https://x")]
+    [TestCase("curl -uadmin:" + Password + " https://x")]
+    [TestCase("docker login -u me -p " + Password)]
+    [TestCase("sshpass -p " + Password + " ssh host")]
+    [TestCase("redis-cli --url redis://:" + Password + "@h:6379")]
+    [TestCase("REDIS_URL=redis://:" + Password + "@h ./run")]
+    [TestCase("tool --db-password " + Password)]
+    [TestCase("tool --client-secret=" + Password)]
+    [TestCase("npm config set //registry.npmjs.org/:_authToken " + Password)]
+    [TestCase("aws configure set aws_secret_access_key " + Password)]
+    [TestCase("cat <<\\EOF > a\nDB=" + Password + "\nEOF")]
+    [TestCase("cat <<'END-DATA' > a\nDB=" + Password + "\nEND-DATA")]
+    [TestCase("curl -H 'Cookie: session=" + Password + "' https://x")]
+    [TestCase("vault login " + Password)]
+    [TestCase("echo " + Password + " | sudo -S apt-get update")]
+    [TestCase("echo " + Password + " | docker login -u me --password-stdin")]
+    [TestCase("psql postgres://u:pa@" + Password + "@h/db")]
+    [TestCase("PASSWORD=ab'" + Password + " ./run")]
     [TestCase("cat <<EOF > .env\nDB_PASSWORD=" + Password + "\nEOF")]
     [TestCase("psql 'host=db user=app password=" + Password + "' -c 'select 1'")]
     [TestCase("dotnet run -- \"Host=db;Password=" + Password + ";Database=app\"")]
@@ -152,10 +238,11 @@ public class ToolApprovalRecordTests
         public IReadOnlyList<(string? Reason, int? AutonomyLevelAtRequest)> Requests => RequestList;
         public ActionAuthorization Row { get; } = new()
         {
-            Id = Guid.NewGuid(), CorrelationId = "corr-approval", TargetKind = "action",
+            Id = Guid.NewGuid(), TenantId = TenantId, CorrelationId = "corr-approval", TargetKind = "action",
             TargetKey = "tool:shell_execute", State = "pending", RequestedAtUtc = DateTime.UtcNow,
         };
         public ActionAuthorization? Decided { get; init; }
+        public bool ThrowOnRequest { get; init; }
 
         public Task<ActionAuthorization?> TryConsumeAsync(Guid? tenantId, Guid? userId, string correlationId,
             string actionKeyWire, CancellationToken ct = default) => Task.FromResult<ActionAuthorization?>(null);
@@ -165,6 +252,7 @@ public class ToolApprovalRecordTests
             string scope = "single-use", CancellationToken ct = default)
         {
             RequestList.Add((reason, autonomyLevelAtRequest));
+            if (ThrowOnRequest) throw new InvalidOperationException("ledger unavailable");
             return Task.FromResult(Row);
         }
 
