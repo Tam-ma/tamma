@@ -186,15 +186,10 @@ public static class FinalAcceptance
         if (string.IsNullOrWhiteSpace(llmResponse)) return null;
         if (llmResponse.Length > 20_000) return null;
         var text = llmResponse.TrimEnd();
-        // A fenced answer (```json … ```) may be followed by a closing sentence: the object
-        // ends where its closing fence starts (port of tamma-desktop #505).
-        var lastBrace = text.LastIndexOf('}');
-        if (lastBrace >= 0)
-        {
-            var fence = text.IndexOf("```", lastBrace + 1, StringComparison.Ordinal);
-            if (fence > lastBrace && string.IsNullOrWhiteSpace(text[(lastBrace + 1)..fence]))
-                text = text[..(lastBrace + 1)];
-        }
+        // The answer is the last thing in the reply, or the last complete fenced block
+        // (```json … ```), whatever prose follows that block (port of tamma-desktop #505).
+        // A stray closing fence opens nothing, so text after it is never skipped.
+        if (!text.EndsWith('}')) text = LastFencedBlock(text)?.TrimEnd() ?? "";
         if (!text.EndsWith('}')) return null;
 
         for (var start = text.IndexOf('{'); start >= 0; start = text.IndexOf('{', start + 1))
@@ -210,6 +205,29 @@ public static class FinalAcceptance
             }
         }
         return null;
+    }
+
+    /// <summary>
+    /// The content of the last complete fenced block: a line starting with ``` opens it and the
+    /// next such line closes it. Null when the text has none.
+    /// </summary>
+    private static string? LastFencedBlock(string text)
+    {
+        var lines = text.Split('\n');
+        string? last = null;
+        var open = -1;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (!lines[i].TrimStart().StartsWith("```", StringComparison.Ordinal)) continue;
+            if (open < 0)
+            {
+                open = i;
+                continue;
+            }
+            last = string.Join('\n', lines[(open + 1)..i]);
+            open = -1;
+        }
+        return last;
     }
 
     private static ProductOwnerDecision? ParseDecision(JsonElement root)
