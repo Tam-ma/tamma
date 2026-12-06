@@ -32,6 +32,15 @@ public sealed record DesktopCodingState
     public string? LastNotes { get; init; }
     public bool IsRevision { get; init; }
 
+    /// <summary>The last result that was not accepted, as closed codes (stage, where it goes, why),
+    /// never the reply's text: a reworded reply is still the same result.</summary>
+    public string? LastResultCode { get; init; }
+
+    /// <summary>The result the person answered "continue" to. If that result comes back before
+    /// its stage succeeds or another result comes in between, Tamma asks again at once instead of
+    /// spending a new round of attempts on it (port of tamma-desktop #538).</summary>
+    public string? AnsweredResultCode { get; init; }
+
     /// <summary>The hash of the red tests as accepted at <c>red</c> (or after a reviewer accepted a change).</summary>
     public string? RedTestsSha256 { get; init; }
     public int TestsWritten { get; init; }
@@ -118,6 +127,10 @@ public sealed record DesktopCodingState
 public static partial class DesktopCodingPolicy
 {
     public const string WorkflowId = "desktop-coding";
+
+    /// <summary>The reason code of a question asked because the result right after the person's
+    /// answer was the same as the one they answered.</summary>
+    public const string SameResultAfterAnswer = "same_result_after_answer";
 
     /// <summary>The debug child. Used only when the cell registers it as a child workflow.</summary>
     public const string DebugWorkflowId = "desktop-debug";
@@ -530,7 +543,8 @@ public static partial class DesktopCodingPolicy
             if (!s.IsV2)
                 return Terminal(next, Escalate, "debug_failed", "The debug run did not find the root cause.");
             // The debug child did not complete: that spends a debug round, and debugging runs again.
-            return DebugHandoff(next with { DebugRounds = s.DebugRounds + 1 });
+            // Its result is its own, so a question it leads to never remembers an older green result.
+            return DebugHandoff(next with { DebugRounds = s.DebugRounds + 1, LastResultCode = Debug + "|debug_failed" });
         }
 
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)
@@ -585,11 +599,11 @@ public static partial class DesktopCodingPolicy
                     case RedVerdict.AlreadyPassing:
                         var c = receipt!.Coding!;
                         var passing = c.TestsWritten!.Value - c.TestsFailed!.Value;
-                        return Revise(next with { RedRewrites = s.RedRewrites + 1 }, Red, Red,
+                        return Revise(next with { RedRewrites = s.RedRewrites + 1 }, Red, Red, resultCode: "red_already_passing", note:
                             $"{passing.ToString(CultureInfo.InvariantCulture)} of the {c.TestsWritten.Value.ToString(CultureInfo.InvariantCulture)} new tests already pass, "
                             + "so they do not test the missing behaviour. Rewrite them so each one fails until the task is done.");
                     case RedVerdict.WrongReason:
-                        return Revise(next with { RedRewrites = s.RedRewrites + 1 }, Red, Red,
+                        return Revise(next with { RedRewrites = s.RedRewrites + 1 }, Red, Red, resultCode: "red_wrong_reason", note:
                             $"The new tests fail for the wrong reason ({receipt!.Coding!.FailReason ?? "none reported"}). "
                             + "Fix the tests so they fail on the missing behaviour (an assertion, or code that does not exist yet).");
                     default:
@@ -675,6 +689,9 @@ public static partial class DesktopCodingPolicy
                 DebugRounds = 0,
                 Attempts = new Dictionary<string, int>(),
                 LastNotes = string.IsNullOrWhiteSpace(answer) ? s.LastNotes : Truncate(answer.Trim(), 2_000),
+                // The answered result is kept, so the same result straight after it asks again at once.
+                AnsweredResultCode = s.PendingWait.ReasonCode is "retries_exhausted" or SameResultAfterAnswer
+                    ? s.LastResultCode : null,
             };
         // A settle wait never offers retry, so this comes after the "not done" answer above.
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
@@ -853,24 +870,39 @@ public static partial class DesktopCodingPolicy
         => Go(s, s.RefactorDone ? Verify : Refactor);
 
     private static DesktopCodingState Go(DesktopCodingState s, string stage)
-        => s with { Stage = stage, IsRevision = false };
+        => s with
+        {
+            Stage = stage,
+            IsRevision = false,
+            // The answered stage succeeded: its answered result is no longer remembered.
+            AnsweredResultCode = s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
+                ? null : s.AnsweredResultCode,
+        };
 
     /// <summary>
     /// Spends one attempt of <paramref name="from"/>'s budget and goes to <paramref name="to"/> as a
     /// revision. When the green budget runs out the task goes to debugging.
     /// </summary>
     private static DesktopCodingState Revise(
-        DesktopCodingState s, string from, string to, string? note, bool keepProposal = true)
+        DesktopCodingState s, string from, string to, string? note, bool keepProposal = true, string? resultCode = null)
     {
         var key = BudgetKey(from);
         var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
+        // Tamma's own notes are fixed text (or closed codes); a note holding the agent's words
+        // passes resultCode instead, so the result is the same however the reply is worded.
+        var result = $"{from}|{to}|{resultCode ?? note ?? string.Empty}";
         var next = s with
         {
             Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
             LastNotes = note ?? s.LastNotes,
             ProposedRedTestsSha256 = keepProposal ? s.ProposedRedTestsSha256 : null,
             ProposedRedChangeReason = keepProposal ? s.ProposedRedChangeReason : null,
+            LastResultCode = result,
+            AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
         };
+        if (CanAsk(s) && s.AnsweredResultCode == result)
+            return AskPerson(next, to, SameResultAfterAnswer,
+                $"The {from} stage came back the same right after your answer.{LastResult(next.LastNotes)} What should Tamma do differently?");
         if (used >= MaxRetriesFor(s, from))
             return key == Green
                 ? DebugHandoff(next)

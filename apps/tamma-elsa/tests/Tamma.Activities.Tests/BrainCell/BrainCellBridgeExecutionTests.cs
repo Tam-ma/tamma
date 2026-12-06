@@ -630,11 +630,11 @@ public class BrainCellBridgeExecutionTests
         var retried = await RespondAsync(r, wait.WaitId, "retry", answer: "try smaller scope");
         ExpectExecute(retried, "plan").Brief.Should().Contain("try smaller scope");
 
-        // Exhausting again and choosing abort terminates with Escalate(retries_exhausted).
-        r = retried;
-        for (var i = 0; i <= DesktopCyclePolicy.MaxRetriesFor("plan"); i++)
-            r = await NextAsync(r, "plan", Receipt(ReceiptStatus.NeedsRevision));
+        // The same result straight after the answer asks again at once (port of tamma-desktop
+        // #538), and choosing abort terminates with Escalate(retries_exhausted).
+        r = await NextAsync(retried, "plan", Receipt(ReceiptStatus.NeedsRevision));
         var wait2 = r.Decision.Should().BeOfType<InternalCellDecision.AwaitHuman>().Subject.Wait;
+        wait2.ReasonCode.Should().Be(DesktopCyclePolicy.SameResultAfterAnswer);
         var aborted = await RespondAsync(r, wait2.WaitId, "abort");
         var escalate = aborted.Decision.Should().BeOfType<InternalCellDecision.Escalate>().Subject.Directive;
         escalate.StageId.Should().Be("plan");
