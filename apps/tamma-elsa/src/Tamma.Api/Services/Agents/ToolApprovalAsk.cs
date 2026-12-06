@@ -57,8 +57,8 @@ public sealed record ToolApprovalAsk(
     /// </summary>
     public static ApprovalRouting Route(string gateReason) => gateReason switch
     {
-        "below-min-autonomy" => new(ApprovalRouting.Person, "above_dial"),
-        "always-human" => new(ApprovalRouting.Person, "always_ask"),
+        Tamma.Core.Actions.AutonomyGateEvaluator.ReasonBelowMinAutonomy => new(ApprovalRouting.Person, "above_dial"),
+        Tamma.Core.Actions.AutonomyGateEvaluator.ReasonAlwaysHuman => new(ApprovalRouting.Person, "always_ask"),
         CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool => new(ApprovalRouting.Person, "unknown_tool"),
         Tamma.Core.Actions.AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable
             => new(ApprovalRouting.Person, "policy_unavailable"),
