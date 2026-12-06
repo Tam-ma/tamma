@@ -164,7 +164,15 @@ Owner rule (2026-12-06): once a tool call's action is known, the tool loop answe
 
 The answer comes first. Its record (`ACTION.GATE.AUTHORIZED`, `ACTION.GATE.ANSWERED_FROM_MEMORY`) is written after the tools ran, and the turn waits for it before it ends, so a record is never lost: an allow whose record cannot be written still fails the run.
 
-Each model turn with gated calls writes one `ACTION.GATE.DECISIONS_TIMED` row. It lists every call's `decidedBy` (`rules`, `grant`, `memory`, or `person` when an ask was raised) and `decisionMs`, plus the turn's `slowestMs`. A person's own delay, from the ask to the answer, is `delayMs` on `ACTION.GATE.AUTHORIZATION_DECIDED`.
+If the loop fails or is cancelled mid-turn, the records it started are still awaited before the run ends. Because a record is written after the call, its row can be later than the call's `TOOL.*` rows.
+
+Each model turn with gated calls and a known tenant writes one `ACTION.GATE.DECISIONS_TIMED` row. It lists every call's `decidedBy` and `decisionMs`, plus the turn's `slowestMs`. `decidedBy` is one of:
+- `rules`;
+- `break_glass`: allowed on shipped defaults;
+- `grant`;
+- `memory`;
+- `asked`: refused to the model and a person was asked;
+- `refused`: refused with no ask. A person's own delay, from the ask to the answer, is `delayMs` on `ACTION.GATE.AUTHORIZATION_DECIDED`.
 
 ## Document acceptance is derived, not stored
 

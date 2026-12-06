@@ -328,9 +328,8 @@ public class ToolLoopAutonomyGateSeamTests
 
         await RunAsync(runner);
 
-        // Only the answer's timing row: an ordinary decision has no break-glass row.
-        events.Appended.Select(e => e.Type).Should().Equal(
-            Tamma.Api.Services.Actions.ActionGateEventsService.DecisionsTimedType);
+        // No tenant in this run's trail, so no timing row either.
+        events.Appended.Should().BeEmpty();
     }
 
     // ── Review 5a (2026-08-03) — a denied call that a grant COVERS proceeds, and

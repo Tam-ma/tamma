@@ -319,6 +319,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
     /// <summary>
     /// Multi-turn agentic tool loop. Calls LLM, executes tools, feeds results back, repeats.
+    /// An answer's record that was started after the answer (see <c>deferredRecords</c>) is
+    /// always awaited: at the end of its turn, or here when the loop throws or is cancelled.
     /// </summary>
     private async Task<(NormalizedLlmResponse Response, int TotalTokens, int Turns, bool Exhausted,
             bool? ContentValid, int RepairTurns, IReadOnlyList<RepairTurnRecord> RepairHistory)>
@@ -335,6 +337,56 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             string workflowInstanceId,
             RepairRingPlan? repair,
             AgentTrailContext? trailContext,
+            CancellationToken cancellationToken)
+    {
+        var deferredRecords = new List<Task>();
+        try
+        {
+            return await AgenticToolLoopCore(
+                providerName, providerConfig, model, messages, maxTokens, temperature, tools, loopConfig,
+                registryOverride, workflowInstanceId, repair, trailContext, deferredRecords, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            await DrainRecordsAsync(deferredRecords).ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Await every started record; log a failure instead of hiding the original error.</summary>
+    private async Task DrainRecordsAsync(List<Task> records)
+    {
+        foreach (var record in records)
+        {
+            try
+            {
+                await record.ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogError(ex, "An approval record could not be written while the tool loop was failing");
+            }
+        }
+        records.Clear();
+    }
+
+    private async Task<(NormalizedLlmResponse Response, int TotalTokens, int Turns, bool Exhausted,
+            bool? ContentValid, int RepairTurns, IReadOnlyList<RepairTurnRecord> RepairHistory)>
+        AgenticToolLoopCore(
+            string providerName,
+            LlmProviderConfig providerConfig,
+            string model,
+            List<ConversationMessage> messages,
+            int maxTokens,
+            double temperature,
+            IReadOnlyList<ResolvedTool>? tools,
+            ToolLoopConfig loopConfig,
+            IToolExecutorRegistry? registryOverride,
+            string workflowInstanceId,
+            RepairRingPlan? repair,
+            AgentTrailContext? trailContext,
+            List<Task> deferredRecords,
             CancellationToken cancellationToken)
     {
         var activeRegistry = registryOverride ?? _toolRegistry;
@@ -528,7 +580,6 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             // no waiting on a write. The answer comes first; its record is written after the
             // tools ran (deferredRecords) and awaited before the turn ends, so it is never lost.
             // How long each answer took, and who gave it, is recorded per turn (gateTimes).
-            var deferredRecords = new List<Task>();
             var gateTimes = new List<Dictionary<string, object?>>();
             void Timed(LlmToolCall call, string decidedBy, System.Diagnostics.Stopwatch watch) => gateTimes.Add(new()
             {
@@ -546,9 +597,9 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
                 var gateWatch = System.Diagnostics.Stopwatch.StartNew();
                 var gateDecision = _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson);
-                if (!gateDecision.IsDenied && gateDecision.BreakGlass is null)
+                if (!gateDecision.IsDenied)
                 {
-                    Timed(tc, "rules", gateWatch);
+                    Timed(tc, gateDecision.BreakGlass is null ? "rules" : "break_glass", gateWatch);
                 }
 
                 // Epic 43 F11 — one durable row per decision the break-glass
@@ -655,7 +706,6 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     }
 
                     rejectedToolCalls[tc.Id] = ComposeDenialMessage(tc.ToolName, gateDecision);
-                    Timed(tc, "person", gateWatch);
 
                     // No cover — mint (idempotently) the pending ask a person
                     // decides on, so ONE approval covers the rest of the run.
@@ -686,6 +736,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                                 pending?.Id, ask)
                                 .ConfigureAwait(false);
                         }
+                        Timed(tc, "asked", gateWatch);
+                    }
+                    else
+                    {
+                        Timed(tc, "refused", gateWatch);
                     }
 
                     // A denial under enforcement is never swallowed silently
@@ -998,12 +1053,14 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
 
             // The answers' records, written after the tools ran (see deferredRecords), and how
             // long each answer took. Awaited here so the turn never ends with a record unwritten.
-            if (gateTimes.Count > 0 && _actionGateEvents is not null)
+            // A timing row only for a known tenant: it names tools and must stay in the tenant's stream.
+            if (gateTimes.Count > 0 && _actionGateEvents is not null && trailContext?.TenantId is Guid timingTenant)
             {
                 deferredRecords.Add(_actionGateEvents.EmitDecisionsTimedAsync(
-                    trailContext?.TenantId, workflowInstanceId, trailContext?.Role, step + 1, gateTimes));
+                    timingTenant, workflowInstanceId, trailContext.Role, step + 1, gateTimes));
             }
             await Task.WhenAll(deferredRecords).ConfigureAwait(false);
+            deferredRecords.Clear();
 
             turnSw.Stop();
             _logger?.LogInformation(

@@ -299,6 +299,7 @@ public class ToolApprovalRecordTests
         allowAll.Setup(g => g.Evaluate(It.IsAny<string>(), It.IsAny<string?>()))
             .Returns(new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed,
                 new ActionKey(ActionNamespace.Tool, "shell_execute"), 30, 70, "at-or-above-min-autonomy"));
+        allowAll.Object.Evaluate("warm-up", null); // the mock's first call pays its own set-up
         var runner = NewRunner(handler, allowAll.Object, new ActionGateEventsService(events),
             new ToolLoopAuthorizationBroker(new CapturingLedger(), new FixedPrincipalResolver(TenantId, null)), tool);
 
@@ -341,6 +342,52 @@ public class ToolApprovalRecordTests
             "the record is still written before the turn ends");
         events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.DecisionsTimedType)
             .Which.Data.Should().Contain("\"decidedBy\":\"memory\"");
+    }
+
+    [Test]
+    public async Task ARememberedAllow_WhoseRecordFails_StillFailsTheRun_AfterTheCall()
+    {
+        var key = ApprovalShape.For("tool:shell_execute", "shell_execute", NpmTest("20"), "below-min-autonomy").Key!;
+        var events = new RecordingEventRepository { ThrowOnTypes = { ActionGateEventsService.AnsweredFromMemoryType } };
+        var tool = new RecordingTool("shell_execute");
+        var runner = NewRunner(
+            new SequencedHandler(ToolUse(("tc-1", "shell_execute", NpmTest("5"))), EndTurn("done")),
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"), new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(new CapturingLedger(), new FixedPrincipalResolver(TenantId, null),
+                memory: new FakeMemory { Entry = Entry(key, "allow") }),
+            tool);
+
+        var act = () => runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        await act.Should().ThrowAsync<InvalidOperationException>("an allow with no record of why is not let through quietly");
+        tool.Calls.Should().Be(1, "the answer came first");
+    }
+
+    [Test]
+    public async Task ARunThatFailsMidTurn_StillWritesTheRecordsItStarted()
+    {
+        var key = ApprovalShape.For("tool:shell_execute", "shell_execute", NpmTest("20"), "below-min-autonomy").Key!;
+        var events = new RecordingEventRepository { DelayMs = 200 };
+        // The first call is answered from memory (its record starts); the ledger then fails on the second.
+        var ledger = new CapturingLedger { ThrowOnConsumeCall = 2 };
+        var runner = NewRunner(
+            new SequencedHandler(ToolUse(("tc-1", "shell_execute", NpmTest("5")), ("tc-2", "shell_execute", NpmTest("6"))), EndTurn("done")),
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"), new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(ledger, new FixedPrincipalResolver(TenantId, null),
+                memory: new FakeMemory { Entry = Entry(key, "allow") }),
+            new RecordingTool("shell_execute"));
+
+        var act = () => runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("*ledger down*");
+        events.Appended.Should().Contain(e => e.Type == ActionGateEventsService.AnsweredFromMemoryType,
+            "the record started before the failure is awaited before the run ends");
     }
 
     [Test]
@@ -628,11 +675,13 @@ public class ToolApprovalRecordTests
         public bool ThrowOnRequest { get; init; }
         public List<string> Targets { get; } = new();
         public int ConsumeCalls { get; private set; }
+        public int ThrowOnConsumeCall { get; init; }
 
         public Task<ActionAuthorization?> TryConsumeAsync(Guid? tenantId, Guid? userId, string correlationId,
             string actionKeyWire, CancellationToken ct = default)
         {
             ConsumeCalls++;
+            if (ConsumeCalls == ThrowOnConsumeCall) throw new InvalidOperationException("ledger down");
             return Task.FromResult<ActionAuthorization?>(null);
         }
 

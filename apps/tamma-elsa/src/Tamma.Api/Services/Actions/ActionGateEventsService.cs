@@ -76,8 +76,10 @@ public sealed class ActionGateEventsService
 
     /// <summary>
     /// How long each tool-call answer of one model turn took and who gave it: <c>rules</c>
-    /// (at or below the dial), <c>grant</c>, <c>memory</c> or <c>person</c> (an ask was raised).
-    /// One row per turn with at least one gated call; written after the tools ran.
+    /// (the dial allows it), <c>break_glass</c> (allowed on shipped defaults), <c>grant</c>,
+    /// <c>memory</c>, <c>asked</c> (refused to the model and a person was asked) or
+    /// <c>refused</c> (refused with no ask). One row per turn with at least one gated call and
+    /// a known tenant; written after the tools ran, so it can be later than the tool rows.
     /// </summary>
     public const string DecisionsTimedType = "ACTION.GATE.DECISIONS_TIMED";
 
