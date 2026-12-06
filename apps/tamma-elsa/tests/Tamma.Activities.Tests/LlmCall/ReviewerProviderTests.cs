@@ -1,0 +1,59 @@
+using FluentAssertions;
+using NUnit.Framework;
+using Tamma.Activities.LlmCall;
+using Tamma.ElsaServer.Workflows.Helpers;
+
+namespace Tamma.Activities.Tests.LlmCall;
+
+/// <summary>
+/// Reviews on another provider than the author (port of Desktop #503): the chain order a reviewer
+/// tries, and the record of which provider reviewed.
+/// </summary>
+[TestFixture]
+public class ReviewerProviderTests
+{
+    [Test]
+    public void TheAuthorsProvider_MovesToTheEnd_AndNothingIsDropped()
+    {
+        LlmProviderChainHelper.PreferOtherThan(new[] { "anthropic", "openai", "openrouter" }, "Anthropic")
+            .Should().Equal("openai", "openrouter", "anthropic");
+        LlmProviderChainHelper.PreferOtherThan(new[] { "anthropic", "openai" }, "")
+            .Should().Equal("anthropic", "openai");
+        LlmProviderChainHelper.PreferOtherThan(new[] { "anthropic" }, "anthropic")
+            .Should().Equal("anthropic");
+    }
+
+    [Test]
+    public void AReviewOnAnotherProvider_IsRecordedAsIndependent()
+    {
+        var evt = RecordReviewerProviderActivity.Build("anthropic", "openai", new[] { "openai", "anthropic" },
+            "7d1f6a52-3a51-4a5e-9a52-0b8d1d1a7c01", "issue-1", "architect");
+
+        evt.EventType.Should().Be(ReviewerProviderEvents.Recorded);
+        evt.Data["independent"].Should().Be(true);
+        evt.Data["sameProviderFallback"].Should().Be(false);
+        evt.Status.Should().Be("info");
+        evt.Tags!["tenantId"].Should().Be("7d1f6a52-3a51-4a5e-9a52-0b8d1d1a7c01");
+    }
+
+    [Test]
+    public void AReviewOnTheAuthorsProvider_IsRecordedAsSameProviderFallback()
+    {
+        var onlyOne = RecordReviewerProviderActivity.Build("anthropic", "anthropic", new[] { "anthropic" }, null, null, "architect");
+        onlyOne.Data["sameProviderFallback"].Should().Be(true);
+        onlyOne.Data["independent"].Should().Be(false);
+        onlyOne.Data["otherProviderEnabled"].Should().Be(false, "the tenant has no other provider");
+        onlyOne.Status.Should().Be("warning");
+
+        var othersFailed = RecordReviewerProviderActivity.Build("anthropic", "anthropic", new[] { "openai", "anthropic" }, null, null, "architect");
+        othersFailed.Data["otherProviderEnabled"].Should().Be(true, "another provider was tried and failed");
+    }
+
+    [Test]
+    public void TheProduceResult_GivesTheAuthorsProvider()
+    {
+        DocumentLifecycleHelper.ReadProviderUsed(new Dictionary<string, object> { ["providerUsed"] = "openai" }).Should().Be("openai");
+        DocumentLifecycleHelper.ReadProviderUsed(new Dictionary<string, object>()).Should().Be("");
+        DocumentLifecycleHelper.ReadProviderUsed(null).Should().Be("");
+    }
+}

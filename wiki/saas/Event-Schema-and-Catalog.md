@@ -269,6 +269,7 @@ The generic document lifecycle (`produce → validate → review → revise → 
 | `AgentDispatchEventTypes` | `AGENT_DISPATCH.RUN_TRIGGERED.SUCCESS/FAILED`, `AGENT_DISPATCH.RUN_POLLED.SUCCESS/FAILED`, `AGENT_DISPATCH.RESULTS_COLLECTED.SUCCESS/FAILED` |
 | Agent registry (inline) | `AGENT.CREATED.SUCCESS`, `AGENT.ARCHIVED.SUCCESS`, `AGENT_CONFIG.UPDATED.SUCCESS`, `AGENT.VERSION_PUBLISHED.SUCCESS`, `AGENT.DISPATCH.SUCCESS/FAILED` |
 | `BillingModeEvents` | `LLM.CALL.SUCCESS`, `LLM.CALL.FAILED`, `BILLING.MODE.MISMATCH` |
+| `ReviewerProviderEvents` (`Tamma.Activities/LlmCall`) | `REVIEW.REVIEWER_PROVIDER.RECORDED`: which provider ran a document reviewer's `llm-call` against the author's provider (`independent`, `sameProviderFallback`). See [Document Lifecycle](Workflow-Document-Lifecycle#the-reviewer-avoids-the-authors-provider) |
 | LLM resolve (inline) | `LLM.PROMPT.RESOLVE`, `LLM.CONVENTIONS.RESOLVE`, `LLM.CONCURRENCY.CHECK` (+ `*.NO_ROW` / `*.REGISTRY_UNAVAILABLE` variants) |
 
 > **On "BYOK":** there is no `PRICING.BYOK.*` event type. BYOK is represented as the **`billing_mode` tag** (`byok` vs `platform`) on `LLM.CALL.*`, plus `PROVIDER_KEY.CHANGED.SUCCESS` when a tenant sets/clears its own key. Metering splits billable from non-billable off that tag with no join.

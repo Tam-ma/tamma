@@ -490,6 +490,8 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 ["issueId"] = issueId.Get(ctx) ?? "",
                 ["correlationId"] = correlationId.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                // The reviewer avoids the provider that wrote this draft (Desktop #503).
+                ["avoidProvider"] = DocumentLifecycleHelper.ReadProviderUsed(produceResult.Get(ctx)),
                 ["acceptanceRulesJson"] = AcceptanceRulesJson.Serialize(
                     DocumentLifecycleHelper.Deserialize(stateJson.Get(ctx)).Rules.Rules),
             }),

@@ -87,6 +87,12 @@ public static class DocumentLifecycleHelper
     // ====================================================================
 
     /// <summary>Serialize the state to the ONE workflow variable JSON.</summary>
+    /// <summary>The provider that wrote the draft, from the producer's llm-call result (<c>providerUsed</c>); "" when unknown.</summary>
+    public static string ReadProviderUsed(IDictionary<string, object>? produceResult)
+        => produceResult is not null && produceResult.TryGetValue("providerUsed", out var v) && v is not null
+            ? (v is System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.String } e ? e.GetString() ?? "" : v.ToString() ?? "")
+            : "";
+
     public static string Serialize(LifecycleState state) =>
         JsonSerializer.Serialize(state, DocumentJson.Options);
 
