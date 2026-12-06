@@ -27,7 +27,7 @@ public class RunnerContractTests
     private const string PersistCredentials =
         "persist-credentials: ${{ !contains(fromJSON('[\"review\",\"security-scan\",\"resolve-conflicts\",\"deps-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task) }}";
     private const string PushSkip =
-        "if: always() && steps.agent.outcome == 'success' && !contains(fromJSON('[\"review\",\"security-scan\",\"deps-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task)";
+        "if: always() && (steps.agent.outcome == 'success' || steps.agent.outcome == 'failure') && !contains(fromJSON('[\"review\",\"security-scan\",\"deps-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]'), inputs.task)";
 
     /// <summary>The runner's home, relative to the apps/tamma-elsa root.</summary>
     private const string RunnerDir = "runner/github-actions";
@@ -274,6 +274,121 @@ public class RunnerContractTests
 
         artifact!.Success.Should().BeFalse();
         artifact.Hygiene.Should().Be(new AgentHygieneReceipt("git-commit-push", "hygiene-check", "secret-staged", "blocked-secret", 2));
+    }
+
+    [TestCase("quota_exhausted", "quota_exhausted")]
+    [TestCase("rate_limited", "rate_limited")]
+    [TestCase("model_unavailable", "model_unavailable")]
+    [TestCase("agent_failed", "agent_failed")]
+    [TestCase("something_else", null)]
+    public void FailureKind_ParsesOnlyTheKnownWords(string written, string? read)
+    {
+        var json = ReadRunnerFile("result.example.json")
+            .Replace("\"success\": true", "\"success\": false")
+            .Replace("\"failure_kind\": null", $"\"failure_kind\": \"{written}\"");
+
+        AgentResultArtifactParser.ParseResultJson(json)!.FailureKind.Should().Be(read);
+    }
+
+    [Test]
+    public void GoldenFixture_HasNoFailureKind()
+        => AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.FailureKind.Should().BeNull();
+
+    // ================================================================
+    // Port of tamma-desktop #539 — a run stopped by a provider limit keeps its work
+    // ================================================================
+
+    private static string FailureKindOf(string? errorResult, string stderr)
+    {
+        var dir = Directory.CreateTempSubdirectory("tamma-failure-kind-");
+        try
+        {
+            var output = Path.Combine(dir.FullName, "agent-output.json");
+            var errors = Path.Combine(dir.FullName, "agent-stderr.txt");
+            File.WriteAllText(output, errorResult is null
+                ? JsonSerializer.Serialize(new { type = "result", is_error = false, result = "Hit the rate limit handler in src/limits.ts; usage limit tests pass." })
+                : JsonSerializer.Serialize(new { type = "result", is_error = true, result = errorResult }));
+            File.WriteAllText(errors, stderr);
+
+            var psi = new System.Diagnostics.ProcessStartInfo("bash")
+            {
+                WorkingDirectory = dir.FullName,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            foreach (var a in new[] { RunnerPath("scripts", "run-claude-code.sh"), "--failure-kind", output, errors })
+                psi.ArgumentList.Add(a);
+            psi.Environment["TAMMA_DIR"] = dir.FullName;
+
+            using var proc = System.Diagnostics.Process.Start(psi)!;
+            var stdout = proc.StandardOutput.ReadToEndAsync();
+            var stderrTask = proc.StandardError.ReadToEndAsync();
+            proc.WaitForExit(30_000).Should().BeTrue();
+            proc.ExitCode.Should().Be(0, stderrTask.Result);
+            return stdout.Result.Trim();
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
+    [TestCase("Claude AI usage limit reached|1767225600", "", "quota_exhausted")]
+    [TestCase("Credit balance is too low", "", "quota_exhausted")]
+    [TestCase(null, "API Error: 429 {\"type\":\"error\",\"error\":{\"type\":\"rate_limit_error\"}}", "rate_limited")]
+    [TestCase("API Error: 529 Overloaded", "", "rate_limited")]
+    [TestCase("API Error: 404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: claude-x\"}}", "", "model_unavailable")]
+    [TestCase("The model claude-x is not available on your plan", "", "model_unavailable")]
+    [TestCase("5-hour limit reached ∙ resets 3pm", "", "quota_exhausted")]
+    [TestCase("You've hit your limit", "", "quota_exhausted")]
+    [TestCase("There's an issue with the selected model (claude-x). It may not exist or you may not have access to it.", "", "model_unavailable")]
+    [TestCase("Tests failed in src/app.test.ts", "", "agent_failed")]
+    [TestCase("The tests for the data model were not found in the repo", "", "agent_failed")]
+    [TestCase("Request timed out after 429ms", "", "agent_failed")]
+    [TestCase(null, "", "agent_failed")]
+    public void FailureKind_IsReadFromTheErrorText(string? errorResult, string stderr, string expected)
+    {
+        RequireJq();
+        FailureKindOf(errorResult, stderr).Should().Be(expected);
+    }
+
+    [Test]
+    public void InstallCheckFallbackResult_HasTheContractKeys()
+    {
+        // The commit step's install-check fallback writes result.json by hand; it must
+        // carry the same keys as collect-results.sh.
+        var yaml = ReadRunnerFile("tamma-agent.yml");
+        var start = yaml.IndexOf("# The install check failed.", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0);
+        var open = yaml.IndexOf("'{", start, StringComparison.Ordinal);
+        var close = yaml.IndexOf("}'", open, StringComparison.Ordinal);
+        var keys = Regex.Matches(yaml[(open + 2)..close], @"(?<![\w""$])([a-z_]+):")
+            .Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
+
+        var script = ReadRunnerFile("scripts", "collect-results.sh");
+        var expected = Regex.Match(script, "TAMMA_RESULT_KEYS=\"([^\"]+)\"").Groups[1].Value
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        keys.Should().BeEquivalentTo(expected);
+    }
+
+    [Test]
+    public void Workflow_PushesPartialWork_OnlyForAProviderLimit_AndNeverForAConflictResolution()
+    {
+        var yaml = ReadRunnerFile("tamma-agent.yml");
+        yaml.Should().Contain("steps.agent.outcome == 'success' || steps.agent.outcome == 'failure'",
+            "the commit step runs after a failed agent so a provider-limit stop can keep its work");
+        yaml.Should().Contain("quota_exhausted|rate_limited|model_unavailable) PARTIAL=\"$kind\" ;;");
+        yaml.Should().Contain("Tamma-Partial: ${PARTIAL}");
+
+        var partial = yaml.IndexOf("PARTIAL=\"\"", StringComparison.Ordinal);
+        var otherFailure = yaml.IndexOf("nothing is committed or pushed.\"; exit 0", StringComparison.Ordinal);
+        var conflicts = yaml.IndexOf("A conflict resolution that did not finish is never pushed.", StringComparison.Ordinal);
+        partial.Should().BeGreaterThan(0);
+        var add = yaml.IndexOf("git add -A", partial, StringComparison.Ordinal);
+        otherFailure.Should().BeGreaterThan(partial);
+        conflicts.Should().BeGreaterThan(partial);
+        add.Should().BeGreaterThan(otherFailure, "any other failure stops before anything is staged");
+        add.Should().BeGreaterThan(conflicts, "an unfinished conflict resolution stops before anything is staged");
     }
 
     [Test]

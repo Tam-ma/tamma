@@ -180,6 +180,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             ReviewComments = review?.Comments,
             SecurityScanJson = scan?.ToJson(),
             ReportJson = unusable is null ? artifact?.Report : null,
+            FailureKind = agentSuccess ? null : artifact?.FailureKind,
             CorrelationId = request.CorrelationId,
         };
     }

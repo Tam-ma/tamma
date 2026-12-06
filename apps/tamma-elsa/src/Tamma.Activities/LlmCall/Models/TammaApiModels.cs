@@ -778,6 +778,7 @@ public sealed record AgentRunResultsApiResponse
     [JsonPropertyName("reviewComments")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.ReviewVerdictComment>? ReviewComments { get; init; }
     [JsonPropertyName("securityScanJson")] public string? SecurityScanJson { get; init; }
     [JsonPropertyName("reportJson")] public string? ReportJson { get; init; }
+    [JsonPropertyName("failureKind")] public string? FailureKind { get; init; }
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("platformStatusCode")] public int? PlatformStatusCode { get; init; }
