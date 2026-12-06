@@ -80,9 +80,9 @@ env:
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '96d1294b6d1ed95390a56d7176ba88f4d7d3788bb40ecd66c66227a032cc4b4d'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '441066695fbbd20938c7d631c8811d7e55fc94a1473c978dd12bce6e8b00d53b'
   TAMMA_SHA256_RUN_SECURITY_SCAN: '43264e5fd8b0142a2e1367f1378e8b176e62125c6d9941dd2c71a300f831095f'
-  TAMMA_SHA256_COLLECT_RESULTS: 'fa357685aab4bced687313f3e9cfe9dc9346ca5d30ec92d22aac223aad6f7ce6'
+  TAMMA_SHA256_COLLECT_RESULTS: '0eb33fc32f3cbf09e9e8c3414d66b8acbc95fb202c16e2b3d246cf1663ed87cf'
   TAMMA_SHA256_CHECK_SECRET_PATHS: '938be3fa5c3b3c63bedb0ef0807b951dcd312d6387f9371829ae9d15a0d33576'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
@@ -201,7 +201,7 @@ jobs:
           set -euo pipefail
           # Git ignores only untracked paths. Refuse to write the prompt and plan
           # over tracked files or links before they can enter a commit.
-          scratch=("$TAMMA_DIR"/{plan.json,agent-config.json,plan-slice.json,role-prompt.md,INSTRUCTIONS.md,report.json})
+          scratch=("$TAMMA_DIR"/{plan.json,agent-config.json,plan-slice.json,role-prompt.md,INSTRUCTIONS.md,report.json,failure-kind})
           tracked="$(git ls-files -- "${scratch[@]}")" || exit 1
           if [ -n "$tracked" ] || [ -L "$TAMMA_DIR" ]; then
             echo "::error::The runner's prompt and plan files must be untracked scratch files."
@@ -214,7 +214,7 @@ jobs:
             fi
           done
           mkdir -p "$TAMMA_DIR"
-          rm -f "$TAMMA_DIR/hygiene.json" "$TAMMA_DIR/report.json"
+          rm -f "$TAMMA_DIR/hygiene.json" "$TAMMA_DIR/report.json" "$TAMMA_DIR/failure-kind"
 
           # Keep Tamma's scratch files out of the agent's commit. `git add -A`
           # runs later; .git/info/exclude hides these untracked files from it
@@ -643,6 +643,17 @@ jobs:
               echo "A conflict resolution that did not finish is never pushed."
               exit 0
             fi
+            # The agent step stopped before its own checks ran, so the debug-fix
+            # check runs here: partial work that deleted the plan's regression
+            # test is never pushed.
+            if [ "$(jq -r '.kind // ""' "$TAMMA_DIR/plan.json" 2>/dev/null)" = "debug-fix" ]; then
+              while IFS= read -r f; do
+                if [ -n "$f" ] && [ ! -e "$f" ]; then
+                  echo "The partial work deleted the regression test ${f}, so nothing is committed or pushed."
+                  exit 0
+                fi
+              done < <(jq -r '.regressionTestFiles // [] | .[] | strings' "$TAMMA_DIR/plan.json" 2>/dev/null)
+            fi
           fi
 
           git config user.name "tamma-agent[bot]"
@@ -736,7 +747,8 @@ jobs:
                 tamma_session_id: $session, files_changed: [], pr_number: null, commit_sha: "",
                 error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
                 agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
-                agent_version: null, review: null, security_scan: null, report: null, hygiene: null
+                agent_version: null, review: null, security_scan: null, report: null, hygiene: null,
+                failure_kind: null
               }' > "$TAMMA_DIR/result.json"
             exit 0
           fi

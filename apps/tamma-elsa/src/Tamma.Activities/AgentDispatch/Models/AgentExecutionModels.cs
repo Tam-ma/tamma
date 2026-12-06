@@ -213,8 +213,10 @@ public sealed record AgentResultArtifact(
 
 /// <summary>
 /// Why a runner's agent stopped (result.json <c>failure_kind</c>, port of tamma-desktop #539).
-/// The three provider limits mean the run's work so far was committed as partial
-/// (trailer <c>Tamma-Partial</c>) and pushed, so a later run continues from it.
+/// For the three provider limits the runner tries to commit the work so far as partial
+/// (trailer <c>Tamma-Partial</c>) and push it. It may not have: nothing changed, the secret
+/// check blocked it, the push failed, or the task never pushes partial work (a conflict
+/// resolution). Read the branch, not this word, to know what was pushed.
 /// </summary>
 public static class AgentFailureKinds
 {
@@ -234,7 +236,7 @@ public static class AgentFailureKinds
         _ => null,
     };
 
-    /// <summary>True for a provider limit: the run's work so far was pushed as partial.</summary>
+    /// <summary>True for a provider limit: the runner tried to push the work so far as partial.</summary>
     public static bool IsProviderLimit(string? value) => value is QuotaExhausted or RateLimited or ModelUnavailable;
 }
 

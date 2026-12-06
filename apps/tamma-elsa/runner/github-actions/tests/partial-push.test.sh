@@ -70,6 +70,26 @@ test "$(remote_head)" = "$partial"
 rm .env
 rm -f "$TAMMA_DIR/failure-kind"
 
+# A debug fix whose partial work deleted the plan's regression test: nothing pushed.
+printf 'test\n' > regression.test.txt
+git add regression.test.txt
+git commit -qm "add regression test"
+git push -q origin "$BRANCH_NAME"
+with_test="$(git rev-parse HEAD)"
+printf '{"kind":"debug-fix","regressionTestFiles":["regression.test.txt"]}' > "$TAMMA_DIR/plan.json"
+rm regression.test.txt
+printf 'four\n' > app.txt
+printf 'rate_limited\n' > "$TAMMA_DIR/failure-kind"
+AGENT_OUTCOME=failure bash "$work/commit"
+test "$(git rev-parse HEAD)" = "$with_test"
+test "$(remote_head)" = "$with_test"
+# The same debug fix with the test kept pushes its partial work.
+git checkout -q -- regression.test.txt
+AGENT_OUTCOME=failure bash "$work/commit"
+test "$(remote_head)" = "$(git rev-parse HEAD)"
+test "$(git rev-parse HEAD^)" = "$with_test"
+rm -f "$TAMMA_DIR/failure-kind" "$TAMMA_DIR/plan.json"
+
 # A successful agent: the usual commit, no partial marker.
 printf 'three\n' > app.txt
 AGENT_OUTCOME=success bash "$work/commit"

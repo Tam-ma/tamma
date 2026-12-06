@@ -73,6 +73,12 @@ printf 'quota_exhausted\n' > "${TAMMA_DIR}/failure-kind"
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (success + kind)"
 [ "$("$REAL_JQ" -r '.failure_kind' "$RESULT")" = "null" ] \
   || fail "failure_kind must be null when the agent succeeded"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=failure TAMMA_PUSH_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (quota + push failed)"
+case "$("$REAL_JQ" -r '.error_message' "$RESULT")" in
+  *"The partial work was not pushed.") : ;;
+  *) fail "a failed partial push was not reported" ;;
+esac
 printf 'something_else' > "${TAMMA_DIR}/failure-kind"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
   TAMMA_AGENT_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (unknown kind)"

@@ -382,15 +382,19 @@ error answer and the CLI's stderr, never a good answer) and writes one word to
 
 | `failure_kind` | When | What is pushed |
 |---|---|---|
-| `quota_exhausted` | the usage limit or credits are used up | the work so far, as partial |
-| `rate_limited` | a rate limit or an overloaded provider (429, 529) | the work so far, as partial |
-| `model_unavailable` | the model is not available to the key | the work so far, as partial |
+| `quota_exhausted` | the usage limit or credits are used up | the work so far, as partial, if it passes the checks |
+| `rate_limited` | a rate limit or an overloaded provider (429, 529) | the work so far, as partial, if it passes the checks |
+| `model_unavailable` | the model is not available to the key | the work so far, as partial, if it passes the checks |
 | `agent_failed` | any other failure | nothing |
 
 A partial commit is `tamma(<task>): issue #<n> (partial: stopped at <kind>)` with
 the trailers `Tamma-Session` and `Tamma-Partial: <kind>`. It goes through the same
-secret-file check as any commit. A conflict resolution (`task=resolve-conflicts`)
-that did not finish is never pushed. The run still fails, and `result.json`
+secret-file check as any commit, and a debug fix (`debug-fix` plan) that deleted
+the plan's regression test is not pushed. A conflict resolution
+(`task=resolve-conflicts`) that did not finish is never pushed. Only the script
+writes `.tamma/failure-kind`: it removes whatever the agent left there. So
+`failure_kind` says why the agent stopped, not that anything was pushed; when
+the push fails, the error message says so. The run still fails, and `result.json`
 carries `failure_kind` (null when the agent succeeded) so Tamma knows why.
 
 ## History

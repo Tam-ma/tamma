@@ -95,7 +95,7 @@ A plan can ask the agent to write `.tamma/report.json`. The runner passes it bac
 
 ## Why a run's agent stopped
 
-A failed run's `result.json` carries `failure_kind`: `quota_exhausted`, `rate_limited` or `model_unavailable` (a provider limit; the work so far was pushed as a partial commit) or `agent_failed` (anything else; nothing was pushed). It is null when the agent succeeded, and an unknown word reads as null. `WaitForAgentRunActivity` exposes it as `FailureKind`. See [Git Commit Push](Workflow-Git-Commit-Push) for the partial commit (runner 1.10.0+).
+A failed run's `result.json` carries `failure_kind`: `quota_exhausted`, `rate_limited` or `model_unavailable` (a provider limit; the runner tries to push the work so far as a partial commit) or `agent_failed` (anything else; nothing was pushed). It is null when the agent succeeded, and an unknown word reads as null. `WaitForAgentRunActivity` exposes it as `FailureKind`. See [Git Commit Push](Workflow-Git-Commit-Push) for the partial commit (runner 1.10.0+).
 
 ## Role and action on a run
 

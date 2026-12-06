@@ -159,6 +159,14 @@ if [ "$AGENT_OUTCOME" != "success" ] && [ -f "${TAMMA_DIR}/failure-kind" ]; then
     (*) FAILURE_KIND="" ;;
   esac
 fi
+# A provider-limit stop tries to push its work as partial; say when that push failed.
+case "$FAILURE_KIND" in
+  (quota_exhausted|rate_limited|model_unavailable)
+    if [ "$PUSH_OUTCOME" = "failure" ]; then
+      ERROR_MESSAGE="${ERROR_MESSAGE:+${ERROR_MESSAGE} }The partial work was not pushed."
+    fi
+    ;;
+esac
 
 # remote_head_unchanged <what> <result-word>: a review's verdict and a scan's
 # report are for one commit. The branch head on the remote must still be the

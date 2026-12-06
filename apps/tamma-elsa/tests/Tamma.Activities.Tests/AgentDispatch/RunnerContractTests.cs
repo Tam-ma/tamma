@@ -339,7 +339,12 @@ public class RunnerContractTests
     [TestCase("API Error: 529 Overloaded", "", "rate_limited")]
     [TestCase("API Error: 404 {\"type\":\"error\",\"error\":{\"type\":\"not_found_error\",\"message\":\"model: claude-x\"}}", "", "model_unavailable")]
     [TestCase("The model claude-x is not available on your plan", "", "model_unavailable")]
+    [TestCase("5-hour limit reached ∙ resets 3pm", "", "quota_exhausted")]
+    [TestCase("You've hit your limit", "", "quota_exhausted")]
+    [TestCase("There's an issue with the selected model (claude-x). It may not exist or you may not have access to it.", "", "model_unavailable")]
     [TestCase("Tests failed in src/app.test.ts", "", "agent_failed")]
+    [TestCase("The tests for the data model were not found in the repo", "", "agent_failed")]
+    [TestCase("Request timed out after 429ms", "", "agent_failed")]
     [TestCase(null, "", "agent_failed")]
     public void FailureKind_IsReadFromTheErrorText(string? errorResult, string stderr, string expected)
     {
@@ -348,11 +353,22 @@ public class RunnerContractTests
     }
 
     [Test]
-    public void FailureKind_IgnoresAGoodAnswerThatMentionsLimits()
+    public void InstallCheckFallbackResult_HasTheContractKeys()
     {
-        RequireJq();
-        // The success-shaped answer in FailureKindOf mentions "rate limit" and "usage limit".
-        FailureKindOf(null, "").Should().Be("agent_failed");
+        // The commit step's install-check fallback writes result.json by hand; it must
+        // carry the same keys as collect-results.sh.
+        var yaml = ReadRunnerFile("tamma-agent.yml");
+        var start = yaml.IndexOf("# The install check failed.", StringComparison.Ordinal);
+        start.Should().BeGreaterThan(0);
+        var open = yaml.IndexOf("'{", start, StringComparison.Ordinal);
+        var close = yaml.IndexOf("}'", open, StringComparison.Ordinal);
+        var keys = Regex.Matches(yaml[(open + 2)..close], @"(?<![\w""$])([a-z_]+):")
+            .Select(m => m.Groups[1].Value).ToHashSet(StringComparer.Ordinal);
+
+        var script = ReadRunnerFile("scripts", "collect-results.sh");
+        var expected = Regex.Match(script, "TAMMA_RESULT_KEYS=\"([^\"]+)\"").Groups[1].Value
+            .Split(' ', StringSplitOptions.RemoveEmptyEntries).ToHashSet(StringComparer.Ordinal);
+        keys.Should().BeEquivalentTo(expected);
     }
 
     [Test]

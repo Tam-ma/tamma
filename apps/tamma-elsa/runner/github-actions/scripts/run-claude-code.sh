@@ -178,11 +178,14 @@ failure_kind() {
     text="${text}
 $(tail -c 4000 "$errors")"
   fi
-  if printf '%s' "$text" | grep -Eqi 'usage limit|credit balance|insufficient_quota|out of (usage|credits?)|(daily|weekly|monthly|session|spend|plan) limit|add [0-9]+ credits'; then
+  # A model id holds a digit or a dash (claude-sonnet-4, gpt-4o), so "the data
+  # model were not found" is not a missing model; a status code stands alone, so
+  # "429ms" is not one.
+  if printf '%s' "$text" | grep -Eqi 'usage limit|credit balance|insufficient_quota|out of (usage|credits?)|(daily|weekly|monthly|session|spend|plan) limit|[0-9]+-hour limit|hit your limit|add [0-9]+ credits'; then
     echo quota_exhausted
-  elif printf '%s' "$text" | grep -Eqi 'not_found_error|model[^.]{0,80}(not found|does not exist|not available|unavailable|not supported)'; then
+  elif printf '%s' "$text" | grep -Eqi "not_found_error|model_not_found|selected model|model:? ?[\"'(]?[a-z0-9._:/]*[0-9-][a-z0-9._:/-]*[\"')]? (is |was )?(not found|does not exist|not available|unavailable|not supported)"; then
     echo model_unavailable
-  elif printf '%s' "$text" | grep -Eqi 'rate[ _-]?limit|too many requests|overloaded|(^|[^0-9])(429|529)([^0-9]|$)'; then
+  elif printf '%s' "$text" | grep -Eqi 'rate[ _-]?limit|too many requests|overloaded|(^|[^0-9a-z.])(429|529)([^0-9a-z]|$)'; then
     echo rate_limited
   else
     echo agent_failed
@@ -239,7 +242,16 @@ fi
 AGENT_HOME="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-agent-home.XXXXXX")" \
   || fail 70 "Could not create a private agent home under the runner temp directory."
 chmod 700 "$AGENT_HOME"
-trap 'rm -rf "$AGENT_HOME"' EXIT
+# AGENT_STDERR_UNLOGGED: the CLI's stderr file while it is not yet in the log,
+# so a run killed mid-agent (step timeout, cancel) still logs it.
+AGENT_STDERR_UNLOGGED=""
+on_exit() {
+  if [ -n "$AGENT_STDERR_UNLOGGED" ] && [ -f "$AGENT_STDERR_UNLOGGED" ]; then
+    cat "$AGENT_STDERR_UNLOGGED" >> "$LOG" 2>/dev/null || true
+  fi
+  rm -rf "$AGENT_HOME"
+}
+trap on_exit EXIT
 export CLAUDE_CONFIG_DIR="$AGENT_HOME"
 # The CLI's own temp files (background shells, tool output) and caches go in
 # the same private folder, not in a /tmp or ~/.cache shared with other runs.
@@ -317,8 +329,10 @@ esac
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
 # The CLI's stderr on its own, so the failure kind reads the CLI's errors and
-# not the install output above; it is appended to the log after the run.
+# not the install output above; it is appended to the log after the run (or on
+# exit, if the run is killed first).
 AGENT_STDERR="${TAMMA_DIR}/agent-stderr.txt"
+AGENT_STDERR_UNLOGGED="$AGENT_STDERR"
 set +e
 # The prompt arrives on stdin: INSTRUCTIONS.md carries an untrusted plan slice
 # and can exceed the OS argument limit.
@@ -326,7 +340,11 @@ claude --print --output-format json "${CLAUDE_ARGS[@]}" \
   < "${TAMMA_DIR}/INSTRUCTIONS.md" > "$OUTPUT_JSON" 2> "$AGENT_STDERR"
 AGENT_EXIT=$?
 cat "$AGENT_STDERR" >> "$LOG" 2>/dev/null
+AGENT_STDERR_UNLOGGED=""
 set -e
+# The agent can write anywhere in the workspace: only this script decides the
+# failure kind, so whatever the agent left there is removed.
+rm -f "${TAMMA_DIR}/failure-kind"
 
 # Token accounting is best-effort: a missing/unparseable usage block must not
 # fail a run that produced good code.

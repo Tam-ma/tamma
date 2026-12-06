@@ -85,10 +85,11 @@ The GitHub Actions runner commits only when its agent succeeded, with one except
 
 - the commit message ends `(partial: stopped at <kind>)` and carries the trailer `Tamma-Partial: <kind>`;
 - the secret-file check runs first, as for any commit;
+- a debug fix whose partial work deleted the plan's regression test is not pushed;
 - a conflict resolution that did not finish is never pushed;
 - any other agent failure (`agent_failed`) commits nothing.
 
-The run still counts as failed. `result.json` carries `failure_kind`, and `WaitForAgentRunActivity` exposes it as `FailureKind` (null when the agent succeeded).
+The run still counts as failed. `result.json` carries `failure_kind`, and `WaitForAgentRunActivity` exposes it as `FailureKind` (null when the agent succeeded). It says why the agent stopped, not that anything was pushed: nothing may have changed, a check may have blocked the commit, or the push may have failed (the error message then says so).
 
 ---
 
