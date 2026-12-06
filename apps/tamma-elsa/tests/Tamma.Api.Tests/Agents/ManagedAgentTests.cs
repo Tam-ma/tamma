@@ -422,6 +422,51 @@ public class ManagedAgentTests
         AssertExactlyOneTerminalFailed();
     }
 
+    // Port of tamma-desktop #540 (P0 #1): an empty reply is a failed call, never a success.
+    [TestCase("")]
+    [TestCase("   ")]
+    [TestCase("{}")]
+    [TestCase("```\n```")]
+    public async Task RunAsync_EmptyReplyWithNoToolActivity_FailsWith_EmptyReply_SoTheNextProviderIsTried(string text)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerSuccess(inTok: 40, outTok: 12, text: text);
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(AgentRunFailureCodes.EmptyReply);
+        run.FailureReason.Should().Be("provider completed with an empty reply");
+        // A non-transient status: the engine does not re-ask the same provider; it moves on.
+        run.HttpStatusCode.Should().Be(AgentRunFailureCodes.EmptyReplyHttpStatus);
+        run.InputTokens.Should().Be(40, "the spend is still recorded");
+        AssertExactlyOneTerminalFailed();
+    }
+
+    [Test]
+    public async Task RunAsync_EmptyFinalReplyAfterToolCalls_Completes()
+    {
+        // The work was done through tools; a model that then says nothing still did it.
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SuccessLoop(30, 10, "") with { Turns = 3 });
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeTrue();
+    }
+
     [Test]
     public async Task RunAsync_ResolverThrowsNoEnabledDefault_FailsWith_AgentUnresolved_NonRetryable()
     {
