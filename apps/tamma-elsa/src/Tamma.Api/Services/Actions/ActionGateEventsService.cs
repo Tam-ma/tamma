@@ -57,6 +57,20 @@ public sealed class ActionGateEventsService
     /// </summary>
     public const string BreakGlassBypassType = "ACTION.GATE.BREAK_GLASS_BYPASS";
 
+    /// <summary>
+    /// A denied tool call asked a person for approval (ported from Tamma Desktop's approval
+    /// record, tamma-desktop #552). Carries what was asked (the command with secrets hidden),
+    /// the step, the role, the dial, the level the action needs and the gate's reason, tagged
+    /// with the authorization id so the answer joins it.
+    /// </summary>
+    public const string ApprovalRequestedType = "ACTION.GATE.APPROVAL_REQUESTED";
+
+    /// <summary>
+    /// A person answered an approval request, granted or denied. Carries who answered and
+    /// how long the ask waited (request to answer, in milliseconds).
+    /// </summary>
+    public const string AuthorizationDecidedType = "ACTION.GATE.AUTHORIZATION_DECIDED";
+
     private readonly IEventRepository _events;
     private readonly ILogger<ActionGateEventsService>? _logger;
 
@@ -370,6 +384,82 @@ public sealed class ActionGateEventsService
         if (userId is Guid u) tags["userId"] = u.ToString();
         return AppendAsync(AuthorizationDeniedType, tenantId, tags,
             new Dictionary<string, object?>(), mustNotSwallow: false);
+    }
+
+    /// <summary>
+    /// Record one approval request from the tool loop against the pending authorization it
+    /// opened (<see cref="ApprovalRequestedType"/>), once per pending row in a run. Written
+    /// without an authorization id when the ledger could not open the row. Swallowing: the
+    /// denial itself is already rejected and logged.
+    /// </summary>
+    public Task EmitApprovalRequestedAsync(
+        Guid? tenantId, Guid? userId, Guid? authorizationId, Agents.ToolApprovalAsk ask)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+        var tags = new Dictionary<string, string?>
+        {
+            ["actionKey"] = ask.ActionKey,
+            ["correlationId"] = ask.CorrelationId,
+            ["seam"] = "tool-loop",
+        };
+        // No id when the ledger could not open the pending row: the ask is still recorded.
+        if (authorizationId is Guid id) tags["authorizationId"] = id.ToString();
+        if (!string.IsNullOrWhiteSpace(ask.Role)) tags["role"] = ask.Role;
+        if (tenantId is Guid t) tags["tenantId"] = t.ToString();
+        if (userId is Guid u) tags["userId"] = u.ToString();
+        return AppendAsync(ApprovalRequestedType, tenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["tool"] = ask.ToolName,
+                ["command"] = ask.Shown,
+                ["turn"] = ask.Turn,
+                ["dial"] = ask.Dial,
+                ["minAutonomy"] = ask.MinAutonomy,
+                ["gateReason"] = ask.GateReason,
+                ["reason"] = ask.Reason,
+            },
+            mustNotSwallow: false);
+    }
+
+    /// <summary>
+    /// Record a person's answer to an authorization, joined to the ask by its id, with who
+    /// answered and the delay from request to answer (<see cref="AuthorizationDecidedType"/>).
+    /// </summary>
+    public Task EmitAuthorizationDecidedAsync(
+        Guid? tenantId, Guid? userId, ActionAuthorization row, Guid decidedByUserId,
+        string? decisionReason = null)
+    {
+        ArgumentNullException.ThrowIfNull(row);
+        var tags = new Dictionary<string, string?>
+        {
+            ["targetKey"] = row.TargetKey,
+            ["correlationId"] = row.CorrelationId,
+            ["authorizationId"] = row.Id.ToString(),
+            ["decidedByUserId"] = decidedByUserId.ToString(),
+            ["outcome"] = row.State,
+        };
+        if (tenantId is Guid t) tags["tenantId"] = t.ToString();
+        if (userId is Guid u) tags["userId"] = u.ToString();
+        long? delayMs = row.DecidedAtUtc is DateTime decidedAt
+            ? (long)Math.Max(0, (decidedAt - row.RequestedAtUtc).TotalMilliseconds)
+            : null;
+        return AppendAsync(AuthorizationDecidedType, tenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["outcome"] = row.State,
+                ["scope"] = row.Scope,
+                ["requestedAtUtc"] = row.RequestedAtUtc,
+                ["decidedAtUtc"] = row.DecidedAtUtc,
+                ["delayMs"] = delayMs,
+                ["autonomyLevelAtRequest"] = row.AutonomyLevelAtRequest,
+                // The person's own words. The ledger writes them over the row's reason
+                // (the ask), so the event is where both survive; the ask is on
+                // ACTION.GATE.APPROVAL_REQUESTED with the same authorization id.
+                ["decisionReason"] = string.IsNullOrWhiteSpace(decisionReason)
+                    ? null
+                    : Tamma.Core.Redaction.CredentialRedactor.Clean(decisionReason),
+            },
+            mustNotSwallow: false);
     }
 
     private static string SourceWire(ActionAssignmentSource source) => source switch

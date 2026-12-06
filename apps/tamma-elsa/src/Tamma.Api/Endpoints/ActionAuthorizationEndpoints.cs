@@ -224,6 +224,12 @@ public static class ActionAuthorizationEndpoints
             });
         }
 
+        // The answer, joined to its ask by the authorization id, with who answered and the
+        // delay (tamma-desktop #552). Both outcomes; the denied event below stays for the
+        // dashboards that already read it.
+        await events.EmitAuthorizationDecidedAsync(gp.TenantId, gp.UserId, row, actor, body.Reason)
+            .ConfigureAwait(false);
+
         if (!granted)
         {
             await events.EmitAuthorizationDeniedAsync(
