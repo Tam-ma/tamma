@@ -74,6 +74,15 @@ public sealed class ActionGateEventsService
     /// <summary>An above-the-dial tool call was answered from a person's remembered answer, with no ask.</summary>
     public const string AnsweredFromMemoryType = "ACTION.GATE.ANSWERED_FROM_MEMORY";
 
+    /// <summary>
+    /// How long each tool-call answer of one model turn took and who gave it: <c>rules</c>
+    /// (the dial allows it), <c>break_glass</c> (allowed on shipped defaults), <c>grant</c>,
+    /// <c>memory</c>, <c>asked</c> (refused to the model and a person was asked) or
+    /// <c>refused</c> (refused with no ask). One row per turn with at least one gated call and
+    /// a known tenant; written after the tools ran, so it can be later than the tool rows.
+    /// </summary>
+    public const string DecisionsTimedType = "ACTION.GATE.DECISIONS_TIMED";
+
     /// <summary>A person's answer was remembered for a request shape.</summary>
     public const string MemoryRememberedType = "APPROVAL.MEMORY.REMEMBERED";
 
@@ -511,6 +520,27 @@ public sealed class ActionGateEventsService
                 ["fromAuthorizationId"] = entry.FromAuthorizationId,
             },
             mustNotSwallow: entry.Decision == "allow");
+    }
+
+    /// <summary>One <see cref="DecisionsTimedType"/> row for a model turn. Swallowed on failure: timing only.</summary>
+    public Task EmitDecisionsTimedAsync(
+        Guid? tenantId, string correlationId, string? role, int turn, IReadOnlyList<Dictionary<string, object?>> decisions)
+    {
+        var tags = new Dictionary<string, string?>
+        {
+            ["correlationId"] = correlationId,
+            ["seam"] = "tool-loop",
+        };
+        if (!string.IsNullOrWhiteSpace(role)) tags["role"] = role;
+        if (tenantId is Guid t) tags["tenantId"] = t.ToString();
+        return AppendAsync(DecisionsTimedType, tenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["turn"] = turn,
+                ["decisions"] = decisions,
+                ["slowestMs"] = decisions.Select(d => d["decisionMs"] is double ms ? ms : 0).DefaultIfEmpty(0).Max(),
+            },
+            mustNotSwallow: false);
     }
 
     /// <summary>A person's answer was remembered, or a remembered answer was removed.</summary>

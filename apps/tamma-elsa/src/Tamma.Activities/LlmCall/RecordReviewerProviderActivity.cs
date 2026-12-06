@@ -1,5 +1,6 @@
 using Elsa.Extensions;
 using Elsa.Workflows;
+using Elsa.Workflows.Attributes;
 using Elsa.Workflows.Models;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.Core;
@@ -12,6 +13,10 @@ namespace Tamma.Activities.LlmCall;
 /// draft loaded on re-entry, whose author is not known). <c>providerChain</c> is the reviewer role's
 /// resolved chain in the order it was tried from, not the list of providers actually called.
 /// </summary>
+[Activity(
+    "Tamma.LlmCall",
+    "Record Reviewer Provider",
+    "Record which provider ran a reviewer's llm-call against the provider that wrote the document")]
 public class RecordReviewerProviderActivity : CodeActivity
 {
     public Input<string> AuthorProvider { get; set; } = new("");
