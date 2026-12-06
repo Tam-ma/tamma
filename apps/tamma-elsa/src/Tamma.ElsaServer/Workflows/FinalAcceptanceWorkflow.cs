@@ -360,7 +360,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 var criteria = CheckList(ctx);
                 var results = FinalAcceptance.ReadVerification(criteria, runCommentsJson.Get(ctx));
                 var po = FinalAcceptance.ReadDecision(ReadLlmResponse(llmResult.Get(ctx)));
-                var outcome = FinalAcceptance.Decide(results, po, canRevise.Get(ctx));
+                var outcome = FinalAcceptance.Decide(results, po, canRevise.Get(ctx), criteria);
                 var isUnsure = po?.Decision == FinalAcceptance.Unsure && FinalAcceptance.AllMet(results);
                 unsure.Set(ctx, isUnsure);
                 detail.Set(ctx, outcome.Detail);

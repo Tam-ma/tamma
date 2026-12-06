@@ -230,7 +230,8 @@ public static class FinalAcceptance
     /// gaps. Gaps with no budget left, unsure, or no readable decision → needs-human.
     /// </summary>
     public static AcceptanceOutcome Decide(
-        IReadOnlyList<CriterionResult> results, ProductOwnerDecision? po, bool canRevise)
+        IReadOnlyList<CriterionResult> results, ProductOwnerDecision? po, bool canRevise,
+        IReadOnlyList<(string Id, string Text)>? checkList = null)
     {
         if (po is null)
             return new AcceptanceOutcome(NeedsHuman, Array.Empty<AcceptanceGap>(),
@@ -244,8 +245,13 @@ public static class FinalAcceptance
         foreach (var r in results.Where(r => r.Status != Met))
         {
             var said = po.Gaps.FirstOrDefault(g => string.Equals(g.CriterionId, r.Id, StringComparison.Ordinal));
-            gaps.Add(new AcceptanceGap(r.Id, said?.Missing
-                ?? (r.Status == Unmet ? $"Not met. {r.Evidence}".Trim() : $"No test or evidence shows this works. {r.Evidence}".Trim())));
+            var missing = said?.Missing
+                ?? (r.Status == Unmet ? $"Not met. {r.Evidence}".Trim() : $"No test or evidence shows this works. {r.Evidence}".Trim());
+            // An asked item's gap carries the person's words, so the fix run knows what to build.
+            var asked = checkList?.FirstOrDefault(c => c.Id == r.Id && c.Id.StartsWith("ASK-", StringComparison.Ordinal));
+            if (asked is { } a && !string.IsNullOrEmpty(a.Text) && !missing.Contains(a.Text, StringComparison.Ordinal))
+                missing = $"{missing} Asked: {a.Text}";
+            gaps.Add(new AcceptanceGap(r.Id, missing));
         }
         foreach (var g in po.Gaps)
         {

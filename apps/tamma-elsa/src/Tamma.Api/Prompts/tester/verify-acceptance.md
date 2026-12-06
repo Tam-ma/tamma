@@ -30,7 +30,7 @@ The change under review is normally the diff. `[diff]` may hold a note instead o
 
 `[acceptance_criteria]` holds two kinds of entries, and you judge both the same way:
 - `AC-n`: a criterion triage wrote.
-- `ASK-n`: something the person asked for, quoted from the issue or from their answers. It is the person's own words and is checked even when no criterion covers it. When the quote only gives a rule or a limit ("must never double-book"), it is `met` when the change keeps it. When the change, its docs or its tests say an asked item is out of scope, not supported or left for later, it is `unmet`.
+- `ASK-n`: something the person asked for, quoted from the issue or from their answers. It is the person's own words and is checked even when no criterion covers it. When the quote only gives a rule or a limit ("must never double-book"), it is `met` when the change keeps it. When it only describes how things are today or gives background, it is `met` when the change does not contradict it; say so as the evidence. When the change, its docs or its tests say an asked item is out of scope, not supported or left for later, it is `unmet`.
 
 Give every criterion in `[acceptance_criteria]` exactly one result:
 - `met`: the change does it, and a test or the code itself shows it works. Name the file, test or line.

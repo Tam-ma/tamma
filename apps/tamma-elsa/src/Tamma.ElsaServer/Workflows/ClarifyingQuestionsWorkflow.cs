@@ -182,6 +182,20 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
         };
         collectIssueAnswers.SetDisplayText("Collect Answers Already On The Issue");
 
+        // A resolution that is already accepted (re-entry) still hands out the person's
+        // answers, so final acceptance can check each thing they asked for. Best effort: a
+        // failed read leaves them empty and the issue body is still checked.
+        var collectAnswersOnReEntry = new CollectIssueAnswersActivity
+        {
+            Id = "CollectAnswersOnReEntry", Name = "Collect The Answers Again (re-entry)",
+            Repository = new(ctx => repository.Get(ctx)),
+            IssueNumber = new(ctx => issueNumber.Get(ctx)),
+            TenantId = new(ctx => tenantId.Get(ctx)),
+            Found = new(issueAnswersFound),
+            AnswersText = new(answers),
+        };
+        collectAnswersOnReEntry.SetDisplayText("Collect The Answers Again (re-entry)");
+
         var issueAnswersFoundGate = new FlowDecision(ctx => issueAnswersFound.Get(ctx))
         { Id = "IssueAnswersFound", Name = "Answers Already On The Issue?" };
         issueAnswersFoundGate.SetDisplayText("Answers Already On The Issue?");
@@ -485,7 +499,7 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
             Activities =
             {
                 readInputs, computeReEntry, readPositionStage,
-                reEntryCompleteGate, resolutionDoneGate, collectIssueAnswers, issueAnswersFoundGate,
+                reEntryCompleteGate, resolutionDoneGate, collectAnswersOnReEntry, collectIssueAnswers, issueAnswersFoundGate,
                 dispatchRunA, readRunAExit, runAAcceptedGate,
                 emitQuestionsGenerated, deliverQuestions, questionsDeliveredGate, emitQuestionsDelivered,
                 emitQuestionsDeliveryFailed, setDeliveryFailedStatus,
@@ -503,7 +517,8 @@ public class ClarifyingQuestionsWorkflow : WorkflowBase
 
                 // Re-entry: already-accepted clarification → resolution done vs between-runs.
                 new(new FlowEndpoint(reEntryCompleteGate, "True"),  new FlowEndpoint(resolutionDoneGate)),
-                new(new FlowEndpoint(resolutionDoneGate, "True"),   new FlowEndpoint(setClarifiedStatus)),
+                new(new FlowEndpoint(resolutionDoneGate, "True"),   new FlowEndpoint(collectAnswersOnReEntry)),
+                new(collectAnswersOnReEntry, setClarifiedStatus),
                 new(new FlowEndpoint(resolutionDoneGate, "False"),  new FlowEndpoint(collectIssueAnswers)),
                 new(collectIssueAnswers, issueAnswersFoundGate),
                 new(new FlowEndpoint(issueAnswersFoundGate, "True"),  new FlowEndpoint(emitAnswersReceived)),

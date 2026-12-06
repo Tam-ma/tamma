@@ -48,7 +48,7 @@ public static class AskedItems
 {
     /// <summary>The header <c>CollectIssueAnswersActivity</c> writes before each answer.</summary>
     private static readonly Regex AnswerHeader = new(
-        @"^Answer posted on the issue by @\S+:\s*$", RegexOptions.Compiled | RegexOptions.Multiline);
+        @"^Answer posted on the issue(?: by @\S+)?:\s*$", RegexOptions.Compiled | RegexOptions.Multiline);
 
     private static readonly string[] Defers =
     {
@@ -72,7 +72,7 @@ public static class AskedItems
 
         if (!string.IsNullOrWhiteSpace(answersText))
         {
-            var parts = AnswerHeader.Split(answersText);
+            var parts = JsonStrings(answersText) ?? AnswerHeader.Split(answersText);
             var n = 0;
             foreach (var part in parts)
             {
@@ -129,19 +129,62 @@ public static class AskedItems
         return null;
     }
 
-    /// <summary>The lines outside fenced code blocks.</summary>
+    /// <summary>Answers handed over as JSON: every string value in it, in order. Null when the text is not JSON.</summary>
+    private static string[]? JsonStrings(string text)
+    {
+        var t = text.TrimStart();
+        if (!(t.StartsWith('{') || t.StartsWith('['))) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(t);
+            var values = new List<string>();
+            void Walk(JsonElement e)
+            {
+                switch (e.ValueKind)
+                {
+                    case JsonValueKind.String: values.Add(e.GetString() ?? ""); break;
+                    case JsonValueKind.Array: foreach (var x in e.EnumerateArray()) Walk(x); break;
+                    case JsonValueKind.Object: foreach (var p in e.EnumerateObject()) Walk(p.Value); break;
+                }
+            }
+            Walk(doc.RootElement);
+            return values.ToArray();
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static readonly Regex HtmlComment = new(@"<!--.*?-->", RegexOptions.Compiled | RegexOptions.Singleline);
+    private static readonly Regex LinkOrImageOnly = new(@"^!?\[[^\]]*\]\([^)]*\)$", RegexOptions.Compiled);
+    private static readonly Regex BareUrl = new(@"^<?https?://\S+>?$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
+    private static readonly Regex BoldOnly = new(@"^(\*\*|__)[^*_]+(\*\*|__):?$", RegexOptions.Compiled);
+    private static readonly Regex Rule = new(@"^([-*_])(\s*\1){2,}$", RegexOptions.Compiled);
+
+    /// <summary>
+    /// The lines the person wrote as prose: not in fenced code or an HTML comment, and not a
+    /// table row, a rule, a lone link, image or URL, or a bold label (template scaffolding).
+    /// </summary>
     private static IEnumerable<string> ProseLines(string text)
     {
         var inFence = false;
-        foreach (var raw in text.Replace("\r\n", "\n").Split('\n'))
+        text = HtmlComment.Replace(text.Replace("\r\n", "\n"), "");
+        foreach (var raw in text.Split('\n'))
         {
-            var t = raw.TrimStart();
+            var t = raw.Trim();
             if (t.StartsWith("```", StringComparison.Ordinal) || t.StartsWith("~~~", StringComparison.Ordinal))
             {
                 inFence = !inFence;
                 continue;
             }
-            if (!inFence) yield return raw;
+            if (inFence) continue;
+            if (t.StartsWith('|') || Rule.IsMatch(t) || LinkOrImageOnly.IsMatch(t) || BareUrl.IsMatch(t) || BoldOnly.IsMatch(t))
+            {
+                yield return "";
+                continue;
+            }
+            yield return raw;
         }
     }
 
@@ -174,15 +217,32 @@ public static class AskedItems
 
     private static bool IsQuestion(string unit) => unit.TrimEnd('*', '_', ' ').EndsWith('?');
 
-    /// <summary>An issue's items: its list items (questions left out), or its sentences when it has none.</summary>
+    /// <summary>
+    /// An issue's items: its list items (questions left out; an indented line right under an
+    /// item continues it), or its sentences when it has none.
+    /// </summary>
     private static IEnumerable<string> MessageUnits(string text)
     {
-        var lines = ProseLines(text).ToList();
-        var listed = lines
-            .Select(ListItem)
-            .Where(u => !string.IsNullOrWhiteSpace(u) && !IsQuestion(u!))
-            .Select(u => u!)
-            .ToList();
+        var listed = new List<string>();
+        var open = false;
+        foreach (var line in ProseLines(text))
+        {
+            var item = ListItem(line);
+            if (item is not null)
+            {
+                listed.Add(item);
+                open = true;
+            }
+            else if (open && line.Length > 0 && char.IsWhiteSpace(line[0]) && line.Trim().Length > 0)
+            {
+                listed[^1] = (listed[^1] + " " + line.Trim()).Trim();
+            }
+            else
+            {
+                open = false;
+            }
+        }
+        listed = listed.Where(u => u.Any(char.IsLetterOrDigit) && !IsQuestion(u)).ToList();
         return listed.Count > 0 ? listed : Sentences(text);
     }
 

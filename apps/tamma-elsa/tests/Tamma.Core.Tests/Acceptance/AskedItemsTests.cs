@@ -143,4 +143,60 @@ public class AskedItemsTests
     [Test]
     public void NoCriteria_GivesAnEmptyCheckList_SoTheRunStillGoesToAPerson()
         => FinalAcceptance.CheckList("{}", WorkItem(), Answers(FollowUp)).Should().BeEmpty();
+
+    // ── Review findings on #642 ───────────────────────────────────────────
+
+    [Test]
+    public void AnAnswerWithNoAuthor_IsSplitOnItsHeader_AndTheHeaderIsNoItem()
+    {
+        var items = AskedItems.Build(AskedItems.FromIssue(null, "Answer posted on the issue:\n\nPATCH is in scope."));
+        items.Select(i => i.Quote).Should().Equal("PATCH is in scope.");
+    }
+
+    [Test]
+    public void ATemplatedBody_GivesOnlyThePersonsWords()
+    {
+        const string body = "<!-- Describe the bug -->\n**Environment**\n\n| col | col2 |\n|---|---|\n| a | b |\n\n![shot](https://example.com/a.png)\n\nhttps://example.com/docs\n\nPlease add PATCH support.";
+        AskedItems.Build(AskedItems.FromIssue(WorkItem(body), null)).Select(i => i.Quote)
+            .Should().Equal("Please add PATCH support.");
+    }
+
+    [Test]
+    public void AMultiLineHtmlComment_IsSkipped()
+        => AskedItems.Build(AskedItems.FromIssue(WorkItem("<!--\nThanks for filing.\nFill this in.\n-->\nAdd a CSV export."), null))
+            .Select(i => i.Quote).Should().Equal("Add a CSV export.");
+
+    [TestCase("* * *")]
+    [TestCase("- - -")]
+    public void AThematicBreak_IsNotAListThatHidesTheSentences(string rule)
+    {
+        var items = AskedItems.Build(AskedItems.FromIssue(WorkItem($"Add PATCH support to the API. It must be tested.\n\n{rule}"), null));
+        items.Select(i => i.Quote).Should().Equal("Add PATCH support to the API.", "It must be tested.");
+    }
+
+    [Test]
+    public void AListItemsContinuationLine_StaysWithIt()
+        => AskedItems.Build(AskedItems.FromIssue(WorkItem("- Add export\n  that supports CSV and Excel.\n- Keep PDF."), null))
+            .Select(i => i.Quote).Should().Equal("Add export that supports CSV and Excel.", "Keep PDF.");
+
+    [Test]
+    public void JsonAnswers_GiveTheirTextValues()
+    {
+        var items = AskedItems.Build(AskedItems.FromIssue(null, "{\"q1\":\"Support PATCH too.\",\"q2\":[\"Keep the CSV export.\"]}"));
+        items.Select(i => i.Quote).Should().Equal("Support PATCH too.", "Keep the CSV export.");
+    }
+
+    [Test]
+    public void AnAskedGap_CarriesThePersonsWords_SoTheFixRunKnowsWhatToBuild()
+    {
+        var checkList = FinalAcceptance.CheckList(CriteriaWithoutRoom, WorkItem(), null);
+        var room = checkList.Single(c => c.Text.Contains("another room", StringComparison.Ordinal));
+        var results = FinalAcceptance.ReadVerification(checkList,
+            Comments(checkList.Select(c => (c.Id, c.Id == room.Id ? FinalAcceptance.Unmet : FinalAcceptance.Met)).ToArray()));
+
+        var outcome = FinalAcceptance.Decide(results,
+            new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), ""), canRevise: true, checkList);
+
+        outcome.Gaps.Single().Missing.Should().Contain("another room");
+    }
 }

@@ -157,4 +157,12 @@ public class FinalAcceptanceWorkflowTests
     public void EveryCriteriaReader_UsesTheCheckList_NotTheCriteriaAlone()
         => Source("FinalAcceptanceWorkflow.cs").Should().NotContain("FinalAcceptance.ReadCriteria(",
             "a reader that skips the asked items would let a dropped goal pass again");
+
+    [Test]
+    public void AClarificationAlreadyResolved_StillHandsOutTheAnswers()
+    {
+        var f = Build(new ClarifyingQuestionsWorkflow());
+        Leads(f, "ResolutionDone", "True", "CollectAnswersOnReEntry").Should().BeTrue();
+        f.Connections.Any(c => c.Source.Activity?.Id == "CollectAnswersOnReEntry").Should().BeTrue();
+    }
 }
