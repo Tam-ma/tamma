@@ -170,6 +170,7 @@ public sealed class ManagedAgent : IManagedAgent
             Role = request.Role,
             CorrelationId = request.CorrelationId,
             IssueId = request.IssueId,
+            ModelRequested = string.IsNullOrWhiteSpace(request.Model) ? null : request.Model,
         };
 
         try
@@ -466,7 +467,7 @@ public sealed class ManagedAgent : IManagedAgent
                 Version = ctx.Version,
                 Provider = ctx.Provider,
                 Model = ctx.Model,
-                ModelRequested = string.IsNullOrWhiteSpace(request.Model) ? null : request.Model,
+                ModelRequested = ctx.ModelRequested,
                 ModelReported = loop.Response.Model,
                 Role = request.Role,
                 InputTokens = inTok,
@@ -553,6 +554,7 @@ public sealed class ManagedAgent : IManagedAgent
             Version = ctx.Version,
             Provider = ctx.Provider ?? string.Empty,
             Model = ctx.Model ?? string.Empty,
+            ModelRequested = ctx.ModelRequested,
             Role = ctx.Role,
             InputTokens = inTok,
             OutputTokens = outTok,
@@ -1068,6 +1070,7 @@ public sealed class ManagedAgent : IManagedAgent
         public required string Role { get; init; }
         public required string CorrelationId { get; init; }
         public string? IssueId { get; init; }
+        public string? ModelRequested { get; init; }
         public string? Provider { get; set; }
         public string? Model { get; set; }
         public Guid? AgentId { get; set; }

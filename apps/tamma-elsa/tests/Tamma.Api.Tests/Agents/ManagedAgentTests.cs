@@ -457,6 +457,33 @@ public class ManagedAgentTests
         run.ModelReported.Should().Be(reported, "only what the provider said, never the resolved model");
     }
 
+    // A failed run keeps the caller's model override, so the wire still says what was asked.
+    [Test]
+    public async Task RunAsync_Failure_KeepsTheRequestedModel()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InlineToolLoopResult
+            {
+                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = 500, ErrorMessage = "boom" },
+                Turns = 1,
+            });
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer") with { Model = "claude-opus-4" });
+
+        run.Success.Should().BeFalse();
+        run.ModelRequested.Should().Be("claude-opus-4");
+        run.ModelReported.Should().BeNull("no provider said what ran");
+    }
+
     [Test]
     public async Task RunAsync_LoopExhausted_FailsWith_LoopExhausted()
     {

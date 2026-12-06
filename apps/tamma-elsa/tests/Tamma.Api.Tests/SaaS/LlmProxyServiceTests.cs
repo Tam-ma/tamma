@@ -98,6 +98,7 @@ public class LlmProxyServiceTests
         resp.Success.Should().BeTrue();
         resp.Text.Should().Be("hello from canned");
         resp.Model.Should().Be("claude-sonnet-4.5");
+        resp.ModelResolved.Should().Be("claude-sonnet-4.5");
         resp.PromptTokens.Should().Be(12);
         resp.CompletionTokens.Should().Be(34);
         resp.TotalTokens.Should().Be(46);
@@ -210,6 +211,24 @@ public class LlmProxyServiceTests
             tenantId: null);
 
         _events.Verify(e => e.AppendAsync(It.IsAny<DomainEvent>()), Times.Never);
+    }
+
+    // The reported model is what the provider said ran: absent in the body means null,
+    // never the model Tamma asked for.
+    [Test]
+    public async Task ChatAsync_ProviderNamesNoModel_ReportedIsNull()
+    {
+        SetupHttp(HttpStatusCode.OK,
+            """{"content":[{"type":"text","text":"x"}],"usage":{"input_tokens":1,"output_tokens":1}}""");
+
+        var resp = await CreateService().ChatAsync(
+            new ChatRequest(Model: "claude-opus-4.7", Messages: new[] { new ChatMessage("user", "hi") },
+                MaxTokens: 10, Temperature: null),
+            Guid.NewGuid());
+
+        resp.Success.Should().BeTrue();
+        resp.Model.Should().BeNull();
+        resp.ModelResolved.Should().Be("claude-opus-4.7");
     }
 
     [Test]
