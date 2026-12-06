@@ -376,8 +376,11 @@ public sealed class ManagedAgent : IManagedAgent
             {
                 // Port of tamma-desktop #540: a used-up limit (credits, plan, a daily window)
                 // is not retried on the same provider; the engine moves to the next one.
+                // On a 400 or 403 only the strong rule counts (credits, a plan window): there,
+                // "quota" or "limit reached" can name a schema field or a context limit.
                 if (loop.Response.HttpStatusCode is 429 or 400 or 402 or 403
-                    && Tamma.Core.Text.ProviderLimit.Classify(loop.Response.ErrorMessage)
+                    && Tamma.Core.Text.ProviderLimit.Classify(
+                        loop.Response.ErrorMessage, strongOnly: loop.Response.HttpStatusCode is 400 or 403)
                         == Tamma.Core.Text.ProviderLimitKind.UsedUp)
                 {
                     return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.QuotaExhausted,
