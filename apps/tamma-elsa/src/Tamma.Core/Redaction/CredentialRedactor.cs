@@ -76,8 +76,8 @@ public static class CredentialRedactor
 
     /// <summary>
     /// Redacts the same credential shapes as <see cref="Clean(string?, int)"/> but keeps the
-    /// text's lines and length: for multi-line text that people read, such as an agent run's
-    /// log tail. Null stays null. A regex timeout withholds the whole text (fail closed).
+    /// text's lines and does not cut it: for multi-line text that people read, such as an agent
+    /// run's log tail. Null stays null. A regex timeout withholds the whole text (fail closed).
     /// </summary>
     public static string? RedactKeepLines(string? value)
     {

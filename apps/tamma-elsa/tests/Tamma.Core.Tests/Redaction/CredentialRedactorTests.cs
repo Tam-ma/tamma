@@ -218,4 +218,19 @@ public class CredentialRedactorTests
         CredentialRedactor.RedactKeepLines(longLog).Should().Be(longLog);
         CredentialRedactor.RedactKeepLines(null).Should().BeNull();
     }
+
+    [Test]
+    public void RedactKeepLines_ATextTooSlowToCheck_IsWithheld()
+    {
+        // Colon-heavy userinfo with no '@' is slow for the URL pattern; it must fail closed.
+        var slow = "x://" + string.Concat(Enumerable.Repeat("u:", 16_000));
+        CredentialRedactor.RedactKeepLines(slow).Should().Be(CredentialRedactor.Withheld);
+    }
+
+    [TestCase("regression-test-removed: src/token.test.ts, tests/secret_test.go")]
+    [TestCase("unsure: db/migrations/1.sql")]
+    [TestCase("Agent workflow completed with conclusion: failure; no result artifact found")]
+    [TestCase("max_tokens: 4096 reached")]
+    public void RedactKeepLines_LeavesTheRunnersOwnMessagesAlone(string message)
+        => CredentialRedactor.RedactKeepLines(message).Should().Be(message);
 }
