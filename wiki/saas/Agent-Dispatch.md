@@ -101,6 +101,10 @@ A failed run's `result.json` carries `failure_kind`: `quota_exhausted`, `rate_li
 
 The runner reports how long each phase took (`result.json` `phases`, runner 1.11.0+): `setup` (checkout and the install check), `prepare`, `agent` (the agent works and runs the tests), `scan`, `push` and `collect`, each in milliseconds and in order. A skipped step has no entry. `AGENT_RUN.RECEIVED` records `phases`, `durationSeconds`, `agentProvider` and `agentVersion` (the CLI's own `--version` answer), so every run's timing and agent CLI are in the tenant's event stream. The agent can write the runner's temp folder, so the timings are advisory; only the six names and whole numbers get through.
 
+## Which model ran
+
+`result.json` `agent_model` (runner 1.12.0+) is the model that did the work: the model with the most output tokens in the agent CLI's model usage, or else the model the review plan asked for. Anything that is not a model id reads as null. `WaitForAgentRunActivity` exposes it as `AgentModel`, and `AGENT_RUN.RECEIVED` records it as `agentModel`. A review plan may name a `model` (only a `task=review` run reads it). The runner checks that it is a model id and passes it to the agent CLI as `--model`. See [Code Review Panel](Workflow-Code-Review-Panel).
+
 ## Role and action on a run
 
 A dispatch can name a role and an action (`WaitForAgentRunActivity` inputs `Role` and `Action`). The classic cycle sets them from the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure` (`PlanRouting.CodingAgentFor`).
