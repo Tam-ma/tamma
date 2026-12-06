@@ -107,7 +107,7 @@ public sealed class BrainCellInstanceLocks
 /// </summary>
 public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
 {
-    public const string PropTenant = "Tamma:BrainCell:TenantId";
+    public const string PropTenant = Tamma.Activities.Core.EventPersistenceMiddleware.BrainCellTenantProperty;
     public const string PropSeat = "Tamma:BrainCell:SeatId";
     public const string PropPool = "Tamma:BrainCell:Pool";
     public const string PropRunId = "Tamma:BrainCell:RunId";
