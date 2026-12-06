@@ -243,6 +243,27 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_RemovesCredentialShapes_FromTheReview_ButKeepsTheReportExact()
+    {
+        const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";
+        SeedResultArtifact($@"{{ ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"",
+            ""review"": {{ ""decision"": ""request_changes"", ""summary"": ""found {fakeToken} in config"",
+                ""comments"": [{{ ""file"": ""cfg.ts"", ""line"": 3, ""comment"": ""remove {fakeToken}"", ""severity"": ""major"" }}] }},
+            ""report"": {{ ""count"": 2, ""statement"": ""UPDATE users SET api_key = 'abc123' WHERE id = 5"" }} }}");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+
+        result.ReviewDecision.Should().Be("request_changes");
+        result.ReviewSummary.Should().NotContain(fakeToken);
+        result.ReviewComments!.Single().Comment.Should().Be("remove [REDACTED]");
+        result.ReviewComments!.Single().File.Should().Be("cfg.ts");
+        // The report is not redacted: the db flow re-runs this statement exactly.
+        System.Text.Json.JsonDocument.Parse(result.ReportJson!).RootElement.GetProperty("statement").GetString()
+            .Should().Be("UPDATE users SET api_key = 'abc123' WHERE id = 5");
+    }
+
+    [Test]
     public async Task Aggregate_RemovesCredentialShapes_FromTheLogTailAndTheError()
     {
         // Synthetic value with a real token shape; the runner only removes its own env values.
