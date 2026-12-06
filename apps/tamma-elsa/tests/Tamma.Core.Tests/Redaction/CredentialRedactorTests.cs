@@ -223,7 +223,7 @@ public class CredentialRedactorTests
     public void RedactKeepLines_ATextTooSlowToCheck_IsWithheld()
     {
         // Colon-heavy userinfo with no '@' is slow for the URL pattern; it must fail closed.
-        var slow = "x://" + string.Concat(Enumerable.Repeat("u:", 16_000));
+        var slow = "x://" + string.Concat(Enumerable.Repeat("u:", 100_000));
         CredentialRedactor.RedactKeepLines(slow).Should().Be(CredentialRedactor.Withheld);
     }
 
