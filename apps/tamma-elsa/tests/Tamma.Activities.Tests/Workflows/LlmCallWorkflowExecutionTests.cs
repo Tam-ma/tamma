@@ -250,6 +250,19 @@ public class LlmCallWorkflowExecutionTests
     }
 
     [Test]
+    public async Task AReviewer_KeepsTheRolesChain_WhenTheListComesBackAsAPageNotJson()
+    {
+        // A gateway that answers an unknown route with an HTML page must not fail the review.
+        var api = new FakeLlmApi().Script("anthropic", Ok("reviewed"));
+        api.UsableHtml = true;
+
+        var output = await RunAsync(api, chain: ["anthropic"], avoidProvider: "anthropic", tenantId: Tenant);
+
+        output["success"].Should().Be(true);
+        output["providerUsed"].Should().Be("anthropic");
+    }
+
+    [Test]
     public async Task ACallThatIsNotAReview_NeverAsksForTheTenantsProviders()
     {
         var api = new FakeLlmApi().Script("anthropic", Ok("hi"));
@@ -370,6 +383,9 @@ public class LlmCallWorkflowExecutionTests
         /// <summary>The tenant's usable providers the API answers with; null answers 500.</summary>
         public string[]? Usable { get; set; } = [];
 
+        /// <summary>Answer the usable-providers read with a 200 HTML page.</summary>
+        public bool UsableHtml { get; set; }
+
         /// <summary>The tenant the usable providers were asked for; null when never asked.</summary>
         public string? UsableTenant { get; private set; }
 
@@ -378,6 +394,8 @@ public class LlmCallWorkflowExecutionTests
             if (request.Method == HttpMethod.Get && request.RequestUri?.AbsolutePath == "/api/engine/llm/usable-providers")
             {
                 UsableTenant = request.Headers.TryGetValues("X-Tenant-Id", out var t) ? t.FirstOrDefault() : "";
+                if (UsableHtml)
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("<html>not here</html>", Encoding.UTF8, "text/html") };
                 return Usable is null ? new HttpResponseMessage(HttpStatusCode.InternalServerError) : Json(new { providers = Usable });
             }
             if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/api/engine/events")

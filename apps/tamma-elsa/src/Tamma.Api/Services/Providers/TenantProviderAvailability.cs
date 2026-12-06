@@ -44,12 +44,15 @@ public sealed class TenantProviderAvailability : ITenantProviderAvailability
     {
         if (tenantId == Guid.Empty) return Array.Empty<string>();
 
+        // A row with no active version is no key (the resolver treats it the same way).
         var own = (await _secrets.ListAsync(SecretScope.Tenant, tenantId, ct).ConfigureAwait(false))
+            .Where(m => m.ActiveVersionNumber > 0)
             .Select(m => ProviderCabinetNames.TryParse(m.Name))
             .Where(p => p is not null)
             .Select(p => p!.ToLowerInvariant())
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
         var platform = (await _secrets.ListAsync(SecretScope.Platform, null, ct).ConfigureAwait(false))
+            .Where(m => m.ActiveVersionNumber > 0)
             .Select(m => m.Name)
             .ToHashSet(StringComparer.Ordinal);
 

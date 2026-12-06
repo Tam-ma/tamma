@@ -57,6 +57,49 @@ public class TenantProviderAvailabilityTests
     }
 
     [Test]
+    public async Task AKeyWithNoActiveVersion_IsNotUsable()
+    {
+        var secrets = new Mock<ISecretQueryService>();
+        secrets.Setup(s => s.ListAsync(SecretScope.Tenant, Tenant, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { Meta(ProviderCabinetNames.Byok("openai"), Tenant, activeVersion: 0) });
+        secrets.Setup(s => s.ListAsync(SecretScope.Platform, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new[] { Meta(ProviderCabinetNames.Platform("anthropic"), null, activeVersion: 0) });
+        var fallback = new Mock<IPlatformFallbackPolicy>();
+        fallback.Setup(f => f.IsPlatformFallbackAllowed(Tenant, It.IsAny<string>())).Returns(true);
+        var settings = new Mock<IProviderSettingsStore>();
+        settings.Setup(s => s.IsEnabled(It.IsAny<string>())).Returns(true);
+
+        var usable = await new TenantProviderAvailability(secrets.Object, fallback.Object, settings.Object, new ProviderAllowlist())
+            .ListUsableAsync(Tenant);
+
+        usable.Should().BeEmpty("the resolver treats a key with no active version as no key");
+    }
+
+    [Test]
+    public async Task TheEndpoint_AnswersAnEmptyList_WithoutATenant_AndTheTenantsListWithOne()
+    {
+        var availability = new Mock<ITenantProviderAvailability>();
+        availability.Setup(a => a.ListUsableAsync(Tenant, It.IsAny<CancellationToken>())).ReturnsAsync(new[] { "openai" });
+
+        var none = await Tamma.Api.Endpoints.EngineEndpoints.UsableProviders(Context(null), availability.Object, CancellationToken.None);
+        var some = await Tamma.Api.Endpoints.EngineEndpoints.UsableProviders(Context(Tenant), availability.Object, CancellationToken.None);
+
+        Body(none).Should().Be("{\"providers\":[]}");
+        Body(some).Should().Be("{\"providers\":[\"openai\"]}");
+        availability.Verify(a => a.ListUsableAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private static Tamma.Data.ITenantContext Context(Guid? tenantId)
+    {
+        var tc = new Mock<Tamma.Data.ITenantContext>();
+        tc.SetupGet(t => t.TenantId).Returns(tenantId);
+        return tc.Object;
+    }
+
+    private static string Body(Microsoft.AspNetCore.Http.IResult result)
+        => System.Text.Json.JsonSerializer.Serialize(((Microsoft.AspNetCore.Http.IValueHttpResult)result).Value);
+
+    [Test]
     public async Task AnotherTenantsKey_IsNeverCounted()
     {
         var secrets = new Mock<ISecretQueryService>();
@@ -75,9 +118,9 @@ public class TenantProviderAvailabilityTests
         (await availability.ListUsableAsync(Guid.Empty)).Should().BeEmpty();
     }
 
-    private static SecretMetadata Meta(string name, Guid? tenantId) =>
+    private static SecretMetadata Meta(string name, Guid? tenantId, int activeVersion = 1) =>
         new(Guid.NewGuid(), name, tenantId is null ? SecretScope.Platform : SecretScope.Tenant, tenantId, SecretPurpose.ApiKey,
             Array.Empty<ConsumerRef>(), Guid.Empty, RotationSchedule.None,
             LastRotatedAt: null, NextRotationDueAt: null,
-            ActiveVersionNumber: 1, CreatedAt: DateTimeOffset.UtcNow, UpdatedAt: DateTimeOffset.UtcNow);
+            ActiveVersionNumber: activeVersion, CreatedAt: DateTimeOffset.UtcNow, UpdatedAt: DateTimeOffset.UtcNow);
 }

@@ -1,5 +1,7 @@
 using Elsa.Extensions;
 using Elsa.Workflows;
+using Elsa.Workflows.Attributes;
+using Microsoft.Extensions.Logging;
 using Elsa.Workflows.Models;
 
 namespace Tamma.Activities.LlmCall;
@@ -9,6 +11,10 @@ namespace Tamma.Activities.LlmCall;
 /// the reviewer can pick one the role's chain does not name (port of Desktop #503). Sets null — keep
 /// the role's chain — for any other call, or when the API cannot say.
 /// </summary>
+[Activity(
+    "Tamma.LlmCall",
+    "Read Usable Providers",
+    "For a reviewer's call, read the providers the tenant can call")]
 public class ReadUsableProvidersActivity : CodeActivity
 {
     public Input<string> AvoidProvider { get; set; } = new("");
@@ -20,9 +26,18 @@ public class ReadUsableProvidersActivity : CodeActivity
         List<string>? usable = null;
         if (!string.IsNullOrWhiteSpace(AvoidProvider.Get(context)))
         {
-            var api = context.GetService<TammaApiClient>();
-            if (api is not null)
-                usable = (await api.GetUsableProvidersAsync(TenantId.Get(context), context.CancellationToken).ConfigureAwait(false))?.ToList();
+            try
+            {
+                var api = context.GetService<TammaApiClient>();
+                if (api is not null)
+                    usable = (await api.GetUsableProvidersAsync(TenantId.Get(context), context.CancellationToken).ConfigureAwait(false))?.ToList();
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException || !context.CancellationToken.IsCancellationRequested)
+            {
+                // Never a reason to fail the review: keep the role's chain.
+                context.GetService<ILogger<ReadUsableProvidersActivity>>()?.LogWarning(ex, "The tenant's usable providers could not be read; the role's chain is used");
+                usable = null;
+            }
         }
         context.Set(Result, usable);
     }

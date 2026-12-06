@@ -103,6 +103,7 @@ public static class LlmProviderChainHelper
     public static IReadOnlyList<string>? AsNames(object? value) => value switch
     {
         null => null,
+        string => null,
         IEnumerable<string> names => names.ToList(),
         System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.Array } e =>
             e.EnumerateArray().Where(x => x.ValueKind == System.Text.Json.JsonValueKind.String).Select(x => x.GetString()!).ToList(),

@@ -912,6 +912,45 @@ public class TammaApiClient
     // ----- DCB event append --------------------------------------------
 
     /// <summary>
+    /// The providers the tenant can call (<c>GET /api/engine/llm/usable-providers</c>), or null
+    /// when the API cannot say (any failure) — the caller then keeps its own chain.
+    /// </summary>
+    public virtual async Task<IReadOnlyList<string>?> GetUsableProvidersAsync(string? tenantId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(tenantId)) return null;
+        var url = $"{_baseUrl}/api/engine/llm/usable-providers";
+        BeginRequest();
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, url);
+            AddTenantHeader(request, tenantId);
+            AddCorrelationHeader(request);
+            // An optional read: its failures are not counted against the API's health (an engine
+            // deployed before the API gets 404 on every review until the API catches up).
+            using var response = await _httpClient.SendAsync(request, ct).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                _logger.LogWarning("Tamma API GET /api/engine/llm/usable-providers returned {Status}", (int)response.StatusCode);
+                return null;
+            }
+            var body = await response.Content.ReadFromJsonAsync<UsableProvidersResponse>(JsonOpts, ct).ConfigureAwait(false);
+            return body?.Providers;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            // Any other failure (transport, timeout, a non-JSON body) means "cannot say".
+            _logger.LogWarning(ex, "Tamma API GET /api/engine/llm/usable-providers failed");
+            return null;
+        }
+    }
+
+    private sealed record UsableProvidersResponse(List<string>? Providers);
+
+    /// <summary>
     /// Persist a BATCH of DCB events to the caller's tenant
     /// <c>domain_events</c> via <c>POST /api/engine/events</c>. Used by the
     /// engine's activity-execution middleware to drain the in-process
@@ -926,40 +965,6 @@ public class TammaApiClient
     /// like every other call site.</para>
     /// </summary>
     [PerformsEffect(ExternalEffect.EngineEventsAppend)]
-    /// <summary>
-    /// The providers the tenant can call (<c>GET /api/engine/llm/usable-providers</c>), or null
-    /// when the API cannot say (any failure) — the caller then keeps its own chain.
-    /// </summary>
-    public virtual async Task<IReadOnlyList<string>?> GetUsableProvidersAsync(string? tenantId, CancellationToken ct = default)
-    {
-        if (string.IsNullOrWhiteSpace(tenantId)) return null;
-        var url = $"{_baseUrl}/api/engine/llm/usable-providers";
-        BeginRequest();
-        try
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Get, url);
-            AddTenantHeader(request, tenantId);
-            AddCorrelationHeader(request);
-            using var response = await _httpClient.SendAsync(request, ct).ConfigureAwait(false);
-            await RecordHealthAsync(response.IsSuccessStatusCode, (int)response.StatusCode, null, ct).ConfigureAwait(false);
-            if (!response.IsSuccessStatusCode)
-            {
-                _logger.LogWarning("Tamma API GET /api/engine/llm/usable-providers returned {Status}", (int)response.StatusCode);
-                return null;
-            }
-            var body = await response.Content.ReadFromJsonAsync<UsableProvidersResponse>(JsonOpts, ct).ConfigureAwait(false);
-            return body?.Providers;
-        }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException)
-        {
-            _logger.LogWarning(ex, "Tamma API GET /api/engine/llm/usable-providers failed");
-            await RecordHealthAsync(false, null, ex.GetType().Name, ct).ConfigureAwait(false);
-            return null;
-        }
-    }
-
-    private sealed record UsableProvidersResponse(List<string>? Providers);
-
     public async Task<bool> AppendEventsAsync(
         IReadOnlyList<Models.EngineEventRecord> events,
         Guid? tenantId = null,

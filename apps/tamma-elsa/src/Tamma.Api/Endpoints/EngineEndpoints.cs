@@ -1244,6 +1244,12 @@ public static class EngineEndpoints
     /// engine-registration mis-port) to the TS contract: a parameter-free
     /// GET that returns <c>{available: bool}</c>.
     /// </summary>
+    public static IResult AgentAvailable(IConfiguration config)
+    {
+        var available = !string.IsNullOrWhiteSpace(config["Anthropic:ApiKey"]);
+        return Results.Ok(new { available });
+    }
+
     /// <summary>
     /// <c>GET /api/engine/llm/usable-providers</c> — the providers the acting tenant can call
     /// (<see cref="ITenantProviderAvailability"/>), so a document reviewer can pick one that did not
@@ -1256,12 +1262,6 @@ public static class EngineEndpoints
             return Results.Ok(new { providers = Array.Empty<string>() });
         var providers = await availability.ListUsableAsync(tenantId, ct).ConfigureAwait(false);
         return Results.Ok(new { providers });
-    }
-
-    public static IResult AgentAvailable(IConfiguration config)
-    {
-        var available = !string.IsNullOrWhiteSpace(config["Anthropic:ApiKey"]);
-        return Results.Ok(new { available });
     }
 
     // ─── Helpers ──────────────────────────────────────────────────────────────
