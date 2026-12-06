@@ -86,6 +86,29 @@ printf 'something_else' > "${TAMMA_DIR}/failure-kind"
   || fail "an unknown failure kind must be null"
 rm -f "${TAMMA_DIR}/failure-kind"
 
+# phases: each step's start mark becomes a duration; collect is added and lasts
+# until the result is written. No marks file -> null; a bad line -> null.
+PHASES="${WORK}/tamma-phases"
+now_s="$(date +%s)"
+printf 'setup %s000\nprepare %s000\nagent %s000\npush %s000\n' \
+  "$((now_s - 100))" "$((now_s - 90))" "$((now_s - 60))" "$((now_s - 5))" > "$PHASES"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (phases)"
+[ "$("$REAL_JQ" -c '[.phases[].phase]' "$RESULT")" = '["setup","prepare","agent","push","collect"]' ] \
+  || fail "phases did not list setup, prepare, agent, push, collect: $("$REAL_JQ" -c '.phases' "$RESULT")"
+[ "$("$REAL_JQ" -c '[.phases[0:3][].ms]' "$RESULT")" = '[10000,30000,55000]' ] \
+  || fail "phase durations are wrong: $("$REAL_JQ" -c '.phases' "$RESULT")"
+"$REAL_JQ" -e '.phases[3].ms >= 5000 and .phases[4].ms >= 0' "$RESULT" >/dev/null \
+  || fail "push and collect durations are wrong: $("$REAL_JQ" -c '.phases' "$RESULT")"
+printf 'setup 1700000000000\nagent; rm -rf / 1700000001000\n' > "$PHASES"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (bad phases)"
+[ "$("$REAL_JQ" -r '.phases' "$RESULT")" = "null" ] || fail "a bad phase line must make phases null"
+(cd "${WORK}/run" && env -u GH_TOKEN -u RUNNER_TEMP PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (no phases)"
+[ "$("$REAL_JQ" -r '.phases' "$RESULT")" = "null" ] || fail "no phase marks must make phases null"
+rm -f "$PHASES"
+
 # No agent output in any jq argv, and no text passed with --arg.
 for marker in "$LOG_MARKER" "$ERROR_MARKER" "$REPORT_MARKER" "$SESSION_MARKER"; do
   grep -qF -- "$marker" "$ARGV_LOG" && fail "${marker} appeared in jq's argv"
