@@ -179,14 +179,22 @@ public static class FinalAcceptance
 
     /// <summary>
     /// Reads the product owner's JSON answer (<c>{decision, gaps:[{criterionId, missing}], summary}</c>),
-    /// the last JSON object in the text. Null when there is none or the decision is unknown.
+    /// the last JSON object in the text, fenced or not. Null when there is none or the decision is unknown.
     /// </summary>
     public static ProductOwnerDecision? ReadDecision(string? llmResponse)
     {
         if (string.IsNullOrWhiteSpace(llmResponse)) return null;
         if (llmResponse.Length > 20_000) return null;
         var text = llmResponse.TrimEnd();
-        if (text.EndsWith("```", StringComparison.Ordinal)) text = text[..^3].TrimEnd();
+        // A fenced answer (```json … ```) may be followed by a closing sentence: the object
+        // ends where its closing fence starts (port of tamma-desktop #505).
+        var lastBrace = text.LastIndexOf('}');
+        if (lastBrace >= 0)
+        {
+            var fence = text.IndexOf("```", lastBrace + 1, StringComparison.Ordinal);
+            if (fence > lastBrace && string.IsNullOrWhiteSpace(text[(lastBrace + 1)..fence]))
+                text = text[..(lastBrace + 1)];
+        }
         if (!text.EndsWith('}')) return null;
 
         for (var start = text.IndexOf('{'); start >= 0; start = text.IndexOf('{', start + 1))

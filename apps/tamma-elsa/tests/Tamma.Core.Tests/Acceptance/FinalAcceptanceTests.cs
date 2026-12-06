@@ -89,6 +89,14 @@ public class FinalAcceptanceTests
         po.Gaps.Should().ContainSingle().Which.Should().Be(new AcceptanceGap("AC-2", "a test"));
     }
 
+    // Port check of tamma-desktop #505: a reply wrapped in a ```json fence must be read.
+    [TestCase("```json\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```")]
+    [TestCase("All criteria hold.\n\n```json\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```\n")]
+    [TestCase("```json\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```\nThat is my decision.")]
+    [TestCase("```\n{\"decision\":\"accept\",\"gaps\":[],\"summary\":\"ok\"}\n```")]
+    public void ReadDecision_ReadsAFencedReply(string text)
+        => FinalAcceptance.ReadDecision(text)!.Decision.Should().Be(FinalAcceptance.Accept);
+
     [TestCase(null)]
     [TestCase("no json here")]
     [TestCase("{\"decision\":\"maybe\"}")]
