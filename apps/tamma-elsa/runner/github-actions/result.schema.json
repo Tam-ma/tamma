@@ -24,7 +24,8 @@
     "security_scan",
     "report",
     "hygiene",
-    "failure_kind"
+    "failure_kind",
+    "phases"
   ],
   "properties": {
     "success": {
@@ -192,6 +193,19 @@
       "type": ["string", "null"],
       "enum": ["quota_exhausted", "rate_limited", "model_unavailable", "agent_failed", null],
       "description": "Why the agent stopped, for a run whose agent did not succeed; null otherwise. quota_exhausted (usage limit or credits), rate_limited and model_unavailable are provider limits: the runner then tries to commit the work so far as partial (trailer Tamma-Partial) and push it, so it may have been pushed; check commit_sha and hygiene. agent_failed is any other agent failure; nothing is pushed."
+    },
+    "phases": {
+      "type": ["array", "null"],
+      "description": "How long each runner phase took, in order (runner 1.11.0+). setup is checkout and the install check; tests run inside agent. A skipped step has no entry; its time is in the phase before it. Null when the marks are missing or not readable.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["phase", "ms"],
+        "properties": {
+          "phase": { "type": "string", "enum": ["setup", "prepare", "agent", "scan", "push", "collect"] },
+          "ms": { "type": "integer", "minimum": 0 }
+        }
+      }
     }
   }
 }

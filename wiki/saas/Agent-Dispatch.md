@@ -111,6 +111,10 @@ A provider already stopped by a limit is not tried again until the task has wait
 
 A new run uses the same branch and session, so it starts from the partial work the stopped run pushed. Each step is recorded on the task's stream: `AGENT_RUN.PROVIDER_LIMIT.WAITING` (`delaySeconds`, `basis`, `resumeAt`), `AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED` (`step` = `switch` or `wait`) and `AGENT_RUN.PROVIDER_LIMIT.ESCALATED` (status `error`).
 
+## Where a run's time went
+
+The runner reports how long each phase took (`result.json` `phases`, runner 1.11.0+): `setup` (checkout and the install check), `prepare`, `agent` (the agent works and runs the tests), `scan`, `push` and `collect`, each in milliseconds and in order. A skipped step has no entry. `AGENT_RUN.RECEIVED` records `phases`, `durationSeconds`, `agentProvider` and `agentVersion` (the CLI's own `--version` answer), so every run's timing and agent CLI are in the tenant's event stream. The agent can write the runner's temp folder, so the timings are advisory; only the six names and whole numbers get through.
+
 ## Role and action on a run
 
 A dispatch can name a role and an action (`WaitForAgentRunActivity` inputs `Role` and `Action`). The classic cycle sets them from the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure` (`PlanRouting.CodingAgentFor`).

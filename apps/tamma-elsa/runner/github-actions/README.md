@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.10.0 to enable code review and security scan" with the upgrade
+runner to 1.11.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -396,6 +396,21 @@ writes `.tamma/failure-kind`: it removes whatever the agent left there. So
 `failure_kind` says why the agent stopped, not that anything was pushed; when
 the push fails, the error message says so. The run still fails, and `result.json`
 carries `failure_kind` (null when the agent succeeded) so Tamma knows why.
+
+## Where a run's time went (runner 1.11.0+)
+
+Each step writes `<phase> <epoch ms>` to `$RUNNER_TEMP/tamma-phases` when it
+starts: `setup` (the first step, before checkout and the install check),
+`prepare`, `agent`, `scan` and `push`. `collect-results.sh` adds `collect` and
+reports `phases` in `result.json`, in order: a phase lasts until the next mark,
+and `collect` lasts until the result is assembled (its redaction pass is not counted). A skipped step has no entry; its
+time is in the phase before it. The agent runs the tests inside `agent`. A mark
+file that is missing, has an unknown line, or goes back in time gives `null`.
+Tamma records the phases, the run's duration and the agent CLI's name and
+version on the `AGENT_RUN.RECEIVED` event.
+The agent runs on the same machine and can write `$RUNNER_TEMP`, so the
+timings are advisory: only the six names and whole numbers get through, never
+other text.
 
 ## History
 

@@ -243,6 +243,19 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_CarriesThePhaseTiming()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""phases"": [{ ""phase"": ""setup"", ""ms"": 1500 }, { ""phase"": ""agent"", ""ms"": 60000 }] }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.Phases.Should().Equal(
+            new Tamma.Activities.AgentDispatch.Models.AgentRunPhase("setup", 1500),
+            new Tamma.Activities.AgentDispatch.Models.AgentRunPhase("agent", 60000));
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"phases\":[{\"phase\":\"setup\",\"ms\":1500}");
+    }
+
+    [Test]
     public async Task Aggregate_RemovesCredentialShapes_FromTheReview_ButKeepsTheReportExact()
     {
         const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";

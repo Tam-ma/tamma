@@ -191,6 +191,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             SecurityScanJson = Tamma.Core.Redaction.CredentialRedactor.RedactJsonStrings(scan?.ToJson()),
             ReportJson = unusable is null ? artifact?.Report : null,
             FailureKind = agentSuccess ? null : artifact?.FailureKind,
+            Phases = artifact?.Phases,
             CorrelationId = request.CorrelationId,
         };
     }
