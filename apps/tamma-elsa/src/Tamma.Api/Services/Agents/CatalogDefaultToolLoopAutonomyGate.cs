@@ -122,24 +122,31 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
         _enforceableOverride = enforceableOverride;
     }
 
+    /// <summary>
+    /// A tool name with no catalog action (owner rule, 2026-12-06: every command maps to an
+    /// action, with no fallback). Denied to a person at every dial, like Tamma Desktop's
+    /// unknown tool (always-ask).
+    /// </summary>
+    public const string ReasonUnknownTool = "unknown-tool";
+
     /// <inheritdoc />
     public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson)
     {
-        if (!TryResolveKey(toolName, argumentsJson, out var key))
+        // Owner rule (2026-12-06): every command maps to an action, with no fallback.
+        // A name with no catalog action is never allowed silently (it was, under epic
+        // D2): it is denied to a person at every dial, as Tamma Desktop's unknown tool
+        // is always-ask. The boot validator keeps every registered executor in the
+        // catalog, so only a name nothing registered reaches this.
+        if (!TryResolveKey(toolName, argumentsJson, out var key)
+            || !ActionCatalog.TryGet(key, out var descriptor) || descriptor is null)
         {
-            // Epic D2 — unclassified is allowed at RUNTIME (and unmergeable in
-            // CI via the startup validator + sweeps). Not a silent pass: logged.
+            var name = string.IsNullOrWhiteSpace(toolName) ? "unknown" : toolName.Trim();
             _logger?.LogWarning(
-                "Autonomy gate: tool name '{ToolName}' resolves to no catalog member; allowing (epic 43 D2 runtime tolerance)",
-                toolName);
+                "Autonomy gate DENIED tool '{ToolName}': it maps to no catalog action, so a person decides",
+                name);
             return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Allowed, null, null, _dial, "uncatalogued");
-        }
-
-        if (!ActionCatalog.TryGet(key, out var descriptor) || descriptor is null)
-        {
-            return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Allowed, key, null, _dial, "uncatalogued");
+                ToolLoopGateOutcome.Denied, new ActionKey(ActionNamespace.Tool, name),
+                AutonomyDial.AlwaysHuman, _dial, ReasonUnknownTool);
         }
 
         if (!(_enforceableOverride?.Invoke(descriptor) ?? descriptor.Enforceable))

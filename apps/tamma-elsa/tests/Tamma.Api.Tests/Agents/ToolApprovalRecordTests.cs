@@ -68,8 +68,44 @@ public class ToolApprovalRecordTests
         var requested = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.ApprovalRequestedType).Subject;
         requested.Tags.Should().Contain(ledger.Row.Id.ToString()).And.Contain("corr-approval").And.Contain("developer");
         requested.Data.Should().Contain("below-min-autonomy").And.Contain("\"dial\":70").And.Contain("\"minAutonomy\":85")
-            .And.Contain("\"turn\":1").And.Contain("psql");
+            .And.Contain("\"turn\":1").And.Contain("psql")
+            .And.Contain("\"rule\":\"above_dial\"").And.Contain("\"to\":\"person\"");
         (requested.Data + requested.Tags).Should().NotContain(Password).And.NotContain(DbSecret);
+    }
+
+    // Routing (tamma-desktop #578, SaaS shape decided by the parent Orchestrator on
+    // 2026-12-06): every SaaS denial goes to a person, by rule, with no model call.
+    [TestCase("below-min-autonomy", "above_dial")]
+    [TestCase("always-human", "always_ask")]
+    [TestCase("policy-snapshot-unavailable", "policy_unavailable")]
+    [TestCase("unknown-tool", "unknown_tool")]
+    public void EveryDenialReason_HasARoutingRule_ToAPerson(string gateReason, string rule)
+    {
+        var routing = ToolApprovalAsk.Route(gateReason);
+        routing.To.Should().Be("person");
+        routing.Rule.Should().Be(rule);
+    }
+
+    [Test]
+    public async Task AnUnknownTool_IsAskedOfAPerson_WithItsName_AndTheUnknownToolRule()
+    {
+        var ledger = new CapturingLedger();
+        var events = new RecordingEventRepository();
+        var runner = NewRunner(
+            new SequencedHandler(ToolUse(("tc-1", "frobnicate_the_widget", "{}")), EndTurn("done")),
+            new CatalogDefaultToolLoopAutonomyGate(),
+            new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(ledger, new FixedPrincipalResolver(TenantId, null)));
+
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        ledger.Targets.Should().ContainSingle().Which.Should().Be("tool:frobnicate_the_widget");
+        var requested = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.ApprovalRequestedType).Subject;
+        requested.Data.Should().Contain("\"rule\":\"unknown_tool\"").And.Contain("\"to\":\"person\"")
+            .And.Contain("frobnicate_the_widget");
     }
 
     [Test]
@@ -243,6 +279,7 @@ public class ToolApprovalRecordTests
         };
         public ActionAuthorization? Decided { get; init; }
         public bool ThrowOnRequest { get; init; }
+        public List<string> Targets { get; } = new();
 
         public Task<ActionAuthorization?> TryConsumeAsync(Guid? tenantId, Guid? userId, string correlationId,
             string actionKeyWire, CancellationToken ct = default) => Task.FromResult<ActionAuthorization?>(null);
@@ -252,6 +289,7 @@ public class ToolApprovalRecordTests
             string scope = "single-use", CancellationToken ct = default)
         {
             RequestList.Add((reason, autonomyLevelAtRequest));
+            Targets.Add(targetKey);
             if (ThrowOnRequest) throw new InvalidOperationException("ledger unavailable");
             return Task.FromResult(Row);
         }

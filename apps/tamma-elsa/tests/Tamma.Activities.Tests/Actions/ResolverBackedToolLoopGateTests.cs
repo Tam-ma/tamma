@@ -191,13 +191,13 @@ public class ResolverBackedToolLoopGateTests
     }
 
     [Test]
-    public void AnUnavailableSnapshot_StillAllowsUncataloguedNames_EpicD2()
+    public void AnUnavailableSnapshot_StillDeniesUncataloguedNames()
     {
-        // Exemplar changed from `mcp__server__tool` on 2026-07-30 — MCP names are
-        // catalogued now (see the MCP section below). D2 itself is unchanged.
+        // Until 2026-12-06 an unknown name was allowed (epic D2). The owner's
+        // every-command-maps-to-an-action rule denies it to a person, read or not.
         Gate(GovernancePolicySnapshot.Unavailable).Evaluate("frobnicate_the_widget", "{}")
-            .Outcome.Should().Be(ToolLoopGateOutcome.Allowed,
-                "a catalog gap is still never a production stall (epic D2)");
+            .Outcome.Should().Be(ToolLoopGateOutcome.Denied,
+                "a tool with no catalog action is never allowed silently");
     }
 
     [Test]

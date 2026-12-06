@@ -43,6 +43,30 @@ public sealed record ToolApprovalAsk(
     /// </summary>
     public const int MaxCommandLength = 8000;
 
+    /// <summary>Who answers this ask and by which rule (see <see cref="Route"/>).</summary>
+    public ApprovalRouting Routing => Route(GateReason);
+
+    /// <summary>
+    /// Who answers a tool-loop ask, decided by rule with no model call (port of
+    /// tamma-desktop #578; the SaaS shape is the parent Orchestrator's call, 2026-12-06, not
+    /// an owner decision). Every reason the SaaS gate denies for goes to a person: the level
+    /// is above the dial, the action always needs a person, the tool maps to no action, or
+    /// the policy could not be read. Desktop's Orchestrator answers only below-dial asks a
+    /// guard blocked (a read-only step writing files); SaaS has no such class yet, so no
+    /// ask goes to the Orchestrator Agent's model.
+    /// </summary>
+    public static ApprovalRouting Route(string gateReason) => gateReason switch
+    {
+        "below-min-autonomy" => new(ApprovalRouting.Person, "above_dial"),
+        "always-human" => new(ApprovalRouting.Person, "always_ask"),
+        CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool => new(ApprovalRouting.Person, "unknown_tool"),
+        Tamma.Core.Actions.AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable
+            => new(ApprovalRouting.Person, "policy_unavailable"),
+        // A denial reason with no rule is a defect (every denial maps to a rule); it still
+        // goes to a person, never to automation, and the rule name says it is unmapped.
+        _ => new(ApprovalRouting.Person, "unmapped"),
+    };
+
     /// <summary>The reason stored on the authorization row: one plain line a person can act on.</summary>
     public string Reason
     {
@@ -189,4 +213,14 @@ public sealed record ToolApprovalAsk(
             return null;
         }
     }
+}
+
+/// <summary>Who answers an approval ask (<see cref="To"/>) and the rule that decided it.</summary>
+public sealed record ApprovalRouting(string To, string Rule)
+{
+    /// <summary>A person answers.</summary>
+    public const string Person = "person";
+
+    /// <summary>The routing is decided by rules, never by a model.</summary>
+    public string DecidedBy => "rules";
 }
