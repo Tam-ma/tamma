@@ -268,6 +268,11 @@ npm install -g "@anthropic-ai/claude-code@${CLI_VERSION}" >> "$LOG" 2>&1 \
 
 command -v claude >/dev/null 2>&1 || fail 70 "claude-code CLI is not on PATH after install."
 claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > "${TAMMA_DIR}/agent-version"
+# The model the run used is written after the agent runs; a copy already in the
+# checkout is never read as this run's.
+rm -f "${TAMMA_DIR}/agent-model"
+# A model id: letters, digits, . _ : / - and an optional [suffix] such as [1m].
+MODEL_ID_RE='^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\[[0-9A-Za-z]{1,16}\])?$'
 
 # Permission mode: the agent must be able to edit files AND run the app and the
 # repo's tests unattended (local servers, sockets, dev servers included). This
@@ -327,6 +332,19 @@ case "${TAMMA_TASK:-implement}" in
     [ "$IS_REVIEW" = true ] || CLAUDE_ARGS+=(--setting-sources user) ;;
 esac
 
+# A review runs on the model Tamma chose for it (plan.json "model"): a model
+# other than the author's, so the review is independent. Only a review reads it;
+# other plans can carry free text. Tamma writes plan.json, and the id is still
+# checked so it can only ever be a model name, never another flag.
+REQUESTED_MODEL=""
+if [ "$IS_REVIEW" = true ] && [ -s "${TAMMA_DIR}/plan.json" ] && command -v jq >/dev/null 2>&1; then
+  REQUESTED_MODEL="$(jq -r 'if type == "object" then (.model // empty | strings) else empty end' "${TAMMA_DIR}/plan.json" 2>/dev/null | head -n1)" || REQUESTED_MODEL=""
+fi
+if [ -n "$REQUESTED_MODEL" ]; then
+  [[ "$REQUESTED_MODEL" =~ $MODEL_ID_RE ]] || fail 64 "The review plan names a model that is not a model id."
+  CLAUDE_ARGS+=(--model "$REQUESTED_MODEL")
+fi
+
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
 # The CLI's stderr on its own, so the failure kind reads the CLI's errors and
 # not the install output above; it is appended to the log after the run (or on
@@ -359,6 +377,18 @@ if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
   jq -r '.result // ""' "$OUTPUT_JSON" >> "$LOG" 2>/dev/null || true
 fi
 printf '%s\n' "$TOKENS" > "${TAMMA_DIR}/tokens"
+
+# The model that did the work: the one with the most output tokens in the
+# CLI's modelUsage (small helper calls run on another model), else the model
+# asked for. Recorded for failed runs too; Tamma uses it to keep the reviewer
+# on a different model than the author.
+AGENT_MODEL=""
+if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
+  AGENT_MODEL="$(jq -r '(.modelUsage // {}) | if type == "object" then ([to_entries[] | select(.value | type == "object")] | max_by(.value.outputTokens // 0) | .key // empty) else empty end' "$OUTPUT_JSON" 2>/dev/null | head -n1)" || AGENT_MODEL=""
+fi
+[ -n "$AGENT_MODEL" ] || AGENT_MODEL="$REQUESTED_MODEL"
+[[ "$AGENT_MODEL" =~ $MODEL_ID_RE ]] || AGENT_MODEL=""
+printf '%s\n' "$AGENT_MODEL" > "${TAMMA_DIR}/agent-model"
 
 [ "$AGENT_EXIT" -eq 0 ] || agent_failed_stop "claude-code exited with ${AGENT_EXIT}."
 
