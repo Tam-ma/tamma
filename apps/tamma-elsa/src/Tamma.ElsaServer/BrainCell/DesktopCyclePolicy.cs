@@ -46,6 +46,15 @@ public sealed record DesktopCycleState
     /// <summary>Revision attempts per retry budget key (verify and repair share "verify").</summary>
     public IReadOnlyDictionary<string, int> Attempts { get; init; } = new Dictionary<string, int>();
 
+    /// <summary>The last result that was not accepted, as closed codes (stage, why),
+    /// never the reply's text: a reworded reply is still the same result.</summary>
+    public string? LastResultCode { get; init; }
+
+    /// <summary>The result the person answered "continue" to. If that result comes back before
+    /// its stage succeeds or another result comes in between, Tamma asks again at once instead of
+    /// spending a new round of attempts on it (port of tamma-desktop #538).</summary>
+    public string? AnsweredResultCode { get; init; }
+
     /// <summary>Steps handed out so far (each receipt counts one).</summary>
     public int Steps { get; init; }
 
@@ -152,6 +161,10 @@ public sealed record DesktopCycleState
 public static class DesktopCyclePolicy
 {
     public const string RootWorkflowId = "desktop-issue-cycle";
+
+    /// <summary>The reason code of a question asked because the result right after the person's
+    /// answer was the same as the one they answered.</summary>
+    public const string SameResultAfterAnswer = "same_result_after_answer";
     public const string ChildWorkflowId = "desktop-subtask";
 
     public const string Plan = "plan";
@@ -465,6 +478,10 @@ public static class DesktopCyclePolicy
         {
             Steps = s.Steps + 1,
             LastNotes = notes,
+            // The answered stage succeeded: its answered result is no longer remembered.
+            AnsweredResultCode = outcome == WaitForDesktopStepActivity.OutcomeSucceeded
+                                 && s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
+                ? null : s.AnsweredResultCode,
             FannedOut = s.FannedOut || wasFanOut,
             ApprovedActionKey = null,
             PendingWait = null,
@@ -515,7 +532,11 @@ public static class DesktopCyclePolicy
                 if (s.Stage == Sync && ChangedOf(receiptJson))
                 {
                     var used = s.Attempts.GetValueOrDefault(Verify) + 1;
-                    var counted = next with { Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used } };
+                    var counted = next with
+                    {
+                        Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used },
+                        LastResultCode = $"{Sync}|base_moved",
+                    };
                     return used > MaxRetriesFor(Verify)
                         ? OutOfAttempts(s, counted, "retries_exhausted", used)
                         : counted with { Stage = Verify };
@@ -601,7 +622,22 @@ public static class DesktopCyclePolicy
     {
         var key = BudgetKey(s.Stage);
         var used = (s.Attempts.TryGetValue(key, out var a) ? a : 0) + 1;
-        next = next with { Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used } };
+        var result = $"{s.Stage}|{reason}";
+        next = next with
+        {
+            Attempts = new Dictionary<string, int>(s.Attempts) { [key] = used },
+            LastResultCode = result,
+            AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
+        };
+        if (s.IsV2 && !s.IsChild && s.AnsweredResultCode == result)
+            return PauseForDecision(
+                next,
+                kind: "escalation",
+                reasonCode: SameResultAfterAnswer,
+                actionKey: ActionKeyForStage(s.Stage),
+                question: $"The {s.Stage} stage came back the same right after your answer.{LastResult(next.LastNotes)} What should Tamma do differently?",
+                options: EscalationOptionsFor(s.Stage),
+                originalReason: reason);
         if (used > MaxRetriesFor(s.Stage))
             return OutOfAttempts(s, next, reason, used);
         return next with
@@ -748,7 +784,10 @@ public static class DesktopCyclePolicy
                     Replanned = false,
                     HumanEscalations = s.HumanEscalations + 1,
                     IsRevision = true,
-                };
+                    // The answered result is kept, so the same result straight after it asks again at once.
+                    AnsweredResultCode = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or SameResultAfterAnswer
+                        ? s.LastResultCode : null,
+                    };
                 if (s.Stage == Accept && normalized == "revise")
                     return answered with { Stage = Implement };
                 if (normalized == "retry")

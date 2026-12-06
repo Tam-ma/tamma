@@ -50,6 +50,15 @@ public sealed record DesktopDebugState
     /// <summary>What the last receipt was missing (closed codes), shown in the revision brief.</summary>
     public IReadOnlyList<string> Missing { get; init; } = Array.Empty<string>();
 
+    /// <summary>The last result that was not accepted, as closed codes (stage, why, what was
+    /// missing), never the reply's text: a reworded reply is still the same result.</summary>
+    public string? LastResultCode { get; init; }
+
+    /// <summary>The result the person answered "continue" to. If that result comes back before
+    /// its stage succeeds or another result comes in between, Tamma asks again at once instead of
+    /// spending a new round of attempts on it (port of tamma-desktop #538).</summary>
+    public string? AnsweredResultCode { get; init; }
+
     // reproduce
     public int ReproAttempts { get; init; }
     public int MaxReproAttempts { get; init; } = DesktopDebugPolicy.DefaultMaxReproAttempts;
@@ -261,6 +270,10 @@ public static partial class DesktopDebugPolicy
     public const string ChoiceNoRepro = "no_repro";
     public const string ChoiceRetry = "retry";
     public const string ChoiceStop = "abort";
+
+    /// <summary>The reason code of a question asked because the result right after the person's
+    /// answer was the same as the one they answered.</summary>
+    public const string SameResultAfterAnswer = "same_result_after_answer";
 
     /// <summary>The prompt-store cell (role/action) each stage runs on the computer.</summary>
     public static readonly IReadOnlyDictionary<string, (string Role, string Action)> StagePrompts =
@@ -892,10 +905,13 @@ public static partial class DesktopDebugPolicy
         var c = (choice ?? string.Empty).Trim().ToLowerInvariant();
         if (c == ChoiceRetry)
             // The person answered a "not done" question: the counters start over and the flow carries on.
+            // The answered result is kept, so the same result straight after it asks again at once.
             return cleared with
             {
                 IsRevision = true, Rehypothesized = false, FixRounds = 0,
                 Attempts = new Dictionary<string, int>(),
+                AnsweredResultCode = s.PendingWait.ReasonCode is "step_failed" or "evidence_missing" or SameResultAfterAnswer
+                    ? s.LastResultCode : null,
             };
         // A settle wait never offers retry, so this comes after the "not done" answer above.
         if (DesktopReviewSettle.IsSettleStage(s.Stage) && s.Settle is { } settle)
@@ -974,6 +990,7 @@ public static partial class DesktopDebugPolicy
     /// <summary>Accepted progress: move to <paramref name="stage"/> and reset the retry count of both stages.</summary>
     private static DesktopDebugState Go(DesktopDebugState s, string stage)
     {
+        s = ClearAnswered(s);
         if (!s.Attempts.ContainsKey(s.Stage) && !s.Attempts.ContainsKey(stage)) return s with { Stage = stage };
         var attempts = new Dictionary<string, int>(s.Attempts);
         attempts.Remove(s.Stage);
@@ -981,15 +998,31 @@ public static partial class DesktopDebugPolicy
         return s with { Stage = stage, Attempts = attempts };
     }
 
+    /// <summary>The answered stage succeeded: its answered result is no longer remembered.</summary>
+    private static DesktopDebugState ClearAnswered(DesktopDebugState s)
+        => s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
+            ? s with { AnsweredResultCode = null }
+            : s;
+
     private static DesktopDebugState Retry(DesktopDebugState s, IReadOnlyList<string>? missing = null)
     {
         var used = (s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0) + 1;
+        var result = missing is { Count: > 0 }
+            ? $"{s.Stage}|evidence_missing|{string.Join(",", missing.OrderBy(m => m, StringComparer.Ordinal))}"
+            : $"{s.Stage}|step_failed";
         var next = s with
         {
             Attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used },
             IsRevision = true,
             Missing = missing ?? Array.Empty<string>(),
+            LastResultCode = result,
+            AnsweredResultCode = s.AnsweredResultCode == result ? result : null,
         };
+        if (s.AnsweredResultCode == result)
+            return AskPerson(next, s.Stage, SameResultAfterAnswer,
+                missing is { Count: > 0 }
+                    ? $"The {s.Stage} step came back the same right after your answer: it still does not report {string.Join(", ", missing)}. Add what you know on this computer and continue, or stop?"
+                    : $"The {s.Stage} step came back the same right after your answer: it still fails. Fix what stops it on this computer and continue, or stop?");
         return used <= MaxRetries
             ? next
             : AskPerson(next, s.Stage, missing is { Count: > 0 } ? "evidence_missing" : "step_failed",
