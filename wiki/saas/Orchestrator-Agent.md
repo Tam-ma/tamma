@@ -21,7 +21,7 @@ The Orchestrator's provider or model can change through `ORCHESTRATOR.CONFIG.UPD
 
 The handoff says nothing was restarted, and that the model should continue each open item and answer any waiting message. It is sized to the new model's session budget: every open item's line is always listed first, and the context and events are cut before any open item. A finished workflow is left out; a workflow whose status cannot be read in time is listed as unknown. Values that look like credentials are redacted.
 
-Each user chat gets a shorter handoff: each open item's name, id and status, without workflow variables, initial tasks, assignment data or tenant events, because a chat user may be allowed to see less than the tenant. A new user chat always starts with the stream bootstrap.
+Each user chat gets its own handoff on its next turn, because a chat user may be allowed to see less than the tenant. An open item in a repository the user can read (the same repository-access check the chat's tools make) gets its full entry: where it is, its initial task, the assignment. Any other item, and one whose repository is not known, gets only its line (name, id, status). A chat handoff has no context and no tenant events. Dispatch records carry the workflow's `repository` for this; an assignment's repository comes from its `repo` tag, its `repoKey`, or its issue id. A new user chat always starts with the stream bootstrap.
 
 The agent records `ORCHESTRATOR.SESSION.HANDED_OFF` with `fromModel`, `toModel`, `openWorkflows`, `openAssignments`, `userChats` and `chars`. If the handoff cannot be built, it records `ORCHESTRATOR.SESSION.HANDOFF_FAILED` (`fromModel`, `toModel`, `error`), the turn runs without it, and the next turn tries again.
 
@@ -32,7 +32,7 @@ The agent records `ORCHESTRATOR.SESSION.HANDED_OFF` with `fromModel`, `toModel`,
 | Event | When | Tags and data |
 |---|---|---|
 | `ORCHESTRATOR.TOOL.INVOKED` | Each tool call | Tags gain `workflowInstanceId` and `documentId` when a successful call names one (plain ids of up to 64 characters) |
-| `ORCHESTRATOR.WORKFLOW.DISPATCHED` | `workflow_control` started a workflow; recorded before `TOOL.INVOKED` | Tag `workflowInstanceId`; data `workflowName`, `initialTask` (the dispatch input, or the whole arguments when there is none, credentials redacted, up to 4000 characters), `correlationId` |
+| `ORCHESTRATOR.WORKFLOW.DISPATCHED` | `workflow_control` started a workflow; recorded before `TOOL.INVOKED` | Tag `workflowInstanceId`; data `workflowName`, `repository`, `initialTask` (the dispatch input, or the whole arguments when there is none, credentials redacted, up to 4000 characters), `correlationId` |
 | `ORCHESTRATOR.SESSION.HANDED_OFF` | First turn on a new provider or model | See above |
 | `ORCHESTRATOR.SESSION.HANDOFF_FAILED` | The handoff could not be built | See above |
 

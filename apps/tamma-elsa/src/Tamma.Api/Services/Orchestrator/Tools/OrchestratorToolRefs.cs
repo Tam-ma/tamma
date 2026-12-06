@@ -8,7 +8,8 @@ namespace Tamma.Api.Services.Orchestrator.Tools;
 /// result, so its events can be tagged with it (a model taking over finds each one's information by tag).
 /// </summary>
 internal sealed record OrchestratorToolRefs(
-    string? WorkflowInstanceId, string? DocumentId, bool Dispatched, string? WorkflowName, string? InitialTask)
+    string? WorkflowInstanceId, string? DocumentId, bool Dispatched, string? WorkflowName, string? InitialTask,
+    string? Repository = null)
 {
     /// <summary>Longest initial task kept on a dispatch record.</summary>
     public const int MaxInitialTaskChars = 4000;
@@ -36,13 +37,17 @@ internal sealed record OrchestratorToolRefs(
             var dispatched = string.Equals(toolName, "workflow_control", StringComparison.Ordinal)
                 && result is { } r && Get(r, "dispatched") is { ValueKind: JsonValueKind.True };
             string? initialTask = null;
+            string? repository = null;
             if (dispatched && args is { } a)
             {
+                repository = Str(args, "repo") ?? Str(args, "repository")
+                    ?? (Get(a, "input") is { ValueKind: JsonValueKind.Object } inp ? Str(inp, "repository") ?? Str(inp, "repo") : null);
                 var raw = Get(a, "input") is { } input ? input.GetRawText() : a.GetRawText();
                 initialTask = Clip(CredentialRedactor.RedactJsonStrings(raw) ?? "", MaxInitialTaskChars);
             }
             return new(instanceId, documentId, dispatched,
-                dispatched ? Str(result, "workflowName") ?? Str(args, "workflowName") : null, initialTask);
+                dispatched ? Str(result, "workflowName") ?? Str(args, "workflowName") : null, initialTask,
+                repository is not null && repository.Length <= 200 ? repository : null);
         }
         catch (JsonException)
         {

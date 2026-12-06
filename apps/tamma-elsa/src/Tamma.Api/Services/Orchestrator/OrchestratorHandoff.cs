@@ -16,12 +16,50 @@ namespace Tamma.Api.Services.Orchestrator;
 /// continue each open item where it is.
 /// </summary>
 /// <param name="Text">The handoff for the Orchestrator's own session.</param>
-/// <param name="ChatText">
-/// The handoff for per-user chats: each open item by name, id and status only, without workflow
-/// variables, initial tasks, assignment data or tenant events (a chat user may see less than the tenant).
-/// </param>
-public sealed record OrchestratorHandoff(string Text, string ChatText, int OpenWorkflows, int OpenAssignments)
+public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int OpenAssignments)
 {
+    /// <summary>One open item: its line (name, id, status), its details, and the repository it is in.</summary>
+    internal sealed record Entry(bool IsWorkflow, string Head, string Details, string? Repository);
+
+    private string Header { get; init; } = "";
+    private IReadOnlyList<Entry> Entries { get; init; } = Array.Empty<Entry>();
+    private int MaxChars { get; init; } = 2000;
+
+    /// <summary>
+    /// The handoff for one user's chat (a chat user may see less than the tenant): an item in a
+    /// repository the user can read gets its full entry (where it is, its initial task, the assignment);
+    /// any other item, and one whose repository is not known, only its line (name, id, status). No
+    /// tenant events and no context.
+    /// </summary>
+    public async Task<string> ForChatAsync(Func<string, Task<bool>> canReadRepository)
+    {
+        var allowed = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+        var sb = new StringBuilder(Header).AppendLine();
+        sb.AppendLine($"Open dispatched workflows ({OpenWorkflows}):");
+        var assignmentsStarted = false;
+        foreach (var e in Entries)
+        {
+            if (!e.IsWorkflow && !assignmentsStarted)
+            {
+                sb.AppendLine($"Open assignments ({OpenAssignments}):");
+                assignmentsStarted = true;
+            }
+            var full = false;
+            if (e.Repository is { } repo)
+            {
+                if (!allowed.TryGetValue(repo, out full))
+                {
+                    try { full = await canReadRepository(repo).ConfigureAwait(false); }
+                    catch (Exception) { full = false; }
+                    allowed[repo] = full;
+                }
+            }
+            if (!TryAppend(sb, full ? e.Head + e.Details : e.Head, MaxChars)) break;
+        }
+        if (!assignmentsStarted) sb.AppendLine($"Open assignments ({OpenAssignments}):");
+        return Clip(sb.ToString(), MaxChars - 3);
+    }
+
     /// <summary>Every handoff message starts with this, so a newer one replaces it.</summary>
     public const string Marker = "[Handoff]";
 
@@ -37,8 +75,8 @@ public sealed record OrchestratorHandoff(string Text, string ChatText, int OpenW
         "Finished", "Completed", "Cancelled", "Canceled", "Faulted", "Failed", "Terminated",
     };
 
-    private sealed record OpenWorkflow(string Id, string Name, string Status, string Snapshot, string? Task);
-    private sealed record OpenAssignment(string Key, string? DocumentId, string? IssueId, string Data);
+    private sealed record OpenWorkflow(string Id, string Name, string Status, string Snapshot, string? Task, string? Repository);
+    private sealed record OpenAssignment(string Key, string? DocumentId, string? IssueId, string Data, string? Repository);
 
     /// <summary>
     /// Builds the handoff within <paramref name="maxChars"/> (the new model's session budget). The open
@@ -109,24 +147,26 @@ public sealed record OrchestratorHandoff(string Text, string ChatText, int OpenW
             .Append(items)
             .ToString();
 
-        var chat = new StringBuilder(header).AppendLine();
-        chat.AppendLine($"Open dispatched workflows ({workflows.Count}):");
-        foreach (var w in workflows) TryAppend(chat, $"- {w.Name} (workflowInstanceId={w.Id}): {w.Status}\n", maxChars);
-        chat.AppendLine($"Open assignments ({assignments.Count}):");
-        foreach (var a in assignments) TryAppend(chat, $"- {Describe(a)}\n", maxChars);
-
-        return new OrchestratorHandoff(Clip(text, maxChars - 3), Clip(chat.ToString(), maxChars - 3), workflows.Count, assignments.Count);
+        var entries = workflows.Select((w, i) => new Entry(true, heads[i], details[i], w.Repository))
+            .Concat(assignments.Select((a, i) => new Entry(false, heads[workflows.Count + i], details[workflows.Count + i], a.Repository)))
+            .ToList();
+        return new OrchestratorHandoff(Clip(text, maxChars - 3), workflows.Count, assignments.Count)
+        {
+            Header = header,
+            Entries = entries,
+            MaxChars = maxChars,
+        };
     }
 
     private static async Task<List<OpenWorkflow>> OpenWorkflowsAsync(
         Guid tenantId, IEventRepository events, IElsaWorkflowService elsa, CancellationToken ct)
     {
-        var dispatched = new List<(string Id, string Name, string? Task)>();
+        var dispatched = new List<(string Id, string Name, string? Task, string? Repository)>();
         foreach (var row in await QueryAsync(events, tenantId, OrchestratorEvents.WorkflowDispatched, false, 100).ConfigureAwait(false))
         {
             var data = Parse(row.Data);
             if (Str(data, "workflowInstanceId") is not { } id || dispatched.Any(d => d.Id == id)) continue;
-            dispatched.Add((id, Str(data, "workflowName") ?? "?", Str(data, "initialTask")));
+            dispatched.Add((id, Str(data, "workflowName") ?? "?", Str(data, "initialTask"), Str(data, "repository")));
             if (dispatched.Count == MaxWorkflows) break;
         }
 
@@ -138,11 +178,11 @@ public sealed record OrchestratorHandoff(string Text, string ChatText, int OpenW
                 var status = await elsa.GetWorkflowStatusAsync(d.Id).WaitAsync(StatusTimeout, ct).ConfigureAwait(false);
                 if (FinishedStatuses.Contains(status.Status)) return null;
                 var snapshot = JsonSerializer.Serialize(new { status.Status, status.CurrentActivity, status.StartedAt, status.Variables });
-                return new OpenWorkflow(d.Id, d.Name, status.Status, CredentialRedactor.RedactJsonStrings(snapshot) ?? "{}", d.Task);
+                return new OpenWorkflow(d.Id, d.Name, status.Status, CredentialRedactor.RedactJsonStrings(snapshot) ?? "{}", d.Task, d.Repository);
             }
             catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
             {
-                return new OpenWorkflow(d.Id, d.Name, "unknown", "{\"status\":\"unknown (could not be read)\"}", d.Task);
+                return new OpenWorkflow(d.Id, d.Name, "unknown", "{\"status\":\"unknown (could not be read)\"}", d.Task, d.Repository);
             }
         })).ConfigureAwait(false);
         return read.Where(w => w is not null).Select(w => w!).ToList();
@@ -166,8 +206,10 @@ public sealed record OrchestratorHandoff(string Text, string ChatText, int OpenW
             var tags = Parse(row.Tags);
             if (Key(tags) is not { } key || open.Any(a => a.Key == key)) continue;
             if (completedAt.TryGetValue(key, out var done) && done > row.SequenceNumber) continue;
-            open.Add(new OpenAssignment(key, Str(tags, "documentId"), Str(tags, "issueId"),
-                CredentialRedactor.RedactJsonStrings(row.Data) ?? "{}"));
+            var issueId = Str(tags, "issueId");
+            open.Add(new OpenAssignment(key, Str(tags, "documentId"), issueId,
+                CredentialRedactor.RedactJsonStrings(row.Data) ?? "{}",
+                Str(tags, "repo") ?? Str(Parse(row.Data), "repoKey") ?? RepoOf(issueId)));
         }
         return open;
     }
@@ -181,6 +223,14 @@ public sealed record OrchestratorHandoff(string Text, string ChatText, int OpenW
             .OrderByDescending(r => r.SequenceNumber)
             .Select(r => $"[{r.CreatedAt:O}] {r.Type}: {Clip(CredentialRedactor.RedactJsonStrings(r.Data) ?? "{}", 200)}")
             .ToList();
+    }
+
+    /// <summary>The <c>owner/repo</c> of an issue id like <c>owner/repo#12</c>; null otherwise.</summary>
+    internal static string? RepoOf(string? issueId)
+    {
+        if (string.IsNullOrWhiteSpace(issueId)) return null;
+        var hash = issueId.IndexOf('#');
+        return hash > 0 && issueId[..hash].Contains('/') ? issueId[..hash] : null;
     }
 
     private static string? Key(JsonElement? tags)

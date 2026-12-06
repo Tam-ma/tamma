@@ -97,6 +97,45 @@ public class OrchestratorHandoffTests
     }
 
     [Test]
+    public async Task AUserChat_GetsTheFullEntryOnlyForItemsInRepositoriesTheUserCanRead()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        var rows = new[]
+        {
+            ("wf-mine", "acme/app", "Add search to acme"),
+            ("wf-theirs", "acme/secret", "Rotate the vault"),
+            ("wf-nowhere", (string?)null, "No repository named"),
+        }.Select(w => new DomainEvent
+        {
+            Type = OrchestratorEvents.WorkflowDispatched, TenantId = rig.TenantId,
+            Data = JsonSerializer.Serialize(new { workflowInstanceId = w.Item1, workflowName = "single-issue-cycle", initialTask = w.Item3, repository = w.Item2 }),
+        }).ToArray();
+        Seed(rig, OrchestratorEvents.WorkflowDispatched, false, rows);
+        rig.Elsa.Setup(e => e.GetWorkflowStatusAsync(It.IsAny<string>()))
+            .ReturnsAsync(new WorkflowStatus { Status = "Running", CurrentActivity = "TddForTask" });
+        var user = Guid.NewGuid();
+        rig.RepoAccess.Setup(r => r.GetEffectiveAccessLevelAsync(user, rig.TenantId, null, "acme/app", It.IsAny<CancellationToken>()))
+            .ReturnsAsync("read");
+        rig.RepoAccess.Setup(r => r.GetEffectiveAccessLevelAsync(user, rig.TenantId, null, "acme/secret", It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string?)null);
+        var config = new MutableConfig(rig, OrchestratorAgentDefaults.Config with { Model = "model-a" });
+        var seen = new List<string>();
+        for (var i = 0; i < 3; i++)
+            rig.Runner.Enqueue(r => { seen.Add(Text(r)); return new ScriptedTurnRunner.ScriptedTurn("ok"); });
+
+        await rig.Instance.HandleGuidanceAsync(Query("one"));
+        config.Set(config.Current with { Model = "model-b" });
+        await rig.Instance.HandleGuidanceAsync(Query("two"));
+        await rig.Instance.HandleConversationAsync(user, new AgentConversationMessage(Guid.NewGuid(), user, "user->agent", "status?"));
+
+        var chat = seen[2];
+        chat.Should().Contain("wf-mine").And.Contain("Add search to acme", "the user can read acme/app");
+        chat.Should().Contain("wf-theirs").And.NotContain("Rotate the vault", "the user cannot read acme/secret");
+        chat.Should().Contain("wf-nowhere").And.NotContain("No repository named", "an item with no known repository shows only its line");
+        seen[1].Should().Contain("Rotate the vault", "the Orchestrator's own session gets everything");
+    }
+
+    [Test]
     public async Task ADispatch_IsRecordedWithItsInitialTask_AndTaggedWithTheWorkflowInstance()
     {
         var rig = new OrchestratorTestHarness.Rig();
@@ -214,7 +253,8 @@ public class OrchestratorHandoffTests
 
         handoff.Text.Length.Should().BeLessThanOrEqualTo(2000);
         foreach (var id in ids) handoff.Text.Should().Contain($"workflowInstanceId={id}");
-        handoff.ChatText.Should().NotContain("vvvv", "a chat gets names and statuses, not workflow variables");
+        (await handoff.ForChatAsync(_ => Task.FromResult(false)))
+            .Should().NotContain("vvvv", "a chat user who cannot read the repository gets names and statuses only");
     }
 
     [Test]

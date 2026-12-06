@@ -58,7 +58,9 @@ public sealed class OrchestratorAgentInstance
     private readonly SemaphoreSlim _acceptanceLock = new(1, 1);
     private readonly object _spendGate = new();
     private string? _modelKey;
-    private string? _chatHandoffText;
+    private OrchestratorHandoff? _handoff;
+    private int _handoffVersion;
+    private readonly ConcurrentDictionary<Guid, int> _chatHandoffVersion = new();
     private int _busyTurns;
     private readonly ConcurrentDictionary<Guid, List<ConversationMessage>> _userChatSessions = new();
     private DateOnly _spendDayUtc;
@@ -720,6 +722,7 @@ public sealed class OrchestratorAgentInstance
             // Isolated per-user conversation transcript (never shared with another user's session).
             // A new chat starts with the same stream bootstrap (and any handoff) as the session.
             var userMessages = _userChatSessions.GetOrAdd(userId, _ => NewUserChat());
+            await ApplyChatHandoffAsync(userId, userMessages, ct).ConfigureAwait(false);
             userMessages.Add(new ConversationMessage { Role = "user", Content = message.Text });
 
             var turn = await RunTurnAndTrackSpendAsync(
@@ -814,9 +817,23 @@ public sealed class OrchestratorAgentInstance
         var chat = new List<ConversationMessage> { new() { Role = "system", Content = OrchestratorSession.SystemPrompt } };
         if (!string.IsNullOrWhiteSpace(Session.BootstrapContext))
             chat.Add(new ConversationMessage { Role = "system", Content = Session.BootstrapContext });
-        if (_chatHandoffText is not null)
-            OrchestratorSession.SetHandoff(chat, _chatHandoffText);
         return chat;
+    }
+
+    /// <summary>
+    /// Gives a user's chat the latest handoff once, built for that user: full entries only for open items
+    /// in repositories the user can read (the same check the chat's tools make). No evaluator: lines only.
+    /// </summary>
+    private async Task ApplyChatHandoffAsync(Guid userId, List<ConversationMessage> chat, CancellationToken ct)
+    {
+        if (_handoff is not { } handoff || _chatHandoffVersion.TryGetValue(userId, out var seen) && seen == _handoffVersion)
+            return;
+        var access = _toolDeps.RepoAccessEvaluator;
+        var text = await handoff.ForChatAsync(async repo => access is not null
+            && !string.IsNullOrEmpty(await access.GetEffectiveAccessLevelAsync(userId, _tenantId, null, repo, ct).ConfigureAwait(false)))
+            .ConfigureAwait(false);
+        OrchestratorSession.SetHandoff(chat, text);
+        _chatHandoffVersion[userId] = _handoffVersion;
     }
 
     /// <summary>
@@ -856,10 +873,10 @@ public sealed class OrchestratorAgentInstance
         }
 
         _modelKey = key;
-        _chatHandoffText = handoff.ChatText;
+        _handoff = handoff;
+        _handoffVersion++;
         Session.SetHandoff(handoff.Text);
-        foreach (var chat in _userChatSessions.Values)
-            OrchestratorSession.SetHandoff(chat, handoff.ChatText);
+        // Each user chat gets its own version of it on its next turn (ApplyChatHandoffAsync).
 
         await EmitSessionEventBestEffortAsync(OrchestratorEvents.SessionHandedOff, new Dictionary<string, object?>
         {

@@ -217,6 +217,8 @@ public sealed class AuditedToolRegistry : IToolExecutorRegistry
                     ["workflowInstanceId"] = refs.WorkflowInstanceId,
                     ["workflowName"] = refs.WorkflowName,
                     ["initialTask"] = refs.InitialTask,
+                    // The repository it works in, so a chat handoff shows its details only to users who can read it.
+                    ["repository"] = refs.Repository ?? OrchestratorHandoff.RepoOf(_context.IssueId),
                     ["correlationId"] = _context.CorrelationId,
                 }),
             }).ConfigureAwait(false);
