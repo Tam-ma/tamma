@@ -114,6 +114,9 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     /// <summary>Why the agent stopped (AgentFailureKinds), for a failed run; null otherwise.</summary>
     public string? FailureKind { get; init; }
 
+    /// <summary>How long each runner phase took, in order (runner 1.11.0+); null when not reported.</summary>
+    public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentRunPhase>? Phases { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }

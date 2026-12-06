@@ -245,6 +245,31 @@ public class WaitForAgentRunActivityTests
         Output(result, "error").Should().Contain("artifact gone");
     }
 
+    [Test]
+    public async Task TheReceivedEvent_RecordsThePhaseTiming_AndTheAgentCli()
+    {
+        _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) => Collected(r, m) with
+            {
+                AgentVersion = "2.1.337 (Claude Code)",
+                Phases = new[] { new AgentRunPhase("setup", 1200), new AgentRunPhase("agent", 90000), new AgentRunPhase("collect", 800) },
+            });
+        await using var sp = BuildProvider("github_actions");
+        var (suspended, wf) = await RunAsync(sp);
+
+        await ResumeAsync(sp, wf, suspended.WorkflowState, ResultBookmarkId(suspended), Completion(401, "success"));
+
+        var received = _capture.Bodies
+            .SelectMany(b => JsonDocument.Parse(b).RootElement.GetProperty("events").EnumerateArray())
+            .Single(e => e.GetProperty("eventType").GetString() == AgentRunWaitEventTypes.Received);
+        var data = received.GetProperty("data");
+        data.GetProperty("agentProvider").GetString().Should().Be("claude-code");
+        data.GetProperty("agentVersion").GetString().Should().Be("2.1.337 (Claude Code)");
+        data.GetProperty("phases").EnumerateArray()
+            .Select(p => $"{p.GetProperty("phase").GetString()}={p.GetProperty("ms").GetInt64()}")
+            .Should().Equal("setup=1200", "agent=90000", "collect=800");
+    }
+
     // ── Provider limit: wait, then re-dispatch from the pushed work ──────
 
     private void CollectFailureKindOnFailure(string failureKind)

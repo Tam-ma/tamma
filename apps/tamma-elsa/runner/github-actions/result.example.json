@@ -26,5 +26,12 @@
     "workflow_outcome": "pushed",
     "counts": { "secret": 0 }
   },
-  "failure_kind": null
+  "failure_kind": null,
+  "phases": [
+    { "phase": "setup", "ms": 21400 },
+    { "phase": "prepare", "ms": 1800 },
+    { "phase": "agent", "ms": 384100 },
+    { "phase": "push", "ms": 3900 },
+    { "phase": "collect", "ms": 1200 }
+  ]
 }
