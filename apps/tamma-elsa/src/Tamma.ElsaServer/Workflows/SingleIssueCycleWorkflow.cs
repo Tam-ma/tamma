@@ -129,6 +129,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // Story 40-2 — the per-task agent run's result (TddForTask outputs), read by TddResultOk.
         var tddAgentSuccess = builder.WithVariable<bool>("TddAgentSuccess", false).Persisted();
         var tddAgentError = builder.WithVariable<string>("TddAgentError", "").Persisted();
+        // The model of the last coding run on the branch (task or rework): the review panel
+        // runs each reviewer on a different model (Desktop #503). Empty = not known.
+        var authorModel = builder.WithVariable<string>("AuthorModel", "").Persisted();
 
         // ================================================================
         // 0. Read workflow inputs into variables (no side effects in activity lambdas)
@@ -1312,6 +1315,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             TaskId = new Input<string?>(ctx => ReadTaskId(currentTaskJson.Get(ctx))),
             Success = new Output<bool>(tddAgentSuccess),
             ErrorMessage = new Output<string?>(tddAgentError),
+            AgentModelFallback = new Input<string?>(ctx => authorModel.Get(ctx)),
+            AgentModel = new Output<string?>(authorModel),
         };
         tddForTask.SetDisplayText("TDD for Task (agent execution)");
 
@@ -1513,6 +1518,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             WorkflowDefinitionId = new("code-review-panel"),
             Input = new(ctx => new Dictionary<string, object>
             {
+                ["authorModel"] = authorModel.Get(ctx) ?? "",
                 ["repository"] = repository.Get(ctx),
                 ["branchName"] = branchName.Get(ctx),
                 ["baseBranch"] = baseBranch.Get(ctx) ?? "",
@@ -1592,6 +1598,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             WorkflowDefinitionId = new(FinalAcceptanceWorkflow.DefinitionId),
             Input = new(ctx => new Dictionary<string, object>
             {
+                ["authorModel"] = authorModel.Get(ctx) ?? "",
                 ["repository"] = repository.Get(ctx),
                 ["issueNumber"] = issueNumber.Get(ctx),
                 ["branchName"] = branchName.Get(ctx),
@@ -1676,6 +1683,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(acceptanceReworkSuccess),
             ErrorMessage = new Output<string?>(acceptanceReworkError),
+            AgentModelFallback = new Input<string?>(ctx => authorModel.Get(ctx)),
+            AgentModel = new Output<string?>(authorModel),
         };
         acceptanceRework.SetDisplayText("Fix Review Or Acceptance Findings");
 
