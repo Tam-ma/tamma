@@ -129,4 +129,40 @@ public class FinalAcceptanceWorkflowTests
         FinalAcceptanceWorkflow.ReadLlmResponse(new Dictionary<string, object> { ["success"] = false, ["llmResponse"] = "x" })
             .Should().BeNull();
     }
+
+    private static string Source(string file)
+        => File.ReadAllText(Path.Combine(TestContext.CurrentContext.TestDirectory,
+            "..", "..", "..", "..", "..", "src", "Tamma.ElsaServer", "Workflows", file));
+
+    [Test]
+    public void ThePersonsAnswers_ReachFinalAcceptance()
+    {
+        // clarifying-questions hands the answers out; the cycle keeps them and passes them on.
+        Source("ClarifyingQuestionsWorkflow.cs").Should().Contain("OutputName = new(\"answers\")");
+        var cycle = Source("SingleIssueCycleWorkflow.cs");
+        cycle.Should().Contain("clarifyAnswers.Set(ctx, ReadString(result, \"answers\"))");
+        cycle.Should().Contain("[\"requestAnswers\"] = clarifyAnswers.Get(ctx)");
+        Source("FinalAcceptanceWorkflow.cs").Should().Contain("ctx.GetInput<string>(\"requestAnswers\")");
+    }
+
+    [Test]
+    public void TheRequest_IsTheIssueThenTheAnswers()
+    {
+        FinalAcceptanceWorkflow.RequestText("{\"title\":\"t\"}", null).Should().Be("{\"title\":\"t\"}");
+        FinalAcceptanceWorkflow.RequestText("{\"title\":\"t\"}", "  PATCH is in scope.  ")
+            .Should().Be("{\"title\":\"t\"}\n\nThe person's answers to Tamma's clarifying questions:\n\nPATCH is in scope.");
+    }
+
+    [Test]
+    public void EveryCriteriaReader_UsesTheCheckList_NotTheCriteriaAlone()
+        => Source("FinalAcceptanceWorkflow.cs").Should().NotContain("FinalAcceptance.ReadCriteria(",
+            "a reader that skips the asked items would let a dropped goal pass again");
+
+    [Test]
+    public void AClarificationAlreadyResolved_StillHandsOutTheAnswers()
+    {
+        var f = Build(new ClarifyingQuestionsWorkflow());
+        Leads(f, "ResolutionDone", "True", "CollectAnswersOnReEntry").Should().BeTrue();
+        f.Connections.Any(c => c.Source.Activity?.Id == "CollectAnswersOnReEntry").Should().BeTrue();
+    }
 }
