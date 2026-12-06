@@ -524,6 +524,19 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             // human wait on this path. The two fail-open allowlist checks
             // further down are untouched — the gate is additive and cannot be
             // defeated by a null allowlist.
+            // Owner rule (2026-12-06): a known action is answered at once — no model call and
+            // no waiting on a write. The answer comes first; its record is written after the
+            // tools ran (deferredRecords) and awaited before the turn ends, so it is never lost.
+            // How long each answer took, and who gave it, is recorded per turn (gateTimes).
+            var deferredRecords = new List<Task>();
+            var gateTimes = new List<Dictionary<string, object?>>();
+            void Timed(LlmToolCall call, string decidedBy, System.Diagnostics.Stopwatch watch) => gateTimes.Add(new()
+            {
+                ["toolCallId"] = call.Id,
+                ["tool"] = call.ToolName,
+                ["decidedBy"] = decidedBy,
+                ["decisionMs"] = Math.Round(watch.Elapsed.TotalMilliseconds, 3),
+            });
             foreach (var tc in response.ToolCalls)
             {
                 if (rejectedToolCalls.ContainsKey(tc.Id))
@@ -531,7 +544,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     continue; // already rejected by the validator — one result per call
                 }
 
+                var gateWatch = System.Diagnostics.Stopwatch.StartNew();
                 var gateDecision = _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson);
+                if (!gateDecision.IsDenied && gateDecision.BreakGlass is null)
+                {
+                    Timed(tc, "rules", gateWatch);
+                }
 
                 // Epic 43 F11 — one durable row per decision the break-glass
                 // override let through a degraded policy read, on the
@@ -585,12 +603,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                         // transient log. EmitAuthorizedAsync is best-effort (the
                         // grant ROW is the primary record; the block-not-recorded
                         // rule protects denials, and this is an authorization).
+                        // Answer first: the row is written after the tools ran.
+                        Timed(tc, "grant", gateWatch);
                         if (_actionGateEvents is not null)
                         {
-                            await _actionGateEvents.EmitAuthorizedAsync(
+                            deferredRecords.Add(_actionGateEvents.EmitAuthorizedAsync(
                                 coveringGrant.TenantId, coveringGrant.UserId,
-                                actionKeyWire!, workflowInstanceId, coveringGrant.Id)
-                                .ConfigureAwait(false);
+                                actionKeyWire!, workflowInstanceId, coveringGrant.Id));
                         }
                         _logger?.LogInformation(
                             "Tool call {ToolName} denied by the sync gate but COVERED by grant "
@@ -616,10 +635,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     if (remembered is not null)
                     {
                         var allow = remembered.Decision == "allow";
-                        await _actionGateEvents!.EmitAnsweredFromMemoryAsync(
+                        // Answer first; the record is written after the tools ran and awaited
+                        // before the turn ends (an allow whose record fails still fails the run).
+                        Timed(tc, "memory", gateWatch);
+                        deferredRecords.Add(_actionGateEvents!.EmitAnsweredFromMemoryAsync(
                             remembered, actionKeyWire!, workflowInstanceId, tc.ToolName,
-                            trailContext?.Role, step + 1)
-                            .ConfigureAwait(false);
+                            trailContext?.Role, step + 1));
                         if (allow)
                         {
                             _logger?.LogInformation(
@@ -634,6 +655,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     }
 
                     rejectedToolCalls[tc.Id] = ComposeDenialMessage(tc.ToolName, gateDecision);
+                    Timed(tc, "person", gateWatch);
 
                     // No cover — mint (idempotently) the pending ask a person
                     // decides on, so ONE approval covers the rest of the run.
@@ -973,6 +995,15 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     });
                 }
             }
+
+            // The answers' records, written after the tools ran (see deferredRecords), and how
+            // long each answer took. Awaited here so the turn never ends with a record unwritten.
+            if (gateTimes.Count > 0 && _actionGateEvents is not null)
+            {
+                deferredRecords.Add(_actionGateEvents.EmitDecisionsTimedAsync(
+                    trailContext?.TenantId, workflowInstanceId, trailContext?.Role, step + 1, gateTimes));
+            }
+            await Task.WhenAll(deferredRecords).ConfigureAwait(false);
 
             turnSw.Stop();
             _logger?.LogInformation(

@@ -287,6 +287,62 @@ public class ToolApprovalRecordTests
         answered.Tags.Should().Contain(memory.Entry!.Id.ToString()).And.Contain("allow");
     }
 
+    // ── Approval speed (owner rule 2026-12-06): a known action is answered at once ──
+
+    [Test]
+    public async Task AKnownActionUnderTheDial_IsAnsweredWithNoModelCall_AndItsTimeIsRecorded()
+    {
+        var events = new RecordingEventRepository();
+        var tool = new RecordingTool("shell_execute");
+        var handler = new SequencedHandler(ToolUse(("tc-1", "shell_execute", NpmTest("5"))), EndTurn("done"));
+        var allowAll = new Mock<IToolLoopAutonomyGate>();
+        allowAll.Setup(g => g.Evaluate(It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns(new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed,
+                new ActionKey(ActionNamespace.Tool, "shell_execute"), 30, 70, "at-or-above-min-autonomy"));
+        var runner = NewRunner(handler, allowAll.Object, new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(new CapturingLedger(), new FixedPrincipalResolver(TenantId, null)), tool);
+
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        tool.Calls.Should().Be(1);
+        handler.Calls.Should().Be(2, "the two model turns only: answering the tool call made no model call");
+        var timed = events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.DecisionsTimedType).Subject;
+        timed.TenantId.Should().Be(TenantId);
+        using var data = JsonDocument.Parse(timed.Data);
+        var decision = data.RootElement.GetProperty("decisions").EnumerateArray().Should().ContainSingle().Subject;
+        decision.GetProperty("decidedBy").GetString().Should().Be("rules");
+        decision.GetProperty("toolCallId").GetString().Should().Be("tc-1");
+        decision.GetProperty("decisionMs").GetDouble().Should().BeLessThan(100);
+    }
+
+    [Test]
+    public async Task ARememberedAllow_RunsTheCall_BeforeItsRecordIsWritten()
+    {
+        var key = ApprovalShape.For("tool:shell_execute", "shell_execute", NpmTest("20"), "below-min-autonomy").Key!;
+        var memory = new FakeMemory { Entry = Entry(key, "allow") };
+        var events = new RecordingEventRepository { DelayMs = 300 };
+        var tool = new RecordingTool("shell_execute") { OnCall = () => events.Appended.Count(e => e.Type == ActionGateEventsService.AnsweredFromMemoryType) };
+        var runner = NewRunner(
+            new SequencedHandler(ToolUse(("tc-1", "shell_execute", NpmTest("5"))), EndTurn("done")),
+            DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"), new ActionGateEventsService(events),
+            new ToolLoopAuthorizationBroker(new CapturingLedger(), new FixedPrincipalResolver(TenantId, null), memory: memory),
+            tool);
+
+        await runner.RunAsync(
+            "anthropic", Config(), Model, "sys", "user", 4096, 0.7,
+            tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
+            repair: null, trailContext: Trail(), CancellationToken.None);
+
+        tool.SeenAtCall.Should().Equal(new[] { 0 }, "the call ran before its record was written");
+        events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.AnsweredFromMemoryType,
+            "the record is still written before the turn ends");
+        events.Appended.Should().ContainSingle(e => e.Type == ActionGateEventsService.DecisionsTimedType)
+            .Which.Data.Should().Contain("\"decidedBy\":\"memory\"");
+    }
+
     [Test]
     public async Task ARememberedRefusal_RefusesTheCall_WithoutAsking()
     {
@@ -525,6 +581,8 @@ public class ToolApprovalRecordTests
     private sealed class RecordingTool(string name) : IToolExecutor
     {
         public int Calls { get; private set; }
+        public Func<int>? OnCall { get; init; }
+        public List<int> SeenAtCall { get; } = new();
         public string ToolName => name;
         public string Description => name;
         public Dictionary<string, object> InputSchema => new();
@@ -532,6 +590,7 @@ public class ToolApprovalRecordTests
         public Task<ToolExecutionResult> ExecuteAsync(string toolCallId, string argumentsJson, CancellationToken cancellationToken = default)
         {
             Calls++;
+            if (OnCall is not null) SeenAtCall.Add(OnCall());
             return Task.FromResult(new ToolExecutionResult(toolCallId, name, true, "ok", 1));
         }
     }
@@ -612,11 +671,13 @@ public class ToolApprovalRecordTests
     {
         public List<DomainEvent> Appended { get; } = new();
         public HashSet<string> ThrowOnTypes { get; } = new();
-        public Task<DomainEvent> AppendAsync(DomainEvent evt)
+        public int DelayMs { get; init; }
+        public async Task<DomainEvent> AppendAsync(DomainEvent evt)
         {
+            if (DelayMs > 0) await Task.Delay(DelayMs);
             if (ThrowOnTypes.Contains(evt.Type)) throw new InvalidOperationException("event store down");
-            Appended.Add(evt);
-            return Task.FromResult(evt);
+            lock (Appended) Appended.Add(evt);
+            return evt;
         }
         public Task<DomainEvent?> GetByIdAsync(Guid id) => Task.FromResult<DomainEvent?>(null);
         public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit)
@@ -677,6 +738,7 @@ public class ToolApprovalRecordTests
     private sealed class SequencedHandler(params string[] bodies) : HttpMessageHandler
     {
         private int _index;
+        public int Calls => _index;
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             var body = _index < bodies.Length ? bodies[_index] : bodies[^1];
