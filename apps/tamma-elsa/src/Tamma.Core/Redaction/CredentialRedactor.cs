@@ -71,6 +71,34 @@ public static class CredentialRedactor
     /// </summary>
     public static string Clean(string? value) => Clean(value, MaxLength);
 
+    /// <summary>What <see cref="RedactKeepLines"/> returns when it cannot finish checking the text.</summary>
+    public const string Withheld = "[withheld: this text could not be checked for credentials]";
+
+    /// <summary>
+    /// Redacts the same credential shapes as <see cref="Clean(string?, int)"/> but keeps the
+    /// text's lines and does not cut it: for multi-line text that people read, such as an agent
+    /// run's log tail. Null stays null. A regex timeout withholds the whole text (fail closed).
+    /// </summary>
+    public static string? RedactKeepLines(string? value)
+    {
+        if (string.IsNullOrEmpty(value)) return value;
+        try
+        {
+            var s = UrlBasicAuth.Replace(value, m => $"{m.Groups["scheme"].Value}{Placeholder}@");
+            s = BearerToken.Replace(s, m => $"{m.Groups["prefix"].Value}{Placeholder}");
+            s = KeyValuePairAssignment.Replace(s, m =>
+            {
+                var q = m.Groups["q"].Value;
+                return $"{m.Groups["key"].Value}{q}{Placeholder}{q}";
+            });
+            return TammaSecretPrefix.Replace(s, Placeholder);
+        }
+        catch (RegexMatchTimeoutException)
+        {
+            return Withheld;
+        }
+    }
+
     /// <summary>
     /// True when the text holds a credential-shaped substring: a bearer token, a known
     /// provider key prefix, or user:password in a URL. Used by the debug flows' leak
