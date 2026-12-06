@@ -42,11 +42,21 @@ public class ReviewerProviderTests
         var onlyOne = RecordReviewerProviderActivity.Build("anthropic", "anthropic", new[] { "anthropic" }, null, null, "architect");
         onlyOne.Data["sameProviderFallback"].Should().Be(true);
         onlyOne.Data["independent"].Should().Be(false);
-        onlyOne.Data["otherProviderEnabled"].Should().Be(false, "the tenant has no other provider");
+        onlyOne.Data["otherProviderInChain"].Should().Be(false, "the reviewer's chain has no other provider");
         onlyOne.Status.Should().Be("warning");
 
         var othersFailed = RecordReviewerProviderActivity.Build("anthropic", "anthropic", new[] { "openai", "anthropic" }, null, null, "architect");
-        othersFailed.Data["otherProviderEnabled"].Should().Be(true, "another provider was tried and failed");
+        othersFailed.Data["otherProviderInChain"].Should().Be(true, "another provider was tried and failed");
+    }
+
+    [Test]
+    public void AReviewWhereEveryProviderFailed_IsAnErrorRow_NotAnIndependentReview()
+    {
+        var evt = RecordReviewerProviderActivity.Build("anthropic", "", new[] { "openai", "anthropic" }, null, null, "architect");
+        evt.Status.Should().Be("error");
+        evt.Data["reviewFailed"].Should().Be(true);
+        evt.Data["independent"].Should().Be(false);
+        evt.Data["sameProviderFallback"].Should().Be(false);
     }
 
     [Test]
@@ -55,5 +65,8 @@ public class ReviewerProviderTests
         DocumentLifecycleHelper.ReadProviderUsed(new Dictionary<string, object> { ["providerUsed"] = "openai" }).Should().Be("openai");
         DocumentLifecycleHelper.ReadProviderUsed(new Dictionary<string, object>()).Should().Be("");
         DocumentLifecycleHelper.ReadProviderUsed(null).Should().Be("");
+        // A result read back from the persisted workflow state holds JSON elements.
+        var persisted = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, object>>("{\"providerUsed\":\"gemini\"}")!;
+        DocumentLifecycleHelper.ReadProviderUsed(persisted).Should().Be("gemini");
     }
 }

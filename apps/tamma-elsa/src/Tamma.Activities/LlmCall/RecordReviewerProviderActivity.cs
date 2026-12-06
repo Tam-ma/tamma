@@ -8,7 +8,9 @@ namespace Tamma.Activities.LlmCall;
 
 /// <summary>
 /// Records which provider ran a reviewer's llm-call against the provider that wrote the document.
-/// Writes nothing for a call with no author provider (every non-review call).
+/// Writes nothing for a call with no author provider (every non-review call, and a review of a
+/// draft loaded on re-entry, whose author is not known). <c>providerChain</c> is the reviewer role's
+/// resolved chain in the order it was tried from, not the list of providers actually called.
 /// </summary>
 public class RecordReviewerProviderActivity : CodeActivity
 {
@@ -21,22 +23,31 @@ public class RecordReviewerProviderActivity : CodeActivity
 
     protected override void Execute(ActivityExecutionContext context)
     {
-        var author = AuthorProvider.Get(context);
-        if (string.IsNullOrWhiteSpace(author)) return;
+        try
+        {
+            var author = AuthorProvider.Get(context);
+            if (string.IsNullOrWhiteSpace(author)) return;
 
-        var evt = Build(author, ProviderUsed.Get(context), ProviderChain.Get(context) ?? new List<string>(),
-            TenantId.Get(context), IssueId.Get(context), Role.Get(context));
-        if (evt.Status == "warning")
-            context.GetService<ILogger<RecordReviewerProviderActivity>>()?.LogWarning(
-                "A review ran on the author's provider {Provider}: no other provider was enabled or every other one failed", author);
-        TammaEventEmitter.Emit(context, this, null, evt);
+            var evt = Build(author, ProviderUsed.Get(context), ProviderChain.Get(context) ?? new List<string>(),
+                TenantId.Get(context), IssueId.Get(context), Role.Get(context));
+            if (evt.Status == "warning")
+                context.GetService<ILogger<RecordReviewerProviderActivity>>()?.LogWarning(
+                    "A review ran on the author's provider {Provider}: no other provider was in the reviewer's chain or every other one failed", author);
+            TammaEventEmitter.Emit(context, this, null, evt);
+        }
+        catch (Exception ex)
+        {
+            // A record, never a reason to fail the review call.
+            context.GetService<ILogger<RecordReviewerProviderActivity>>()?.LogWarning(ex, "The reviewer's provider was not recorded");
+        }
     }
 
     /// <summary>The event for one reviewer call. Pure, for the tests.</summary>
     public static TammaEvent Build(string author, string? used, IReadOnlyList<string> chain, string? tenantId, string? issueId, string? role)
     {
         var same = !string.IsNullOrWhiteSpace(used) && string.Equals(used, author, StringComparison.OrdinalIgnoreCase);
-        var independent = !string.IsNullOrWhiteSpace(used) && !same;
+        var failed = string.IsNullOrWhiteSpace(used);
+        var independent = !failed && !same;
         var tags = new Dictionary<string, object?> { ["role"] = role };
         if (!string.IsNullOrWhiteSpace(issueId)) tags["issueId"] = issueId;
         if (Guid.TryParse(tenantId, out var t) && t != Guid.Empty) tags["tenantId"] = t.ToString("D");
@@ -44,7 +55,7 @@ public class RecordReviewerProviderActivity : CodeActivity
         return new TammaEvent
         {
             EventType = ReviewerProviderEvents.Recorded,
-            Status = same ? "warning" : "info",
+            Status = failed ? "error" : same ? "warning" : "info",
             Data = new Dictionary<string, object?>
             {
                 ["authorProvider"] = author,
@@ -52,7 +63,8 @@ public class RecordReviewerProviderActivity : CodeActivity
                 ["providerChain"] = chain.ToList(),
                 ["independent"] = independent,
                 ["sameProviderFallback"] = same,
-                ["otherProviderEnabled"] = chain.Any(p => !string.Equals(p, author, StringComparison.OrdinalIgnoreCase)),
+                ["reviewFailed"] = failed,
+                ["otherProviderInChain"] = chain.Any(p => !string.Equals(p, author, StringComparison.OrdinalIgnoreCase)),
             },
             Tags = tags,
         };

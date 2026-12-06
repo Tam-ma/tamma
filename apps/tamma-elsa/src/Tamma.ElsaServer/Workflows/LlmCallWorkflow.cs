@@ -618,7 +618,7 @@ public class LlmCallWorkflow : WorkflowBase
             Activities =
             {
                 // Reviews on another provider than the author: record which provider reviewed.
-                new Tamma.Activities.LlmCall.RecordReviewerProviderActivity
+                WithLabel(new Tamma.Activities.LlmCall.RecordReviewerProviderActivity
                 {
                     Id = "RecordReviewerProvider",
                     Name = "Record Reviewer Provider",
@@ -628,7 +628,7 @@ public class LlmCallWorkflow : WorkflowBase
                     TenantId = new(context => tenantIdVar.Get(context) ?? ""),
                     IssueId = new(context => issueIdVar.Get(context) ?? ""),
                     Role = new(context => agentRoleVar.Get(context) ?? ""),
-                },
+                }, "Record Reviewer Provider"),
                 WithLabel(new SetOutput
                 {
                     Id = "OutputSuccess",
