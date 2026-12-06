@@ -344,13 +344,13 @@ public static class EventPersistenceMiddleware
     /// </summary>
     private static Guid? ResolveTenantId(ActivityExecutionContext context)
     {
-        var raw = context.GetVariable<object?>("TenantId")
-                  ?? context.GetVariable<object?>("AccountId");
-        return CoerceTenantId(raw) ?? CellTenant(context.WorkflowExecutionContext.Properties);
+        // A cell run's tenant comes from the signed caller the bridge verified: it wins.
+        return CellTenant(context.WorkflowExecutionContext.Properties)
+               ?? CoerceTenantId(context.GetVariable<object?>("TenantId") ?? context.GetVariable<object?>("AccountId"));
     }
 
     /// <summary>The brain cell's tenant (<see cref="BrainCellTenantProperty"/>), when the run is a cell run.</summary>
-    private static Guid? CellTenant(IDictionary<string, object> properties)
+    internal static Guid? CellTenant(IDictionary<string, object> properties)
         => properties.TryGetValue(BrainCellTenantProperty, out var raw) ? CoerceTenantId(raw) : null;
 
     /// <summary>
@@ -360,15 +360,17 @@ public static class EventPersistenceMiddleware
     /// </summary>
     private static Guid? ResolveTenantId(WorkflowExecutionContext context)
     {
-        var raw = context.ExpressionExecutionContext.GetVariableInScope("TenantId")
-                  ?? context.ExpressionExecutionContext.GetVariableInScope("AccountId");
-        return CoerceTenantId(raw) ?? CellTenant(context.Properties);
+        return CellTenant(context.Properties)
+               ?? CoerceTenantId(context.ExpressionExecutionContext.GetVariableInScope("TenantId")
+                                 ?? context.ExpressionExecutionContext.GetVariableInScope("AccountId"));
     }
 
     private static Guid? CoerceTenantId(object? raw) => raw switch
     {
         Guid g when g != Guid.Empty => g,
         string s when Guid.TryParse(s, out var p) && p != Guid.Empty => p,
+        // A property read back from the persisted workflow state after a resume.
+        JsonElement { ValueKind: JsonValueKind.String } e when Guid.TryParse(e.GetString(), out var p) && p != Guid.Empty => p,
         _ => null,
     };
 

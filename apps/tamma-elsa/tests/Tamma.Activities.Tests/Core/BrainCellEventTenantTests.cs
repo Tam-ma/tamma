@@ -40,6 +40,47 @@ public class BrainCellEventTenantTests
             .Should().Contain("BRAIN.RUN.AWAITING_HUMAN");
     }
 
+    [Test]
+    public async Task APropertyReadBackAsJson_StillGivesTheTenant()
+    {
+        var capture = await RunAsync(new CellWaitActivity { PropertyValue = JsonDocument.Parse($"\"{Tenant}\"").RootElement });
+        WaitTenant(capture).Should().Be(Tenant, "a resumed run reads its properties back as JSON values");
+    }
+
+    [Test]
+    public async Task NoTenantAnywhere_SendsNoTenant()
+    {
+        var capture = await RunAsync(new CellWaitActivity { PropertyValue = null });
+        WaitTenant(capture).Should().BeNull("an event with no known tenant is not given one");
+    }
+
+    [Test]
+    public async Task TheCellsTenant_WinsOverATenantVariable()
+    {
+        var capture = await RunAsync(new CellWaitActivity { VariableValue = "0b4c2c1e-5f0e-4d8a-9a7e-2f3c4d5e6f70" });
+        WaitTenant(capture).Should().Be(Tenant, "the cell's tenant comes from the signed caller the bridge checked");
+    }
+
+    [Test]
+    public async Task WithoutACellTenant_TheTenantVariableIsUsed()
+    {
+        const string variableTenant = "0b4c2c1e-5f0e-4d8a-9a7e-2f3c4d5e6f70";
+        var capture = await RunAsync(new CellWaitActivity { PropertyValue = null, VariableValue = variableTenant });
+        WaitTenant(capture).Should().Be(variableTenant, "runs that are not cell runs keep using their TenantId variable");
+    }
+
+    private static async Task<CapturingHandler> RunAsync(CellWaitActivity activity)
+    {
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture);
+        using var scope = provider.CreateScope();
+        await scope.ServiceProvider.GetRequiredService<IWorkflowRunner>().RunAsync(activity);
+        return capture;
+    }
+
+    private static string? WaitTenant(CapturingHandler capture)
+        => capture.Requests.Single(r => r.Body.Contains("BRAIN.RUN.AWAITING_HUMAN", StringComparison.Ordinal)).Tenant;
+
     private static ServiceProvider BuildProvider(CapturingHandler capture)
     {
         var services = new ServiceCollection();
@@ -63,9 +104,15 @@ public class BrainCellEventTenantTests
         [JsonConstructor]
         public CellWaitActivity() { }
 
+        [JsonIgnore] public object? PropertyValue { get; init; } = Tenant;
+        [JsonIgnore] public string? VariableValue { get; init; }
+
         protected override void Execute(ActivityExecutionContext context)
         {
-            context.WorkflowExecutionContext.Properties[EventPersistenceMiddleware.BrainCellTenantProperty] = Tenant;
+            if (PropertyValue is not null)
+                context.WorkflowExecutionContext.Properties[EventPersistenceMiddleware.BrainCellTenantProperty] = PropertyValue;
+            if (VariableValue is not null)
+                context.SetVariable("TenantId", VariableValue);
             DesktopEventLedger.Append(context, DesktopRunEventKinds.AwaitingHuman, stageId: "verify", waitId: "w-1", reasonCode: "retries_exhausted");
         }
     }
