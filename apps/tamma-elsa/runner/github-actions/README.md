@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.11.0 to enable code review and security scan" with the upgrade
+runner to 1.12.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -411,6 +411,17 @@ version on the `AGENT_RUN.RECEIVED` event.
 The agent runs on the same machine and can write `$RUNNER_TEMP`, so the
 timings are advisory: only the six names and whole numbers get through, never
 other text.
+
+## Which model ran (runner 1.12.0+)
+
+`run-claude-code.sh` writes `.tamma/agent-model`: the model with the most
+output tokens in the CLI's `modelUsage`, or else the model the review plan asked
+for. `collect-results.sh` reports it as `agent_model`; anything that is not a
+model id (letters, digits, `. _ : / -`, an optional `[suffix]`) reads as `null`.
+A `task=review` plan may name a `model`. The script checks its shape, so it can
+never be another flag, and passes it as `--model`. Tamma uses this to run each
+reviewer on a different model than the author's. Other tasks ignore the key,
+because their plans carry free text.
 
 ## History
 

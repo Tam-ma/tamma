@@ -62,6 +62,8 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var baseBranch = builder.WithVariable<string>("BaseBranch", "main").Persisted();
         var prNumber = builder.WithVariable<int>("PrNumber", 0).Persisted();
         var prUrl = builder.WithVariable<string>("PrUrl", "").Persisted();
+        // The model that wrote the change: the verify run uses a different one (Desktop #503).
+        var authorModel = builder.WithVariable<string>("AuthorModel", "").Persisted();
         var workItemJson = builder.WithVariable<string>("WorkItemJson", "").Persisted();
         var conventions = builder.WithVariable<string>("Conventions", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
@@ -129,6 +131,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 baseBranch.Set(ctx, string.IsNullOrWhiteSpace(b) ? "main" : b);
                 prNumber.Set(ctx, ctx.GetInput<int>("prNumber"));
                 prUrl.Set(ctx, ctx.GetInput<string>("prUrl") ?? "");
+                authorModel.Set(ctx, ctx.GetInput<string>("authorModel") ?? "");
                 workItemJson.Set(ctx, ctx.GetInput<string>("workItemJson") ?? "");
                 conventions.Set(ctx, ctx.GetInput<string>("conventions") ?? "");
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
@@ -245,6 +248,8 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             Action = new Input<string?>(_ => AgentAction.VerifyAcceptance.ToWire()),
             ExtraVariablesJson = new Input<string?>(ctx => JsonSerializer.Serialize(VerifyVariables(
                 RequestText(workItemJson.Get(ctx), requestAnswers.Get(ctx)), criteriaText.Get(ctx), testResults.Get(ctx), diffNote.Get(ctx)))),
+            ChooseReviewerModel = new Input<bool>(true),
+            AuthorModel = new Input<string?>(ctx => string.IsNullOrWhiteSpace(authorModel.Get(ctx)) ? null : authorModel.Get(ctx)),
             ReviewPlanJson = new Output<string?>(verifyPlanJson),
             Error = new Output<string?>(promptError),
         };

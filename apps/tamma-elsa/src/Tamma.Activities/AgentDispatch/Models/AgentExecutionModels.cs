@@ -100,7 +100,9 @@ public sealed record AgentExecutionResult(
     // Why the agent stopped, for a failed run (AgentFailureKinds); null otherwise.
     string? FailureKind = null,
     // How long each runner phase took, in order; null when the runner did not report it.
-    IReadOnlyList<AgentRunPhase>? Phases = null)
+    IReadOnlyList<AgentRunPhase>? Phases = null,
+    // The model that did the work (result.json agent_model); null when not reported.
+    string? AgentModel = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -213,7 +215,9 @@ public sealed record AgentResultArtifact(
     // Why the agent stopped (AgentFailureKinds), for a run whose agent failed; null otherwise.
     string? FailureKind = null,
     // How long each runner phase took (result.json phases); null when absent or unreadable.
-    IReadOnlyList<AgentRunPhase>? Phases = null);
+    IReadOnlyList<AgentRunPhase>? Phases = null,
+    // The model that did the work (result.json agent_model, runner 1.12.0+); null when unknown.
+    string? AgentModel = null);
 
 /// <summary>
 /// One runner phase and how long it took (result.json <c>phases</c>, runner 1.11.0+). The

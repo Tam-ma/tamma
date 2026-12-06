@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Tamma.Activities.AgentDispatch.Models;
+using Tamma.Core.CodeReview;
 
 namespace Tamma.Activities.AgentDispatch;
 
@@ -86,7 +87,8 @@ public static class AgentResultArtifactParser
                 Report: ReadReport(root),
                 Hygiene: ReadHygiene(root),
                 FailureKind: AgentFailureKinds.Normalize(ReadString(root, "failure_kind")),
-                Phases: ReadPhases(root));
+                Phases: ReadPhases(root),
+                AgentModel: ReadModelId(root, "agent_model"));
         }
         catch (JsonException)
         {
@@ -102,6 +104,16 @@ public static class AgentResultArtifactParser
         => root.TryGetProperty("security_scan", out var s)
             ? Tamma.Core.Security.SecurityScanReport.Read(s)
             : null;
+
+    /// <summary>
+    /// A model id (letters, digits, <c>. _ : / -</c>, an optional <c>[suffix]</c>), or null when
+    /// absent or not a model id. The runner checks the same shape; this keeps other text out.
+    /// </summary>
+    internal static string? ReadModelId(JsonElement root, string name)
+    {
+        var value = ReadString(root, name);
+        return value is not null && ModelIds.IsModelId(value) ? value : null;
+    }
 
     /// <summary>
     /// The <c>phases</c> list, or null when absent or when any entry is not a known phase

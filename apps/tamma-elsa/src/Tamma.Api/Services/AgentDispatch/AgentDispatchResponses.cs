@@ -117,6 +117,9 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     /// <summary>How long each runner phase took, in order (runner 1.11.0+); null when not reported.</summary>
     public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentRunPhase>? Phases { get; init; }
 
+    /// <summary>The model that did the work (runner 1.12.0+); null when unknown.</summary>
+    public string? AgentModel { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }

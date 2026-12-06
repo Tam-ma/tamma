@@ -243,6 +243,16 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_CarriesTheAgentModel()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""commit_sha"": ""abc"", ""agent_model"": ""claude-opus-5-5"" }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.AgentModel.Should().Be("claude-opus-5-5");
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"agentModel\":\"claude-opus-5-5\"");
+    }
+
+    [Test]
     public async Task Aggregate_CarriesThePhaseTiming()
     {
         SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
