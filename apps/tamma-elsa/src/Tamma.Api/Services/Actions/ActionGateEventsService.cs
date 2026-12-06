@@ -388,20 +388,22 @@ public sealed class ActionGateEventsService
 
     /// <summary>
     /// Record one approval request from the tool loop against the pending authorization it
-    /// opened (<see cref="ApprovalRequestedType"/>). Swallowing: the authorization row is the
-    /// durable record of the ask, and the denial itself is already recorded.
+    /// opened (<see cref="ApprovalRequestedType"/>), once per pending row in a run. Written
+    /// without an authorization id when the ledger could not open the row. Swallowing: the
+    /// denial itself is already rejected and logged.
     /// </summary>
     public Task EmitApprovalRequestedAsync(
-        Guid? tenantId, Guid? userId, Guid authorizationId, Agents.ToolApprovalAsk ask)
+        Guid? tenantId, Guid? userId, Guid? authorizationId, Agents.ToolApprovalAsk ask)
     {
         ArgumentNullException.ThrowIfNull(ask);
         var tags = new Dictionary<string, string?>
         {
             ["actionKey"] = ask.ActionKey,
             ["correlationId"] = ask.CorrelationId,
-            ["authorizationId"] = authorizationId.ToString(),
             ["seam"] = "tool-loop",
         };
+        // No id when the ledger could not open the pending row: the ask is still recorded.
+        if (authorizationId is Guid id) tags["authorizationId"] = id.ToString();
         if (!string.IsNullOrWhiteSpace(ask.Role)) tags["role"] = ask.Role;
         if (tenantId is Guid t) tags["tenantId"] = t.ToString();
         if (userId is Guid u) tags["userId"] = u.ToString();
@@ -424,7 +426,8 @@ public sealed class ActionGateEventsService
     /// answered and the delay from request to answer (<see cref="AuthorizationDecidedType"/>).
     /// </summary>
     public Task EmitAuthorizationDecidedAsync(
-        Guid? tenantId, Guid? userId, ActionAuthorization row, Guid decidedByUserId)
+        Guid? tenantId, Guid? userId, ActionAuthorization row, Guid decidedByUserId,
+        string? decisionReason = null)
     {
         ArgumentNullException.ThrowIfNull(row);
         var tags = new Dictionary<string, string?>
@@ -449,6 +452,12 @@ public sealed class ActionGateEventsService
                 ["decidedAtUtc"] = row.DecidedAtUtc,
                 ["delayMs"] = delayMs,
                 ["autonomyLevelAtRequest"] = row.AutonomyLevelAtRequest,
+                // The person's own words. The ledger writes them over the row's reason
+                // (the ask), so the event is where both survive; the ask is on
+                // ACTION.GATE.APPROVAL_REQUESTED with the same authorization id.
+                ["decisionReason"] = string.IsNullOrWhiteSpace(decisionReason)
+                    ? null
+                    : Tamma.Core.Redaction.CredentialRedactor.Clean(decisionReason),
             },
             mustNotSwallow: false);
     }

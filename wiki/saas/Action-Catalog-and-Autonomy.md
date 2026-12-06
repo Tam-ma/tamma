@@ -123,10 +123,10 @@ When the tool loop refuses a call, the pending authorization says what was asked
 below-min-autonomy: developer asked to run shell_execute at turn 3; tool:shell_execute needs 85, the dial is 70. Command: PGPASSWORD=*** psql -c 'select 1'
 ```
 
-- **The command** is shown with secrets hidden by their shape: `-u user:pw`, `mysql -pX`, `--password X`, `Authorization: …`, `*PASSWORD=…`, URL credentials, heredoc bodies and private keys. A tool with no command shows only its name, never its arguments.
+- **The command** is shown with secrets hidden by their shape. That covers user:password flags (`-u`), `-p` values, any `--…password/secret/token/key…` flag, secret-named variables and keys (`PGPASSWORD=`, `_authToken x`), credential headers (`Authorization`, `Cookie`, `X-…-Token`), URL credentials, values piped into `sudo -S` or `--password-stdin`, heredoc bodies, private keys and known token shapes. The shapes are broad on purpose: hiding too much is safe. A command over 8,000 characters is not shown at all. A tool with no command shows only its name, never its arguments.
 - **`autonomyLevelAtRequest`** is the dial when the call was asked, not the level the action needs.
-- **`ACTION.GATE.APPROVAL_REQUESTED`** records each ask: the tool, the shown command, the turn, the role, the dial, the level needed and the gate's reason. It is tagged with the authorization id.
-- **`ACTION.GATE.AUTHORIZATION_DECIDED`** records each answer, granted or denied, with the same authorization id, who answered and `delayMs` (request to answer). `ACTION.GATE.AUTHORIZATION_DENIED` is still written for denials.
+- **`ACTION.GATE.APPROVAL_REQUESTED`** records the ask: the tool, the shown command, the turn, the role, the dial, the level needed and the gate's reason, tagged with the authorization id. It is written once per pending authorization in a run; later denied calls in the same run join the same row. If the ledger cannot open the row, the event is still written, without an authorization id.
+- **`ACTION.GATE.AUTHORIZATION_DECIDED`** records each answer, granted or denied, with the same authorization id, who answered, the person's own reason and `delayMs` (request to answer). Deciding with a reason replaces the row's reason, so the ask's text lives on the requested event. `ACTION.GATE.AUTHORIZATION_DENIED` is still written for denials.
 
 ## Document acceptance is derived, not stored
 
