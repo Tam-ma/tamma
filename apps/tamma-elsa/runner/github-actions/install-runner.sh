@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.9.1
+# tamma-runner-version: 1.9.2
 #
 # Tamma runner installer — the self-serve half of story 40-1 AC7.
 #

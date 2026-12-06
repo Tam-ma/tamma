@@ -85,7 +85,7 @@ dead end this template removes.
 | `TAMMA_RUNNER_TIMEOUT_MINUTES` | variable | no | Whole-job budget (default `30`) |
 | `TAMMA_AGENT_TIMEOUT_MINUTES` | variable | no | Agent-step budget (default `25`; keep it below the job budget so collect still runs) |
 | `TAMMA_CLAUDE_CODE_VERSION` | variable | no | Pin the agent CLI (default `latest`; pinning is recommended for reproducible runs) |
-| `TAMMA_CLAUDE_EXTRA_ARGS` | variable | no | Replaces the default `claude` flags entirely |
+| `TAMMA_CLAUDE_EXTRA_ARGS` | variable | no | Extra `claude` flags, added to the defaults (for example `--model …`). Setting the permission mode here fails the run: the agent must be able to run the app and its tests unattended |
 | `TAMMA_GITLEAKS_VERSION` | variable | no | gitleaks release the scan downloads when the runner has none (default `8.30.1`, checksum pinned) |
 | `TAMMA_SEMGREP_CONFIG` | variable | no | semgrep rules for the scan, used only when semgrep is installed (default `p/security-audit`) |
 | `TAMMA_SCAN_DOTNET` | variable | no | `true` turns on `dotnet restore` / `dotnet list package --vulnerable` in the scan. Off by default: `dotnet restore` runs code from the branch under scan. A repository with a `.csproj`, this left off and no GitHub dependency graph always gets `unavailable` from the scan |
@@ -101,6 +101,14 @@ Set `TAMMA_RUNNER_LABEL`, and make sure the runner image has `git`, `jq`, `node`
 (22+), and ideally `gh`. Without `jq` the run still produces a schema-complete
 `result.json`, but it reports failure with "jq is not installed on this runner".
 Without `gh` the issue comment is skipped (never fatal).
+
+Each run gives the agent CLI its own config folder (`CLAUDE_CONFIG_DIR`) under the
+runner temp directory and deletes it when the agent step ends. The CLI keeps its
+session transcripts there, so a run cannot read the transcripts of earlier runs
+and leaves none behind. Runners that ran Tamma before 1.9.2 kept those transcripts
+in the runner user's `~/.claude/projects`: clear that folder once, or use
+ephemeral runners. Use a runner (or runner user) dedicated to Tamma; anything
+else that user can read, the agent can read too.
 
 ## What a run does
 
@@ -247,7 +255,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.9.1 to enable code review and security scan" with the upgrade
+runner to 1.9.2 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 

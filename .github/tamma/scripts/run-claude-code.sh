@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.9.1
+# tamma-runner-version: 1.9.2
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -178,6 +178,18 @@ fi
 [ -n "${ANTHROPIC_API_KEY:-}" ] || fail 78 \
   "ANTHROPIC_API_KEY secret is not set in this repository. Add it under Settings → Secrets and variables → Actions."
 
+# Every run gets its own agent home. The CLI keeps its settings and its session
+# transcripts under CLAUDE_CONFIG_DIR (default ~/.claude). On a self-hosted
+# runner that is reused, a shared ~/.claude let a run read the transcripts of
+# earlier runs (other tasks, other repositories) and left its own for the next
+# one. The private folder lives under the runner temp directory and is removed
+# when this script ends, whatever the outcome.
+AGENT_HOME="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-agent-home.XXXXXX")" \
+  || fail 70 "Could not create a private agent home under the runner temp directory."
+chmod 700 "$AGENT_HOME"
+trap 'rm -rf "$AGENT_HOME"' EXIT
+export CLAUDE_CONFIG_DIR="$AGENT_HOME"
+
 CLI_VERSION="${TAMMA_CLAUDE_CODE_VERSION:-latest}"
 echo "Installing @anthropic-ai/claude-code@${CLI_VERSION}" >> "$LOG"
 # Pinning is the caller's choice (repo variable TAMMA_CLAUDE_CODE_VERSION);
@@ -188,13 +200,21 @@ npm install -g "@anthropic-ai/claude-code@${CLI_VERSION}" >> "$LOG" 2>&1 \
 command -v claude >/dev/null 2>&1 || fail 70 "claude-code CLI is not on PATH after install."
 claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > "${TAMMA_DIR}/agent-version"
 
-# Default permission mode: the agent must be able to edit files AND run the
-# repo's tests unattended. This runner is an ephemeral, repo-scoped CI VM whose
-# only credentials are the ones the repo owner put there, which is what makes
-# unattended tool use acceptable here and nowhere else. Override with the repo
-# variable TAMMA_CLAUDE_EXTRA_ARGS (it replaces these defaults entirely).
-DEFAULT_ARGS="--permission-mode bypassPermissions"
-read -r -a CLAUDE_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-$DEFAULT_ARGS}"
+# Permission mode: the agent must be able to edit files AND run the app and the
+# repo's tests unattended (local servers, sockets, dev servers included). This
+# runner is a repo-scoped CI VM whose only credentials are the ones the repo
+# owner put there, which is what makes unattended tool use acceptable here and
+# nowhere else. The repo variable TAMMA_CLAUDE_EXTRA_ARGS ADDS to this (a model,
+# a turn limit); it cannot change the permission mode, which would leave the
+# agent unable to run the app or its tests with nobody there to approve.
+read -r -a EXTRA_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-}"
+for arg in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do
+  case "$arg" in
+    --permission-mode|--permission-mode=*|--dangerously-skip-permissions)
+      fail 64 "TAMMA_CLAUDE_EXTRA_ARGS sets the permission mode ('${arg}'). Tamma runs need the agent to run the app and its tests unattended; remove it from the repo variable." ;;
+  esac
+done
+CLAUDE_ARGS=(--permission-mode bypassPermissions ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
 
 # A review is read-only and reads only the checkout: no shell, no edits, no
 # web, and TAMMA_CLAUDE_EXTRA_ARGS cannot widen it. The review job also runs
