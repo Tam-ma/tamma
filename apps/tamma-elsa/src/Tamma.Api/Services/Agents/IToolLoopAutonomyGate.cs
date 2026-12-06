@@ -56,7 +56,7 @@ public enum ToolLoopGateOutcome
 /// <param name="ActionKey">The resolved catalog key, when the name resolved.</param>
 /// <param name="MinAutonomy">The effective minimum-autonomy threshold applied, when one was.</param>
 /// <param name="Dial">The dial position the decision was taken at.</param>
-/// <param name="Reason">Machine-readable reason tag (e.g. <c>below-min-autonomy</c>, <c>uncatalogued</c>).</param>
+/// <param name="Reason">Machine-readable reason tag (e.g. <c>below-min-autonomy</c>, <c>unknown-tool</c>).</param>
 /// <param name="BreakGlass">
 /// Non-null when this decision was let through by the operator's BREAK-GLASS
 /// override instead of failing closed on an unreadable policy input (43-5 F11).

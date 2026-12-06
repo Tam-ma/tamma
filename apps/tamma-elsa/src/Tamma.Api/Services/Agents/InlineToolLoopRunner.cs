@@ -568,7 +568,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     // via the open-row index → exactly one pending row for a loop
                     // of N shell calls).
                     var actionKeyWire = gateDecision.ActionKey?.ToWire();
+                    // An unknown tool has no executor to run, so a grant can never let it
+                    // through: it is not looked up, and the ask only tells a person that a
+                    // tool is missing from the catalog.
                     var coveringGrant = _authorizationBroker is not null && actionKeyWire is not null
+                        && gateDecision.Reason != CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool
                         ? await _authorizationBroker
                             .TryCoverAsync(actionKeyWire, workflowInstanceId, cancellationToken)
                             .ConfigureAwait(false)
@@ -1062,7 +1066,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// </summary>
     internal static string ComposeDenialMessage(string toolName, ToolLoopGateDecision decision)
     {
-        var detail = decision.Reason == "always-human"
+        if (decision.Reason == CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool)
+        {
+            // Say the tool does not exist, so the model stops calling it.
+            return $"Tool call denied: '{toolName}' is not a known tool (it maps to no catalog "
+                + "action), so it cannot run. Use one of the tools you were given; continue without it.";
+        }
+        var detail = decision.Reason == AutonomyGateEvaluator.ReasonAlwaysHuman
             ? "is configured to always require a person"
             : decision.MinAutonomy is { } minAutonomy
                 ? $"requires minimum autonomy {minAutonomy}, above the current autonomy level {decision.Dial}"
