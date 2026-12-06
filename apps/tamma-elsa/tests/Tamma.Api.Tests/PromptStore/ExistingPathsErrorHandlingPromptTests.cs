@@ -27,7 +27,9 @@ public class ExistingPathsErrorHandlingPromptTests
         var plan = Body("developer", "plan-implementation");
         plan.Should().Contain(Touched)
             .And.Contain("Name each swallowed error on those paths")
-            .And.Contain(NoLoggerIsNoReason);
+            .And.Contain(NoLoggerIsNoReason)
+            // The design fields the plan parser reads are still there.
+            .And.Contain("\"errorHandling\":").And.Contain("\"logging\":");
     }
 
     [Test]
@@ -36,7 +38,8 @@ public class ExistingPathsErrorHandlingPromptTests
         var review = Body("developer", "self-review");
         review.Should().Contain(Touched)
             .And.Contain("no error is swallowed on those paths")
-            .And.Contain("bug|security|safety|error-handling|performance|convention|test-coverage");
+            .And.Contain("bug|security|safety|error-handling|performance|convention|test-coverage")
+            .And.Contain("\"decision\": \"APPROVE|REQUEST_CHANGES\"");
     }
 
     [TestCase("senior_developer")]
