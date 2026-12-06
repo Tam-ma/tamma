@@ -165,9 +165,13 @@ public sealed class AuditedToolRegistry : IToolExecutorRegistry
             if (_context.ActingUserId is { } uid && uid != Guid.Empty)
                 tags["userId"] = uid.ToString("D");
             // The workflow / assignment this call concerns, so a model taking over can find it by tag.
-            var refs = OrchestratorToolRefs.From(toolName, argumentsJson, result.Success ? result.Output : null);
+            var refs = OrchestratorToolRefs.From(toolName, argumentsJson, result.Success ? result.Output : null, result.Success);
             if (refs.WorkflowInstanceId is { } wid) tags["workflowInstanceId"] = wid;
             if (refs.DocumentId is { } did) tags["documentId"] = did;
+
+            // The dispatch record first, on its own: a model taking over finds open workflows only through it.
+            if (refs.Dispatched && refs.WorkflowInstanceId is not null)
+                await EmitDispatchedAsync(tags, refs, toolName, toolCallId).ConfigureAwait(false);
 
             var data = new Dictionary<string, object?>
             {
@@ -188,29 +192,41 @@ public sealed class AuditedToolRegistry : IToolExecutorRegistry
                 Data = JsonSerializer.Serialize(data),
             }).ConfigureAwait(false);
 
-            if (refs.Dispatched && refs.WorkflowInstanceId is not null)
-            {
-                await _events.AppendAsync(new DomainEvent
-                {
-                    Type = OrchestratorEvents.WorkflowDispatched,
-                    TenantId = _context.TenantId,
-                    Tags = JsonSerializer.Serialize(tags),
-                    Metadata = """{"workflowVersion":"1.0.0","eventSource":"orchestrator-agent"}""",
-                    Data = JsonSerializer.Serialize(new Dictionary<string, object?>
-                    {
-                        ["workflowInstanceId"] = refs.WorkflowInstanceId,
-                        ["workflowName"] = refs.WorkflowName,
-                        ["initialTask"] = refs.InitialTask,
-                        ["correlationId"] = _context.CorrelationId,
-                    }),
-                }).ConfigureAwait(false);
-            }
         }
         catch (Exception ex)
         {
             _logger?.LogWarning(ex,
                 "Best-effort {EventType} emission failed for tool {ToolName} (callId={ToolCallId}); tool result preserved.",
                 OrchestratorEvents.ToolInvoked, toolName, toolCallId);
+        }
+    }
+
+    private async Task EmitDispatchedAsync(
+        Dictionary<string, object?> tags, OrchestratorToolRefs refs, string toolName, string toolCallId)
+    {
+        try
+        {
+            await _events.AppendAsync(new DomainEvent
+            {
+                Type = OrchestratorEvents.WorkflowDispatched,
+                TenantId = _context.TenantId,
+                Tags = JsonSerializer.Serialize(tags),
+                Metadata = """{"workflowVersion":"1.0.0","eventSource":"orchestrator-agent"}""",
+                Data = JsonSerializer.Serialize(new Dictionary<string, object?>
+                {
+                    ["workflowInstanceId"] = refs.WorkflowInstanceId,
+                    ["workflowName"] = refs.WorkflowName,
+                    ["initialTask"] = refs.InitialTask,
+                    ["correlationId"] = _context.CorrelationId,
+                }),
+            }).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            // Not fatal to the tool call, but a model taking over will not see this workflow.
+            _logger?.LogError(ex,
+                "{EventType} could not be recorded for tool {ToolName} (callId={ToolCallId}, workflowInstanceId={WorkflowInstanceId}); a handoff will not list it.",
+                OrchestratorEvents.WorkflowDispatched, toolName, toolCallId, refs.WorkflowInstanceId);
         }
     }
 }

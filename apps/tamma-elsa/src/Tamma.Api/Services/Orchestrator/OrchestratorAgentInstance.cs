@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Api.Endpoints;
@@ -57,7 +58,8 @@ public sealed class OrchestratorAgentInstance
     private readonly SemaphoreSlim _acceptanceLock = new(1, 1);
     private readonly object _spendGate = new();
     private string? _modelKey;
-    private string? _handoffText;
+    private string? _chatHandoffText;
+    private int _busyTurns;
     private readonly ConcurrentDictionary<Guid, List<ConversationMessage>> _userChatSessions = new();
     private DateOnly _spendDayUtc;
     private decimal _dailySpendUsd;
@@ -66,7 +68,8 @@ public sealed class OrchestratorAgentInstance
 
     public Guid TenantId => _tenantId;
     public OrchestratorSession Session { get; }
-    public DateTimeOffset LastActivityUtc => _lastActivityUtc;
+    /// <summary>Now while a turn runs (a long acceptance turn is not idle), else the last activity.</summary>
+    public DateTimeOffset LastActivityUtc => Volatile.Read(ref _busyTurns) > 0 ? _timeProvider.GetUtcNow() : _lastActivityUtc;
     public decimal DailySpendUsd => _dailySpendUsd;
 
     public OrchestratorAgentInstance(
@@ -119,6 +122,9 @@ public sealed class OrchestratorAgentInstance
         var hadHistory = await Session.RehydrateFromStreamAsync(_events, maxEvents: 40, ct).ConfigureAwait(false);
         _started = true;
         TouchActivity();
+        // The model the tenant's Orchestrator last ran on, so a model change made while this instance
+        // was evicted or the app restarted is still handed over on the first turn.
+        _modelKey = await LastModelKeyAsync().ConfigureAwait(false);
 
         await EmitSessionEventBestEffortAsync(
             hadHistory ? OrchestratorEvents.SessionRehydrated : OrchestratorEvents.SessionStarted,
@@ -126,6 +132,7 @@ public sealed class OrchestratorAgentInstance
             {
                 ["rehydrated"] = hadHistory,
                 ["bootstrapChars"] = Session.BootstrapContext?.Length ?? 0,
+                ["modelKey"] = _modelKey,
             }).ConfigureAwait(false);
     }
 
@@ -139,6 +146,25 @@ public sealed class OrchestratorAgentInstance
     {
         await StartOrRehydrateAsync(ct).ConfigureAwait(false);
 
+        // Item 1 (Orchestrator audit): acceptance turns run on one worker beside the loop, in arrival
+        // order, so escalations and guidance are not queued behind a long acceptance turn. RunAsync
+        // returns only after the worker stops, so the caller never disposes services under a running turn.
+        var acceptances = Channel.CreateUnbounded<(Guid ItemId, AcceptanceRequest Request)>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        var worker = Task.Run(() => RunAcceptanceWorkerAsync(acceptances.Reader, ct), CancellationToken.None);
+        try
+        {
+            await ConsumeInboxAsync(acceptances.Writer, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            acceptances.Writer.TryComplete();
+            await worker.ConfigureAwait(false);
+        }
+    }
+
+    private async Task ConsumeInboxAsync(ChannelWriter<(Guid ItemId, AcceptanceRequest Request)> acceptances, CancellationToken ct)
+    {
         await foreach (var item in _inbox.SubscribeAsync(_tenantId, ct).ConfigureAwait(false))
         {
             if (item.TenantId != _tenantId)
@@ -151,11 +177,7 @@ public sealed class OrchestratorAgentInstance
 
             if (item.Message is AcceptanceRequested accepted)
             {
-                // Off the loop: the next escalation or guidance item is handled while this turn runs.
-                // Task.Run so a turn that blocks before its first await cannot hold the loop either.
-                var itemId = item.ItemId;
-                var request = accepted.Request;
-                _ = Task.Run(() => HandleAcceptanceOffLoopAsync(itemId, request, ct), CancellationToken.None);
+                acceptances.TryWrite((item.ItemId, accepted.Request));
                 continue;
             }
 
@@ -195,22 +217,38 @@ public sealed class OrchestratorAgentInstance
         }
     }
 
-    private async Task HandleAcceptanceOffLoopAsync(Guid itemId, AcceptanceRequest request, CancellationToken ct)
+    private async Task RunAcceptanceWorkerAsync(ChannelReader<(Guid ItemId, AcceptanceRequest Request)> acceptances, CancellationToken ct)
     {
         try
         {
-            await HandleAcceptanceRequestAsync(request, ct).ConfigureAwait(false);
-            await _inbox.AckAsync(_tenantId, itemId, ct).ConfigureAwait(false);
+            await foreach (var (itemId, request) in acceptances.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                Interlocked.Increment(ref _busyTurns);
+                try
+                {
+                    await HandleAcceptanceRequestAsync(request, ct).ConfigureAwait(false);
+                    await _inbox.AckAsync(_tenantId, itemId, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return; // Shutting down: this item and the queued ones stay unacked for redelivery.
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex,
+                        "Orchestrator failed processing acceptance item {ItemId} for tenant {TenantId}; left unacked for redelivery.",
+                        itemId, _tenantId);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _busyTurns);
+                    TouchActivity();
+                }
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
-            // Shutting down: left unacked for redelivery.
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex,
-                "Orchestrator failed processing acceptance item {ItemId} for tenant {TenantId}; left unacked for redelivery.",
-                itemId, _tenantId);
+            // Shutting down while waiting for the next acceptance.
         }
     }
 
@@ -279,8 +317,7 @@ public sealed class OrchestratorAgentInstance
             }
 
             // 2. Load tenant config & enforce daily spend cap.
-            var resolvedConfig = await ResolveConfigAsync(ct).ConfigureAwait(false);
-            var config = resolvedConfig.Config;
+            var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
 
             if (IsDailySpendExhausted(config))
             {
@@ -318,6 +355,9 @@ public sealed class OrchestratorAgentInstance
             await _turnLock.WaitAsync(ct).ConfigureAwait(false);
             try
             {
+                // Read again under the turn lock, as the other turns do: a model changed while this
+                // acceptance waited is handed over once, and this turn runs on the current model.
+                config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
                 await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
                 Session.CompactIfNeeded(config.MaxSessionTokens, config.CompactAfterTurns);
                 turnMessages = Session.Snapshot().ToList();
@@ -774,8 +814,8 @@ public sealed class OrchestratorAgentInstance
         var chat = new List<ConversationMessage> { new() { Role = "system", Content = OrchestratorSession.SystemPrompt } };
         if (!string.IsNullOrWhiteSpace(Session.BootstrapContext))
             chat.Add(new ConversationMessage { Role = "system", Content = Session.BootstrapContext });
-        if (_handoffText is not null)
-            OrchestratorSession.SetHandoff(chat, _handoffText);
+        if (_chatHandoffText is not null)
+            OrchestratorSession.SetHandoff(chat, _chatHandoffText);
         return chat;
     }
 
@@ -789,27 +829,37 @@ public sealed class OrchestratorAgentInstance
     {
         var key = $"{config.Provider}/{config.Model}";
         var previous = _modelKey;
-        _modelKey = key;
         if (previous is null || string.Equals(previous, key, StringComparison.OrdinalIgnoreCase))
+        {
+            _modelKey = key;
             return;
+        }
 
         OrchestratorHandoff handoff;
         try
         {
             handoff = await OrchestratorHandoff.BuildAsync(
                 _tenantId, Session.BootstrapContext, previous, key, _events, _toolDeps.Elsa,
-                maxChars: Math.Max(2000, config.MaxSessionTokens * 4 / 3), ct).ConfigureAwait(false);
+                maxChars: Math.Max(2000, config.MaxSessionTokens * 4 / 3), _timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {
+            // The key is not moved on, so the next turn tries again.
             _logger.LogWarning(ex, "Orchestrator handoff from {From} to {To} could not be built for tenant {TenantId}", previous, key, _tenantId);
+            await EmitSessionEventBestEffortAsync(OrchestratorEvents.SessionHandoffFailed, new Dictionary<string, object?>
+            {
+                ["fromModel"] = previous,
+                ["toModel"] = key,
+                ["error"] = ex.GetType().Name,
+            }).ConfigureAwait(false);
             return;
         }
 
-        _handoffText = handoff.Text;
+        _modelKey = key;
+        _chatHandoffText = handoff.ChatText;
         Session.SetHandoff(handoff.Text);
         foreach (var chat in _userChatSessions.Values)
-            OrchestratorSession.SetHandoff(chat, handoff.Text);
+            OrchestratorSession.SetHandoff(chat, handoff.ChatText);
 
         await EmitSessionEventBestEffortAsync(OrchestratorEvents.SessionHandedOff, new Dictionary<string, object?>
         {
@@ -820,6 +870,35 @@ public sealed class OrchestratorAgentInstance
             ["userChats"] = _userChatSessions.Count,
             ["chars"] = handoff.Text.Length,
         }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The model of the newest session event that names one: <c>toModel</c> of a handoff, or
+    /// <c>modelKey</c> of a start. Null when none does (the first turn then only records its model).
+    /// </summary>
+    private async Task<string?> LastModelKeyAsync()
+    {
+        try
+        {
+            var (rows, _) = await _events.QueryEventsAsync(
+                _tenantId, type: "ORCHESTRATOR.SESSION.", typeIsPrefix: true, correlationId: null, actor: null,
+                from: null, to: null, cursor: null, limit: 20, includeTotal: false).ConfigureAwait(false);
+            foreach (var row in rows ?? Array.Empty<DomainEvent>())
+            {
+                if (row.Type == OrchestratorEvents.SessionHandoffFailed) continue;
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(row.Data) ? "{}" : row.Data);
+                var name = row.Type == OrchestratorEvents.SessionHandedOff ? "toModel" : "modelKey";
+                if (doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(v.GetString()))
+                    return v.GetString();
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
+        {
+            _logger.LogWarning(ex, "Orchestrator for tenant {TenantId} could not read its last model; the first turn records it", _tenantId);
+        }
+        return null;
     }
 
     private void RollSpendDayIfNeeded()

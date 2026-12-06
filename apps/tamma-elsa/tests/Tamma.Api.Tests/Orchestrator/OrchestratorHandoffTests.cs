@@ -4,6 +4,7 @@ using Moq;
 using NUnit.Framework;
 using Tamma.Api.Services;
 using Tamma.Api.Services.Orchestrator;
+using Tamma.Api.Services.Tasks;
 using Tamma.Core.Documents.Channels;
 using Tamma.Data.Entities;
 
@@ -154,6 +155,140 @@ public class OrchestratorHandoffTests
         answeredWhileAcceptanceRan.Should().BeTrue("guidance is not queued behind a running acceptance turn");
     }
 
+    [Test]
+    public async Task AModelChangedWhileTheOrchestratorWasNotRunning_IsHandedOverOnItsFirstTurn()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        Seed(rig, "ORCHESTRATOR.SESSION.", true, new DomainEvent
+        {
+            Type = OrchestratorEvents.SessionStarted, TenantId = rig.TenantId, SequenceNumber = 9,
+            Data = "{\"modelKey\":\"anthropic/model-a\"}",
+        });
+        SeedDispatched(rig, ("wf-open", "plan-generation", "{\"issue\":\"Add export\"}"));
+        rig.Elsa.Setup(e => e.GetWorkflowStatusAsync("wf-open")).ReturnsAsync(new WorkflowStatus { Status = "Suspended" });
+        new MutableConfig(rig, OrchestratorAgentDefaults.Config with { Provider = "openai", Model = "model-b" });
+        var seen = new List<string>();
+        rig.Runner.Enqueue(r => { seen.Add(Text(r)); return new ScriptedTurnRunner.ScriptedTurn("ok"); });
+
+        await rig.Instance.StartOrRehydrateAsync();
+        await rig.Instance.HandleGuidanceAsync(Query("Where are we?"));
+
+        seen[0].Should().Contain(OrchestratorHandoff.Marker).And.Contain("anthropic/model-a").And.Contain("wf-open").And.Contain("Add export");
+        var started = rig.EmittedEvents.First(e => e.Type is OrchestratorEvents.SessionStarted or OrchestratorEvents.SessionRehydrated);
+        JsonDocument.Parse(started.Data!).RootElement.GetProperty("modelKey").GetString().Should().Be("anthropic/model-a");
+    }
+
+    [Test]
+    public async Task AnAssignment_IsOpenUntilItsLatestCompletion_AndOneWithoutADocumentIsKeptByItsIssue()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        Seed(rig, TaskEvents.Assigned, false,
+            Assigned(rig, 12, document: "doc-rerouted"),
+            Assigned(rig, 8, document: "doc-done"),
+            Assigned(rig, 7, issue: "acme/app#41"),
+            Assigned(rig, 5, document: "doc-rerouted"));
+        Seed(rig, TaskEvents.Completed, false,
+            Completed(rig, 10, "doc-done"),
+            Completed(rig, 6, "doc-rerouted"));
+
+        var handoff = await OrchestratorHandoff.BuildAsync(
+            rig.TenantId, "ctx", "a/x", "b/y", rig.Events.Object, rig.Elsa.Object, 20_000, DateTimeOffset.UtcNow);
+
+        handoff.OpenAssignments.Should().Be(2);
+        handoff.Text.Should().Contain("documentId=doc-rerouted", "it was routed again after it was completed")
+            .And.Contain("issue=acme/app#41", "an escalation assignment has no document, only its issue")
+            .And.NotContain("doc-done");
+    }
+
+    [Test]
+    public async Task ASmallBudget_StillListsEveryOpenItem_AndCutsTheContextAndEventsInstead()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        var ids = Enumerable.Range(1, 6).Select(i => $"wf-{i}").ToArray();
+        SeedDispatched(rig, ids.Select(id => (id, "single-issue-cycle", new string('t', 5000))).ToArray());
+        rig.Elsa.Setup(e => e.GetWorkflowStatusAsync(It.IsAny<string>()))
+            .ReturnsAsync(new WorkflowStatus { Status = "Running", Variables = new() { ["big"] = new string('v', 5000) } });
+
+        var handoff = await OrchestratorHandoff.BuildAsync(
+            rig.TenantId, new string('c', 50_000), "a/x", "b/y", rig.Events.Object, rig.Elsa.Object, 2000, DateTimeOffset.UtcNow);
+
+        handoff.Text.Length.Should().BeLessThanOrEqualTo(2000);
+        foreach (var id in ids) handoff.Text.Should().Contain($"workflowInstanceId={id}");
+        handoff.ChatText.Should().NotContain("vvvv", "a chat gets names and statuses, not workflow variables");
+    }
+
+    [Test]
+    public async Task AWorkflowWhoseStatusCannotBeRead_IsListedAsUnknown_WithoutHoldingTheTurn()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        SeedDispatched(rig, ("wf-gone", "plan-generation", "{}"), ("wf-slow", "plan-generation", "{}"));
+        rig.Elsa.Setup(e => e.GetWorkflowStatusAsync("wf-gone")).ThrowsAsync(new HttpRequestException("404"));
+        rig.Elsa.Setup(e => e.GetWorkflowStatusAsync("wf-slow")).Returns(new TaskCompletionSource<WorkflowStatus>().Task);
+
+        var timer = System.Diagnostics.Stopwatch.StartNew();
+        var handoff = await OrchestratorHandoff.BuildAsync(
+            rig.TenantId, null, "a/x", "b/y", rig.Events.Object, rig.Elsa.Object, 20_000, DateTimeOffset.UtcNow);
+
+        timer.Elapsed.Should().BeLessThan(OrchestratorHandoff.StatusTimeout + TimeSpan.FromSeconds(2), "the reads run in parallel, each bounded");
+        handoff.OpenWorkflows.Should().Be(2);
+        handoff.Text.Should().Contain("wf-gone").And.Contain("wf-slow").And.Contain("unknown");
+    }
+
+    [Test]
+    public async Task AHandoffThatCannotBeBuilt_IsRecorded_AndTriedAgainOnTheNextTurn()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        var config = new MutableConfig(rig, OrchestratorAgentDefaults.Config with { Model = "model-a" });
+        var fail = true;
+        rig.Events.Setup(e => e.QueryEventsAsync(
+                rig.TenantId, OrchestratorEvents.WorkflowDispatched, false, It.IsAny<string?>(), It.IsAny<string?>(),
+                It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<bool>()))
+            .ReturnsAsync(() => fail ? throw new InvalidOperationException("db down") : (new List<DomainEvent>(), (int?)0));
+        var seen = new List<string>();
+        for (var i = 0; i < 3; i++)
+            rig.Runner.Enqueue(r => { seen.Add(Text(r)); return new ScriptedTurnRunner.ScriptedTurn("ok"); });
+
+        await rig.Instance.HandleGuidanceAsync(Query("one"));
+        config.Set(config.Current with { Model = "model-b" });
+        await rig.Instance.HandleGuidanceAsync(Query("two"));
+        fail = false;
+        await rig.Instance.HandleGuidanceAsync(Query("three"));
+
+        rig.EmittedEvents.Should().ContainSingle(e => e.Type == OrchestratorEvents.SessionHandoffFailed);
+        seen[1].Should().NotContain(OrchestratorHandoff.Marker);
+        seen[2].Should().Contain(OrchestratorHandoff.Marker, "the failed handoff is built on the next turn");
+        rig.EmittedEvents.Should().ContainSingle(e => e.Type == OrchestratorEvents.SessionHandedOff);
+    }
+
+    [Test]
+    public async Task Stopping_WaitsForARunningAcceptanceTurn_SoItsServicesAreNotDisposedUnderIt()
+    {
+        var rig = new OrchestratorTestHarness.Rig();
+        var gate = new TaskCompletionSource();
+        var started = new TaskCompletionSource();
+        rig.Runner.Enqueue(_ =>
+        {
+            started.TrySetResult();
+            gate.Task.Wait(TimeSpan.FromSeconds(20));
+            return new ScriptedTurnRunner.ScriptedTurn(
+                "{\"routing\":\"decide-self\",\"decision\":{\"kind\":\"escalate\",\"reason\":\"acceptor_judgment\",\"detail\":\"d\"},\"reasoningSummary\":\"r\"}");
+        });
+
+        using var cts = new CancellationTokenSource();
+        var loop = Task.Run(() => rig.Instance.RunAsync(cts.Token));
+        await rig.Inbox.EnqueueAsync(Item(rig, new AcceptanceRequested(OrchestratorTestHarness.MakeRequest())), CancellationToken.None);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        rig.Instance.LastActivityUtc.Should().BeCloseTo(DateTimeOffset.UtcNow, TimeSpan.FromSeconds(5), "a running turn is not idle");
+
+        cts.Cancel();
+        await Task.Delay(300);
+        loop.IsCompleted.Should().BeFalse("the loop ends only after the running acceptance turn");
+
+        gate.SetResult();
+        try { await loop.WaitAsync(TimeSpan.FromSeconds(10)); } catch (OperationCanceledException) { }
+        loop.IsCompleted.Should().BeTrue();
+    }
+
     // ── harness ──────────────────────────────────────────────────────────
 
     private static OrchestratorInboxItem Item(OrchestratorTestHarness.Rig rig, ChannelMessage message)
@@ -162,6 +297,29 @@ public class OrchestratorHandoffTests
     private static GuidanceQuery Query(string question) => new(Guid.NewGuid(), "corr-1", question, null);
 
     private static string Text(OrchestratorTurnRequest request) => string.Join("\n---\n", request.Messages.Select(m => $"{m.Role}: {m.Content}"));
+
+    private static void Seed(OrchestratorTestHarness.Rig rig, string type, bool prefix, params DomainEvent[] rows)
+    {
+        var list = rows.ToList();
+        rig.Events.Setup(e => e.QueryEventsAsync(
+                rig.TenantId, type, prefix, It.IsAny<string?>(), It.IsAny<string?>(),
+                It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<bool>()))
+            .ReturnsAsync((list, (int?)list.Count));
+    }
+
+    private static DomainEvent Assigned(OrchestratorTestHarness.Rig rig, long seq, string? document = null, string? issue = null) => new()
+    {
+        Type = TaskEvents.Assigned, TenantId = rig.TenantId, SequenceNumber = seq,
+        Tags = JsonSerializer.Serialize(new Dictionary<string, string?> { ["documentId"] = document, ["issueId"] = issue }
+            .Where(kv => kv.Value is not null).ToDictionary(kv => kv.Key, kv => kv.Value)),
+        Data = "{\"role\":\"developer\"}",
+    };
+
+    private static DomainEvent Completed(OrchestratorTestHarness.Rig rig, long seq, string document) => new()
+    {
+        Type = TaskEvents.Completed, TenantId = rig.TenantId, SequenceNumber = seq,
+        Tags = JsonSerializer.Serialize(new { documentId = document }),
+    };
 
     private static void SeedDispatched(OrchestratorTestHarness.Rig rig, params (string Id, string Name, string Task)[] workflows)
     {
@@ -173,7 +331,7 @@ public class OrchestratorHandoffTests
             Data = JsonSerializer.Serialize(new { workflowInstanceId = w.Id, workflowName = w.Name, initialTask = w.Task }),
         }).ToList();
         rig.Events.Setup(e => e.QueryEventsAsync(
-                It.IsAny<Guid>(), OrchestratorEvents.WorkflowDispatched, false, It.IsAny<string?>(), It.IsAny<string?>(),
+                rig.TenantId, OrchestratorEvents.WorkflowDispatched, false, It.IsAny<string?>(), It.IsAny<string?>(),
                 It.IsAny<DateTimeOffset?>(), It.IsAny<DateTimeOffset?>(), It.IsAny<long?>(), It.IsAny<int>(), It.IsAny<bool>()))
             .ReturnsAsync((rows, (int?)rows.Count));
     }

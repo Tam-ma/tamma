@@ -101,7 +101,6 @@ public sealed class OrchestratorSession
         return true;
     }
 
-    /// <summary>Append a user/workflow prompt message and increment the turn counter.</summary>
     /// <summary>Puts the handoff message right after the leading system messages, replacing an older one.</summary>
     public void SetHandoff(string text)
     {
@@ -128,6 +127,7 @@ public sealed class OrchestratorSession
         }
     }
 
+    /// <summary>Append a user/workflow prompt message and increment the turn counter.</summary>
     public void AppendUserTurn(string content)
     {
         lock (_gate)

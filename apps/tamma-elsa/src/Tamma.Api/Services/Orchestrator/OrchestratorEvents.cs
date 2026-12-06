@@ -49,4 +49,10 @@ public static class OrchestratorEvents
     /// context, a fresh event snapshot and each open dispatched workflow and assignment before its next turn.
     /// </summary>
     public const string SessionHandedOff = "ORCHESTRATOR.SESSION.HANDED_OFF";
+
+    /// <summary>
+    /// The model changed but the handoff could not be built (an event or status read failed); the turn ran
+    /// without it, and the next turn tries again.
+    /// </summary>
+    public const string SessionHandoffFailed = "ORCHESTRATOR.SESSION.HANDOFF_FAILED";
 }
