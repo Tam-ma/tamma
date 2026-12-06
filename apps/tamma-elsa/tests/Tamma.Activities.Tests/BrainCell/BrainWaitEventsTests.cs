@@ -52,16 +52,37 @@ public class BrainWaitEventsTests
         Events().Should().NotContain(BrainWaitEvents.StepReceived);
 
         _time.Advance(TimeSpan.FromMilliseconds(4250));
-        await ResumeAsync(sp, workflow, suspended.WorkflowState, WaitForDesktopStepActivity.StepBookmarkName,
+        var resumed = await ResumeAsync(sp, workflow, suspended.WorkflowState, WaitForDesktopStepActivity.StepBookmarkName,
             new Dictionary<string, object> { [DesktopStepMailbox.InputReceipt] = "{\"status\":\"succeeded\"}" });
 
-        var received = Event(BrainWaitEvents.StepReceived).GetProperty("data");
-        received.GetProperty("outcome").GetString().Should().NotBeNullOrEmpty();
-        received.GetProperty("waitedMs").GetInt64().Should().Be(4250);
+        var received = Event(BrainWaitEvents.StepReceived);
+        received.GetProperty("data").GetProperty("outcome").GetString().Should().Be(WaitForDesktopStepActivity.OutcomeSucceeded);
+        received.GetProperty("data").GetProperty("waitedMs").GetInt64().Should().Be(4250);
+        received.GetProperty("status").GetString().Should().Be("info");
+        RequestFor(BrainWaitEvents.StepReceived).Tenant.Should().Be(Tenant, "the resumed run keeps the cell's tenant");
+        LedgerJson(resumed.WorkflowState).Should().NotContain("waitedMs").And.NotContain("step.", "the run ledger Desktop reads is unchanged");
     }
 
     [Test]
-    public async Task AHumanAnswer_RecordsHowLongThePersonTook()
+    public async Task AnExpiredStepWait_RecordsTheExpiry_WithTheTimeItWaited()
+    {
+        await using var sp = BuildProvider();
+        var workflow = Wrap(new WaitForDesktopStepActivity { StageId = new("implement"), StepJson = new("{\"kind\":\"code\"}") });
+        var suspended = await RunAsync(sp, workflow);
+
+        _time.Advance(TimeSpan.FromMinutes(10));
+        await ResumeAsync(sp, workflow, suspended.WorkflowState, WaitForDesktopStepActivity.StepBookmarkName,
+            new Dictionary<string, object> { [DesktopStepMailbox.InputStepExpired] = "true" });
+
+        var received = Event(BrainWaitEvents.StepReceived);
+        received.GetProperty("data").GetProperty("outcome").GetString().Should().Be(WaitForDesktopStepActivity.OutcomeExpired);
+        received.GetProperty("data").GetProperty("waitedMs").GetInt64().Should().Be(600_000);
+        received.GetProperty("status").GetString().Should().Be("warning");
+        Event("BRAIN.RUN.HUMAN_WAIT_EXPIRED").GetProperty("data").GetProperty("waitedMs").GetInt64().Should().Be(600_000);
+    }
+
+    [Test]
+    public async Task AHumanAnswer_RecordsHowLongThePersonTook_AfterTheStateWasSaved()
     {
         await using var sp = BuildProvider();
         var workflow = Wrap(new WaitForHumanResponseActivity { StageId = new("plan"), WaitId = new("w-1"), Question = new("Go?") });
@@ -69,10 +90,29 @@ public class BrainWaitEventsTests
         Events().Should().Contain("BRAIN.RUN.AWAITING_HUMAN");
 
         _time.Advance(TimeSpan.FromSeconds(90));
+        await ResumeAsync(sp, workflow, await RoundTripAsync(sp, suspended.WorkflowState), WaitForHumanResponseActivity.HumanWaitBookmarkName,
+            new Dictionary<string, object> { [DesktopStepMailbox.InputHumanChoice] = "yes" });
+
+        Event("BRAIN.RUN.RESUMED").GetProperty("data").GetProperty("waitedMs").GetInt64().Should().Be(90_000,
+            "the start time is read back from a saved (JSON) state");
+    }
+
+    [Test]
+    public async Task AnAnswerAfterTheDeadline_IsRecordedAsExpired_WithTheTimeItWaited()
+    {
+        await using var sp = BuildProvider();
+        var workflow = Wrap(new WaitForHumanResponseActivity
+        {
+            StageId = new("plan"), WaitId = new("w-2"), Question = new("Go?"), TimeoutSeconds = new(60),
+        });
+        var suspended = await RunAsync(sp, workflow);
+
+        _time.Advance(TimeSpan.FromSeconds(120));
         await ResumeAsync(sp, workflow, suspended.WorkflowState, WaitForHumanResponseActivity.HumanWaitBookmarkName,
             new Dictionary<string, object> { [DesktopStepMailbox.InputHumanChoice] = "yes" });
 
-        Event("BRAIN.RUN.RESUMED").GetProperty("data").GetProperty("waitedMs").GetInt64().Should().Be(90_000);
+        Event("BRAIN.RUN.HUMAN_WAIT_EXPIRED").GetProperty("data").GetProperty("waitedMs").GetInt64().Should().Be(120_000);
+        Events().Should().NotContain("BRAIN.RUN.RESUMED");
     }
 
     [Test]
@@ -80,8 +120,7 @@ public class BrainWaitEventsTests
     {
         await using var sp = BuildProvider();
         await RunAsync(sp, Wrap(new WaitForDesktopStepActivity { StageId = new("implement"), StepJson = new("{\"kind\":\"code\"}") }));
-        _capture.Requests.Single(r => r.Body.Contains(BrainWaitEvents.StepWaiting, StringComparison.Ordinal))
-            .Tenant.Should().Be(Tenant);
+        RequestFor(BrainWaitEvents.StepWaiting).Tenant.Should().Be(Tenant);
     }
 
     // ── harness ──────────────────────────────────────────────────────────
@@ -97,6 +136,18 @@ public class BrainWaitEventsTests
         .SelectMany(r => JsonDocument.Parse(r.Body).RootElement.GetProperty("events").EnumerateArray())
         .Single(e => e.GetProperty("eventType").GetString() == type);
 
+    private (string? Tenant, string Body) RequestFor(string type)
+        => _capture.Requests.Single(r => r.Body.Contains(type, StringComparison.Ordinal));
+
+    private static string LedgerJson(WorkflowState state)
+        => state.Properties.TryGetValue(DesktopStepMailbox.EventsProperty, out var v) ? JsonSerializer.Serialize(v) : "";
+
+    private static async Task<WorkflowState> RoundTripAsync(IServiceProvider sp, WorkflowState state)
+    {
+        var serializer = sp.GetRequiredService<IWorkflowStateSerializer>();
+        return await serializer.DeserializeAsync(await serializer.SerializeAsync(state, CancellationToken.None), CancellationToken.None);
+    }
+
     private static async Task<RunWorkflowResult> RunAsync(IServiceProvider sp, Workflow workflow)
     {
         using var scope = sp.CreateScope();
@@ -106,12 +157,12 @@ public class BrainWaitEventsTests
         return result;
     }
 
-    private static async Task ResumeAsync(IServiceProvider sp, Workflow workflow, WorkflowState state, string bookmarkName,
+    private static async Task<RunWorkflowResult> ResumeAsync(IServiceProvider sp, Workflow workflow, WorkflowState state, string bookmarkName,
         IDictionary<string, object> input)
     {
         using var scope = sp.CreateScope();
         var bookmark = state.Bookmarks.Single(b => b.Name == bookmarkName);
-        await scope.ServiceProvider.GetRequiredService<IWorkflowRunner>().RunAsync(workflow, state,
+        return await scope.ServiceProvider.GetRequiredService<IWorkflowRunner>().RunAsync(workflow, state,
             new RunWorkflowOptions { BookmarkId = bookmark.Id, Input = input }, CancellationToken.None);
     }
 

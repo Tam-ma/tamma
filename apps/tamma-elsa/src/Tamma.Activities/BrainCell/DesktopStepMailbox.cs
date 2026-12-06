@@ -337,10 +337,11 @@ public static class DesktopEventLedger
     /// e.g. <see cref="BrainWaitEvents"/>.
     /// </summary>
     public static void EmitToEventStream(
-        ActivityExecutionContext context, string eventType, string? stageId, IReadOnlyDictionary<string, object?> data)
+        ActivityExecutionContext context, string eventType, string? stageId, IReadOnlyDictionary<string, object?> data,
+        string status = "info")
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
-        AddToEventStream(context, eventType, "info", time.GetUtcNow(), stageId, new Dictionary<string, object?>(data));
+        AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data));
     }
 
     /// <summary>Milliseconds since <paramref name="startedAtMs"/> (0 or less = not known → null).</summary>

@@ -11,6 +11,10 @@ public static class BrainWaitEvents
     /// <summary>A step (or a fan-out's children) was handed to the Desktop client; the cell waits for the receipt.</summary>
     public const string StepWaiting = "BRAIN.STEP.WAITING";
 
-    /// <summary>The step's receipt (or the fan-in, or the expiry) arrived; carries <c>outcome</c> and <c>waitedMs</c>.</summary>
+    /// <summary>
+    /// The step's receipt (or the fan-in, or the expiry) arrived; carries <c>outcome</c> and
+    /// <c>waitedMs</c> (absent when the start is not known). A run cancelled mid-wait has no
+    /// receipt: <c>BRAIN.RUN.CANCELLED</c> closes the open wait.
+    /// </summary>
     public const string StepReceived = "BRAIN.STEP.RECEIVED";
 }

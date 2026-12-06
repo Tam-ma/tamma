@@ -148,7 +148,8 @@ public class WaitForDesktopStepActivity : Activity
                 context,
                 DesktopRunEventKinds.HumanWaitExpired,
                 stageId: stage,
-                reasonCode: "suspension_expired");
+                reasonCode: "suspension_expired",
+                waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)));
             EndWait(context, stage, OutcomeExpired);
 
             _logger?.LogInformation("Brain step {Stage}: client suspension window expired; terminating workflow", stage);
@@ -162,6 +163,7 @@ public class WaitForDesktopStepActivity : Activity
         ReceiptJson.Set(context, receipt);
         ChildResultsJson.Set(context, (string?)null);
 
+        EndWait(context, stage, outcome);
         var (actionKey, actionOutcome) = ExtractActionFields(receipt, outcome);
         if (actionKey is not null || actionOutcome is not null)
         {
@@ -173,7 +175,6 @@ public class WaitForDesktopStepActivity : Activity
                 actionOutcome: actionOutcome);
         }
 
-        EndWait(context, stage, outcome);
         _logger?.LogInformation("Brain step {Stage}: receipt routed {Outcome}", stage, outcome);
         await context.CompleteActivityWithOutcomesAsync(outcome);
     }
@@ -188,14 +189,19 @@ public class WaitForDesktopStepActivity : Activity
         DesktopEventLedger.EmitToEventStream(context, BrainWaitEvents.StepWaiting, stage, data);
     }
 
-    /// <summary>The wait ended (receipt, fan-in or expiry): record the outcome and how long it took.</summary>
+    /// <summary>
+    /// The wait ended (receipt, fan-in or expiry): record the outcome and how long it took. Each
+    /// bookmark resumes once (the bridge claims it, and Elsa burns it), so this runs once per wait.
+    /// A run cancelled mid-wait is closed by <c>BRAIN.RUN.CANCELLED</c>, written by the bridge.
+    /// </summary>
     private static void EndWait(ActivityExecutionContext context, string stage, string outcome)
-        => DesktopEventLedger.EmitToEventStream(context, BrainWaitEvents.StepReceived, stage, new Dictionary<string, object?>
-        {
-            ["stageId"] = stage,
-            ["outcome"] = outcome,
-            ["waitedMs"] = DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)),
-        });
+    {
+        var data = new Dictionary<string, object?> { ["stageId"] = stage, ["outcome"] = outcome };
+        if (DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)) is long waited)
+            data["waitedMs"] = waited;
+        DesktopEventLedger.EmitToEventStream(context, BrainWaitEvents.StepReceived, stage, data,
+            outcome is OutcomeSucceeded or OutcomeNeedsRevision or OutcomeNeedsApproval ? "info" : "warning");
+    }
 
     /// <summary>The bridge started the children; now wait at fan-in.</summary>
     private async ValueTask OnChildrenSpawnedAsync(ActivityExecutionContext context)
@@ -243,7 +249,8 @@ public class WaitForDesktopStepActivity : Activity
                 context,
                 DesktopRunEventKinds.HumanWaitExpired,
                 stageId: stage,
-                reasonCode: "suspension_expired");
+                reasonCode: "suspension_expired",
+                waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(StepWaitStartedAtMsProperty)));
             EndWait(context, stage, OutcomeExpired);
 
             _logger?.LogInformation("Brain fan-in step {Stage}: client suspension window expired; terminating workflow", stage);
