@@ -204,6 +204,9 @@ public class ControlPlaneDbContextModelTests
             // levels. Same CP-residency, FK-free, DROP-list-excluded posture as
             // action_assignments / action_authorizations.
             "action_level_overrides",
+            // Port of tamma-desktop #581 — remembered answers to tool approvals.
+            // Same CP-residency and DROP-list-excluded posture as action_authorizations.
+            "approval_memory",
             // Story 39-20 — tenant-scoped teams, memberships, registered
             // repositories, and direct/team access grants. CP-resident alongside
             // tenants, users, tenant_memberships, and github_installation_repos.
@@ -235,6 +238,7 @@ public class ControlPlaneDbContextModelTests
             + "Story 41-30 adds scheduled_triggers + scheduled_trigger_fires. "
             + "Story 43-5 adds action_assignments + action_authorizations. "
             + "Story 43-18 adds action_level_overrides. "
+            + "Desktop #581 port adds approval_memory. "
             + "Story 39-20 adds teams + team_members + repositories + repo_access_grants.");
     }
 

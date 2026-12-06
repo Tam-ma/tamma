@@ -3140,6 +3140,13 @@ actionsPolicy.MapDelete("/policy/actions/{ns}/{key}", ActionPolicyEndpoints.Dele
 actionsPolicy.MapGet("/authorizations", ActionAuthorizationEndpoints.ListAuthorizations);
 actionsPolicy.MapPost("/authorizations/{id:guid}/decide", ActionAuthorizationEndpoints.Decide)
     .RequireAuthorization("ActionsManage");
+// Remembered answers to tool approvals (port of tamma-desktop #581). The LIST rides the
+// group's AuthenticatedAny; REMOVE takes ActionsManage, like deciding, and is bound to a
+// machinery member so the shrink-only ungoverned-route ratchet stays unchanged.
+actionsPolicy.MapGet("/approval-memory", ActionAuthorizationEndpoints.ListApprovalMemory);
+actionsPolicy.MapDelete("/approval-memory/{id:guid}", ActionAuthorizationEndpoints.RemoveApprovalMemory)
+    .RequireAuthorization("ActionsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GovernanceApprovalMemoryRemove.ToWire()));
 
 // The PLATFORM CEILING — platform-owner only (epic 43 README OQ4: the
 // ceiling is the load-bearing protection; a tenant admin can never lower a
@@ -4070,6 +4077,9 @@ using (var scope = app.Services.CreateScope())
             //     platform-scope shipped-level overrides; sweeping them in would
             //     silently revert operator governance decisions on every deploy.
             //     Pinned by ActionGovernanceResidencyTests.
+            //   * approval_memory (port of tamma-desktop #581): the answers a person
+            //     chose to remember for later asks; the same governance posture as
+            //     action_authorizations. Pinned by ActionGovernanceResidencyTests.
             // Excluded tables carry NO FK to wiped tables (a cascade from
             // tenants would defeat the exclusion) and use IF NOT EXISTS
             // idempotent migrations (they persist while the migration history
