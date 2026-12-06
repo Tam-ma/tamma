@@ -25,7 +25,8 @@
     "report",
     "hygiene",
     "failure_kind",
-    "phases"
+    "phases",
+    "agent_model"
   ],
   "properties": {
     "success": {
@@ -97,6 +98,12 @@
       "type": ["string", "null"],
       "maxLength": 2048,
       "description": "Version string of the agent CLI that ran. Null when unknown."
+    },
+    "agent_model": {
+      "type": ["string", "null"],
+      "maxLength": 120,
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\\[[0-9A-Za-z]{1,16}\\])?$",
+      "description": "The model that did the work (runner 1.12.0+): the one with the most output tokens in the agent CLI's model usage, else the model the review plan asked for. Null when unknown."
     },
     "review": {
       "type": ["object", "null"],

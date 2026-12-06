@@ -182,6 +182,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             ReportJson = unusable is null ? artifact?.Report : null,
             FailureKind = agentSuccess ? null : artifact?.FailureKind,
             Phases = artifact?.Phases,
+            AgentModel = artifact?.AgentModel,
             CorrelationId = request.CorrelationId,
         };
     }

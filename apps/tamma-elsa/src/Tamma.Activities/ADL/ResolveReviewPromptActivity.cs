@@ -9,6 +9,7 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.LlmCall;
 using Tamma.Api.Services.Agents;
+using Tamma.Core.CodeReview;
 
 namespace Tamma.Activities.ADL;
 
@@ -59,8 +60,17 @@ public class ResolveReviewPromptActivity : Activity
     [Input(Description = "Extra prompt variables as a JSON object of strings (optional; they win over the defaults)")]
     public Input<string?> ExtraVariablesJson { get; set; } = new((string?)null);
 
-    [Output(Description = "Plan JSON for the review agent run: {reviewPrompt, baseBranch, prNumber, prUrl}")]
+    [Input(Description = "Choose the reviewer's model so it differs from the author's (Desktop #503); off keeps the runner's default")]
+    public Input<bool> ChooseReviewerModel { get; set; } = new(false);
+
+    [Input(Description = "The model that wrote the change (result.json agent_model of the last coding run); null when unknown")]
+    public Input<string?> AuthorModel { get; set; } = new((string?)null);
+
+    [Output(Description = "Plan JSON for the review agent run: {reviewPrompt, baseBranch, prNumber, prUrl, model?}")]
     public Output<string?> ReviewPlanJson { get; set; } = default!;
+
+    [Output(Description = "The reviewer-model choice as JSON {authorModel, reviewerModel, reviewerModelListed, reviewerIndependent}; null when not chosen")]
+    public Output<string?> ReviewerModelJson { get; set; } = default!;
 
     [Output(Description = "Why the prompt could not be resolved (Failed outcome)")]
     public Output<string?> Error { get; set; } = default!;
@@ -100,8 +110,21 @@ public class ResolveReviewPromptActivity : Activity
             if (string.IsNullOrWhiteSpace(rendered))
                 throw new InvalidOperationException($"the prompt store returned an empty {role}/{action} prompt");
 
+            ReviewerModelChoice? choice = null;
+            string? authorModel = null;
+            if (ChooseReviewerModel.GetOrDefault(context))
+            {
+                authorModel = AuthorModel.GetOrDefault(context);
+                choice = ReviewerModels.Choose(authorModel, ReviewerModels.Read(configuration?[ReviewerModels.ConfigKey]));
+                if (choice.Independent is not true)
+                    logger?.LogWarning(
+                        "The {Role} review of PR #{Pr} runs on {Reviewer} and is not known to be on a different model than the author ({Author})",
+                        role, PrNumber.GetOrDefault(context), choice.Model ?? "the runner's default model", authorModel ?? "unknown");
+            }
             ReviewPlanJson.Set(context, BuildReviewPlanJson(
-                rendered, system, BaseBranch.GetOrDefault(context), PrNumber.GetOrDefault(context), prUrl, PlanJson.GetOrDefault(context)));
+                rendered, system, BaseBranch.GetOrDefault(context), PrNumber.GetOrDefault(context), prUrl, PlanJson.GetOrDefault(context),
+                choice?.Model));
+            ReviewerModelJson.Set(context, choice is null ? null : ChoiceJson(authorModel, choice));
             Error.Set(context, (string?)null);
             await context.CompleteActivityWithOutcomesAsync("Resolved");
         }
@@ -109,6 +132,7 @@ public class ResolveReviewPromptActivity : Activity
         {
             logger?.LogError(ex, "Could not resolve the {Role}/{Action} prompt for PR #{Pr}", role, action, PrNumber.GetOrDefault(context));
             ReviewPlanJson.Set(context, (string?)null);
+            ReviewerModelJson.Set(context, (string?)null);
             Error.Set(context, $"{role}/{action} prompt unavailable: {ex.Message}");
             await context.CompleteActivityWithOutcomesAsync("Failed");
         }
@@ -148,12 +172,28 @@ public class ResolveReviewPromptActivity : Activity
     /// workflow reads (the full implementation plan is not sent — it does not fit the
     /// dispatch input limit and the reviewer reads the diff and the checkout). Pure.</summary>
     public static string BuildReviewPlanJson(
-        string reviewPrompt, string? systemPrompt, string? baseBranch, int prNumber, string? prUrl, string? planJson)
-        => JsonSerializer.Serialize(new Dictionary<string, object?>
+        string reviewPrompt, string? systemPrompt, string? baseBranch, int prNumber, string? prUrl, string? planJson,
+        string? model = null)
+    {
+        var plan = new Dictionary<string, object?>
         {
             ["reviewPrompt"] = string.IsNullOrWhiteSpace(systemPrompt) ? reviewPrompt : $"{systemPrompt}\n\n{reviewPrompt}",
             ["baseBranch"] = string.IsNullOrWhiteSpace(baseBranch) ? "main" : baseBranch,
             ["prNumber"] = prNumber,
             ["prUrl"] = prUrl,
+        };
+        // Runner 1.12.0+ runs the review on this model; an older runner ignores the key.
+        if (ModelIds.IsModelId(model)) plan["model"] = model;
+        return JsonSerializer.Serialize(plan);
+    }
+
+    /// <summary>The choice as the JSON object the member event records. Pure.</summary>
+    public static string ChoiceJson(string? authorModel, ReviewerModelChoice choice)
+        => JsonSerializer.Serialize(new Dictionary<string, object?>
+        {
+            ["authorModel"] = ModelIds.IsModelId(authorModel) ? authorModel : null,
+            ["reviewerModel"] = choice.Model,
+            ["reviewerModelListed"] = choice.Listed,
+            ["reviewerIndependent"] = choice.Independent,
         });
 }

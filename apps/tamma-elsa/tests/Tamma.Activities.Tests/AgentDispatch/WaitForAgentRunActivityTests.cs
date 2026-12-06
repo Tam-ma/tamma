@@ -252,6 +252,7 @@ public class WaitForAgentRunActivityTests
             .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) => Collected(r, m) with
             {
                 AgentVersion = "2.1.337 (Claude Code)",
+                AgentModel = "claude-opus-5-5",
                 Phases = new[] { new AgentRunPhase("setup", 1200), new AgentRunPhase("agent", 90000), new AgentRunPhase("collect", 800) },
             });
         await using var sp = BuildProvider("github_actions");
@@ -265,6 +266,7 @@ public class WaitForAgentRunActivityTests
         var data = received.GetProperty("data");
         data.GetProperty("agentProvider").GetString().Should().Be("claude-code");
         data.GetProperty("agentVersion").GetString().Should().Be("2.1.337 (Claude Code)");
+        data.GetProperty("agentModel").GetString().Should().Be("claude-opus-5-5");
         data.GetProperty("phases").EnumerateArray()
             .Select(p => $"{p.GetProperty("phase").GetString()}={p.GetProperty("ms").GetInt64()}")
             .Should().Equal("setup=1200", "agent=90000", "collect=800");

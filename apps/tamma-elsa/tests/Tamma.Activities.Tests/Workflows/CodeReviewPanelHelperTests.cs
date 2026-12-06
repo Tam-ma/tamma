@@ -323,4 +323,26 @@ public class CodeReviewPanelHelperTests
         AgentResultArtifactParser.ParseResultJson("{\"success\":true,\"security_scan\":\"passed\"}")!
             .SecurityScan.Should().BeNull("a bare status string is not a report");
     }
+
+    // ── Desktop #503: the member event records which model reviewed ──
+
+    [Test]
+    public void TheMemberEvent_RecordsTheChoice_AndWhatTheRunUsed()
+    {
+        var choice = """{"authorModel":"claude-opus-5-5","reviewerModel":"claude-sonnet-5-5","reviewerModelListed":true,"reviewerIndependent":true}""";
+        using var used = System.Text.Json.JsonDocument.Parse(CodeReviewPanelHelper.MemberModelJson(choice, "claude-sonnet-5-5")!);
+        used.RootElement.GetProperty("reviewerModelUsed").GetString().Should().Be("claude-sonnet-5-5");
+        used.RootElement.GetProperty("reviewerIndependent").GetBoolean().Should().BeTrue();
+
+        // The runner fell back to the author's model (an older runner ignores the plan's model).
+        using var same = System.Text.Json.JsonDocument.Parse(CodeReviewPanelHelper.MemberModelJson(choice, "claude-opus-5-5[1m]")!);
+        same.RootElement.GetProperty("reviewerIndependent").GetBoolean().Should().BeFalse("what actually ran decides");
+    }
+
+    [Test]
+    public void TheMemberEvent_HasNoModelData_WhenNothingIsKnown()
+    {
+        CodeReviewPanelHelper.MemberModelJson(null, null).Should().BeNull();
+        CodeReviewPanelHelper.MemberModelJson("not json", "not a model").Should().BeNull();
+    }
 }

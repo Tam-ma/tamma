@@ -99,6 +99,29 @@ public class ReviewGateExecutionTests
         _world.PrComments.Should().ContainSingle().Which.Should().Contain("no usable result").And.Contain("not an approval");
     }
 
+    // ── Desktop #503: each reviewer runs on a different model than the author ──
+
+    [Test]
+    public async Task EachReviewer_IsAskedForAModelOtherThanTheAuthors_AndTheEventSaysWhichRan()
+    {
+        var input = PanelInput(Rules("security"));
+        input["authorModel"] = "claude-opus-5-5";
+        await using var host = await HostAsync();
+        var id = await StartAsync(host, CodeReviewPanelWorkflow.DefinitionId, input);
+        await DeliverAsync(host, CodeReviewPanel.SessionId(Issue, "security"));
+        (await OutputAsync(host, id))["decision"].Should().Be("approve");
+
+        _world.Reviews.Single().PlanJson.Should().Contain("\"model\":\"claude-sonnet-5-5\"");
+        var member = _world.EventBodies().Split('\n')
+            .SelectMany(b => System.Text.Json.JsonDocument.Parse(b).RootElement.GetProperty("events").EnumerateArray())
+            .Single(e => e.GetProperty("eventType").GetString() == ReviewGateEvents.MemberReviewed)
+            .GetProperty("data");
+        member.GetProperty("authorModel").GetString().Should().Be("claude-opus-5-5");
+        member.GetProperty("reviewerModel").GetString().Should().Be("claude-sonnet-5-5");
+        member.GetProperty("reviewerModelUsed").GetString().Should().Be("claude-sonnet-5-5");
+        member.GetProperty("reviewerIndependent").GetBoolean().Should().BeTrue();
+    }
+
     [Test]
     public async Task APanelRerunForTheSameIssueAndRoundUsesAFreshRunnerSession()
     {
@@ -449,7 +472,15 @@ public class ReviewGateExecutionTests
             var (decision, comments) = world.Verdicts.TryGetValue(RoleOf(request.SessionId), out var v) ? v : ("approve", "[]");
             return Task.FromResult(new AgentExecutionResult(true, 7, null, "sha", Array.Empty<string>(), 0, true, 10, 60, null, "review",
                 request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions,
-                ReviewDecision: decision, ReviewSummary: "looked at the diff", ReviewCommentsJson: comments));
+                ReviewDecision: decision, ReviewSummary: "looked at the diff", ReviewCommentsJson: comments,
+                AgentModel: ModelInPlan(request.PlanJson))); // a 1.12.0 runner runs the plan's model
+        }
+
+        private static string? ModelInPlan(string? planJson)
+        {
+            if (string.IsNullOrWhiteSpace(planJson)) return null;
+            using var doc = System.Text.Json.JsonDocument.Parse(planJson);
+            return doc.RootElement.TryGetProperty("model", out var m) ? m.GetString() : null;
         }
     }
 
