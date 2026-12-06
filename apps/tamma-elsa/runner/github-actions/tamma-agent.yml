@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.10.0
+# tamma-runner-version: 1.11.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -73,17 +73,17 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.10.0'
+  TAMMA_RUNNER_VERSION: '1.11.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '441066695fbbd20938c7d631c8811d7e55fc94a1473c978dd12bce6e8b00d53b'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '43264e5fd8b0142a2e1367f1378e8b176e62125c6d9941dd2c71a300f831095f'
-  TAMMA_SHA256_COLLECT_RESULTS: '0eb33fc32f3cbf09e9e8c3414d66b8acbc95fb202c16e2b3d246cf1663ed87cf'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '938be3fa5c3b3c63bedb0ef0807b951dcd312d6387f9371829ae9d15a0d33576'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '1c6e8630fbf46106750eddc92bd9192238c1de3efa0e7cf51d01a33c743a700a'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '3bdc1d66c61ef094be72aba3a927c9d1e4553464fcfcf769395f95aa8ec7e09a'
+  TAMMA_SHA256_COLLECT_RESULTS: '264966fe0c374f7c1cf04b20c36bfe30512fdbe21020f3cb89124e6efac3e563'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '1058ba6d57eb819d8c7db3392cfdcd710b356199f218caf2053f20aa626b9bda'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
 jobs:

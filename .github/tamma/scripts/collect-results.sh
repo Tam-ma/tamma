@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.10.0
+# tamma-runner-version: 1.11.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -29,7 +29,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -54,6 +54,41 @@ START="$NOW"
 [ -n "$START" ] || START="$NOW"
 DURATION=$(( NOW - START ))
 [ "$DURATION" -ge 0 ] || DURATION=0
+
+# ── Phase timing ───────────────────────────────────────────────────────────
+# Each workflow step writes "<phase> <epoch ms>" to $RUNNER_TEMP/tamma-phases
+# when it starts (tamma-agent.yml); this step adds "collect". A phase lasts until
+# the next mark; collect lasts until the result is written. Only the known phase
+# names, in order, with growing times are reported; anything else is null.
+now_ms() {
+  local d
+  d="$(date +%s%3N)"
+  case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac
+  printf '%s' "$d"
+}
+PHASES_FILE="${TAMMA_PHASES_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-phases}}"
+if [ -n "$PHASES_FILE" ] && [ -f "$PHASES_FILE" ] && [ ! -L "$PHASES_FILE" ]; then
+  printf 'collect %s\n' "$(now_ms)" >> "$PHASES_FILE" 2>/dev/null || true
+fi
+phases_json() {
+  [ -n "$PHASES_FILE" ] && [ -f "$PHASES_FILE" ] && [ ! -L "$PHASES_FILE" ] || { printf 'null'; return; }
+  head -c 4096 "$PHASES_FILE" | awk -v end="$1" '
+    BEGIN { n = 0; ok = 1 }
+    {
+      if ($0 !~ /^(setup|prepare|agent|scan|push|collect) [0-9]+$/ || length($2) < 10 || length($2) > 16) { ok = 0; next }
+      n++; name[n] = $1; at[n] = $2 + 0
+      if (n > 1 && at[n] < at[n - 1]) ok = 0
+    }
+    END {
+      if (!ok || n == 0 || end + 0 < at[n]) { printf "null"; exit }
+      printf "["
+      for (i = 1; i <= n; i++) {
+        stop = (i < n) ? at[i + 1] : end + 0
+        printf "%s{\"phase\":\"%s\",\"ms\":%.0f}", (i > 1 ? "," : ""), name[i], stop - at[i]
+      }
+      printf "]"
+    }'
+}
 
 # ── Tokens ─────────────────────────────────────────────────────────────────
 TOKENS=0
@@ -304,6 +339,7 @@ if command -v jq >/dev/null 2>&1; then
     --argjson hygiene_secrets "$HYGIENE_SECRETS" \
     --rawfile push_outcome "${INPUT_DIR}/push_outcome" \
     --rawfile failure_kind "${INPUT_DIR}/failure_kind" \
+    --argjson phases "$(phases_json "$(now_ms)")" \
     '{
       success: $success,
       task: $task,
@@ -333,7 +369,8 @@ if command -v jq >/dev/null 2>&1; then
           else "failed" end),
         counts: { secret: $hygiene_secrets }
       } end),
-      failure_kind: (if $failure_kind == "" then null else $failure_kind end)
+      failure_kind: (if $failure_kind == "" then null else $failure_kind end),
+      phases: $phases
     }' > "${RESULT_PATH}.raw"
 
   # ── Redaction ────────────────────────────────────────────────────────────
@@ -415,7 +452,8 @@ else
   "security_scan": null,
   "report": null,
   "hygiene": null,
-  "failure_kind": ${failure_kind_json}
+  "failure_kind": ${failure_kind_json},
+  "phases": $(phases_json "$(now_ms)")
 }
 EOF
 fi

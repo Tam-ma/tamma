@@ -85,7 +85,8 @@ public static class AgentResultArtifactParser
                 SecurityScan: ReadSecurityScan(root),
                 Report: ReadReport(root),
                 Hygiene: ReadHygiene(root),
-                FailureKind: AgentFailureKinds.Normalize(ReadString(root, "failure_kind")));
+                FailureKind: AgentFailureKinds.Normalize(ReadString(root, "failure_kind")),
+                Phases: ReadPhases(root));
         }
         catch (JsonException)
         {
@@ -101,6 +102,29 @@ public static class AgentResultArtifactParser
         => root.TryGetProperty("security_scan", out var s)
             ? Tamma.Core.Security.SecurityScanReport.Read(s)
             : null;
+
+    /// <summary>
+    /// The <c>phases</c> list, or null when absent or when any entry is not a known phase
+    /// with a whole, non-negative <c>ms</c>, or the phases are out of order.
+    /// </summary>
+    internal static IReadOnlyList<AgentRunPhase>? ReadPhases(JsonElement root)
+    {
+        if (!root.TryGetProperty("phases", out var ps) || ps.ValueKind != JsonValueKind.Array) return null;
+        var phases = new List<AgentRunPhase>();
+        var lastIndex = -1;
+        foreach (var p in ps.EnumerateArray())
+        {
+            if (p.ValueKind != JsonValueKind.Object) return null;
+            var name = ReadString(p, "phase");
+            var index = name is null ? -1 : AgentRunPhase.Names.ToList().IndexOf(name);
+            if (index <= lastIndex) return null;
+            if (!p.TryGetProperty("ms", out var ms) || ms.ValueKind != JsonValueKind.Number
+                || !ms.TryGetInt64(out var value) || value < 0) return null;
+            phases.Add(new AgentRunPhase(name!, value));
+            lastIndex = index;
+        }
+        return phases.Count == 0 ? null : phases;
+    }
 
     /// <summary>The runner passes a report of at most 64 KB; anything larger is dropped here too.</summary>
     public const int MaxReportChars = 64 * 1024;
