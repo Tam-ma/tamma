@@ -602,23 +602,24 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     // A person's remembered answer for this request shape (port of
                     // tamma-desktop #581). Only an above-the-dial ask has a shape;
                     // always-ask actions, unknown tools and an unreadable policy never
-                    // do, so memory never answers them (managed rules win).
-                    var shape = actionKeyWire is null
+                    // do, so memory never answers them (managed rules win). Nor does a
+                    // break-glass decision: the tenant's policy was not read then, so
+                    // memory could override a rule nobody could see. Memory also answers
+                    // only when its answer can be recorded (events service present).
+                    var shape = actionKeyWire is null || gateDecision.BreakGlass is not null
                         ? null
                         : ApprovalShape.For(actionKeyWire, tc.ToolName, tc.ArgumentsJson, gateDecision.Reason);
-                    var remembered = _authorizationBroker is not null && shape?.Key is { } shapeKey
+                    var remembered = _authorizationBroker is not null && _actionGateEvents is not null
+                        && shape?.Key is { } shapeKey
                         ? await _authorizationBroker.RecallAsync(shapeKey, cancellationToken).ConfigureAwait(false)
                         : null;
                     if (remembered is not null)
                     {
                         var allow = remembered.Decision == "allow";
-                        if (_actionGateEvents is not null)
-                        {
-                            await _actionGateEvents.EmitAnsweredFromMemoryAsync(
-                                remembered, actionKeyWire!, workflowInstanceId, tc.ToolName,
-                                trailContext?.Role, step + 1)
-                                .ConfigureAwait(false);
-                        }
+                        await _actionGateEvents!.EmitAnsweredFromMemoryAsync(
+                            remembered, actionKeyWire!, workflowInstanceId, tc.ToolName,
+                            trailContext?.Role, step + 1)
+                            .ConfigureAwait(false);
                         if (allow)
                         {
                             _logger?.LogInformation(

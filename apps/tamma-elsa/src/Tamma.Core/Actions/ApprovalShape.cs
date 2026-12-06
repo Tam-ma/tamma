@@ -7,17 +7,21 @@ namespace Tamma.Core.Actions;
 
 /// <summary>
 /// The shape a person's approval answer is remembered under (port of tamma-desktop #581).
-/// The key is a versioned hash of a canonical shape that holds no values: the action, the
-/// tool and, for a shell command, each piped part's program, subcommand, option names and
-/// argument count. So a remembered answer never covers a request with another program,
-/// subcommand, option set or argument count.
+/// The key is a versioned hash of a canonical shape: the action, the tool and, for a shell
+/// command, each piped part's program, subcommand, option names, argument count and any
+/// script or target name. So a remembered answer never covers a request with another
+/// program, subcommand, option set, argument count or script.
 ///
-/// <para>Never remembered (each returns the reason): an ask that is not above the dial
-/// (always-ask, unknown tool, unreadable policy); an effect rather than a tool action; a
-/// tool that writes (its target is a value); a command that reaches a host or URL (the host
-/// is a value); inline code for an interpreter; a shell, <c>sudo</c>, <c>cd</c> and the
-/// like; an environment-variable prefix; and anything beyond simple pipes (<c>; &amp; &gt;
-/// $ `</c>, subshells, newlines).</para>
+/// <para>Only listed commands are remembered: read-only programs (<c>ls</c>, <c>cat</c>,
+/// <c>grep</c>, <c>git status/log/diff</c>, …) and test or build commands (<c>npm test</c>,
+/// <c>npm run &lt;script&gt;</c>, <c>dotnet test</c>, <c>make &lt;target&gt;</c>), with the
+/// script or target name in the key. Everything else is never remembered (each returns the
+/// reason): an ask that is not above the dial (always-ask, unknown tool, unreadable policy);
+/// an effect; a tool that writes, and <c>git_operations</c> reads (some write); a program
+/// not on the list or named by a path; an option that writes or runs a command
+/// (<c>find -exec</c>, <c>sort -o</c>); an option before a subcommand (<c>git -C x</c>); an
+/// argument outside the workspace (absolute, <c>~</c>, <c>..</c>, hidden files); an
+/// environment-variable prefix; and anything beyond simple pipes.</para>
 /// </summary>
 public static class ApprovalShape
 {
@@ -33,47 +37,87 @@ public static class ApprovalShape
     private const string ShellAction = "tool:shell_execute";
 
     // Tool actions that write, or whose effect depends on a value the key leaves out.
+    // git_operations reads are here too: some read-graded calls write a file
+    // (log --output), delete refs (branch -D) or reach the network (fetch).
     private static readonly HashSet<string> WriteTools = new(StringComparer.Ordinal)
     {
-        "tool:file_write", "tool:git_operations.write", "tool:workflow_control",
+        "tool:file_write", "tool:git_operations.write", "tool:workflow_control", "tool:git_operations.read",
     };
 
-    private static readonly HashSet<string> NetworkPrograms = new(StringComparer.Ordinal)
+    /// <summary>How one listed program may be called and still be remembered.</summary>
+    private sealed record Rule(
+        string[]? BlockedOptions = null,
+        int? MaxArgs = null,
+        bool ArgsInKey = false,
+        bool FirstArgInKey = false);
+
+    private static readonly Rule Any = new();
+
+    // Read-only programs: remembered with no values in the key. An option that writes or
+    // runs a command is blocked.
+    private static readonly Dictionary<string, Rule> Programs = new(StringComparer.Ordinal)
     {
-        "curl", "wget", "ssh", "scp", "sftp", "rsync", "nc", "ncat", "netcat", "telnet", "ftp",
-        "http", "https", "ping", "dig", "nslookup", "host", "gh",
+        ["ls"] = Any, ["cat"] = Any, ["head"] = Any, ["tail"] = Any, ["wc"] = Any, ["nl"] = Any,
+        ["grep"] = Any, ["egrep"] = Any, ["fgrep"] = Any,
+        ["rg"] = new(BlockedOptions: new[] { "--pre", "--pre-glob" }),
+        ["find"] = new(BlockedOptions: new[]
+        {
+            "-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls",
+        }),
+        ["sort"] = new(BlockedOptions: new[] { "-o", "--output", "--compress-program" }),
+        ["uniq"] = new(MaxArgs: 1), // a second argument is the output file
+        ["cut"] = Any, ["tr"] = Any, ["diff"] = Any, ["cmp"] = Any, ["comm"] = Any,
+        ["basename"] = Any, ["dirname"] = Any, ["realpath"] = Any, ["stat"] = Any, ["du"] = Any,
+        ["df"] = Any, ["pwd"] = Any, ["echo"] = Any, ["printf"] = Any, ["which"] = Any,
+        ["whoami"] = Any, ["uname"] = Any, ["column"] = Any, ["fold"] = Any, ["rev"] = Any,
+        ["seq"] = Any, ["sha256sum"] = Any, ["sha1sum"] = Any, ["md5sum"] = Any, ["shasum"] = Any,
+        ["od"] = Any, ["hexdump"] = Any, ["strings"] = Any, ["jq"] = Any, ["true"] = Any, ["false"] = Any,
+        ["file"] = new(BlockedOptions: new[] { "-C", "--compile" }),
+        ["date"] = new(BlockedOptions: new[] { "-s", "--set" }),
+        ["tree"] = new(BlockedOptions: new[] { "-o" }),
+        ["pytest"] = Any,
+        // A make target is a name, so it is part of the key.
+        ["make"] = new(ArgsInKey: true),
     };
 
-    // program → subcommands that reach the network.
-    private static readonly Dictionary<string, HashSet<string>> NetworkSubcommands = new(StringComparer.Ordinal)
+    private static readonly string[] GitOutputOptions = { "--output", "--ext-diff" };
+
+    // Programs with subcommands: only these subcommands, and no option before the subcommand.
+    private static readonly Dictionary<string, Dictionary<string, Rule>> Subcommands = new(StringComparer.Ordinal)
     {
-        ["git"] = new(StringComparer.Ordinal) { "push", "pull", "fetch", "clone", "remote", "ls-remote", "submodule" },
-        ["npm"] = new(StringComparer.Ordinal) { "publish", "login", "adduser", "unpublish", "deprecate" },
-        ["pnpm"] = new(StringComparer.Ordinal) { "publish", "login" },
-        ["yarn"] = new(StringComparer.Ordinal) { "publish", "login" },
-        ["docker"] = new(StringComparer.Ordinal) { "push", "pull", "login" },
-        ["podman"] = new(StringComparer.Ordinal) { "push", "pull", "login" },
+        ["git"] = new(StringComparer.Ordinal)
+        {
+            ["status"] = Any,
+            ["log"] = new(BlockedOptions: GitOutputOptions),
+            ["diff"] = new(BlockedOptions: GitOutputOptions),
+            ["show"] = new(BlockedOptions: GitOutputOptions),
+            ["shortlog"] = Any, ["describe"] = Any, ["rev-parse"] = Any, ["ls-files"] = Any, ["blame"] = Any,
+            // Listing only: a name would create a branch or tag.
+            ["branch"] = new(MaxArgs: 0, BlockedOptions: new[]
+            {
+                "-d", "-D", "-m", "-M", "-c", "-C", "-f", "-u", "--delete", "--move", "--copy", "--force",
+                "--set-upstream-to", "--unset-upstream", "--edit-description", "--track", "--create-reflog",
+            }),
+            ["tag"] = new(MaxArgs: 0, BlockedOptions: new[]
+            {
+                "-d", "-a", "-s", "-f", "-m", "-F", "-u", "--delete", "--annotate", "--sign", "--force",
+                "--message", "--file", "--local-user",
+            }),
+        },
+        ["npm"] = PackageScripts(), ["pnpm"] = PackageScripts(), ["yarn"] = PackageScripts(),
+        ["dotnet"] = new(StringComparer.Ordinal) { ["test"] = Any, ["build"] = Any },
+        ["cargo"] = new(StringComparer.Ordinal) { ["test"] = Any, ["build"] = Any, ["check"] = Any, ["clippy"] = Any },
+        ["go"] = new(StringComparer.Ordinal) { ["test"] = Any, ["build"] = Any, ["vet"] = Any },
     };
 
-    private static readonly HashSet<string> ShellOrEscalation = new(StringComparer.Ordinal)
+    // `npm run build` and `npm run deploy` are different requests: the script name is in the key.
+    private static Dictionary<string, Rule> PackageScripts() => new(StringComparer.Ordinal)
     {
-        "sh", "bash", "zsh", "dash", "fish", "ksh", "eval", "exec", "xargs", "env", "sudo", "su",
-        "doas", "cd", "pushd", "popd", "source", ".", "nohup", "timeout", "watch",
+        ["test"] = Any, ["ls"] = Any, ["list"] = Any,
+        ["run"] = new(FirstArgInKey: true),
     };
 
-    private static readonly HashSet<string> Interpreters = new(StringComparer.Ordinal)
-    {
-        "python", "python3", "node", "ruby", "perl", "php", "deno", "bun", "pwsh", "powershell", "osascript",
-    };
-
-    private static readonly HashSet<string> InlineCodeFlags = new(StringComparer.Ordinal)
-    {
-        "-c", "-e", "-E", "--eval", "-p", "--print", "-r", "-command", "-Command",
-    };
-
-    private static readonly Regex SubcommandWord = new("^[a-z][a-z0-9:_-]*$", RegexOptions.Compiled);
     private static readonly Regex CountFlag = new("^-[0-9]+$", RegexOptions.Compiled);
-    private static readonly Regex UserAtHost = new(@"^[^\s/@]+@[^\s/@]+", RegexOptions.Compiled);
 
     /// <summary>The shape of one tool call, or why it can never be remembered.</summary>
     public static Result For(string actionKeyWire, string toolName, string? argumentsJson, string gateReason)
@@ -105,47 +149,83 @@ public static class ApprovalShape
             if (tokens.Count == 0) return No("complex_shell");
             var program = tokens[0];
             if (program.Contains('=')) return No("env_assignment");
-            if (ShellOrEscalation.Contains(program)) return No("shell_or_escalation");
-            if (NetworkPrograms.Contains(program)) return No("network");
-            if (tokens.Any(IsHostOrUrl)) return No("network");
+            if (program.Contains('/')) return No("program_path");
 
-            string? sub = null;
             var rest = tokens.Skip(1).ToList();
-            if (rest.Count > 0 && SubcommandWord.IsMatch(rest[0]))
+            string? sub = null;
+            Rule rule;
+            if (Subcommands.TryGetValue(program, out var subs))
             {
+                // No option before the subcommand: `git -C x push`, `git -c alias…`, `--no-pager`.
+                if (rest.Count == 0 || !subs.TryGetValue(rest[0], out rule!)) return No("not_a_listed_command");
                 sub = rest[0];
                 rest.RemoveAt(0);
             }
-            if (sub is not null && NetworkSubcommands.TryGetValue(program, out var net) && net.Contains(sub))
+            else if (!Programs.TryGetValue(program, out rule!))
             {
-                return No("network");
+                return No("not_a_listed_command");
             }
 
             var options = new SortedSet<string>(StringComparer.Ordinal);
-            var positionals = 0;
+            var names = new List<string>();
+            var args = 0;
             foreach (var t in rest)
             {
+                // `--` and what follows stay keyed by option name (`npm test -- --watch`).
                 if (t.Length > 1 && t[0] == '-')
                 {
-                    var name = CountFlag.IsMatch(t) ? "-<n>" : t.Split('=', 2)[0];
+                    var split = t.Split('=', 2);
+                    var name = CountFlag.IsMatch(t) ? "-<n>" : split[0];
+                    if (rule.BlockedOptions is { } blocked && IsBlocked(name, blocked)) return No("blocked_option");
+                    if (split.Length == 2 && LeavesWorkspace(split[1])) return No("outside_workspace");
                     options.Add(name);
+                    continue;
                 }
-                else
-                {
-                    positionals++;
-                }
+                if (LeavesWorkspace(t)) return No("outside_workspace");
+                if (rule.ArgsInKey || (rule.FirstArgInKey && args == 0)) names.Add(t);
+                args++;
             }
-            if (Interpreters.Contains(program) && options.Overlaps(InlineCodeFlags)) return No("inline_code");
+            if (rule.MaxArgs is { } max && args > max) return No("too_many_arguments");
 
-            shapes.Add(new { p = program, s = sub, o = options.ToArray(), n = positionals });
+            shapes.Add(new { p = program, s = sub, o = options.ToArray(), n = args, k = names.ToArray() });
             var line = new StringBuilder(program);
             if (sub is not null) line.Append(' ').Append(sub);
+            foreach (var k in names) line.Append(' ').Append(k);
             foreach (var o in options) line.Append(' ').Append(o);
-            if (positionals > 0) line.Append(" <").Append(positionals).Append(positionals == 1 ? " arg>" : " args>");
+            var unnamed = args - names.Count;
+            if (unnamed > 0) line.Append(" <").Append(unnamed).Append(unnamed == 1 ? " arg>" : " args>");
             display.Add(line.ToString());
         }
 
         return Yes(new { v = KeyVersion, action, tool, parts = shapes }, string.Join(" · ", display));
+    }
+
+    /// <summary>A blocked one-letter option is also blocked inside a cluster of short flags or
+    /// glued to its value (<c>sort -no out</c>, <c>sort -oout</c>, <c>git branch -rD x</c>).</summary>
+    private static bool IsBlocked(string option, string[] blocked)
+    {
+        var cluster = option.Length > 1 && option[0] == '-' && option[1] != '-' ? option[1..] : null;
+        foreach (var b in blocked)
+        {
+            if (option == b) return true;
+            if (cluster is not null && b.Length == 2 && b[0] == '-' && cluster.Contains(b[1])) return true;
+        }
+        return false;
+    }
+
+    /// <summary>An absolute path, a home path, a parent step or a hidden file or folder
+    /// (<c>.env</c>, <c>.ssh</c>, <c>.git</c>) — anything a workspace read should not reach.</summary>
+    private static bool LeavesWorkspace(string value)
+    {
+        if (value.Length == 0) return false;
+        if (value[0] is '/' or '~') return true;
+        foreach (var segment in value.Split('/'))
+        {
+            if (segment == "..") return true;
+            // `...` is a package pattern (`go test ./...`), not a hidden name.
+            if (segment.Length > 1 && segment[0] == '.' && segment != "...") return true;
+        }
+        return false;
     }
 
     /// <summary>
@@ -190,9 +270,6 @@ public static class ApprovalShape
         if (inWord) parts[^1].Add(word.ToString());
         return true;
     }
-
-    private static bool IsHostOrUrl(string token)
-        => token.Contains("://", StringComparison.Ordinal) || UserAtHost.IsMatch(token);
 
     private static string? ReadCommand(string? argumentsJson)
     {

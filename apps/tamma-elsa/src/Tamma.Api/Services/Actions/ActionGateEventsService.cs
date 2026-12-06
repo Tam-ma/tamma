@@ -514,7 +514,8 @@ public sealed class ActionGateEventsService
     }
 
     /// <summary>A person's answer was remembered, or a remembered answer was removed.</summary>
-    public Task EmitMemoryChangedAsync(ApprovalMemoryEntry entry, bool removed, Guid actorUserId)
+    public Task EmitMemoryChangedAsync(ApprovalMemoryEntry entry, bool removed, Guid actorUserId,
+        Guid? replacedEntryId = null)
     {
         ArgumentNullException.ThrowIfNull(entry);
         var tags = new Dictionary<string, string?>
@@ -531,8 +532,10 @@ public sealed class ActionGateEventsService
             {
                 ["shape"] = entry.ShapeDisplay,
                 ["fromAuthorizationId"] = entry.FromAuthorizationId,
+                ["replacedEntryId"] = replacedEntryId,
             },
-            mustNotSwallow: false);
+            // A remembered allow is a standing permission: it is never left without its record.
+            mustNotSwallow: !removed && entry.Decision == "allow");
     }
 
     private static string SourceWire(ActionAssignmentSource source) => source switch

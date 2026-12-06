@@ -382,6 +382,81 @@ public class ToolApprovalRecordTests
             .Should().Contain("cannot be remembered");
     }
 
+    [Test]
+    public async Task ABreakGlassDecision_IsNeverAnsweredFromMemory()
+    {
+        // Review of #646: under break-glass the tenant's policy was not read, so memory must
+        // not answer; the call goes to a person.
+        var memory = new FakeMemory { AnswerEveryShape = true };
+        var gate = new Mock<IToolLoopAutonomyGate>();
+        gate.Setup(g => g.Evaluate(It.IsAny<string>(), It.IsAny<string?>()))
+            .Returns(new ToolLoopGateDecision(ToolLoopGateOutcome.Denied,
+                new ActionKey(ActionNamespace.Tool, "shell_execute"), 85, 70, "below-min-autonomy",
+                BreakGlassState.Engaged(DateTimeOffset.UtcNow.AddHours(1), "incident")));
+
+        var (ledger, _, _, tool) = await RunWithMemory(memory, gate.Object, NpmTest("20"));
+
+        memory.Recalls.Should().Be(0);
+        tool.Calls.Should().Be(0);
+        ledger.Requests.Should().ContainSingle();
+    }
+
+    [Test]
+    public async Task AnAskWithNoShape_MarksTheRow_SoALaterAskCannotGiveItOne()
+    {
+        // Review of #646: the first ask (curl) has no shape; the row records the empty marker.
+        var memory = new FakeMemory();
+        await RunWithMemory(memory, DenyShellGate(dial: 70, minAutonomy: 85, reason: "below-min-autonomy"),
+            JsonSerializer.Serialize(new { command = "curl https://example.com" }));
+
+        memory.ShapesSet.Should().ContainSingle().Which.Should().Be((string.Empty, string.Empty));
+    }
+
+    [Test]
+    public async Task AFailureToRemember_KeepsTheDecision_AndSaysSo()
+    {
+        var row = new ActionAuthorization
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, CorrelationId = "corr-approval", TargetKind = "action",
+            TargetKey = "tool:shell_execute", State = "granted", RequestedAtUtc = DateTime.UtcNow,
+            DecidedAtUtc = DateTime.UtcNow, Scope = "correlation-standing",
+            ShapeKey = "v1:abc", ShapeDisplay = "npm test",
+        };
+        var memory = new FakeMemory { ThrowOnRemember = true };
+        var caller = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()) }, "test"));
+
+        var result = await ActionAuthorizationEndpoints.Decide(
+            row.Id, new DecideAuthorizationRequest("granted", Remember: true), new CapturingLedger { Decided = row },
+            new FixedPrincipalResolver(TenantId, null), new ActionGateEventsService(new RecordingEventRepository()), caller,
+            CancellationToken.None, memory);
+
+        JsonSerializer.Serialize(OkValue(result)).Should().Contain("remembering it failed");
+    }
+
+    [Test]
+    public async Task ARememberedAllow_WhoseRecordCannotBeWritten_IsTakenBack()
+    {
+        var row = new ActionAuthorization
+        {
+            Id = Guid.NewGuid(), TenantId = TenantId, CorrelationId = "corr-approval", TargetKind = "action",
+            TargetKey = "tool:shell_execute", State = "granted", RequestedAtUtc = DateTime.UtcNow,
+            DecidedAtUtc = DateTime.UtcNow, Scope = "correlation-standing",
+            ShapeKey = "v1:abc", ShapeDisplay = "npm test",
+        };
+        var entry = Entry("v1:abc", "allow");
+        var memory = new FakeMemory { RememberResult = entry };
+        var events = new RecordingEventRepository { ThrowOnTypes = { ActionGateEventsService.MemoryRememberedType } };
+        var caller = new ClaimsPrincipal(new ClaimsIdentity(new[] { new Claim(ClaimTypes.NameIdentifier, Guid.NewGuid().ToString()) }, "test"));
+
+        var result = await ActionAuthorizationEndpoints.Decide(
+            row.Id, new DecideAuthorizationRequest("granted", Remember: true), new CapturingLedger { Decided = row },
+            new FixedPrincipalResolver(TenantId, null), new ActionGateEventsService(events), caller,
+            CancellationToken.None, memory);
+
+        memory.Removed.Should().ContainSingle().Which.Should().Be(entry.Id);
+        JsonSerializer.Serialize(OkValue(result)).Should().Contain("remembering it failed");
+    }
+
     private static object? OkValue(IResult r)
     {
         ((IStatusCodeHttpResult)r).StatusCode.Should().Be(200);
@@ -425,18 +500,26 @@ public class ToolApprovalRecordTests
             Decision = "allow", DecidedByUserId = Guid.NewGuid(), CreatedAtUtc = DateTime.UtcNow,
         };
 
-        public Task<ApprovalMemoryEntry?> RememberAsync(Guid? tenantId, Guid? userId, Guid authorizationId, bool allow,
+        public bool ThrowOnRemember { get; init; }
+        public List<Guid> Removed { get; } = new();
+
+        public Task<RememberedAnswer?> RememberAsync(Guid? tenantId, Guid? userId, Guid authorizationId, bool allow,
             Guid decidedByUserId, CancellationToken ct = default)
         {
             Remembered.Add((authorizationId, allow, decidedByUserId));
-            return Task.FromResult(RememberResult);
+            if (ThrowOnRemember) throw new InvalidOperationException("unique index");
+            return Task.FromResult(RememberResult is null ? null : new RememberedAnswer(RememberResult, null));
         }
 
         public Task<IReadOnlyList<ApprovalMemoryEntry>> ListAsync(Guid? tenantId, Guid? userId, CancellationToken ct = default)
             => Task.FromResult<IReadOnlyList<ApprovalMemoryEntry>>(Array.Empty<ApprovalMemoryEntry>());
 
         public Task<ApprovalMemoryEntry?> RemoveAsync(Guid? tenantId, Guid? userId, Guid entryId, Guid removedByUserId,
-            CancellationToken ct = default) => Task.FromResult<ApprovalMemoryEntry?>(null);
+            CancellationToken ct = default)
+        {
+            Removed.Add(entryId);
+            return Task.FromResult<ApprovalMemoryEntry?>(null);
+        }
     }
 
     private sealed class RecordingTool(string name) : IToolExecutor
@@ -528,7 +611,13 @@ public class ToolApprovalRecordTests
     private sealed class RecordingEventRepository : IEventRepository
     {
         public List<DomainEvent> Appended { get; } = new();
-        public Task<DomainEvent> AppendAsync(DomainEvent evt) { Appended.Add(evt); return Task.FromResult(evt); }
+        public HashSet<string> ThrowOnTypes { get; } = new();
+        public Task<DomainEvent> AppendAsync(DomainEvent evt)
+        {
+            if (ThrowOnTypes.Contains(evt.Type)) throw new InvalidOperationException("event store down");
+            Appended.Add(evt);
+            return Task.FromResult(evt);
+        }
         public Task<DomainEvent?> GetByIdAsync(Guid id) => Task.FromResult<DomainEvent?>(null);
         public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit)
             => Task.FromResult(new List<DomainEvent>());

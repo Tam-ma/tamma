@@ -140,7 +140,7 @@ public static class ActionAuthorizationEndpoints
                 autonomyLevelAtRequest = a.AutonomyLevelAtRequest,
                 reason = a.Reason,
                 // What "always approve / always deny" would remember; null = cannot be.
-                shape = a.ShapeDisplay,
+                shape = string.IsNullOrEmpty(a.ShapeDisplay) ? null : a.ShapeDisplay,
                 // A row can be past its expiry while still saying `pending` —
                 // expiry is enforced by the transition predicates, not by a
                 // sweeper — so the surface says so rather than showing a decision
@@ -251,17 +251,42 @@ public static class ActionAuthorizationEndpoints
         string? rememberError = null;
         if (body.Remember)
         {
-            rememberedEntry = memory is null
-                ? null
-                : await memory.RememberAsync(gp.TenantId, gp.UserId, row.Id, granted, actor, ct)
-                    .ConfigureAwait(false);
-            if (rememberedEntry is null)
+            const string CannotRemember = "This request cannot be remembered, so only this one answer was recorded.";
+            RememberedAnswer? answer = null;
+            try
             {
-                rememberError = "This request cannot be remembered, so only this one answer was recorded.";
+                answer = memory is null
+                    ? null
+                    : await memory.RememberAsync(gp.TenantId, gp.UserId, row.Id, granted, actor, ct)
+                        .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+            catch (Exception)
+            {
+                // The decision is already recorded; only remembering it failed (for example
+                // two people remembering the same shape at once).
+                rememberError = "The answer was recorded, but remembering it failed. Try “always” again.";
+            }
+            if (answer is not null)
+            {
+                try
+                {
+                    await events.EmitMemoryChangedAsync(answer.Entry, removed: false, actor, answer.ReplacedEntryId)
+                        .ConfigureAwait(false);
+                    rememberedEntry = answer.Entry;
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
+                catch (Exception)
+                {
+                    // A remembered allow must not stand without its record: take it back.
+                    await memory!.RemoveAsync(gp.TenantId, gp.UserId, answer.Entry.Id, actor, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    rememberError = "The answer was recorded, but remembering it failed. Try “always” again.";
+                }
             }
             else
             {
-                await events.EmitMemoryChangedAsync(rememberedEntry, removed: false, actor).ConfigureAwait(false);
+                rememberError ??= CannotRemember;
             }
         }
 
@@ -276,7 +301,7 @@ public static class ActionAuthorizationEndpoints
                 decision = rememberedEntry.Decision,
             },
             rememberError,
-            shape = row.ShapeDisplay,
+            shape = string.IsNullOrEmpty(row.ShapeDisplay) ? null : row.ShapeDisplay,
             correlationId = row.CorrelationId,
             targetKind = row.TargetKind,
             targetKey = row.TargetKey,

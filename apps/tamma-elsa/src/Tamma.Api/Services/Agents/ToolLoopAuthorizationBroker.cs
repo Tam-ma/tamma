@@ -104,12 +104,15 @@ public sealed class ToolLoopAuthorizationBroker
         ToolApprovalAsk ask, CancellationToken ct = default)
     {
         var row = await RequestPendingAsync(ask, ct).ConfigureAwait(false);
-        // The shape a person can remember an answer for: the first ask's, kept on the row.
-        if (row is not null && _memory is not null && ask.ShapeKey is not null && ask.ShapeDisplay is not null)
+        // The shape a person can remember an answer for: the FIRST ask's, kept on the row.
+        // An ask with no shape records an empty marker, so a later ask joining the same row
+        // can never put its own shape under the command the person is shown.
+        if (row is not null && _memory is not null)
         {
             try
             {
-                await _memory.SetShapeIfUnsetAsync(row.Id, ask.ShapeKey, ask.ShapeDisplay, ct).ConfigureAwait(false);
+                await _memory.SetShapeIfUnsetAsync(
+                    row.Id, ask.ShapeKey ?? string.Empty, ask.ShapeDisplay ?? string.Empty, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)

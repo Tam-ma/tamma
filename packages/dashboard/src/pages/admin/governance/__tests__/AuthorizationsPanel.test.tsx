@@ -222,4 +222,14 @@ describe('AuthorizationsPanel', () => {
     await screen.findByTestId('authorization-row-aaaaaaaa-0000-0000-0000-000000000001');
     expect(await screen.findByText('memory down')).toBeInTheDocument();
   });
+  it('shows a failed remove even when nothing is pending', async () => {
+    setup([]);
+    mockListApprovalMemory.mockResolvedValue({ count: 1, entries: [memoryEntry] });
+    mockRemoveApprovalMemory.mockRejectedValue(new Error('forbidden'));
+    render(<AuthorizationsPanel />);
+
+    await userEvent.click(await screen.findByLabelText('Remove remembered answer npm test · tail -n <1 arg>'));
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('forbidden');
+  });
 });

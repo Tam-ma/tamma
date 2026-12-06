@@ -3,6 +3,9 @@ using Tamma.Data.Entities;
 
 namespace Tamma.Data.Repositories;
 
+/// <summary>A newly remembered answer and the active one it replaced, if any.</summary>
+public sealed record RememberedAnswer(ApprovalMemoryEntry Entry, Guid? ReplacedEntryId);
+
 /// <summary>
 /// Remembered answers to tool approvals (port of tamma-desktop #581), scoped to the same
 /// governance principal as the authorization ledger. Rows are never deleted.
@@ -21,7 +24,7 @@ public interface IApprovalMemoryStore
     /// kept, marked <c>replaced</c>). Returns null when the authorization has no shape (it can
     /// never be remembered) or is not this principal's.
     /// </summary>
-    Task<ApprovalMemoryEntry?> RememberAsync(
+    Task<RememberedAnswer?> RememberAsync(
         Guid? tenantId, Guid? userId, Guid authorizationId, bool allow, Guid decidedByUserId,
         CancellationToken ct = default);
 
@@ -57,6 +60,7 @@ public sealed class EfApprovalMemoryStore : IApprovalMemoryStore
 
     public async Task<ApprovalMemoryEntry?> RecallAsync(Guid? tenantId, Guid? userId, string shapeKey, CancellationToken ct = default)
     {
+        if (IsPlatform(tenantId, userId) || string.IsNullOrEmpty(shapeKey)) return null;
         await using var db = await _factory.CreateDbContextAsync(ct).ConfigureAwait(false);
         return await db.ApprovalMemory.AsNoTracking()
             .FirstOrDefaultAsync(e => e.TenantId == tenantId && e.UserId == userId
@@ -64,18 +68,26 @@ public sealed class EfApprovalMemoryStore : IApprovalMemoryStore
             .ConfigureAwait(false);
     }
 
-    public async Task<ApprovalMemoryEntry?> RememberAsync(
+    public async Task<RememberedAnswer?> RememberAsync(
         Guid? tenantId, Guid? userId, Guid authorizationId, bool allow, Guid decidedByUserId,
         CancellationToken ct = default)
     {
+        if (IsPlatform(tenantId, userId)) return null;
         await using var db = await _factory.CreateDbContextAsync(ct).ConfigureAwait(false);
         var row = await db.ActionAuthorizations.AsNoTracking()
             .FirstOrDefaultAsync(a => a.Id == authorizationId && a.TenantId == tenantId && a.UserId == userId, ct)
             .ConfigureAwait(false);
-        if (row?.ShapeKey is null || row.ShapeDisplay is null) return null;
+        // An empty shape is the marker for "the first ask could not be remembered".
+        if (string.IsNullOrEmpty(row?.ShapeKey) || string.IsNullOrEmpty(row.ShapeDisplay)) return null;
 
         await using var tx = await db.Database.BeginTransactionAsync(ct).ConfigureAwait(false);
         var now = DateTime.UtcNow;
+        var replacedId = await db.ApprovalMemory.AsNoTracking()
+            .Where(e => e.TenantId == tenantId && e.UserId == userId
+                && e.ShapeKey == row.ShapeKey && e.RemovedAtUtc == null)
+            .Select(e => (Guid?)e.Id)
+            .FirstOrDefaultAsync(ct)
+            .ConfigureAwait(false);
         await db.ApprovalMemory
             .Where(e => e.TenantId == tenantId && e.UserId == userId
                 && e.ShapeKey == row.ShapeKey && e.RemovedAtUtc == null)
@@ -98,8 +110,12 @@ public sealed class EfApprovalMemoryStore : IApprovalMemoryStore
         db.ApprovalMemory.Add(entry);
         await db.SaveChangesAsync(ct).ConfigureAwait(false);
         await tx.CommitAsync(ct).ConfigureAwait(false);
-        return entry;
+        return new RememberedAnswer(entry, replacedId);
     }
+
+    /// <summary>The platform principal (no tenant, no user) never remembers or recalls: a
+    /// run that lost its tenant must not share one pool of answers with every other.</summary>
+    private static bool IsPlatform(Guid? tenantId, Guid? userId) => tenantId is null && userId is null;
 
     public async Task<IReadOnlyList<ApprovalMemoryEntry>> ListAsync(Guid? tenantId, Guid? userId, CancellationToken ct = default)
     {

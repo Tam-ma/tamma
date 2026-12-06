@@ -187,6 +187,14 @@ export function AuthorizationsPanel(): JSX.Element {
   if (rows.length === 0) {
     return (
       <div className="space-y-4">
+      {actionError !== null && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 rounded-md p-3 text-sm text-red-700 dark:bg-red-950 dark:text-red-300 dark:border-red-800"
+        >
+          {actionError}
+        </div>
+      )}
       {notice !== null && (
         <div role="status" className="bg-amber-50 border border-amber-200 rounded-md p-3 text-sm text-amber-800 dark:bg-amber-950 dark:text-amber-300 dark:border-amber-800">
           {notice}
