@@ -33,7 +33,7 @@ public static class EmptyReply
         RegexOptions.CultureInvariant, Timeout);
 
     private static readonly Regex BareFenceLine = new(
-        @"^[ \t]*(?:`{3,}|~{3,})[ \t]*[\w+.#-]*[ \t]*$",
+        @"^[ \t]*(?:`{3,}|~{3,})[ \t]*(?:[\w+.#-]+[ \t]*)?$",
         RegexOptions.Multiline | RegexOptions.CultureInvariant, Timeout);
 
     /// <summary>True when the reply has nothing a person or the next stage could read.</summary>
@@ -64,8 +64,9 @@ public static class EmptyReply
             using var doc = JsonDocument.Parse(text, new JsonDocumentOptions { MaxDepth = 64 });
             return IsEmptyValue(doc.RootElement, isTextHolder: true);
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
         {
+            // Not readable as JSON (or a lone surrogate escape such as "\ud83d"): a reply.
             return false;
         }
     }
@@ -73,13 +74,15 @@ public static class EmptyReply
     private static string StripInvisible(string text)
     {
         var sb = new StringBuilder(text.Length);
-        foreach (var c in text)
+        // By code point, so invisible characters outside the basic plane (tag characters
+        // U+E0000-E007F) are taken out too.
+        foreach (var rune in text.EnumerateRunes())
         {
-            if (c is '͏' or 'ᅟ' or 'ᅠ' or 'ㅤ' or 'ﾠ' or '⠀') continue;
-            var category = CharUnicodeInfo.GetUnicodeCategory(c);
+            if (rune.Value is 0x034F or 0x115F or 0x1160 or 0x3164 or 0xFFA0 or 0x2800 or 0x17B4 or 0x17B5) continue;
+            var category = Rune.GetUnicodeCategory(rune);
             if (category == UnicodeCategory.Format) continue;
-            if (category == UnicodeCategory.Control && !char.IsWhiteSpace(c)) continue;
-            sb.Append(c);
+            if (category == UnicodeCategory.Control && !Rune.IsWhiteSpace(rune)) continue;
+            sb.Append(rune.ToString());
         }
         return sb.ToString();
     }
@@ -125,6 +128,13 @@ public static class EmptyReply
             if (frames.Count > 0 && !char.IsWhiteSpace(text[i])) MarkNotBlank(frames);
             output.Append(text[i]);
             i++;
+        }
+        // A block left open with nothing in it (a reply cut off right after `<think>`) is
+        // dropped too; one with text stays, so a cut-off reasoning reply is still a reply.
+        while (frames.Count > 0)
+        {
+            var frame = frames.Pop();
+            if (frame.Blank) output.Length = frame.Start;
         }
         return output.ToString();
     }

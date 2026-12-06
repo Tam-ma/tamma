@@ -45,6 +45,10 @@ public class EmptyReplyTests
     [TestCase("\u001b]0;title\u0007")]
     [TestCase("\u001b(B")]
     [TestCase("\u0000")]
+    [TestCase("<think>")]
+    [TestCase("<think>\n")]
+    [TestCase("\U000E0041\U000E007F")]
+    [TestCase("\u17B4")]
     public void Nothing_to_read_is_empty(string? reply)
     {
         EmptyReply.IsEmpty(reply).Should().BeTrue();
@@ -65,6 +69,10 @@ public class EmptyReplyTests
     [TestCase("\u001b[日本語")]
     [TestCase("[1]")]
     [TestCase("[\"\", \"x\"]")]
+    [TestCase("{\"text\":\"\\ud83d\"}")]
+    [TestCase("\"\\ud800\"")]
+    [TestCase("{\"\\ud800\":1}")]
+    [TestCase("<think>reasoning that was cut off")]
     public void A_real_reply_is_not_empty(string reply)
     {
         EmptyReply.IsEmpty(reply).Should().BeFalse();
@@ -80,6 +88,7 @@ public class EmptyReplyTests
             string.Concat(Enumerable.Repeat("\u001b]", 20_000)),
             string.Concat(Enumerable.Repeat("```\n", 20_000)),
             new string('[', 20_000),
+            "```" + new string(' ', 50_000) + "!",
         };
         foreach (var input in inputs)
         {

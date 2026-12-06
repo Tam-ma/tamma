@@ -447,6 +447,29 @@ public class ManagedAgentTests
     }
 
     [Test]
+    public async Task RunAsync_EmptyRepairReply_StaysAContentValidationFailure()
+    {
+        // Review of #647: the first answer was invalid, the repair turn came back blank.
+        // That is the content-validation path (its code and events), not EMPTY_REPLY.
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(SuccessLoop(30, 10, "") with { RepairTurns = 1, ContentValid = false });
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(AgentRunFailureCodes.ContentValidationFailed);
+    }
+
+    [Test]
     public async Task RunAsync_EmptyFinalReplyAfterToolCalls_Completes()
     {
         // The work was done through tools; a model that then says nothing still did it.
