@@ -16,6 +16,7 @@
   "duration_seconds": 412,
   "agent_provider": "claude-code",
   "agent_version": "1.0.0",
+  "agent_model": "claude-opus-5-5",
   "review": null,
   "security_scan": null,
   "report": null,

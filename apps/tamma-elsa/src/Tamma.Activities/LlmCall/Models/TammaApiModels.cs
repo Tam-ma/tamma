@@ -791,6 +791,7 @@ public sealed record AgentRunResultsApiResponse
     [JsonPropertyName("reportJson")] public string? ReportJson { get; init; }
     [JsonPropertyName("failureKind")] public string? FailureKind { get; init; }
     [JsonPropertyName("phases")] public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentRunPhase>? Phases { get; init; }
+    [JsonPropertyName("agentModel")] public string? AgentModel { get; init; }
     [JsonPropertyName("failureCode")] public string? FailureCode { get; init; }
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("platformStatusCode")] public int? PlatformStatusCode { get; init; }

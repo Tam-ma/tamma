@@ -222,6 +222,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "Why the agent stopped, for a failed run: quota_exhausted, rate_limited, model_unavailable (work so far pushed as partial) or agent_failed; null otherwise")]
     public Output<string?> FailureKind { get; set; } = default!;
 
+    [Input(Description = "The model to report when this run's model is not known (e.g. the model of an earlier run on the branch)")]
+    public Input<string?> AgentModelFallback { get; set; } = new((string?)null);
+
+    [Output(Description = "The model that did the work (result.json agent_model, runner 1.12.0+); AgentModelFallback when unknown")]
+    public Output<string?> AgentModel { get; set; } = default!;
+
     [Output(Description = "The agent-run bookmark name (LifecycleBookmarks.ForAgentRun)")]
     public Output<string?> BookmarkName { get; set; } = default!;
 
@@ -629,6 +635,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["durationSeconds"] = result.DurationSeconds,
             ["agentProvider"] = result.AgentProvider,
             ["agentVersion"] = result.AgentVersion,
+            ["agentModel"] = result.AgentModel,
             // A provider limit here may not end the task: AGENT_RUN.PROVIDER_LIMIT.* follows.
             ["failureKind"] = result.FailureKind,
         });
@@ -750,6 +757,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         SecurityScanJson.Set(context, r.SecurityScanJson);
         ReportJson.Set(context, r.ReportJson);
         FailureKind.Set(context, r.FailureKind);
+        // A run that reports no model (failed, timed out, older runner) keeps the earlier one.
+        AgentModel.Set(context, string.IsNullOrWhiteSpace(r.AgentModel) ? AgentModelFallback.GetOrDefault(context) : r.AgentModel);
         context.SetVariable("LastAgentExecutionResult", r);
     }
 }
