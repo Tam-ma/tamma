@@ -191,4 +191,31 @@ public class CredentialRedactorTests
         output.Should().NotContain(fakeKey);
         output.Should().Contain("[REDACTED]");
     }
+
+    [Test]
+    public void RedactKeepLines_RemovesCredentialShapes_AndKeepsTheLines()
+    {
+        // Synthetic values with real shapes.
+        const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";
+        var input = "step 1 ok\n"
+            + $"git push https://x-access-token:{fakeToken}@github.com/acme/app\n"
+            + "curl -H 'Authorization: Bearer FAKEbearer0123456789'\n"
+            + "DB_PASSWORD=FAKEhunter2xyz\n"
+            + $"echo {fakeToken}\n"
+            + "done";
+
+        var output = CredentialRedactor.RedactKeepLines(input)!;
+
+        output.Should().NotContain(fakeToken).And.NotContain("FAKEbearer0123456789").And.NotContain("FAKEhunter2xyz");
+        output.Split('\n').Should().HaveCount(6, "a log tail keeps its lines");
+        output.Should().StartWith("step 1 ok\n").And.EndWith("\ndone");
+    }
+
+    [Test]
+    public void RedactKeepLines_KeepsLongText_AndNull()
+    {
+        var longLog = string.Join("\n", Enumerable.Repeat("compiling module ok", 2000));
+        CredentialRedactor.RedactKeepLines(longLog).Should().Be(longLog);
+        CredentialRedactor.RedactKeepLines(null).Should().BeNull();
+    }
 }

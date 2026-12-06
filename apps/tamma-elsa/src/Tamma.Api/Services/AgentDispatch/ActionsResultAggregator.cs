@@ -169,8 +169,10 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             ChecksPassed = null,
             TokensUsed = artifact?.TokensUsed ?? 0,
             DurationSeconds = durationSeconds,
-            ErrorMessage = errorMessage,
-            AgentLogSummary = artifact?.AgentLogSummary,
+            // The runner removes its own secret values; credential shapes it could not know
+            // (a token the agent printed from a file, user:password in a URL) are removed here.
+            ErrorMessage = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(errorMessage),
+            AgentLogSummary = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(artifact?.AgentLogSummary),
             AgentProvider = artifact?.AgentProvider ?? request.AgentProvider,
             AgentVersion = artifact?.AgentVersion,
             ReviewDecision = review?.Decision,

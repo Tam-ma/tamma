@@ -243,6 +243,21 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_RemovesCredentialShapes_FromTheLogTailAndTheError()
+    {
+        // Synthetic value with a real token shape; the runner only removes its own env values.
+        const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";
+        SeedResultArtifact($@"{{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""error_message"": ""push to https://u:{fakeToken}@github.com failed"",
+            ""agent_log_summary"": ""line one\nprinted {fakeToken}\nline three"" }}");
+
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request("failure"));
+
+        result.AgentLogSummary.Should().NotContain(fakeToken).And.Be("line one\nprinted [REDACTED]\nline three");
+        result.ErrorMessage.Should().NotContain(fakeToken).And.Contain("https://[REDACTED]@github.com");
+    }
+
+    [Test]
     public async Task Aggregate_FallsBackToGitState_WhenArtifactMissing()
     {
         // Post-swap fallback: FilesChanged from the branch file-change read,
