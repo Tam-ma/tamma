@@ -397,6 +397,18 @@ writes `.tamma/failure-kind`: it removes whatever the agent left there. So
 the push fails, the error message says so. The run still fails, and `result.json`
 carries `failure_kind` (null when the agent succeeded) so Tamma knows why.
 
+## Where a run's time went (runner 1.11.0+)
+
+Each step writes `<phase> <epoch ms>` to `$RUNNER_TEMP/tamma-phases` when it
+starts: `setup` (the first step, before checkout and the install check),
+`prepare`, `agent`, `scan` and `push`. `collect-results.sh` adds `collect` and
+reports `phases` in `result.json`, in order: a phase lasts until the next mark,
+and `collect` lasts until the result is written. A skipped step has no entry; its
+time is in the phase before it. The agent runs the tests inside `agent`. A mark
+file that is missing, has an unknown line, or goes back in time gives `null`.
+Tamma records the phases, the run's duration and the agent CLI's name and
+version on the `AGENT_RUN.RECEIVED` event.
+
 ## History
 
 Story 19-1 wrote this contract and left it `ready-for-dev`; the files were never

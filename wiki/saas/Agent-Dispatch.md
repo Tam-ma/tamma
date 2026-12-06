@@ -97,6 +97,10 @@ A plan can ask the agent to write `.tamma/report.json`. The runner passes it bac
 
 A failed run's `result.json` carries `failure_kind`: `quota_exhausted`, `rate_limited` or `model_unavailable` (a provider limit; the runner tries to push the work so far as a partial commit) or `agent_failed` (anything else; nothing was pushed). It is null when the agent succeeded, and an unknown word reads as null. `WaitForAgentRunActivity` exposes it as `FailureKind`. See [Git Commit Push](Workflow-Git-Commit-Push) for the partial commit (runner 1.10.0+).
 
+## Where a run's time went
+
+The runner reports how long each phase took (`result.json` `phases`, runner 1.11.0+): `setup` (checkout and the install check), `prepare`, `agent` (the agent works and runs the tests), `scan`, `push` and `collect`, each in milliseconds and in order. A skipped step has no entry. `AGENT_RUN.RECEIVED` records `phases`, `durationSeconds`, `agentProvider` and `agentVersion` (the CLI's own `--version` answer), so every run's timing and agent CLI are in the tenant's event stream.
+
 ## Role and action on a run
 
 A dispatch can name a role and an action (`WaitForAgentRunActivity` inputs `Role` and `Action`). The classic cycle sets them from the task's kind: code and chore run as developer / `implement-feature`, infra as devops / `implement-infrastructure` (`PlanRouting.CodingAgentFor`).
