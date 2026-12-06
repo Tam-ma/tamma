@@ -20,7 +20,7 @@ extract_step "Commit and push" > "$work/commit"
 chmod +x "$work/prepare" "$work/commit"
 
 export TAMMA_DIR=.tamma TASK=resolve-conflicts BRANCH_NAME=tamma/1-test
-export GITHUB_REF_NAME=main ISSUE_NUMBER=1 SESSION_ID=test
+export GITHUB_REF_NAME=main ISSUE_NUMBER=1 SESSION_ID=test AGENT_OUTCOME=success
 export GITHUB_EVENT_PATH="$work/event.json"
 jq -n --arg plan '{"baseBranch":"main"}' '{inputs: {plan_json: $plan}}' > "$GITHUB_EVENT_PATH"
 export TAMMA_RUN_SCRIPTS_DIR="$runner/scripts"
@@ -71,6 +71,15 @@ grep -q 'conflict markers' "$TAMMA_DIR/agent-error.txt"
 
 git rm -f src/other.txt
 rm "$TAMMA_DIR/agent-error.txt"
+
+# A conflict resolution stopped by a provider limit is never pushed, even
+# though other tasks push their partial work.
+printf 'quota_exhausted\n' > "$TAMMA_DIR/failure-kind"
+AGENT_OUTCOME=failure bash "$work/commit"
+test "$(git rev-parse HEAD)" = "$old_head"
+test "$(git --git-dir="$work/remote" rev-parse "$BRANCH_NAME")" = "$old_head"
+rm "$TAMMA_DIR/failure-kind"
+
 bash "$work/commit"
 test "$(git rev-parse HEAD^2)" = "$GITHUB_SHA"
 test "$(git --git-dir="$work/remote" rev-parse "$BRANCH_NAME")" = "$(git rev-parse HEAD)"

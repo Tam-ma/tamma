@@ -60,6 +60,32 @@ RESULT="${TAMMA_DIR}/result.json"
 [ "$("$REAL_JQ" -r '.error_message' "$RESULT")" = "$ERROR_MARKER" ] \
   || fail "the error report did not reach result.json"
 
+# failure_kind: null for a successful run; the word from .tamma/failure-kind for
+# a failed one; null for an unknown word.
+[ "$("$REAL_JQ" -r '.failure_kind' "$RESULT")" = "null" ] \
+  || fail "failure_kind without a failure-kind file should be null"
+printf 'quota_exhausted\n' > "${TAMMA_DIR}/failure-kind"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (quota run)"
+[ "$("$REAL_JQ" -r '.failure_kind' "$RESULT")" = "quota_exhausted" ] \
+  || fail "failure_kind did not report quota_exhausted"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (success + kind)"
+[ "$("$REAL_JQ" -r '.failure_kind' "$RESULT")" = "null" ] \
+  || fail "failure_kind must be null when the agent succeeded"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=failure TAMMA_PUSH_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (quota + push failed)"
+case "$("$REAL_JQ" -r '.error_message' "$RESULT")" in
+  *"The partial work was not pushed.") : ;;
+  *) fail "a failed partial push was not reported" ;;
+esac
+printf 'something_else' > "${TAMMA_DIR}/failure-kind"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (unknown kind)"
+[ "$("$REAL_JQ" -r '.failure_kind' "$RESULT")" = "null" ] \
+  || fail "an unknown failure kind must be null"
+rm -f "${TAMMA_DIR}/failure-kind"
+
 # No agent output in any jq argv, and no text passed with --arg.
 for marker in "$LOG_MARKER" "$ERROR_MARKER" "$REPORT_MARKER" "$SESSION_MARKER"; do
   grep -qF -- "$marker" "$ARGV_LOG" && fail "${marker} appeared in jq's argv"

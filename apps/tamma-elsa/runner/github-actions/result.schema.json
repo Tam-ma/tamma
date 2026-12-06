@@ -23,7 +23,8 @@
     "review",
     "security_scan",
     "report",
-    "hygiene"
+    "hygiene",
+    "failure_kind"
   ],
   "properties": {
     "success": {
@@ -186,6 +187,11 @@
           "properties": { "secret": { "type": "integer", "minimum": 0 } }
         }
       }
+    },
+    "failure_kind": {
+      "type": ["string", "null"],
+      "enum": ["quota_exhausted", "rate_limited", "model_unavailable", "agent_failed", null],
+      "description": "Why the agent stopped, for a run whose agent did not succeed; null otherwise. quota_exhausted (usage limit or credits), rate_limited and model_unavailable are provider limits: the runner then tries to commit the work so far as partial (trailer Tamma-Partial) and push it, so it may have been pushed; check commit_sha and hygiene. agent_failed is any other agent failure; nothing is pushed."
     }
   }
 }

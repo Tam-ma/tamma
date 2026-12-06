@@ -111,6 +111,9 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     /// <summary>The structured report the plan asked the agent to write, as JSON (null = none).</summary>
     public string? ReportJson { get; init; }
 
+    /// <summary>Why the agent stopped (AgentFailureKinds), for a failed run; null otherwise.</summary>
+    public string? FailureKind { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }

@@ -122,6 +122,29 @@ public class AgentResultCollectorServiceTests
         result.ErrorMessage.Should().Contain("failure");
     }
 
+    [TestCase(false, "rate_limited", "rate_limited")]
+    [TestCase(false, "not_a_kind", null)]
+    [TestCase(true, "rate_limited", null)]
+    public void MapResponse_CarriesTheFailureKind_OnlyForAFailedAgent(bool agentSuccess, string wire, string? expected)
+    {
+        var result = AgentResultCollectorService.MapResponse(new AgentRunResultsApiResponse
+        {
+            Success = true,
+            AgentSuccess = agentSuccess,
+            FailureKind = wire,
+        }, "claude-code");
+
+        result.FailureKind.Should().Be(expected);
+    }
+
+    [Test]
+    public void FailureKind_TravelsOnTheWireUnderItsCamelCaseName()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":false,"failureKind":"quota_exhausted"}""");
+        parsed!.FailureKind.Should().Be("quota_exhausted");
+    }
+
     // ================================================================
     // Outcome routing (review finding 2) — a MEDIATION/authorization failure
     // (collect never ran) is a hard Failed, checked BEFORE the Partial heuristic;
