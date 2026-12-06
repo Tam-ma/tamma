@@ -26,6 +26,7 @@ The mentorship review loop for a junior developer's branch: open a PR, ask revie
 5. **Fix loop.**
    - **Fetch Diff** (line 281): reads the branch's changes against the PR's base branch through the git-mediation file-changes endpoint and joins the per-file patches into one unified diff (`apps/tamma-elsa/src/Tamma.Activities/Review/FetchBranchDiffActivity.cs`). Whole files are kept up to 80,000 characters; the files that do not fit are listed by name under a `[diff truncated: ...]` marker. A failed read gives an empty diff (the review prompt then says it did not see one); the run does not fail.
    - **Analyze Changes** (line 292): [LLM Call](Workflow-LLM-Call) as `senior_developer` / `code-review`, tools off, with the diff, the reviewers' comments and the PR description (`BuildAnalyzeVariables`).
+     The prompt (`Prompts/senior_developer/code-review.md`) also checks error handling on the paths the diff touches, both the new code and the existing code it edits or relies on. It flags each swallowed error, and each failure that reaches no log or message anyone sees, under the `error-handling` category. A missing logger is no excuse. The plan (`developer/plan-implementation.md`) and self-review (`developer/self-review.md`) prompts ask the same of the existing paths.
    - **Generate Guidance** (line 326): [LLM Call](Workflow-LLM-Call), tools off.
    - **Deliver Guidance** (line 362). Failed → escalate.
    - **Wait For Fixes** (line 385). Timeout → escalate.

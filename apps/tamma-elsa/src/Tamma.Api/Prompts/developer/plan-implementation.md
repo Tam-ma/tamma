@@ -2,7 +2,7 @@
 variables: workItemJson, contextFindings, conventions
 enableTools: true
 maxTokens: 8192
-version: 3
+version: 4
 ---
 Write the implementation plan for the work item as ordered tasks.
 
@@ -22,8 +22,8 @@ Sequence the tasks so the code builds and its tests pass after each one.
 
 Before the tasks, write the design notes a senior engineer settles before coding. Read the code around the change and the project's conventions with your tools, and follow what the project already does:
 - **conventions**: the existing patterns, modules and helpers this change follows.
-- **errorHandling**: which failures are expected, which are retried, which fail closed, and what the user or caller sees for each. No error is swallowed.
-- **logging**: what is logged at which level, with structured fields, through the project's existing logger. No secrets or personal data.
+- **errorHandling**: in the new code and in the existing code the change edits or relies on (each function it changes or directly calls, and the paths its acceptance criteria run through, such as saving and reloading): which failures are expected, which are retried, which fail closed, and what the user or caller sees for each. Name each swallowed error on those paths (a catch that drops the error or returns a default without telling anyone) and put its fix in the tasks, or say why not.
+- **logging**: what is logged at which level, with structured fields, through the project's existing logger. No secrets or personal data. Where the project has no logger, say where each failure on the existing paths the change edits or relies on is reported instead (stderr, a message on the page). "The project has no logger" alone is no reason to report nothing.
 - **observability**: the traces, spans or metrics the new path adds through the project's existing tracer, or why none are needed.
 - **data**: the inputs, edge cases and invalid data; any migration or data-shape change; and backward compatibility.
 
@@ -46,8 +46,8 @@ Reply with one JSON object of this shape:
   "estimatedDuration": "for example: 2 days",
   "design": {
     "conventions": "the patterns and helpers this change follows",
-    "errorHandling": "expected failures, retries, what fails closed, what the user sees",
-    "logging": "what is logged, at which level, with which fields",
+    "errorHandling": "expected failures, retries, what fails closed, what the user sees, and each swallowed error on the existing paths with its fix",
+    "logging": "what is logged, at which level, with which fields, or where each failure is reported",
     "observability": "the traces, spans or metrics added, or why none",
     "data": "inputs, edge cases, invalid data, migrations, compatibility"
   }
