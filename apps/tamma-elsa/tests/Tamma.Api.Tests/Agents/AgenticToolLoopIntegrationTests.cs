@@ -102,7 +102,7 @@ public class AgenticToolLoopIntegrationTests
             var scripted = scriptedResponses[responseIndex++];
             var responseElement = JsonSerializer.Deserialize<JsonElement>(scripted.ResponseJson);
             var response = InlineToolLoopRunner.ParseAnthropicResponse(
-                responseElement, scripted.StatusCode, "claude-sonnet-4-20250514");
+                responseElement, scripted.StatusCode);
 
             lastResponse = response;
 
@@ -229,7 +229,7 @@ public class AgenticToolLoopIntegrationTests
             var scripted = scriptedResponses[responseIndex++];
             var responseElement = JsonSerializer.Deserialize<JsonElement>(scripted.ResponseJson);
             var response = InlineToolLoopRunner.ParseOpenAiResponse(
-                responseElement, scripted.StatusCode, "gpt-4o");
+                responseElement, scripted.StatusCode);
 
             lastResponse = response;
 
@@ -1006,7 +1006,7 @@ public class AgenticToolLoopIntegrationTests
 
         // Act: Parse as single-turn (no loop execution)
         var response = InlineToolLoopRunner.ParseAnthropicResponse(
-            responseElement, 200, "claude-sonnet-4-20250514");
+            responseElement, 200);
 
         // Assert: Tool calls are in the response data but not executed
         response.Success.Should().BeTrue();

@@ -60,6 +60,8 @@ One model call for a role and action. It renders the prompt from the registry, p
 | `toolLoopTokens`, `toolLoopTurns`, `toolLoopExhausted` | Tool loop usage |
 | `contentValidation` | Content check result |
 
+**Model fields.** Each model field is one of three kinds, and none is filled from another: **requested** (`modelRequested`, the caller's override), **resolved** (`modelResolved`, what Tamma asked the provider for; it prices the call) and **reported** (`modelReported`, what the provider said ran). `modelUsed` in `workflowOutput`, and `model` on each attempt's diagnostic, mean reported: when the provider did not say, they are empty and the model that ran is unknown. Diagnostics count such calls under an "unknown" model. A failed run still returns `modelRequested`. The SaaS chat proxy (`/api/v1/llm/chat`) answers `model` = the resolved model (OpenAI clients need one), plus `modelResolved` and `modelReported` (null when the provider did not say).
+
 ## Dispatches
 
 None. Each attempt is an HTTP call to the Tamma API.
