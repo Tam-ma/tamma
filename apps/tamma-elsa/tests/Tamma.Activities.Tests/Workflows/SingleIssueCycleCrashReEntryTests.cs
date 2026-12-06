@@ -337,6 +337,9 @@ public class SingleIssueCycleCrashReEntryTests
         for (var i = 0; i < StoredTasks.Length; i++) await DeliverAsync(host, taskIndex: i);
         await DeliverScanAsync(host);
         await WaitUntilAsync(() => _world.Events(CycleEvents.Ended).Any(), "the cycle ended");
+        // The hand-over label can land just after the end event is recorded: wait for it too.
+        await WaitUntilAsync(() => Stubs.Calls.Any(c => c.Id == "update-issue-status" && c.Input.TryGetValue("addLabels", out var l)
+                                                        && l is string[] labels && labels.Contains("needs-human")), "the issue was handed to a person");
 
         _world.CycleResults.Should().Equal(new[] { "needsHuman" });
         Stubs.Invoked.Should().NotContain("merge-approval", "a blocked scan never reaches the merge gate");
