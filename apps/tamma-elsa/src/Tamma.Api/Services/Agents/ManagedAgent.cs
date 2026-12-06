@@ -391,23 +391,6 @@ public sealed class ManagedAgent : IManagedAgent
                     .ConfigureAwait(false);
             }
 
-            // ── empty reply (port of tamma-desktop #540) ──
-            // A provider that finished with nothing to read, and ran no tool, did no
-            // work. Passing it as a success lets the stage advance on nothing. It fails
-            // with a non-transient status so the engine moves to the next provider. A
-            // loop continues past turn 1 only after tool calls, so Turns > 1 means the
-            // work was done through tools; that run completes even if it ends silently.
-            if (loop.Turns <= 1
-                && (loop.Response.ToolCalls is null || loop.Response.ToolCalls.Count == 0)
-                && Tamma.Core.Text.EmptyReply.IsEmpty(loop.Response.ResponseText))
-            {
-                return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.EmptyReply,
-                    "provider completed with an empty reply",
-                    httpStatus: AgentRunFailureCodes.EmptyReplyHttpStatus,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct)
-                    .ConfigureAwait(false);
-            }
-
             // ── Story 39-9 — repair-ring events + typed content-failure (D4/D5). ──
             // We reach here ONLY on a transport-successful loop (provider-error and
             // loop-exhausted paths already returned). Replay the per-turn validation
