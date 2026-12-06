@@ -358,6 +358,8 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         var requirementsJson = builder.WithVariable<string>("RequirementsJson", "").Persisted();
         // The accepted resolution document from clarifying-questions (incorporate-answers).
         var clarifiedJson = builder.WithVariable<string>("ClarifiedJson", "").Persisted();
+        // The person's own answers to the clarifying questions; final acceptance checks each thing they ask for.
+        var clarifyAnswers = builder.WithVariable<string>("ClarifyAnswers", "").Persisted();
 
         var scoreAmbiguity = new DispatchWorkflow
         {
@@ -454,6 +456,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             clarifyStatus.Set(ctx, status);
             var route = RouteClarification(result);
             clarifiedJson.Set(ctx, ReadString(result, "clarifiedRequirement"));
+            clarifyAnswers.Set(ctx, ReadString(result, "answers"));
             clarifyHandOffMessage.Set(ctx, ClarificationHandOffMessage(status));
             return (object)route;
         }, "ExtractClarification", "Extract Clarification");
@@ -1596,6 +1599,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["prNumber"] = prNumber.Get(ctx),
                 ["prUrl"] = prUrl.Get(ctx) ?? "",
                 ["workItemJson"] = workItemJson.Get(ctx) ?? "",
+                ["requestAnswers"] = clarifyAnswers.Get(ctx) ?? "",
                 ["conventions"] = conventions.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
                 ["testResults"] = ciSummary.Get(ctx) ?? "",
