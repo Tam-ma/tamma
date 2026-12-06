@@ -250,4 +250,13 @@ public class CredentialRedactorTests
         doc.RootElement.GetProperty("none").ValueKind.Should().Be(System.Text.Json.JsonValueKind.Null);
         CredentialRedactor.RedactJsonStrings(null).Should().BeNull();
     }
+
+    [TestCase("""{"a":"x","a":"y"}""")]
+    [TestCase("not json")]
+    public void RedactJsonStrings_WhatCannotBeWalked_IsWithheld(string json)
+        => CredentialRedactor.RedactJsonStrings(json).Should().Be(System.Text.Json.JsonSerializer.Serialize(CredentialRedactor.Withheld));
+
+    [Test]
+    public void RedactJsonStrings_KeepsCharactersAsWritten()
+        => CredentialRedactor.RedactJsonStrings("""{"t":"café <b>&'"}""").Should().Be("""{"t":"café <b>&'"}""");
 }

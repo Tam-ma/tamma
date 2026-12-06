@@ -101,23 +101,29 @@ public static class CredentialRedactor
 
     /// <summary>
     /// <see cref="RedactKeepLines"/> on every string value of a JSON document; keys, numbers
-    /// and the shape stay as they are. Null stays null; text that is not JSON is withheld.
+    /// and the shape stay as they are. Null stays null; anything that cannot be walked (not
+    /// JSON, duplicate keys, too deep) is withheld whole (fail closed).
     /// </summary>
     public static string? RedactJsonStrings(string? json)
     {
         if (string.IsNullOrEmpty(json)) return json;
-        System.Text.Json.Nodes.JsonNode? root;
         try
         {
-            root = System.Text.Json.Nodes.JsonNode.Parse(json);
+            var root = System.Text.Json.Nodes.JsonNode.Parse(json);
+            if (root is null) return json;
+            return RedactNode(root)?.ToJsonString(KeepCharacters) ?? "null";
         }
-        catch (System.Text.Json.JsonException)
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or ArgumentException or InvalidOperationException)
         {
             return System.Text.Json.JsonSerializer.Serialize(Withheld);
         }
-        if (root is null) return json;
-        return RedactNode(root)?.ToJsonString() ?? "null";
     }
+
+    // Keeps quotes, '<', '&' and non-ASCII as they were written, so the text does not grow.
+    private static readonly System.Text.Json.JsonSerializerOptions KeepCharacters = new()
+    {
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+    };
 
     private static System.Text.Json.Nodes.JsonNode? RedactNode(System.Text.Json.Nodes.JsonNode? node)
     {
