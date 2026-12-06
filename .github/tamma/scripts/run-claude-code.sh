@@ -222,7 +222,9 @@ MODEL_ID_RE='^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\[[0-9A-Za-z]{1,16}\])?$'
 review_model_from_plan() {
   local m=""
   if [ -s "$1" ] && command -v jq >/dev/null 2>&1; then
-    m="$(jq -r 'if type == "object" then (.model // empty | strings) else empty end' "$1" 2>/dev/null | head -n1)" || m=""
+    # "!" = a model that is not a string. The whole value is checked below, so a
+    # value with a line break is refused, never cut to its first line.
+    m="$(jq -r 'if type != "object" or .model == null then "" elif (.model | type) == "string" then .model else "!" end' "$1" 2>/dev/null)" || m=""
   fi
   [ -z "$m" ] && return 0
   [[ "$m" =~ $MODEL_ID_RE ]] || return 1
@@ -235,7 +237,8 @@ review_model_from_plan() {
 agent_model_from_output() {
   local m=""
   if [ -s "$1" ] && command -v jq >/dev/null 2>&1; then
-    m="$(jq -r '(.modelUsage // {}) | if type == "object" then ([to_entries[] | select(.value | type == "object")] | max_by(.value.outputTokens // 0) | .key // empty) else empty end' "$1" 2>/dev/null | head -n1)" || m=""
+    # Only keys that are model ids compete, so a bad key never hides the fallback.
+    m="$(jq -r --arg re "$MODEL_ID_RE" '(.modelUsage // {}) | if type == "object" then ([to_entries[] | select((.value | type) == "object" and (.key | test($re)))] | sort_by(.value.outputTokens // 0) | last | .key // empty) else empty end' "$1" 2>/dev/null)" || m=""
   fi
   [ -n "$m" ] || m="${2:-}"
   [[ "$m" =~ $MODEL_ID_RE ]] || return 0

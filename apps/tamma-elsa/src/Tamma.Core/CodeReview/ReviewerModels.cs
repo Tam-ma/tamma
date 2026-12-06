@@ -9,7 +9,8 @@ namespace Tamma.Core.CodeReview;
 /// </summary>
 public static partial class ModelIds
 {
-    [GeneratedRegex(@"^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\[[0-9A-Za-z]{1,16}\])?$")]
+    // \z, not $: in .NET, $ also matches before a final line break.
+    [GeneratedRegex(@"\A[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\[[0-9A-Za-z]{1,16}\])?\z")]
     private static partial Regex ModelIdPattern();
 
     public static bool IsModelId(string? value) => value is not null && ModelIdPattern().IsMatch(value);

@@ -1315,6 +1315,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             TaskId = new Input<string?>(ctx => ReadTaskId(currentTaskJson.Get(ctx))),
             Success = new Output<bool>(tddAgentSuccess),
             ErrorMessage = new Output<string?>(tddAgentError),
+            AgentModelFallback = new Input<string?>(ctx => authorModel.Get(ctx)),
             AgentModel = new Output<string?>(authorModel),
         };
         tddForTask.SetDisplayText("TDD for Task (agent execution)");
@@ -1682,6 +1683,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Success = new Output<bool>(acceptanceReworkSuccess),
             ErrorMessage = new Output<string?>(acceptanceReworkError),
+            AgentModelFallback = new Input<string?>(ctx => authorModel.Get(ctx)),
             AgentModel = new Output<string?>(authorModel),
         };
         acceptanceRework.SetDisplayText("Fix Review Or Acceptance Findings");

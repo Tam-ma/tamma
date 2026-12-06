@@ -31,6 +31,7 @@ public class ReviewerModelsTests
     [TestCase(null)]
     [TestCase("")]
     [TestCase("not a model")]
+    [TestCase("claude-opus-5-5\n")]
     public void AnUnknownAuthor_GetsTheBestListedModel_AndIndependenceIsUnknown(string? author)
         => ReviewerModels.Choose(author, Listed).Should().Be(new ReviewerModelChoice("claude-opus-5-5", true, null));
 

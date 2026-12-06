@@ -74,7 +74,11 @@ The cycle passes the model of its last coding run (`authorModel`; result.json `a
 
 - When the author's model is not known, the reviewer takes the first listed model. The event then records `reviewerIndependent: null`.
 - When every listed model is the author's, the review runs on the runner's default model. The event records `reviewerModelListed: false, reviewerIndependent: false`, so the fallback is visible.
-- `CODE_REVIEW.MEMBER.REVIEWED` records `authorModel`, `reviewerModel`, `reviewerModelListed`, `reviewerModelUsed` (what the run reported) and `reviewerIndependent`. When both models are known, `reviewerIndependent` reflects what actually ran.
+- `CODE_REVIEW.MEMBER.REVIEWED` records `authorModel`, `reviewerModel`, `reviewerModelListed`, `reviewerModelUsed` (what the run reported), `reviewerIndependent` and `sameProviderFallback`. When both models are known, `reviewerIndependent` reflects what actually ran.
+- **A review never goes back to the provider that wrote the code when another is available** (the Desktop bridge rule; the Orchestrator's call for SaaS). A runner review can only run on `claude-code`, so the best it can do is a different Claude model. `sameProviderFallback: true` says so.
+- A coding run that reports no model (failed, timed out, older runner) keeps the earlier run's model as the author's.
+- List full model ids (`claude-opus-5-5`), not aliases (`opus`): the runner records the full id, and an alias would never match it.
+- If the repo's key cannot use the chosen model, the review run fails (`model_unavailable`) and the panel cannot approve. Change `Tamma:Review:Models` to a model the key can use.
 
 [Final Acceptance](Workflow-Final-Acceptance)'s verify run uses the same choice.
 

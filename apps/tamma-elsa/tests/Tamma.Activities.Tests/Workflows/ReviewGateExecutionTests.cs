@@ -123,6 +123,27 @@ public class ReviewGateExecutionTests
     }
 
     [Test]
+    public async Task ARunnerThatIgnoresTheModel_IsRecordedAsNotIndependent()
+    {
+        _world.RunnerModel = "claude-opus-5-5"; // e.g. an older runner: the review ran on the author's model
+        var input = PanelInput(Rules("security"));
+        input["authorModel"] = "claude-opus-5-5";
+        await using var host = await HostAsync();
+        var id = await StartAsync(host, CodeReviewPanelWorkflow.DefinitionId, input);
+        await DeliverAsync(host, CodeReviewPanel.SessionId(Issue, "security"));
+        await OutputAsync(host, id);
+
+        var member = _world.EventBodies().Split('\n')
+            .SelectMany(b => System.Text.Json.JsonDocument.Parse(b).RootElement.GetProperty("events").EnumerateArray())
+            .Single(e => e.GetProperty("eventType").GetString() == ReviewGateEvents.MemberReviewed)
+            .GetProperty("data");
+        member.GetProperty("reviewerModel").GetString().Should().Be("claude-sonnet-5-5", "the choice was a different model");
+        member.GetProperty("reviewerModelUsed").GetString().Should().Be("claude-opus-5-5");
+        member.GetProperty("reviewerIndependent").GetBoolean().Should().BeFalse("what actually ran decides");
+        member.GetProperty("sameProviderFallback").GetBoolean().Should().BeTrue("a runner review can only run on claude-code");
+    }
+
+    [Test]
     public async Task APanelRerunForTheSameIssueAndRoundUsesAFreshRunnerSession()
     {
         await using var host = await HostAsync();
@@ -336,6 +357,8 @@ public class ReviewGateExecutionTests
     {
         public ConcurrentQueue<AgentExecutionRequest> Reviews { get; } = new();
         public ConcurrentQueue<AgentExecutionRequest> Scans { get; } = new();
+        /// <summary>The model the fake runner reports; null = the plan's model.</summary>
+        public string? RunnerModel { get; set; }
         public ConcurrentQueue<string> RenderedPrompts { get; } = new();
         public ConcurrentQueue<string> PrComments { get; } = new();
         public ConcurrentQueue<string> PrLineComments { get; } = new();
@@ -473,7 +496,7 @@ public class ReviewGateExecutionTests
             return Task.FromResult(new AgentExecutionResult(true, 7, null, "sha", Array.Empty<string>(), 0, true, 10, 60, null, "review",
                 request.AgentProvider, "1.0", ExecutionModeNames.GitHubActions,
                 ReviewDecision: decision, ReviewSummary: "looked at the diff", ReviewCommentsJson: comments,
-                AgentModel: ModelInPlan(request.PlanJson))); // a 1.12.0 runner runs the plan's model
+                AgentModel: world.RunnerModel ?? ModelInPlan(request.PlanJson))); // a 1.12.0 runner runs the plan's model
         }
 
         private static string? ModelInPlan(string? planJson)

@@ -195,5 +195,8 @@ public class ResolveReviewPromptActivity : Activity
             ["reviewerModel"] = choice.Model,
             ["reviewerModelListed"] = choice.Listed,
             ["reviewerIndependent"] = choice.Independent,
+            // A runner review can only run on claude-code, so it never moves to another
+            // provider: the best it can do is another model on the same provider.
+            ["sameProviderFallback"] = true,
         });
 }

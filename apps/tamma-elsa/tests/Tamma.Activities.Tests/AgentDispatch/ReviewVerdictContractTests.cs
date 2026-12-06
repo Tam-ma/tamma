@@ -81,6 +81,6 @@ public class ReviewVerdictContractTests
     {
         var json = ResolveReviewPromptActivity.ChoiceJson("claude-opus-5-5",
             Tamma.Core.CodeReview.ReviewerModels.Choose("claude-opus-5-5", Tamma.Core.CodeReview.ReviewerModels.Defaults));
-        json.Should().Be("""{"authorModel":"claude-opus-5-5","reviewerModel":"claude-sonnet-5-5","reviewerModelListed":true,"reviewerIndependent":true}""");
+        json.Should().Be("""{"authorModel":"claude-opus-5-5","reviewerModel":"claude-sonnet-5-5","reviewerModelListed":true,"reviewerIndependent":true,"sameProviderFallback":true}""");
     }
 }

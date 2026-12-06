@@ -272,6 +272,27 @@ public class WaitForAgentRunActivityTests
             .Should().Equal("setup=1200", "agent=90000", "collect=800");
     }
 
+    [Test]
+    public async Task ARunThatReportsNoModel_KeepsTheEarlierRunsModel()
+    {
+        await using var sp = BuildProvider("github_actions");
+        var (suspended, wf) = await RunAsync(sp);
+        var result = await ResumeAsync(sp, wf, suspended.WorkflowState, ResultBookmarkId(suspended), Completion(402, "failure"));
+        Output(result, "agentModel").Should().Be("claude-earlier-run",
+            "a failed or older-runner run must not erase the author's model the review needs");
+    }
+
+    [Test]
+    public async Task ARunThatReportsItsModel_ReplacesTheEarlierOne()
+    {
+        _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) => Collected(r, m) with { AgentModel = "claude-opus-5-5" });
+        await using var sp = BuildProvider("github_actions");
+        var (suspended, wf) = await RunAsync(sp);
+        var result = await ResumeAsync(sp, wf, suspended.WorkflowState, ResultBookmarkId(suspended), Completion(403, "success"));
+        Output(result, "agentModel").Should().Be("claude-opus-5-5");
+    }
+
     // ── AC3: durable deadline → Timeout ─────────────────────────────────
 
     [Test]
@@ -619,6 +640,7 @@ public class WaitForAgentRunActivityTests
         var success = new Variable<bool>("AgentSuccess", false);
         var error = new Variable<string?>("AgentError", null);
         var commitSha = new Variable<string>("AgentCommitSha", "");
+        var model = new Variable<string?>("AgentModel", null);
 
         var wait = new WaitForAgentRunActivity
         {
@@ -634,6 +656,8 @@ public class WaitForAgentRunActivityTests
             Success = new Output<bool>(success),
             ErrorMessage = new Output<string?>(error),
             CommitSha = new Output<string>(commitSha),
+            AgentModelFallback = new Input<string?>(_ => "claude-earlier-run"),
+            AgentModel = new Output<string?>(model),
         };
 
         Activity Terminal(string outcome)
@@ -647,6 +671,7 @@ public class WaitForAgentRunActivityTests
                     new SetOutput { OutputName = new("success"), OutputValue = new(ctx => (object)success.Get(ctx)) },
                     new SetOutput { OutputName = new("error"), OutputValue = new(ctx => (object?)error.Get(ctx) ?? "") },
                     new SetOutput { OutputName = new("commitSha"), OutputValue = new(ctx => (object?)commitSha.Get(ctx) ?? "") },
+                    new SetOutput { OutputName = new("agentModel"), OutputValue = new(ctx => (object?)model.Get(ctx) ?? "") },
                     new Finish(),
                 },
             };
@@ -661,7 +686,7 @@ public class WaitForAgentRunActivityTests
         {
             Id = "AgentRunHarness",
             Start = wait,
-            Variables = { success, error, commitSha },
+            Variables = { success, error, commitSha, model },
             Activities = { wait, received, timeout, failed },
             Connections =
             {

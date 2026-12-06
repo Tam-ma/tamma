@@ -334,6 +334,8 @@ public class RunnerContractTests
     [TestCase("""{"result":"done"}""", "", "")]
     [TestCase("""{"modelUsage":{"bad model\"":{"outputTokens":9}}}""", "", "")]
     [TestCase("""{"modelUsage":"opus"}""", "", "")]
+    [TestCase("""{"modelUsage":{"bad model":{"outputTokens":999},"claude-sonnet-5-5":{"outputTokens":5}}}""", "", "claude-sonnet-5-5")]
+    [TestCase("""{"modelUsage":{"bad model":{"outputTokens":999}}}""", "claude-opus-5-5", "claude-opus-5-5")]
     public void TheRunner_RecordsTheModelThatDidTheWork(string output, string requested, string expected)
     {
         RequireJq();
@@ -347,6 +349,8 @@ public class RunnerContractTests
     [TestCase("""[1]""", 0, "")]
     [TestCase("""{"model":"--dangerously-skip-permissions"}""", 64, "")]
     [TestCase("""{"model":"opus; rm -rf /"}""", 64, "")]
+    [TestCase("""{"model":"claude-sonnet-5-5\n--dangerously-skip-permissions"}""", 64, "")]
+    [TestCase("""{"model":7}""", 64, "")]
     public void AReviewPlan_CanOnlyNameAModel(string plan, int expectedExit, string expected)
     {
         RequireJq();
