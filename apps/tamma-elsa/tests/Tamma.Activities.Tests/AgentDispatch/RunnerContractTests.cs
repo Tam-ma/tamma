@@ -311,6 +311,93 @@ public class RunnerContractTests
         AgentResultArtifactParser.ParseResultJson(json)!.Phases.Should().BeNull();
     }
 
+    // ── Desktop #503: the model a run used, and the model a review is asked to use ──
+
+    [Test]
+    public void AgentModel_IsRead()
+        => AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.AgentModel.Should().Be("claude-opus-5-5");
+
+    [TestCase("\"opus model\"")]
+    [TestCase("\"--model=x\"")]
+    [TestCase("\"\"")]
+    [TestCase("7")]
+    [TestCase("null")]
+    public void AgentModel_ThatIsNotAModelId_IsNull(string model)
+    {
+        var json = ReadRunnerFile("result.example.json").Replace("\"agent_model\": \"claude-opus-5-5\"", $"\"agent_model\": {model}");
+        json.Should().Contain($"\"agent_model\": {model}");
+        AgentResultArtifactParser.ParseResultJson(json)!.AgentModel.Should().BeNull();
+    }
+
+    [TestCase("""{"modelUsage":{"claude-haiku-4-5":{"outputTokens":50},"claude-opus-5-5[1m]":{"outputTokens":900}}}""", "", "claude-opus-5-5[1m]")]
+    [TestCase("""{"result":"done"}""", "claude-sonnet-5-5", "claude-sonnet-5-5")]
+    [TestCase("""{"result":"done"}""", "", "")]
+    [TestCase("""{"modelUsage":{"bad model\"":{"outputTokens":9}}}""", "", "")]
+    [TestCase("""{"modelUsage":"opus"}""", "", "")]
+    [TestCase("""{"modelUsage":{"bad model":{"outputTokens":999},"claude-sonnet-5-5":{"outputTokens":5}}}""", "", "claude-sonnet-5-5")]
+    [TestCase("""{"modelUsage":{"bad model":{"outputTokens":999}}}""", "claude-opus-5-5", "claude-opus-5-5")]
+    public void TheRunner_RecordsTheModelThatDidTheWork(string output, string requested, string expected)
+    {
+        RequireJq();
+        var (exit, stdout) = RunModelSeam("--agent-model", "agent-output.json", output, requested);
+        exit.Should().Be(0);
+        stdout.Trim().Should().Be(expected);
+    }
+
+    [TestCase("""{"model":"claude-sonnet-5-5","reviewPrompt":"x"}""", 0, "claude-sonnet-5-5")]
+    [TestCase("""{"reviewPrompt":"x"}""", 0, "")]
+    [TestCase("""[1]""", 0, "")]
+    [TestCase("""{"model":"--dangerously-skip-permissions"}""", 64, "")]
+    [TestCase("""{"model":"opus; rm -rf /"}""", 64, "")]
+    [TestCase("""{"model":"claude-sonnet-5-5\n--dangerously-skip-permissions"}""", 64, "")]
+    [TestCase("""{"model":7}""", 64, "")]
+    public void AReviewPlan_CanOnlyNameAModel(string plan, int expectedExit, string expected)
+    {
+        RequireJq();
+        var (exit, stdout) = RunModelSeam("--review-model", "plan.json", plan, null);
+        exit.Should().Be(expectedExit);
+        stdout.Trim().Should().Be(expected);
+    }
+
+    [Test]
+    public void TheReviewInstructions_ListTheErrorHandlingCategory_LikeTheReviewPrompts()
+    {
+        var category = "bug|security|safety|error-handling|performance|convention|test-coverage";
+        ReadRunnerFile("tamma-agent.yml").Should().Contain($"\"category\":\"{category}\"");
+        File.ReadAllText(Path.Combine(ElsaRoot(), "src", "Tamma.Api", "Prompts", "senior_developer", "code-review.md"))
+            .Should().Contain($"\"category\": \"{category}\"");
+    }
+
+    private static (int Exit, string Stdout) RunModelSeam(string seam, string fileName, string content, string? extra)
+    {
+        var dir = Directory.CreateTempSubdirectory("tamma-model-seam-");
+        try
+        {
+            var file = Path.Combine(dir.FullName, fileName);
+            File.WriteAllText(file, content);
+            var psi = new System.Diagnostics.ProcessStartInfo("bash")
+            {
+                WorkingDirectory = dir.FullName,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+            };
+            psi.ArgumentList.Add(RunnerPath("scripts", "run-claude-code.sh"));
+            psi.ArgumentList.Add(seam);
+            psi.ArgumentList.Add(file);
+            if (extra is not null) psi.ArgumentList.Add(extra);
+            psi.Environment["TAMMA_DIR"] = dir.FullName;
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var stdout = p.StandardOutput.ReadToEndAsync();
+            _ = p.StandardError.ReadToEndAsync();
+            p.WaitForExit(60_000).Should().BeTrue("the model read must finish quickly");
+            return (p.ExitCode, stdout.Result);
+        }
+        finally
+        {
+            dir.Delete(recursive: true);
+        }
+    }
+
     [Test]
     public void GoldenFixture_HasNoFailureKind()
         => AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.FailureKind.Should().BeNull();

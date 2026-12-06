@@ -63,6 +63,7 @@ Read accepted acceptance criteria, triage decision, findings
 | `repository` | string | `owner/repo` |
 | `issueNumber` | int | The issue |
 | `branchName`, `baseBranch` | string | The PR branch and the branch it targets |
+| `authorModel` | string | Optional. The model that wrote the change; the verify run uses a different one (see [Code Review Panel](Workflow-Code-Review-Panel)) |
 | `prNumber`, `prUrl` | int, string | The pull request |
 | `workItemJson` | string | The original request |
 | `requestAnswers` | string | Optional. The person's answers to the clarifying questions, as `clarifying-questions` returned them. They are added to the request the verifier and product owner read, and their sentences become asked items |

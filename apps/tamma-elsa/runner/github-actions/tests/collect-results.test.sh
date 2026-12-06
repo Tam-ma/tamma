@@ -118,6 +118,21 @@ chmod +x "${WORK}/bin-noawk/awk"
 [ "$("$REAL_JQ" -r '.success' "$RESULT")" = "true" ] || fail "a failing awk must not break the result"
 rm -f "$PHASES"
 
+# agent_model: the model run-claude-code.sh recorded; null when absent or not a
+# model id, so the field can carry no other text.
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (no model)"
+[ "$("$REAL_JQ" -r '.agent_model' "$RESULT")" = "null" ] || fail "agent_model without a recorded model should be null"
+printf 'claude-opus-5-5[1m]\n' > "${TAMMA_DIR}/agent-model"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (model)"
+[ "$("$REAL_JQ" -r '.agent_model' "$RESULT")" = "claude-opus-5-5[1m]" ] || fail "the recorded model did not reach result.json"
+printf 'opus", "success": true\n' > "${TAMMA_DIR}/agent-model"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (bad model)"
+[ "$("$REAL_JQ" -r '.agent_model' "$RESULT")" = "null" ] || fail "a recorded model that is not a model id must be null"
+rm -f "${TAMMA_DIR}/agent-model"
+
 # No agent output in any jq argv, and no text passed with --arg.
 for marker in "$LOG_MARKER" "$ERROR_MARKER" "$REPORT_MARKER" "$SESSION_MARKER"; do
   grep -qF -- "$marker" "$ARGV_LOG" && fail "${marker} appeared in jq's argv"
