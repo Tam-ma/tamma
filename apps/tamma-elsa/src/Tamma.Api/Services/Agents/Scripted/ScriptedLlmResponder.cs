@@ -127,7 +127,8 @@ public sealed class ScriptedLlmResponder : IScriptedLlmResponder
         {
             Success = true,
             ResponseText = text,
-            Model = ScriptedProviderPosture.ProviderKey,
+            // No provider ran, so no model was reported.
+            Model = null,
             // Zero tokens on purpose: the scripted provider spends nothing, so
             // budget/cost accounting stays truthful (cost basis computes to 0).
             PromptTokens = 0,

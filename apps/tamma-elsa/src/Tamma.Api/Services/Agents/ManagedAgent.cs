@@ -170,6 +170,7 @@ public sealed class ManagedAgent : IManagedAgent
             Role = request.Role,
             CorrelationId = request.CorrelationId,
             IssueId = request.IssueId,
+            ModelRequested = string.IsNullOrWhiteSpace(request.Model) ? null : request.Model,
         };
 
         try
@@ -374,6 +375,22 @@ public sealed class ManagedAgent : IManagedAgent
             // ── provider error (preserve httpStatusCode) ──
             if (!loop.Response.Success)
             {
+                // Port of tamma-desktop #540: a used-up limit (credits, plan, a daily window)
+                // is not retried on the same provider; the engine moves to the next one.
+                // On a 400 or 403 only the strong rule counts (credits, a plan window): there,
+                // "quota" or "limit reached" can name a schema field or a context limit.
+                if (loop.Response.HttpStatusCode is 429 or 400 or 402 or 403
+                    && Tamma.Core.Text.ProviderLimit.Classify(
+                        loop.Response.ErrorMessage, strongOnly: loop.Response.HttpStatusCode is 400 or 403)
+                        == Tamma.Core.Text.ProviderLimitKind.UsedUp)
+                {
+                    return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.QuotaExhausted,
+                        loop.Response.ErrorMessage ?? "provider limit used up",
+                        httpStatus: AgentRunFailureCodes.QuotaExhaustedHttpStatus,
+                        inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct)
+                        .ConfigureAwait(false);
+                }
+
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     loop.Response.ErrorMessage ?? "provider call failed",
                     httpStatus: loop.Response.HttpStatusCode,
@@ -450,6 +467,8 @@ public sealed class ManagedAgent : IManagedAgent
                 Version = ctx.Version,
                 Provider = ctx.Provider,
                 Model = ctx.Model,
+                ModelRequested = ctx.ModelRequested,
+                ModelReported = loop.Response.Model,
                 Role = request.Role,
                 InputTokens = inTok,
                 OutputTokens = outTok,
@@ -535,6 +554,7 @@ public sealed class ManagedAgent : IManagedAgent
             Version = ctx.Version,
             Provider = ctx.Provider ?? string.Empty,
             Model = ctx.Model ?? string.Empty,
+            ModelRequested = ctx.ModelRequested,
             Role = ctx.Role,
             InputTokens = inTok,
             OutputTokens = outTok,
@@ -1050,6 +1070,7 @@ public sealed class ManagedAgent : IManagedAgent
         public required string Role { get; init; }
         public required string CorrelationId { get; init; }
         public string? IssueId { get; init; }
+        public string? ModelRequested { get; init; }
         public string? Provider { get; set; }
         public string? Model { get; set; }
         public Guid? AgentId { get; set; }

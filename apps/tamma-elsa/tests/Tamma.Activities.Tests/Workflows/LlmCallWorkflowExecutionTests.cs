@@ -200,7 +200,7 @@ public class LlmCallWorkflowExecutionTests
         text,
         httpStatusCode = 200,
         usage = new { promptTokens = 10, completionTokens = 5, totalTokens = 15 },
-        modelUsed = "test-model",
+        modelReported = "test-model",
     };
 
     private static object Fail(int status, int promptTokens = 0) => new

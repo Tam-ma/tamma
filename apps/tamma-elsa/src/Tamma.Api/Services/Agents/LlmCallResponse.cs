@@ -37,8 +37,18 @@ public sealed record LlmCallResponse
     /// <summary>Provider that served (or was attempted for) this run.</summary>
     public string? ProviderUsed { get; init; }
 
-    /// <summary>Model actually used.</summary>
+    /// <summary>The model the provider said ran (same as <see cref="ModelReported"/>), or
+    /// null when it did not say. Never filled from the requested or resolved model.</summary>
     public string? ModelUsed { get; init; }
+
+    /// <summary>The caller's requested model override, or null.</summary>
+    public string? ModelRequested { get; init; }
+
+    /// <summary>The model Tamma asked the provider for.</summary>
+    public string? ModelResolved { get; init; }
+
+    /// <summary>The model the provider said ran, or null when it did not say.</summary>
+    public string? ModelReported { get; init; }
 
     /// <summary>Metered cost (provider cost basis + price). Markup is applied
     /// only on the platform leg (34-5); BYOK token price is 0.</summary>

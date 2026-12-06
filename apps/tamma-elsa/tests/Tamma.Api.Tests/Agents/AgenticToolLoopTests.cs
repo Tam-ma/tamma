@@ -90,7 +90,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.EndTurn);
         result.Success.Should().BeTrue();
@@ -113,7 +113,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.ToolUse);
         result.ToolCalls.Should().NotBeNull();
@@ -135,7 +135,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.MaxTokens);
     }
@@ -151,7 +151,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.EndTurn);
     }
@@ -166,7 +166,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.Unknown);
     }
@@ -193,7 +193,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.EndTurn);
         result.Success.Should().BeTrue();
@@ -226,7 +226,7 @@ public class AgenticToolLoopTests
         """;
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.ToolUse);
         result.ToolCalls.Should().NotBeNull();
@@ -252,7 +252,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.MaxTokens);
     }
@@ -274,7 +274,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.EndTurn);
     }
@@ -808,7 +808,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200);
 
         result.ToolCalls.Should().HaveCount(2);
         result.ToolCalls![0].Id.Should().Be("t1");
@@ -828,7 +828,7 @@ public class AgenticToolLoopTests
         });
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseAnthropicResponse(element, 200);
 
         result.ToolCalls.Should().BeNull();
     }
@@ -858,7 +858,7 @@ public class AgenticToolLoopTests
         """;
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200);
 
         result.ToolCalls.Should().HaveCount(2);
         result.ToolCalls![0].Id.Should().Be("c1");
@@ -871,7 +871,7 @@ public class AgenticToolLoopTests
         var json = """{ "choices": [], "usage": { "prompt_tokens": 0, "completion_tokens": 0 } }""";
         var element = JsonSerializer.Deserialize<JsonElement>(json);
 
-        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200, "fallback");
+        var result = InlineToolLoopRunner.ParseOpenAiResponse(element, 200);
 
         result.StopReason.Should().Be(StopReason.Unknown);
     }

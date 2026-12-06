@@ -71,8 +71,12 @@ public class LlmCallWorkflowOutput
     /// <summary>Name of the provider that produced the successful response.</summary>
     public string? SuccessfulProvider { get; set; }
 
-    /// <summary>Model actually used.</summary>
+    /// <summary>The model the provider said ran, or null when it did not say (never filled
+    /// from the requested or resolved model).</summary>
     public string? ModelUsed { get; set; }
+
+    /// <summary>The model Tamma asked the provider for.</summary>
+    public string? ModelResolved { get; set; }
 
     /// <summary>Prompt tokens consumed.</summary>
     public int PromptTokens { get; set; }
@@ -120,8 +124,14 @@ public class ProviderAttemptDiagnostic
     /// <summary>Provider key (e.g. "anthropic").</summary>
     public string ProviderName { get; set; } = string.Empty;
 
-    /// <summary>Model used for this attempt.</summary>
+    /// <summary>The model the provider said ran for this attempt, or null when it did not say.</summary>
     public string? Model { get; set; }
+
+    /// <summary>The caller's requested model override for this attempt, or null.</summary>
+    public string? ModelRequested { get; set; }
+
+    /// <summary>The model Tamma asked the provider for.</summary>
+    public string? ModelResolved { get; set; }
 
     /// <summary>1-based attempt number within this provider.</summary>
     public int AttemptNumber { get; set; }
@@ -197,6 +207,10 @@ public static class DiagnosticFailureCodes
 
     /// <summary>A budget-exhaustion failure.</summary>
     public const string Budget = "budget";
+
+    /// <summary>The provider's credits, plan or a daily-or-longer window is used up
+    /// (<c>QUOTA_EXHAUSTED</c>). Counts as a provider failure for the breaker.</summary>
+    public const string Quota = "quota";
 
     /// <summary>
     /// Story 39-9 (AC5, D6) — the SHARED pure predicate both diagnostic recorders use
@@ -438,7 +452,14 @@ public class NormalizedLlmResponse
 {
     public bool Success { get; set; }
     public string? ResponseText { get; set; }
+
+    /// <summary>The model the provider said ran, or null when it did not say.</summary>
     public string? Model { get; set; }
+
+    /// <summary>The model Tamma asked the provider for (set by the engine from the API's
+    /// answer; parsers leave it null).</summary>
+    public string? ModelResolved { get; set; }
+
     public int PromptTokens { get; set; }
     public int CompletionTokens { get; set; }
     public int HttpStatusCode { get; set; }

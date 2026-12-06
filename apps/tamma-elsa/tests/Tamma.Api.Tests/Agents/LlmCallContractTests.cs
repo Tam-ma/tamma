@@ -549,7 +549,10 @@ public class LlmCallContractTests
             },
             CredentialSource = "platform",
             ProviderUsed = "anthropic",
-            ModelUsed = "claude-sonnet-4",
+            ModelUsed = "claude-sonnet-4-20250514",
+            ModelRequested = "claude-sonnet-4",
+            ModelResolved = "claude-sonnet-4",
+            ModelReported = "claude-sonnet-4-20250514",
             Cost = new CostDto { ProviderCostUsd = 0.003m, PriceUsd = 0.004m, Currency = "USD" },
             ToolCalls = new[] { new ToolCallDto { Name = "read_file", Id = "tc-1", ArgumentsJson = "{\"p\":\"a\"}" } },
             AgentId = agentId,
@@ -577,7 +580,10 @@ public class LlmCallContractTests
         engineResp.Usage.ToolLoopExhausted.Should().BeTrue();
         engineResp.CredentialSource.Should().Be("platform");
         engineResp.ProviderUsed.Should().Be("anthropic");
-        engineResp.ModelUsed.Should().Be("claude-sonnet-4");
+        engineResp.ModelUsed.Should().Be("claude-sonnet-4-20250514");
+        engineResp.ModelRequested.Should().Be("claude-sonnet-4");
+        engineResp.ModelResolved.Should().Be("claude-sonnet-4");
+        engineResp.ModelReported.Should().Be("claude-sonnet-4-20250514");
         engineResp.Cost.ProviderCostUsd.Should().Be(0.003m);
         engineResp.Cost.PriceUsd.Should().Be(0.004m);
         engineResp.Cost.Currency.Should().Be("USD");
@@ -610,7 +616,10 @@ public class LlmCallContractTests
             },
             CredentialSource = "byok",
             ProviderUsed = "openai",
-            ModelUsed = "gpt-4o",
+            ModelUsed = "gpt-4o-2024-08-06",
+            ModelRequested = "gpt-4o",
+            ModelResolved = "gpt-4o",
+            ModelReported = "gpt-4o-2024-08-06",
             Cost = new LlmCallCostDto { ProviderCostUsd = 0.001m, PriceUsd = 0m, Currency = "USD" },
             ToolCalls = new[] { new LlmCallToolCallDto { Name = "write_file", Id = "tc-9", ArgumentsJson = "{}" } },
             AgentId = agentId,
@@ -635,7 +644,10 @@ public class LlmCallContractTests
         apiResp.Usage.ToolLoopExhausted.Should().BeFalse();
         apiResp.CredentialSource.Should().Be("byok");
         apiResp.ProviderUsed.Should().Be("openai");
-        apiResp.ModelUsed.Should().Be("gpt-4o");
+        apiResp.ModelUsed.Should().Be("gpt-4o-2024-08-06");
+        apiResp.ModelRequested.Should().Be("gpt-4o");
+        apiResp.ModelResolved.Should().Be("gpt-4o");
+        apiResp.ModelReported.Should().Be("gpt-4o-2024-08-06");
         apiResp.Cost.ProviderCostUsd.Should().Be(0.001m);
         apiResp.Cost.PriceUsd.Should().Be(0m);
         apiResp.Cost.Currency.Should().Be("USD");
