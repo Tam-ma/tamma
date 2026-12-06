@@ -23,6 +23,7 @@ public class RunnerAgentHomeTests
         #!/usr/bin/env bash
         if [ "${1:-}" = "--version" ]; then echo "2.1.300 (Claude Code)"; exit 0; fi
         printf '%s' "${CLAUDE_CONFIG_DIR:-}" > "$FAKE_RECORD/config-dir"
+        printf '%s\n%s' "${CLAUDE_CODE_TMPDIR:-}" "${XDG_CACHE_HOME:-}" > "$FAKE_RECORD/temp-dirs"
         [ -n "${CLAUDE_CONFIG_DIR:-}" ] && [ -d "$CLAUDE_CONFIG_DIR" ] && echo yes > "$FAKE_RECORD/config-dir-existed"
         printf '%s\n' "$@" > "$FAKE_RECORD/args"
         cat > /dev/null
@@ -34,7 +35,7 @@ public class RunnerAgentHomeTests
         exit 0
         """;
 
-    private sealed record Run(int Exit, string Error, string? ConfigDir, bool ConfigDirExisted, string[] Args, string RunnerTemp);
+    private sealed record Run(int Exit, string Error, string? ConfigDir, bool ConfigDirExisted, string[] Args, string RunnerTemp, string[] TempDirs);
 
     private static string Script()
     {
@@ -93,7 +94,8 @@ public class RunnerAgentHomeTests
                 File.Exists(configFile) ? File.ReadAllText(configFile) : null,
                 File.Exists(Path.Combine(record, "config-dir-existed")),
                 File.Exists(argsFile) ? File.ReadAllLines(argsFile) : Array.Empty<string>(),
-                temp);
+                temp,
+                File.Exists(Path.Combine(record, "temp-dirs")) ? File.ReadAllLines(Path.Combine(record, "temp-dirs")) : Array.Empty<string>());
         }
         finally
         {
@@ -111,6 +113,8 @@ public class RunnerAgentHomeTests
         run.ConfigDirExisted.Should().BeTrue();
         run.ConfigDir!.Should().StartWith(run.RunnerTemp + Path.DirectorySeparatorChar);
         Directory.Exists(run.ConfigDir).Should().BeFalse("the next run on this machine must not find this run's transcripts");
+        run.TempDirs.Should().HaveCount(2).And.OnlyContain(d => d.StartsWith(run.ConfigDir + "/", StringComparison.Ordinal),
+            "the CLI's temp files and caches stay in the private folder too");
     }
 
     [Test]
@@ -127,10 +131,11 @@ public class RunnerAgentHomeTests
         run.Args.Should().ContainInConsecutiveOrder("--model", "claude-sonnet-5-5");
     }
 
-    [Test]
-    public void ExtraArgs_ThatChangeThePermissionMode_FailLoud_InsteadOfBlockingTheAppAndItsTests()
+    [TestCase("--permission-mode default")]
+    [TestCase("--settings {\"permissions\":{\"disableBypassPermissionsMode\":\"disable\"}}")]
+    public void ExtraArgs_ThatChangeThePermissionMode_FailLoud_InsteadOfBlockingTheAppAndItsTests(string extra)
     {
-        var run = RunScript("--permission-mode default");
+        var run = RunScript(extra);
 
         run.Exit.Should().Be(64);
         run.Error.Should().Contain("TAMMA_CLAUDE_EXTRA_ARGS");

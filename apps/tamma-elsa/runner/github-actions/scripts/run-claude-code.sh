@@ -189,6 +189,11 @@ AGENT_HOME="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-agent-home.XXXXXX
 chmod 700 "$AGENT_HOME"
 trap 'rm -rf "$AGENT_HOME"' EXIT
 export CLAUDE_CONFIG_DIR="$AGENT_HOME"
+# The CLI's own temp files (background shells, tool output) and caches go in
+# the same private folder, not in a /tmp or ~/.cache shared with other runs.
+mkdir -p "$AGENT_HOME/tmp" "$AGENT_HOME/cache"
+export CLAUDE_CODE_TMPDIR="$AGENT_HOME/tmp"
+export XDG_CACHE_HOME="$AGENT_HOME/cache"
 
 CLI_VERSION="${TAMMA_CLAUDE_CODE_VERSION:-latest}"
 echo "Installing @anthropic-ai/claude-code@${CLI_VERSION}" >> "$LOG"
@@ -210,8 +215,9 @@ claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > 
 read -r -a EXTRA_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-}"
 for arg in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do
   case "$arg" in
-    --permission-mode|--permission-mode=*|--dangerously-skip-permissions)
-      fail 64 "TAMMA_CLAUDE_EXTRA_ARGS sets the permission mode ('${arg}'). Tamma runs need the agent to run the app and its tests unattended; remove it from the repo variable." ;;
+    --permission-mode|--permission-mode=*|--dangerously-skip-permissions|--allow-dangerously-skip-permissions \
+    |--permission-prompt-tool|--permission-prompt-tool=*|--settings|--settings=*)
+      fail 64 "TAMMA_CLAUDE_EXTRA_ARGS sets permissions or settings ('${arg}'). Tamma runs need the agent to run the app and its tests unattended; remove it from the repo variable." ;;
   esac
 done
 CLAUDE_ARGS=(--permission-mode bypassPermissions ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"})
