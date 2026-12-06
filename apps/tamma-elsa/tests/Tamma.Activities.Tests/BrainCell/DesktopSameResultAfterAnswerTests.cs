@@ -175,6 +175,107 @@ public class DesktopSameResultAfterAnswerTests
         var repairFailed = P.Advance(answered, W.OutcomeFailed, Failed("x"));
         repairFailed.PendingWait.Should().BeNull();
         repairFailed.AnsweredResultCode.Should().BeNull();
+
+        // The verify failure after that is counted against the normal budget, not asked about.
+        var repaired = P.Advance(repairFailed, W.OutcomeSucceeded, "{\"status\":\"succeeded\"}");
+        var verifyFailed = P.Advance(repaired, W.OutcomeNeedsRevision, "{\"status\":\"needs_revision\",\"notes\":\"still red\"}");
+        verifyFailed.PendingWait.Should().BeNull();
+        verifyFailed.Attempts[P.Verify].Should().Be(2, "repair and verify share one budget: the repair failure and this one");
+    }
+
+    [Test]
+    public void Cycle_a_base_branch_that_moves_again_right_after_the_answer_asks_again_at_once()
+    {
+        // Out of verify attempts on a moving base after a re-plan: the person is asked.
+        var s = CycleAt(P.Sync) with { Replanned = true, Attempts = new Dictionary<string, int> { [P.Verify] = P.MaxRetriesFor(P.Verify) } };
+        s = P.Advance(s, W.OutcomeSucceeded, "{\"status\":\"succeeded\",\"changed\":true}");
+        s.PendingWait!.ReasonCode.Should().Be("retries_exhausted");
+
+        var answered = P.ApplyHumanResponse(s, false, "retry", "merge main once more");
+        answered.Stage.Should().Be(P.Verify);
+        var verified = P.Advance(answered, W.OutcomeSucceeded, "{\"status\":\"succeeded\"}");
+        verified.Stage.Should().Be(P.Sync);
+
+        var movedAgain = P.Advance(verified, W.OutcomeSucceeded, "{\"status\":\"succeeded\",\"changed\":true}");
+        movedAgain.PendingWait!.ReasonCode.Should().Be(P.SameResultAfterAnswer);
+        movedAgain.PendingWait.Question.Should().Contain("moved again right after your answer");
+
+        // A sync that changes nothing is sync's success: the answered result is forgotten.
+        P.Advance(verified, W.OutcomeSucceeded, "{\"status\":\"succeeded\"}").AnsweredResultCode.Should().BeNull();
+    }
+
+    [Test]
+    public void A_result_is_closed_codes_never_the_reply_text()
+    {
+        var s = CycleVerifyAsked();
+        s.LastResultCode.Should().Be($"{P.Verify}|retries_exhausted");
+        s.LastResultCode.Should().NotContain("round", "the reply's notes never reach the result");
+    }
+
+    [Test]
+    public void Debug_a_hypothesis_id_does_not_reach_the_result_and_each_kind_counts_once()
+    {
+        D.ResultOf(D.Experiment, new[] { "prediction:h7", "one_variable:h7", "prediction:h9" })
+            .Should().Be($"{D.Experiment}|evidence_missing|one_variable,prediction");
+        D.ResultOf(D.Gather, new[] { "check:data", "evidence_document" })
+            .Should().Be(D.ResultOf(D.Gather, new[] { "evidence_document", "check:data", "check:data" }), "order and repeats do not matter");
+        D.ResultOf(D.Gather, null).Should().Be($"{D.Gather}|step_failed");
+    }
+
+    // ── coding: more paths ──────────────────────────────────────────────
+
+    private static string DesignReceipt() => C.ReceiptJsonFor(C.Design, new StepReceipt
+    {
+        Status = ReceiptStatus.Succeeded,
+        Coding = new CodingReceipt
+        {
+            Checks = C.RequiredChecks(C.Design).Select(id => new CodingCheck { Id = id, Status = C.StatusDone, Evidence = "read src/; ok" }).ToList(),
+        },
+    })!;
+
+    [Test]
+    public void Coding_success_of_the_answered_stage_forgets_the_answered_result()
+    {
+        var answered = C.ApplyHumanResponse(CodingFailUntilAsked(CodingAtDesign()), false, "retry", "use the existing CSV writer");
+        answered.AnsweredResultCode.Should().Be($"{C.Design}|{C.Design}|");
+
+        var designed = C.Advance(answered, W.OutcomeSucceeded, DesignReceipt());
+        designed.Stage.Should().NotBe(C.Design);
+        designed.AnsweredResultCode.Should().BeNull();
+    }
+
+    [Test]
+    public void Coding_a_question_after_debugging_failed_remembers_debugging_not_an_older_green_result()
+    {
+        var s = CodingAtDesign() with
+        {
+            Stage = C.Debug, DebugAvailable = true, Redesigned = true,
+            DebugRounds = C.MaxDebugRounds - 1, LastResultCode = $"{C.Green}|{C.Green}|",
+        };
+        var asked = C.Advance(s, W.OutcomeFailed, null);
+        asked.PendingWait!.ReasonCode.Should().Be("retries_exhausted");
+        asked.LastResultCode.Should().Be($"{C.Debug}|debug_failed");
+
+        var answered = C.ApplyHumanResponse(asked, false, "retry", "the cache key is wrong");
+        answered.Stage.Should().Be(C.Green);
+        C.Advance(answered, W.OutcomeFailed, Failed("green fails")).PendingWait.Should().BeNull(
+            "the person answered the debugging question, not a green failure");
+    }
+
+    [Test]
+    public void Persisted_state_round_trips_the_results_and_an_old_state_without_them_loads()
+    {
+        var answered = C.ApplyHumanResponse(CodingFailUntilAsked(CodingAtDesign()), false, "retry", "x");
+        var back = C.Deserialize(C.Serialize(answered));
+        back.LastResultCode.Should().Be(answered.LastResultCode);
+        back.AnsweredResultCode.Should().Be(answered.AnsweredResultCode);
+
+        var old = System.Text.Json.Nodes.JsonNode.Parse(C.Serialize(CodingAtDesign()))!.AsObject();
+        old.Remove("lastResultCode");
+        old.Remove("answeredResultCode");
+        var loaded = C.Deserialize(old.ToJsonString());
+        loaded.AnsweredResultCode.Should().BeNull();
+        loaded.Stage.Should().Be(C.Design);
     }
 
     [Test]

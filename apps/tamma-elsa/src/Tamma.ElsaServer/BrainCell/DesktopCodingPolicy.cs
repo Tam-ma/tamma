@@ -543,7 +543,8 @@ public static partial class DesktopCodingPolicy
             if (!s.IsV2)
                 return Terminal(next, Escalate, "debug_failed", "The debug run did not find the root cause.");
             // The debug child did not complete: that spends a debug round, and debugging runs again.
-            return DebugHandoff(next with { DebugRounds = s.DebugRounds + 1 });
+            // Its result is its own, so a question it leads to never remembers an older green result.
+            return DebugHandoff(next with { DebugRounds = s.DebugRounds + 1, LastResultCode = Debug + "|debug_failed" });
         }
 
         if (outcome == WaitForDesktopStepActivity.OutcomeBlocked)

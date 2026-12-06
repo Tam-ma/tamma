@@ -531,12 +531,25 @@ public static class DesktopCyclePolicy
 
                 if (s.Stage == Sync && ChangedOf(receiptJson))
                 {
+                    // The base moved: not a success of sync, so the answered result is compared,
+                    // not cleared (next cleared a sync| result for a succeeded receipt).
+                    const string baseMoved = Sync + "|base_moved";
                     var used = s.Attempts.GetValueOrDefault(Verify) + 1;
                     var counted = next with
                     {
                         Attempts = new Dictionary<string, int>(s.Attempts) { [Verify] = used },
-                        LastResultCode = $"{Sync}|base_moved",
+                        LastResultCode = baseMoved,
+                        AnsweredResultCode = s.AnsweredResultCode == baseMoved ? baseMoved : null,
                     };
+                    if (s.IsV2 && !s.IsChild && s.AnsweredResultCode == baseMoved)
+                        return PauseForDecision(
+                            counted,
+                            kind: "escalation",
+                            reasonCode: SameResultAfterAnswer,
+                            actionKey: ActionKeyForStage(Sync),
+                            question: "The base branch moved again right after your answer, so the change has to be verified again. What should Tamma do differently?",
+                            options: EscalationOptionsFor(Sync),
+                            originalReason: "retries_exhausted");
                     return used > MaxRetriesFor(Verify)
                         ? OutOfAttempts(s, counted, "retries_exhausted", used)
                         : counted with { Stage = Verify };
@@ -776,7 +789,7 @@ public static class DesktopCyclePolicy
 
             case "escalation":
                 if (s.Stage == Accept && normalized == "accept" && wait.Options.Any(o => o.Id == normalized))
-                    return cleared with { IsRevision = false, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) };
+                    return cleared with { IsRevision = false, AnsweredResultCode = null, Stage = NextStageAfterSuccess(Accept, s.IsChild, s.IsV2) };
                 // The person answered: the counters start over and the cycle carries on from the answer.
                 var answered = cleared with
                 {
@@ -787,7 +800,7 @@ public static class DesktopCyclePolicy
                     // The answered result is kept, so the same result straight after it asks again at once.
                     AnsweredResultCode = wait.ReasonCode is "retries_exhausted" or "step_failed" or "child_not_completed" or SameResultAfterAnswer
                         ? s.LastResultCode : null,
-                    };
+                };
                 if (s.Stage == Accept && normalized == "revise")
                     return answered with { Stage = Implement };
                 if (normalized == "retry")

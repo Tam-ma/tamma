@@ -998,6 +998,18 @@ public static partial class DesktopDebugPolicy
         return s with { Stage = stage, Attempts = attempts };
     }
 
+    /// <summary>A result as closed codes: a code carrying the agent's own hypothesis id
+    /// ("prediction:h1") keeps only its kind, and each kind counts once.</summary>
+    internal static string ResultOf(string stage, IReadOnlyList<string>? missing)
+        => missing is { Count: > 0 }
+            ? $"{stage}|evidence_missing|{string.Join(",", missing.Select(ResultKindOf).Distinct(StringComparer.Ordinal).OrderBy(m => m, StringComparer.Ordinal))}"
+            : $"{stage}|step_failed";
+
+    private static string ResultKindOf(string missing)
+        => missing.StartsWith("prediction:", StringComparison.Ordinal) ? "prediction"
+            : missing.StartsWith("one_variable:", StringComparison.Ordinal) ? "one_variable"
+            : missing;
+
     /// <summary>The answered stage succeeded: its answered result is no longer remembered.</summary>
     private static DesktopDebugState ClearAnswered(DesktopDebugState s)
         => s.AnsweredResultCode is { } r && r.StartsWith(s.Stage + "|", StringComparison.Ordinal)
@@ -1007,9 +1019,7 @@ public static partial class DesktopDebugPolicy
     private static DesktopDebugState Retry(DesktopDebugState s, IReadOnlyList<string>? missing = null)
     {
         var used = (s.Attempts.TryGetValue(s.Stage, out var a) ? a : 0) + 1;
-        var result = missing is { Count: > 0 }
-            ? $"{s.Stage}|evidence_missing|{string.Join(",", missing.OrderBy(m => m, StringComparer.Ordinal))}"
-            : $"{s.Stage}|step_failed";
+        var result = ResultOf(s.Stage, missing);
         var next = s with
         {
             Attempts = new Dictionary<string, int>(s.Attempts) { [s.Stage] = used },
