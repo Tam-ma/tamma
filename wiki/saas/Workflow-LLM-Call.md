@@ -26,6 +26,7 @@ One model call for a role and action. It renders the prompt from the registry, p
 8. **For Each Provider** (line 384), until one succeeds:
    - skip when this run already marked the provider's circuit open, or the budget is spent;
    - **Retry Loop** (line 807): **Call LLM** → **Record Diagnostics** → on success, build the output; on HTTP 429, 502, 503, 504 or a network error, try again, up to 3 attempts (line 93); any other error moves to the next provider.
+   - An **empty reply** is an error, not a success: when the model finishes with nothing to read (blank text, `{}`, `[]`, `null`, empty code fences, an empty `<think>` block, only invisible characters) and ran no tool, the API answers `EMPTY_REPLY` with status 422, so the call moves to the next provider. A run whose work was done through tool calls still completes if its last reply is empty (`ManagedAgent.cs`, `Tamma.Core/Text/EmptyReply.cs`).
 9. **Call Succeeded?** (line 584). No → **Build Failure Output** (line 592, "All providers in the chain failed" with the per-attempt diagnostics).
 10. **Set Outputs** (line 612).
 
