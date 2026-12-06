@@ -173,6 +173,12 @@ public static class EventPersistenceMiddleware
     public const string FailureStreakKey = "tamma:events:failureStreak";
 
     /// <summary>
+    /// The workflow property a brain cell keeps its run's tenant in (set by the cell bridge at
+    /// start). Brain-cell flows have no <c>TenantId</c> variable, so the drain reads it here.
+    /// </summary>
+    public const string BrainCellTenantProperty = "Tamma:BrainCell:TenantId";
+
+    /// <summary>
     /// Resolve the API client + tenant from the activity execution scope and
     /// flush the new tamma:events. Public for the round-trip middleware test.
     /// </summary>
@@ -338,10 +344,14 @@ public static class EventPersistenceMiddleware
     /// </summary>
     private static Guid? ResolveTenantId(ActivityExecutionContext context)
     {
-        var raw = context.GetVariable<object?>("TenantId")
-                  ?? context.GetVariable<object?>("AccountId");
-        return CoerceTenantId(raw);
+        // A cell run's tenant comes from the signed caller the bridge verified: it wins.
+        return CellTenant(context.WorkflowExecutionContext.Properties)
+               ?? CoerceTenantId(context.GetVariable<object?>("TenantId") ?? context.GetVariable<object?>("AccountId"));
     }
+
+    /// <summary>The brain cell's tenant (<see cref="BrainCellTenantProperty"/>), when the run is a cell run.</summary>
+    internal static Guid? CellTenant(IDictionary<string, object> properties)
+        => properties.TryGetValue(BrainCellTenantProperty, out var raw) ? CoerceTenantId(raw) : null;
 
     /// <summary>
     /// Tenant resolution from the WORKFLOW scope (I2 backstop). Reads the same
@@ -350,15 +360,17 @@ public static class EventPersistenceMiddleware
     /// </summary>
     private static Guid? ResolveTenantId(WorkflowExecutionContext context)
     {
-        var raw = context.ExpressionExecutionContext.GetVariableInScope("TenantId")
-                  ?? context.ExpressionExecutionContext.GetVariableInScope("AccountId");
-        return CoerceTenantId(raw);
+        return CellTenant(context.Properties)
+               ?? CoerceTenantId(context.ExpressionExecutionContext.GetVariableInScope("TenantId")
+                                 ?? context.ExpressionExecutionContext.GetVariableInScope("AccountId"));
     }
 
     private static Guid? CoerceTenantId(object? raw) => raw switch
     {
         Guid g when g != Guid.Empty => g,
         string s when Guid.TryParse(s, out var p) && p != Guid.Empty => p,
+        // A property read back from the persisted workflow state after a resume.
+        JsonElement { ValueKind: JsonValueKind.String } e when Guid.TryParse(e.GetString(), out var p) && p != Guid.Empty => p,
         _ => null,
     };
 
