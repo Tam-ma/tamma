@@ -4077,6 +4077,9 @@ using (var scope = app.Services.CreateScope())
             //     platform-scope shipped-level overrides; sweeping them in would
             //     silently revert operator governance decisions on every deploy.
             //     Pinned by ActionGovernanceResidencyTests.
+            //   * approval_memory (port of tamma-desktop #581): the answers a person
+            //     chose to remember for later asks; the same governance posture as
+            //     action_authorizations. Pinned by ActionGovernanceResidencyTests.
             // Excluded tables carry NO FK to wiped tables (a cascade from
             // tenants would defeat the exclusion) and use IF NOT EXISTS
             // idempotent migrations (they persist while the migration history

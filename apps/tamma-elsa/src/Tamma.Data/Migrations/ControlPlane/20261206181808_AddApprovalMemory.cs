@@ -1,78 +1,66 @@
-﻿using System;
+using System;
 using Microsoft.EntityFrameworkCore.Migrations;
 
 #nullable disable
 
 namespace Tamma.Data.Migrations.ControlPlane
 {
-    /// <inheritdoc />
+    /// <summary>
+    /// Approval memory (port of tamma-desktop #581): the shape of each tool-loop ask on
+    /// <c>action_authorizations</c>, and the <c>approval_memory</c> table of remembered answers.
+    /// <para><b>Idempotent hand-written SQL, the same posture as <see cref="AddAuthorizationScope"/>.</b>
+    /// <c>action_authorizations</c> and <c>approval_memory</c> are excluded from the startup DROP
+    /// list (governance decisions a person made), so this migration re-runs against a database
+    /// where the columns and the table may already exist while the migration history is rebuilt.
+    /// The model-diff <c>AddColumn</c>/<c>CreateTable</c> would die with 42701/42P07 on the
+    /// second deploy. No FK to a wiped table (tenants, users). The snapshot stays authoritative for EF.</para>
+    /// </summary>
     public partial class AddApprovalMemory : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AddColumn<string>(
-                name: "ShapeDisplay",
-                table: "action_authorizations",
-                type: "character varying(500)",
-                maxLength: 500,
-                nullable: true);
+            migrationBuilder.Sql("""
+                ALTER TABLE action_authorizations
+                    ADD COLUMN IF NOT EXISTS "ShapeDisplay" character varying(500) NULL,
+                    ADD COLUMN IF NOT EXISTS "ShapeKey" character varying(80) NULL;
 
-            migrationBuilder.AddColumn<string>(
-                name: "ShapeKey",
-                table: "action_authorizations",
-                type: "character varying(80)",
-                maxLength: 80,
-                nullable: true);
+                CREATE TABLE IF NOT EXISTS approval_memory (
+                    "Id" uuid NOT NULL DEFAULT gen_random_uuid(),
+                    "TenantId" uuid NULL,
+                    "UserId" uuid NULL,
+                    "ShapeKey" character varying(80) NOT NULL,
+                    "ShapeDisplay" character varying(500) NOT NULL,
+                    "ActionKey" character varying(200) NOT NULL,
+                    "Decision" character varying(16) NOT NULL,
+                    "DecidedByUserId" uuid NOT NULL,
+                    "FromAuthorizationId" uuid NULL,
+                    "CreatedAtUtc" timestamp with time zone NOT NULL DEFAULT now(),
+                    "RemovedAtUtc" timestamp with time zone NULL,
+                    "RemovedBy" character varying(16) NULL,
+                    "RemovedByUserId" uuid NULL,
+                    CONSTRAINT "PK_approval_memory" PRIMARY KEY ("Id"),
+                    CONSTRAINT ck_approval_memory_decision CHECK ("Decision" IN ('allow','refuse')),
+                    CONSTRAINT ck_approval_memory_principal CHECK (num_nonnulls("TenantId", "UserId") <= 1),
+                    CONSTRAINT ck_approval_memory_removed_by CHECK ("RemovedBy" IS NULL OR "RemovedBy" IN ('person','replaced'))
+                );
 
-            migrationBuilder.CreateTable(
-                name: "approval_memory",
-                columns: table => new
-                {
-                    Id = table.Column<Guid>(type: "uuid", nullable: false, defaultValueSql: "gen_random_uuid()"),
-                    TenantId = table.Column<Guid>(type: "uuid", nullable: true),
-                    UserId = table.Column<Guid>(type: "uuid", nullable: true),
-                    ShapeKey = table.Column<string>(type: "character varying(80)", maxLength: 80, nullable: false),
-                    ShapeDisplay = table.Column<string>(type: "character varying(500)", maxLength: 500, nullable: false),
-                    ActionKey = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
-                    Decision = table.Column<string>(type: "character varying(16)", maxLength: 16, nullable: false),
-                    DecidedByUserId = table.Column<Guid>(type: "uuid", nullable: false),
-                    FromAuthorizationId = table.Column<Guid>(type: "uuid", nullable: true),
-                    CreatedAtUtc = table.Column<DateTime>(type: "timestamp with time zone", nullable: false, defaultValueSql: "now()"),
-                    RemovedAtUtc = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
-                    RemovedBy = table.Column<string>(type: "character varying(16)", maxLength: 16, nullable: true),
-                    RemovedByUserId = table.Column<Guid>(type: "uuid", nullable: true)
-                },
-                constraints: table =>
-                {
-                    table.PrimaryKey("PK_approval_memory", x => x.Id);
-                    table.CheckConstraint("ck_approval_memory_decision", "\"Decision\" IN ('allow','refuse')");
-                    table.CheckConstraint("ck_approval_memory_principal", "num_nonnulls(\"TenantId\", \"UserId\") <= 1");
-                    table.CheckConstraint("ck_approval_memory_removed_by", "\"RemovedBy\" IS NULL OR \"RemovedBy\" IN ('person','replaced')");
-                });
-
-            migrationBuilder.CreateIndex(
-                name: "ux_approval_memory_active",
-                table: "approval_memory",
-                columns: new[] { "TenantId", "UserId", "ShapeKey" },
-                unique: true,
-                filter: "\"RemovedAtUtc\" IS NULL")
-                .Annotation("Npgsql:NullsDistinct", false);
+                CREATE UNIQUE INDEX IF NOT EXISTS ux_approval_memory_active
+                    ON approval_memory ("TenantId", "UserId", "ShapeKey")
+                    NULLS NOT DISTINCT
+                    WHERE "RemovedAtUtc" IS NULL;
+                """);
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.DropTable(
-                name: "approval_memory");
-
-            migrationBuilder.DropColumn(
-                name: "ShapeDisplay",
-                table: "action_authorizations");
-
-            migrationBuilder.DropColumn(
-                name: "ShapeKey",
-                table: "action_authorizations");
+            migrationBuilder.Sql("""
+                DROP TABLE IF EXISTS approval_memory;
+                ALTER TABLE action_authorizations
+                    DROP COLUMN IF EXISTS "ShapeDisplay",
+                    DROP COLUMN IF EXISTS "ShapeKey";
+                """);
         }
     }
 }
