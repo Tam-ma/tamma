@@ -1849,7 +1849,9 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         }
     }
 
-    private static string Truncate(string? s, int max = 500)
+    // 2,000: long enough that a provider's limit body keeps its retry hint and status
+    // (Gemini's 429 puts "Please retry in 36.5s" past 500), which ProviderLimit reads.
+    private static string Truncate(string? s, int max = 2000)
     {
         if (string.IsNullOrEmpty(s)) return "(empty)";
         return s.Length > max ? s[..max] + "..." : s;
