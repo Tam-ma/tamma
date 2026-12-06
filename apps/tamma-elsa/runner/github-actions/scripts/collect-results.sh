@@ -59,7 +59,8 @@ DURATION=$(( NOW - START ))
 # Each workflow step writes "<phase> <epoch ms>" to $RUNNER_TEMP/tamma-phases
 # when it starts (tamma-agent.yml); this step adds "collect". A phase lasts until
 # the next mark; collect lasts until the result is written. Only the known phase
-# names, in order, with growing times are reported; anything else is null.
+# names, in order, with growing times are reported; anything else is null. The
+# agent can write $RUNNER_TEMP, so the timings are advisory, never trusted.
 now_ms() {
   local d
   d="$(date +%s%3N)"
@@ -312,6 +313,12 @@ if [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -f "${TAMMA_DIR}/agent.log" ]; th
   tail -c "$MAX_LOG_CHARS" "${TAMMA_DIR}/agent.log" > "${INPUT_DIR}/agent_log_summary"
 fi
 
+# ── Phases, last: collect ends here, just before the result is assembled. ──
+# Only "null" or a list built by phases_json is passed on; a missing or failing
+# awk gives null, never a broken result.
+PHASES_JSON="$(phases_json "$(now_ms)" 2>/dev/null)" || PHASES_JSON=null
+case "$PHASES_JSON" in null|'['*']') ;; *) PHASES_JSON=null ;; esac
+
 # ── Emit ───────────────────────────────────────────────────────────────────
 if command -v jq >/dev/null 2>&1; then
   # jq owns all escaping: every text value is untrusted (agent output, branch
@@ -339,7 +346,7 @@ if command -v jq >/dev/null 2>&1; then
     --argjson hygiene_secrets "$HYGIENE_SECRETS" \
     --rawfile push_outcome "${INPUT_DIR}/push_outcome" \
     --rawfile failure_kind "${INPUT_DIR}/failure_kind" \
-    --argjson phases "$(phases_json "$(now_ms)")" \
+    --argjson phases "$PHASES_JSON" \
     '{
       success: $success,
       task: $task,
@@ -453,7 +460,7 @@ else
   "report": null,
   "hygiene": null,
   "failure_kind": ${failure_kind_json},
-  "phases": $(phases_json "$(now_ms)")
+  "phases": ${PHASES_JSON}
 }
 EOF
 fi

@@ -403,11 +403,14 @@ Each step writes `<phase> <epoch ms>` to `$RUNNER_TEMP/tamma-phases` when it
 starts: `setup` (the first step, before checkout and the install check),
 `prepare`, `agent`, `scan` and `push`. `collect-results.sh` adds `collect` and
 reports `phases` in `result.json`, in order: a phase lasts until the next mark,
-and `collect` lasts until the result is written. A skipped step has no entry; its
+and `collect` lasts until the result is assembled (its redaction pass is not counted). A skipped step has no entry; its
 time is in the phase before it. The agent runs the tests inside `agent`. A mark
 file that is missing, has an unknown line, or goes back in time gives `null`.
 Tamma records the phases, the run's duration and the agent CLI's name and
 version on the `AGENT_RUN.RECEIVED` event.
+The agent runs on the same machine and can write `$RUNNER_TEMP`, so the
+timings are advisory: only the six names and whole numbers get through, never
+other text.
 
 ## History
 

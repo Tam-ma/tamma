@@ -107,6 +107,15 @@ printf 'setup 1700000000000\nagent; rm -rf / 1700000001000\n' > "$PHASES"
 (cd "${WORK}/run" && env -u GH_TOKEN -u RUNNER_TEMP PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (no phases)"
 [ "$("$REAL_JQ" -r '.phases' "$RESULT")" = "null" ] || fail "no phase marks must make phases null"
+# A missing or failing awk gives phases null and a complete result.
+printf 'setup 1700000000000\n' > "$PHASES"
+mkdir -p "${WORK}/bin-noawk"
+printf '#!/bin/sh\nexit 127\n' > "${WORK}/bin-noawk/awk"
+chmod +x "${WORK}/bin-noawk/awk"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin-noawk:${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (no awk)"
+[ "$("$REAL_JQ" -r '.phases' "$RESULT")" = "null" ] || fail "a failing awk must make phases null"
+[ "$("$REAL_JQ" -r '.success' "$RESULT")" = "true" ] || fail "a failing awk must not break the result"
 rm -f "$PHASES"
 
 # No agent output in any jq argv, and no text passed with --arg.
