@@ -128,6 +128,21 @@ below-min-autonomy: developer asked to run shell_execute at turn 3; tool:shell_e
 - **`ACTION.GATE.APPROVAL_REQUESTED`** records the ask: the tool, the shown command, the turn, the role, the dial, the level needed and the gate's reason, tagged with the authorization id. It is written once per pending authorization in a run; later denied calls in the same run join the same row. If the ledger cannot open the row, the event is still written, without an authorization id.
 - **`ACTION.GATE.AUTHORIZATION_DECIDED`** records each answer, granted or denied, with the same authorization id, who answered, the person's own reason and `delayMs` (request to answer). Deciding with a reason replaces the row's reason, so the ask's text lives on the requested event. `ACTION.GATE.AUTHORIZATION_DENIED` is still written for denials.
 
+## Who answers a tool-loop ask
+
+Every tool the agent calls must map to a catalog action. A tool name with no action is never allowed: the gate refuses it at every dial, as if its level were 101, and a person decides (`unknown-tool`). Tamma refuses to boot if a registered tool has no catalog entry, so only a name nothing registered can reach this.
+
+Who answers is decided by rules, with no model call. Today every refused tool call goes to a person:
+
+| Rule | When |
+|---|---|
+| `above_dial` | the action's level is above the dial |
+| `always_ask` | the action always needs a person (level 101) |
+| `unknown_tool` | the tool maps to no catalog action |
+| `policy_unavailable` | the autonomy policy could not be read (fail-closed) |
+
+The rule is on `ACTION.GATE.APPROVAL_REQUESTED` as `routing` (`to`, `rule`, `decidedBy: rules`). Tamma Desktop also lets its Orchestrator answer asks below the dial that a step's own limits blocked (for example a read-only step writing files). SaaS has no such limit yet, so the Orchestrator Agent answers none of these asks.
+
 ## Document acceptance is derived, not stored
 
 Whether a produced document (a design, a threat model, a sprint plan) needs a **human** to accept it is *computed*, not saved:

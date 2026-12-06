@@ -405,6 +405,8 @@ public sealed class ActionGateEventsService
         // No id when the ledger could not open the pending row: the ask is still recorded.
         if (authorizationId is Guid id) tags["authorizationId"] = id.ToString();
         if (!string.IsNullOrWhiteSpace(ask.Role)) tags["role"] = ask.Role;
+        tags["routedTo"] = ask.Routing.To;
+        tags["rule"] = ask.Routing.Rule;
         if (tenantId is Guid t) tags["tenantId"] = t.ToString();
         if (userId is Guid u) tags["userId"] = u.ToString();
         return AppendAsync(ApprovalRequestedType, tenantId, tags,
@@ -417,6 +419,12 @@ public sealed class ActionGateEventsService
                 ["minAutonomy"] = ask.MinAutonomy,
                 ["gateReason"] = ask.GateReason,
                 ["reason"] = ask.Reason,
+                ["routing"] = new Dictionary<string, object?>
+                {
+                    ["to"] = ask.Routing.To,
+                    ["rule"] = ask.Routing.Rule,
+                    ["decidedBy"] = ask.Routing.DecidedBy,
+                },
             },
             mustNotSwallow: false);
     }
