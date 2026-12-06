@@ -54,7 +54,7 @@ A review never goes back to the provider that produced the work when another one
 - The lifecycle passes the provider that wrote the draft (`providerUsed` from the produce step's `llm-call`) to `document-review` as `avoidProvider`. `document-review` passes it to the single reviewer or to every panel member, and each reviewer's `llm-call` gets it too.
 - That `llm-call` moves the author's provider to the end of its provider chain. The chain is the tenant's enabled providers (agent config, then `Llm:DefaultProviderChain`, filtered by the allowlist). Every other provider is tried first, and the author's provider is used only when no other one is enabled or every other one failed.
 - Each reviewer call writes `REVIEW.REVIEWER_PROVIDER.RECORDED`: `authorProvider`, `reviewerProvider`, `providerChain`, `independent`, `sameProviderFallback` and `otherProviderEnabled`. A review on the author's provider is a `warning` row, so it is visible.
-- Code reviews on the Actions runner use a different model rather than a different provider, because the runner has one provider today. See [Code Review Panel](Code-Review-Panel).
+- Code reviews on the Actions runner use a different model rather than a different provider, because the runner has one provider today. See [Code Review Panel](Workflow-Code-Review-Panel).
 
 ## Inputs
 
