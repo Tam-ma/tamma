@@ -1499,6 +1499,8 @@ internal static class TammaModelConfiguration
             // NOT NULL from day one (AC4).
             entity.Property(e => e.RequestedAtUtc).IsRequired().HasDefaultValueSql("now()");
             entity.Property(e => e.Reason).HasMaxLength(1000);
+            entity.Property(e => e.ShapeKey).HasMaxLength(80);
+            entity.Property(e => e.ShapeDisplay).HasMaxLength(500);
 
             // At most one OPEN (pending/granted) authorization per
             // (principal, correlation, target); a denied/expired row permits
@@ -1513,6 +1515,38 @@ internal static class TammaModelConfiguration
             // The consume path scans open grants by correlation.
             entity.HasIndex(e => new { e.CorrelationId, e.State })
                 .HasDatabaseName("IX_action_authorizations_Correlation_State");
+        });
+
+        // Remembered answers to tool approvals (port of tamma-desktop #581).
+        modelBuilder.Entity<Entities.ApprovalMemoryEntry>(entity =>
+        {
+            entity.ToTable("approval_memory", t =>
+            {
+                t.HasCheckConstraint(
+                    "ck_approval_memory_principal",
+                    "num_nonnulls(\"TenantId\", \"UserId\") <= 1");
+                t.HasCheckConstraint(
+                    "ck_approval_memory_decision",
+                    "\"Decision\" IN ('allow','refuse')");
+                t.HasCheckConstraint(
+                    "ck_approval_memory_removed_by",
+                    "\"RemovedBy\" IS NULL OR \"RemovedBy\" IN ('person','replaced')");
+            });
+            entity.HasKey(e => e.Id);
+            entity.Property(e => e.Id).HasDefaultValueSql("gen_random_uuid()");
+            entity.Property(e => e.ShapeKey).IsRequired().HasMaxLength(80);
+            entity.Property(e => e.ShapeDisplay).IsRequired().HasMaxLength(500);
+            entity.Property(e => e.ActionKey).IsRequired().HasMaxLength(200);
+            entity.Property(e => e.Decision).IsRequired().HasMaxLength(16);
+            entity.Property(e => e.RemovedBy).HasMaxLength(16);
+            entity.Property(e => e.CreatedAtUtc).IsRequired().HasDefaultValueSql("now()");
+
+            // One active answer per (principal, shape).
+            entity.HasIndex(e => new { e.TenantId, e.UserId, e.ShapeKey })
+                .IsUnique()
+                .AreNullsDistinct(false)
+                .HasFilter("\"RemovedAtUtc\" IS NULL")
+                .HasDatabaseName("ux_approval_memory_active");
         });
 
         // Story 43-18 (AC1) — platform-scope overrides of the catalog's shipped

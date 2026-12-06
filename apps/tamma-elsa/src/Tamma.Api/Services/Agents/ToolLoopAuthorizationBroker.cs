@@ -33,17 +33,43 @@ public sealed class ToolLoopAuthorizationBroker
     private readonly IActionAuthorizationLedger _ledger;
     private readonly IGovernancePrincipalResolver _principals;
     private readonly ILogger<ToolLoopAuthorizationBroker>? _logger;
+    private readonly IApprovalMemoryStore? _memory;
 
     public ToolLoopAuthorizationBroker(
         IActionAuthorizationLedger ledger,
         IGovernancePrincipalResolver principals,
-        ILogger<ToolLoopAuthorizationBroker>? logger = null)
+        ILogger<ToolLoopAuthorizationBroker>? logger = null,
+        IApprovalMemoryStore? memory = null)
     {
         ArgumentNullException.ThrowIfNull(ledger);
         ArgumentNullException.ThrowIfNull(principals);
         _ledger = ledger;
         _principals = principals;
         _logger = logger;
+        _memory = memory;
+    }
+
+    /// <summary>
+    /// The person's remembered answer for this request shape, for this principal, or null
+    /// (port of tamma-desktop #581). A store failure answers null, so the ask goes to a
+    /// person as it would with no memory: memory can only skip an ask, never allow one
+    /// that would not otherwise have been asked.
+    /// </summary>
+    public async Task<ApprovalMemoryEntry?> RecallAsync(string shapeKey, CancellationToken ct = default)
+    {
+        if (_memory is null || string.IsNullOrWhiteSpace(shapeKey)) return null;
+        try
+        {
+            var principal = await _principals.ResolveAsync(caller: null, ct).ConfigureAwait(false);
+            return await _memory.RecallAsync(principal.TenantId, principal.UserId, shapeKey, ct)
+                .ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) { throw; }
+        catch (Exception ex)
+        {
+            _logger?.LogWarning(ex, "ToolLoopAuthorizationBroker: could not read approval memory; asking a person.");
+            return null;
+        }
     }
 
     /// <summary>
@@ -76,6 +102,27 @@ public sealed class ToolLoopAuthorizationBroker
     /// </summary>
     public async Task<Data.Entities.ActionAuthorization?> EnsurePendingAsync(
         ToolApprovalAsk ask, CancellationToken ct = default)
+    {
+        var row = await RequestPendingAsync(ask, ct).ConfigureAwait(false);
+        // The shape a person can remember an answer for: the first ask's, kept on the row.
+        if (row is not null && _memory is not null && ask.ShapeKey is not null && ask.ShapeDisplay is not null)
+        {
+            try
+            {
+                await _memory.SetShapeIfUnsetAsync(row.Id, ask.ShapeKey, ask.ShapeDisplay, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) { throw; }
+            catch (Exception ex)
+            {
+                // The ask still stands; it just cannot be remembered.
+                _logger?.LogWarning(ex, "ToolLoopAuthorizationBroker: could not record the shape of authorization {Id}.", row.Id);
+            }
+        }
+        return row;
+    }
+
+    private async Task<Data.Entities.ActionAuthorization?> RequestPendingAsync(
+        ToolApprovalAsk ask, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(ask);
         if (string.IsNullOrWhiteSpace(ask.ActionKey) || string.IsNullOrWhiteSpace(ask.CorrelationId))

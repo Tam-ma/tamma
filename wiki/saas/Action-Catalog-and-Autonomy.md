@@ -143,6 +143,16 @@ Who answers is decided by rules, with no model call. Today every refused tool ca
 
 The rule is on `ACTION.GATE.APPROVAL_REQUESTED` as `routing` (`to`, `rule`, `decidedBy: rules`). Tamma Desktop also lets its Orchestrator answer asks below the dial that a step's own limits blocked (for example a read-only step writing files). SaaS has no such limit yet, so the Orchestrator Agent answers none of these asks.
 
+## Remembered answers
+
+A person deciding a tool-loop ask can answer **always allow** or **always refuse** (`POST /api/actions/authorizations/{id}/decide` with `"remember": true`). The next time the same shape of request comes up for the same team, it is answered without asking. The response says `rememberError` when the ask cannot be remembered; the decision still stands.
+
+- **Only above-the-dial asks.** Memory is read only for rule `above_dial`. Always-ask actions, unknown tools and an unreadable policy always ask, and a tenant's own policy rows still apply first (managed rules win).
+- **The shape holds no values.** It is the action, the tool and, for a shell command, each piped part's program, subcommand, option names and argument count. `npm test | tail -n 20` and `npm test | tail -n 5` share a shape; `tail -c 20` or another argument count does not. The person sees the shape, for example `npm test · tail -n <1 arg>`.
+- **Never remembered:** tools that write (`file_write`, `git_operations` writes, `workflow_control`), effects (secret reads, MCP tools), anything that reaches a host or URL (`curl`, `git push`, `user@host`, `https://…`), inline code for an interpreter (`python -c`, `node -e`), shells and `sudo`/`cd`/`xargs`, environment-variable prefixes, and anything beyond simple pipes (`; && > $ \``).
+- **Listing and removing:** `GET /api/actions/approval-memory` lists the team's active answers; `DELETE /api/actions/approval-memory/{id}` (tenant owner or admin) stops one from answering. Rows are kept (removed, replaced, by whom, when).
+- **Events:** `ACTION.GATE.ANSWERED_FROM_MEMORY` when memory answers a call (written on the non-swallowing path when it allows one), `APPROVAL.MEMORY.REMEMBERED` and `APPROVAL.MEMORY.REMOVED`.
+
 ## Document acceptance is derived, not stored
 
 Whether a produced document (a design, a threat model, a sprint plan) needs a **human** to accept it is *computed*, not saved:

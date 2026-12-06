@@ -71,6 +71,15 @@ public sealed class ActionGateEventsService
     /// </summary>
     public const string AuthorizationDecidedType = "ACTION.GATE.AUTHORIZATION_DECIDED";
 
+    /// <summary>An above-the-dial tool call was answered from a person's remembered answer, with no ask.</summary>
+    public const string AnsweredFromMemoryType = "ACTION.GATE.ANSWERED_FROM_MEMORY";
+
+    /// <summary>A person's answer was remembered for a request shape.</summary>
+    public const string MemoryRememberedType = "APPROVAL.MEMORY.REMEMBERED";
+
+    /// <summary>A remembered answer was removed and stops answering.</summary>
+    public const string MemoryRemovedType = "APPROVAL.MEMORY.REMOVED";
+
     private readonly IEventRepository _events;
     private readonly ILogger<ActionGateEventsService>? _logger;
 
@@ -466,6 +475,62 @@ public sealed class ActionGateEventsService
                 ["decisionReason"] = string.IsNullOrWhiteSpace(decisionReason)
                     ? null
                     : Tamma.Core.Redaction.CredentialRedactor.Clean(decisionReason),
+            },
+            mustNotSwallow: false);
+    }
+
+    /// <summary>
+    /// A tool call above the dial was answered from memory instead of asking
+    /// (<see cref="AnsweredFromMemoryType"/>). Not swallowed when it allowed the call: an
+    /// above-the-dial run with no record of why it ran is indistinguishable from a bypass.
+    /// </summary>
+    public Task EmitAnsweredFromMemoryAsync(
+        ApprovalMemoryEntry entry, string actionKeyWire, string correlationId, string toolName,
+        string? role, int turn)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var tags = new Dictionary<string, string?>
+        {
+            ["actionKey"] = actionKeyWire,
+            ["correlationId"] = correlationId,
+            ["memoryEntryId"] = entry.Id.ToString(),
+            ["decision"] = entry.Decision,
+            ["seam"] = "tool-loop",
+        };
+        if (!string.IsNullOrWhiteSpace(role)) tags["role"] = role;
+        if (entry.TenantId is Guid t) tags["tenantId"] = t.ToString();
+        if (entry.UserId is Guid u) tags["userId"] = u.ToString();
+        return AppendAsync(AnsweredFromMemoryType, entry.TenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["tool"] = toolName,
+                ["turn"] = turn,
+                ["shape"] = entry.ShapeDisplay,
+                ["decision"] = entry.Decision,
+                ["decidedByUserId"] = entry.DecidedByUserId,
+                ["fromAuthorizationId"] = entry.FromAuthorizationId,
+            },
+            mustNotSwallow: entry.Decision == "allow");
+    }
+
+    /// <summary>A person's answer was remembered, or a remembered answer was removed.</summary>
+    public Task EmitMemoryChangedAsync(ApprovalMemoryEntry entry, bool removed, Guid actorUserId)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        var tags = new Dictionary<string, string?>
+        {
+            ["memoryEntryId"] = entry.Id.ToString(),
+            ["actionKey"] = entry.ActionKey,
+            ["decision"] = entry.Decision,
+            ["actorUserId"] = actorUserId.ToString(),
+        };
+        if (entry.TenantId is Guid t) tags["tenantId"] = t.ToString();
+        if (entry.UserId is Guid u) tags["userId"] = u.ToString();
+        return AppendAsync(removed ? MemoryRemovedType : MemoryRememberedType, entry.TenantId, tags,
+            new Dictionary<string, object?>
+            {
+                ["shape"] = entry.ShapeDisplay,
+                ["fromAuthorizationId"] = entry.FromAuthorizationId,
             },
             mustNotSwallow: false);
     }

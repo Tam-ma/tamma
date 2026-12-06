@@ -599,6 +599,39 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                         continue; // covered — do not reject; fall through to execution
                     }
 
+                    // A person's remembered answer for this request shape (port of
+                    // tamma-desktop #581). Only an above-the-dial ask has a shape;
+                    // always-ask actions, unknown tools and an unreadable policy never
+                    // do, so memory never answers them (managed rules win).
+                    var shape = actionKeyWire is null
+                        ? null
+                        : ApprovalShape.For(actionKeyWire, tc.ToolName, tc.ArgumentsJson, gateDecision.Reason);
+                    var remembered = _authorizationBroker is not null && shape?.Key is { } shapeKey
+                        ? await _authorizationBroker.RecallAsync(shapeKey, cancellationToken).ConfigureAwait(false)
+                        : null;
+                    if (remembered is not null)
+                    {
+                        var allow = remembered.Decision == "allow";
+                        if (_actionGateEvents is not null)
+                        {
+                            await _actionGateEvents.EmitAnsweredFromMemoryAsync(
+                                remembered, actionKeyWire!, workflowInstanceId, tc.ToolName,
+                                trailContext?.Role, step + 1)
+                                .ConfigureAwait(false);
+                        }
+                        if (allow)
+                        {
+                            _logger?.LogInformation(
+                                "Tool call {ToolName} above the dial ALLOWED by remembered answer {EntryId} ({Shape}) for run {Correlation}.",
+                                tc.ToolName, remembered.Id, remembered.ShapeDisplay, workflowInstanceId);
+                            continue; // answered — fall through to execution
+                        }
+                        rejectedToolCalls[tc.Id] =
+                            $"Tool call refused: a person chose to always refuse '{remembered.ShapeDisplay}' "
+                            + "for this team. Continue without it.";
+                        continue;
+                    }
+
                     rejectedToolCalls[tc.Id] = ComposeDenialMessage(tc.ToolName, gateDecision);
 
                     // No cover — mint (idempotently) the pending ask a person
@@ -612,7 +645,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                             actionKeyWire, workflowInstanceId, gateDecision.Dial, gateDecision.MinAutonomy,
                             gateDecision.Reason, tc.ToolName,
                             ToolApprovalAsk.ShownCommand(tc.ToolName, tc.ArgumentsJson),
-                            trailContext?.Role, step + 1);
+                            trailContext?.Role, step + 1)
+                        {
+                            ShapeKey = shape?.Key,
+                            ShapeDisplay = shape?.Display,
+                        };
                         var pending = await _authorizationBroker
                             .EnsurePendingAsync(ask, cancellationToken)
                             .ConfigureAwait(false);

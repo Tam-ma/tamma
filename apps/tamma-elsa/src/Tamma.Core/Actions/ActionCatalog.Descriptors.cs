@@ -883,6 +883,8 @@ public static partial class ActionCatalog
             "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/seats — ChangeSeats", machinery: true),
         Effect(ExternalEffect.WorkflowTenantStart, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Start a tenant workflow", "Start an allowlisted workflow for the caller's tenant.",
             "POST /api/workflows/definitions/{definitionId}/start — Start", machinery: true),
+        Effect(ExternalEffect.GovernanceApprovalMemoryRemove, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Remove a remembered approval answer", "Stop a remembered answer to a tool approval from answering (policy administration — machinery, never dial-governed).",
+            "DELETE /api/actions/approval-memory/{id} — ActionAuthorizationEndpoints.RemoveApprovalMemory", machinery: true),
 
         // ── automation (27) — EscalatableToHuman=false for the whole plane ────
 

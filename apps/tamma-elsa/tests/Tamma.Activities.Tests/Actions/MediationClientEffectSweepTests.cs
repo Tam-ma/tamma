@@ -375,6 +375,8 @@ public class MediationClientEffectSweepTests
                 "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/cancel — Cancel the subscription for the member tenant."),
             [ExternalEffect.BillingSubscriptionChangeSeats] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/orgs/{tenantId:guid}/billing/subscription/seats — Update the subscription seat count for the member tenant."),
+            [ExternalEffect.GovernanceApprovalMemoryRemove] = new(SiteKind.RouteOnly, null,
+                "DELETE /api/actions/approval-memory/{id} — stop a remembered tool-approval answer from answering."),
             [ExternalEffect.WorkflowTenantStart] = new(SiteKind.RouteOnly, null,
                 "POST /api/workflows/definitions/{definitionId}/start — Start an allowlisted workflow for the caller's tenant."),
 

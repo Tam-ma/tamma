@@ -31,6 +31,12 @@ public sealed record ToolApprovalAsk(
     string? Role,
     int Turn)
 {
+    /// <summary>The shape a person can remember an answer under (<see cref="Tamma.Core.Actions.ApprovalShape"/>), when it has one.</summary>
+    public string? ShapeKey { get; init; }
+
+    /// <summary>The shape as a person reads it.</summary>
+    public string? ShapeDisplay { get; init; }
+
     /// <summary>The longest shown command kept on the record.</summary>
     public const int MaxShownLength = 500;
 

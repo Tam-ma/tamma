@@ -3140,6 +3140,13 @@ actionsPolicy.MapDelete("/policy/actions/{ns}/{key}", ActionPolicyEndpoints.Dele
 actionsPolicy.MapGet("/authorizations", ActionAuthorizationEndpoints.ListAuthorizations);
 actionsPolicy.MapPost("/authorizations/{id:guid}/decide", ActionAuthorizationEndpoints.Decide)
     .RequireAuthorization("ActionsManage");
+// Remembered answers to tool approvals (port of tamma-desktop #581). The LIST rides the
+// group's AuthenticatedAny; REMOVE takes ActionsManage, like deciding, and is bound to a
+// machinery member so the shrink-only ungoverned-route ratchet stays unchanged.
+actionsPolicy.MapGet("/approval-memory", ActionAuthorizationEndpoints.ListApprovalMemory);
+actionsPolicy.MapDelete("/approval-memory/{id:guid}", ActionAuthorizationEndpoints.RemoveApprovalMemory)
+    .RequireAuthorization("ActionsManage")
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GovernanceApprovalMemoryRemove.ToWire()));
 
 // The PLATFORM CEILING — platform-owner only (epic 43 README OQ4: the
 // ceiling is the load-bearing protection; a tenant admin can never lower a
