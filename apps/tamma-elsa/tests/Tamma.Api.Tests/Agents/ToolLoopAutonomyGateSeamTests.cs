@@ -328,6 +328,7 @@ public class ToolLoopAutonomyGateSeamTests
 
         await RunAsync(runner);
 
+        // No tenant in this run's trail, so no timing row either.
         events.Appended.Should().BeEmpty();
     }
 

@@ -155,6 +155,25 @@ A person deciding a tool-loop ask can answer **always allow** or **always refuse
 - **Listing and removing:** `GET /api/actions/approval-memory` lists the team's active answers; `DELETE /api/actions/approval-memory/{id}` (tenant owner or admin) stops one from answering. Rows are kept (removed, replaced, by whom, when).
 - **Events:** `ACTION.GATE.ANSWERED_FROM_MEMORY` when memory answers a call (written on the non-swallowing path when it allows one), `APPROVAL.MEMORY.REMEMBERED` (non-swallowing for an allow, with the id of any answer it replaced; if it cannot be written the answer is taken back) and `APPROVAL.MEMORY.REMOVED`.
 
+## A known action is answered at once
+
+Owner rule (2026-12-06): once a tool call's action is known, the tool loop answers it with no model call and without waiting on a write. Who answers:
+- `rules`: the dial is at or above the action's level;
+- `grant`: a person's earlier grant covers the run;
+- `memory`: a remembered answer for that request shape.
+
+The answer comes first. Its record (`ACTION.GATE.AUTHORIZED`, `ACTION.GATE.ANSWERED_FROM_MEMORY`) is written after the tools ran, and the turn waits for it before it ends, so a record is never lost: an allow whose record cannot be written still fails the run.
+
+If the loop fails or is cancelled mid-turn, the records it started are still awaited before the run ends. Because a record is written after the call, its row can be later than the call's `TOOL.*` rows.
+
+Each model turn with gated calls and a known tenant writes one `ACTION.GATE.DECISIONS_TIMED` row. It lists every call's `decidedBy` and `decisionMs`, plus the turn's `slowestMs`. `decidedBy` is one of:
+- `rules`;
+- `break_glass`: allowed on shipped defaults;
+- `grant`;
+- `memory`;
+- `asked`: refused to the model and a person was asked;
+- `refused`: refused with no ask. A person's own delay, from the ask to the answer, is `delayMs` on `ACTION.GATE.AUTHORIZATION_DECIDED`.
+
 ## Document acceptance is derived, not stored
 
 Whether a produced document (a design, a threat model, a sprint plan) needs a **human** to accept it is *computed*, not saved:
