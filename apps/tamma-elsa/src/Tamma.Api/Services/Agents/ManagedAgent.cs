@@ -374,6 +374,19 @@ public sealed class ManagedAgent : IManagedAgent
             // ── provider error (preserve httpStatusCode) ──
             if (!loop.Response.Success)
             {
+                // Port of tamma-desktop #540: a used-up limit (credits, plan, a daily window)
+                // is not retried on the same provider; the engine moves to the next one.
+                if (loop.Response.HttpStatusCode is 429 or 400 or 402 or 403
+                    && Tamma.Core.Text.ProviderLimit.Classify(loop.Response.ErrorMessage)
+                        == Tamma.Core.Text.ProviderLimitKind.UsedUp)
+                {
+                    return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.QuotaExhausted,
+                        loop.Response.ErrorMessage ?? "provider limit used up",
+                        httpStatus: AgentRunFailureCodes.QuotaExhaustedHttpStatus,
+                        inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct)
+                        .ConfigureAwait(false);
+                }
+
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     loop.Response.ErrorMessage ?? "provider call failed",
                     httpStatus: loop.Response.HttpStatusCode,

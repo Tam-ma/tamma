@@ -26,6 +26,7 @@ One model call for a role and action. It renders the prompt from the registry, p
 8. **For Each Provider** (line 384), until one succeeds:
    - skip when this run already marked the provider's circuit open, or the budget is spent;
    - **Retry Loop** (line 807): **Call LLM** → **Record Diagnostics** → on success, build the output; on HTTP 429, 502, 503, 504 or a network error, try again, up to 3 attempts (line 93); any other error moves to the next provider.
+   - A **used-up limit** is not retried on the same provider: when the provider's error says its credits, plan or a daily-or-longer window is used up (`insufficient_quota`, a credit balance, a usage or daily limit, requests or tokens per day), the API answers `QUOTA_EXHAUSTED` with status 402, so the call moves straight to the next provider. A short rate limit (per minute, "try again in 2s") keeps its 429 and is retried (`ManagedAgent.cs`, `Tamma.Core/Text/ProviderLimit.cs`).
 9. **Call Succeeded?** (line 584). No → **Build Failure Output** (line 592, "All providers in the chain failed" with the per-attempt diagnostics).
 10. **Set Outputs** (line 612).
 
