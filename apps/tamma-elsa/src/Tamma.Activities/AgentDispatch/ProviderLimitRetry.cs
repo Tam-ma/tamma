@@ -81,7 +81,7 @@ public static class ProviderLimitRetry
 }
 
 /// <summary>
-/// The agent providers the GitHub Actions runner can run (tamma-agent.yml's provider case).
+/// The agent providers the GitHub Actions runner can run (the runner workflow's provider case).
 /// One today; adding an agent script to the runner adds it here, and a provider limit then
 /// switches to it before waiting.
 /// </summary>
