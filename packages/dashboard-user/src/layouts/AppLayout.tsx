@@ -51,6 +51,16 @@ export function AppLayout({ children }: { children?: ReactNode }): JSX.Element {
           <Link to="/settings/billing" className="px-2 py-1.5 rounded hover:bg-gray-100">
             Billing
           </Link>
+          {/* Issue #438 — account settings (routes pinned in ROUTE_PATHS). */}
+          <Link to="/settings/organization" className="px-2 py-1.5 rounded hover:bg-gray-100">
+            Organization
+          </Link>
+          <Link to="/settings/profile" className="px-2 py-1.5 rounded hover:bg-gray-100">
+            Profile
+          </Link>
+          <Link to="/settings/api-keys" className="px-2 py-1.5 rounded hover:bg-gray-100">
+            API keys
+          </Link>
         </nav>
       </aside>
 

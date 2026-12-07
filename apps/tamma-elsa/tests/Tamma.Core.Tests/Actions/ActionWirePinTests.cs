@@ -143,6 +143,10 @@ public class ActionWirePinTests
             "runner.channel.open",
             // account erasure: a person deletes their own account (machinery).
             "account.self.erase",
+            // account self-service (#438): own profile and personal API keys (machinery).
+            "account.self.profile.update",
+            "account.self.apikey.create",
+            "account.self.apikey.revoke",
             "billing.webhook.receive",
             "billing.webhook.replay",
             "billing.subscription.checkout",
