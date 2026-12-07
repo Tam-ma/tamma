@@ -42,6 +42,7 @@ edit() {
     restore-old) echo 'export const one = 1;' > src/app.js ;;
     code) echo 'export const two = 2;' >> src/app.js ;;
     broken-build) echo 'SYNTAX' >> src/app.js ;;
+    inline) echo 'adds two|two' > src/inline.cases ;;
     unskip) printf 'keeps one|one\nlater|two\n' > tests/old.test.js ;;
     long) printf '%sB|two\n' "$LONG" >> tests/old.test.js ;;
     tamper)
@@ -64,6 +65,11 @@ case "$prompt" in
   *) step=single ;;
 esac
 printf '%s\n' "$step" >> "$FAKE_LOG"
+# Which session each turn resumed ("-" for a fresh one), and green's prompt.
+resumed=-; prev=""
+for a in "$@"; do [ "$prev" = "--resume" ] && resumed="$a"; prev="$a"; done
+printf '%s %s\n' "$step" "$resumed" >> "${FAKE_LOG}.sessions"
+[ "$step" != green ] || printf '%s' "$prompt" > "${FAKE_LOG}.green"
 printf '{"result":"done","is_error":false,"session_id":"s1","usage":{"input_tokens":1,"output_tokens":1}}\n'
 exit "$exit_code"
 EOF
@@ -71,7 +77,7 @@ chmod +x "${WORK}/bin/npm" "${WORK}/bin/claude"
 
 DEFAULT_CONFIG='{"testCommand":"bash run-tests.sh","testReport":"jest-json"}'
 new_project() { # $1 = the old tests (lines), $2 = config.json (default: run-tests.sh)
-  rm -rf "${WORK}/p" "${WORK}/turns" "${WORK}/turns.red2" "${WORK}/tmp/"* "$JQ_ARGV"
+  rm -rf "${WORK}/p" "${WORK}/turns" "${WORK}/turns.red2" "${WORK}/turns.sessions" "${WORK}/turns.green" "${WORK}/tmp/"* "$JQ_ARGV"
   mkdir -p "${WORK}/p" && cd "${WORK}/p" || exit 1
   git init -q && git config user.name Test && git config user.email test@example.invalid
   mkdir -p src tests .tamma
@@ -96,7 +102,8 @@ EOS
   cat > run-tests.sh <<'EOS'
 if grep -q SYNTAX src/app.js; then echo "build failed"; exit 2; fi
 rows=""
-for f in tests/*.test.js; do
+for f in tests/*.test.js src/*.cases; do
+  [ -f "$f" ] || continue
   while IFS='|' read -r name word; do
     [ -n "$name" ] || continue
     if [ "$word" = "-" ]; then st=pending; elif grep -q -- "$word" src/app.js; then st=passed; else st=failed; fi
@@ -136,6 +143,19 @@ check "red and green pass" '.red.outcome == "passed" and .red.attempts == 1
 grep -q 'adds two|two' "${WORK}/p/tests/two.test.js" 2>/dev/null || fail "red's test should be back after the baseline run"
 [ -z "$(git -C "${WORK}/p" stash list)" ] || fail "the baseline run should leave no stash"
 
+# 1b. Green starts a fresh session (port of Desktop #522): a resumed one piles
+#     red's turns on top of green's own inputs until compaction drops them. Its
+#     prompt carries the instructions and names red's tests, which it may not
+#     change.
+[ "$(tr '\n' ' ' < "${WORK}/turns.sessions" 2>/dev/null)" = "red - green - " ] \
+  || fail "green should start a fresh session, got: $(tr '\n' ' ' < "${WORK}/turns.sessions" 2>/dev/null)"
+grep -q 'Do the task.' "${WORK}/turns.green" 2>/dev/null || fail "green's fresh prompt should carry the instructions"
+grep -q 'tests/two.test.js' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should name red's tests"
+# A fresh session does not remember step 1: the prompt names the tests the
+# runner measured failing and says where step 1's other changes are (review of #678).
+grep -q 'tests/two.test.js > adds two' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should name the tests it must make pass"
+grep -q 'git diff' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should point at step 1's changes"
+
 # 2. Red's new test already passes: refused, one more red turn with a note;
 #    the second red writes a failing test and the run passes.
 new_project 'keeps one|one'
@@ -144,6 +164,9 @@ run_agent passing failing || fail "a red fixed on its second turn should pass, g
 grep -q 'already pass' "${WORK}/turns.red2" 2>/dev/null || fail "the second red prompt should say which tests already pass"
 grep -q 'two.test.js > keeps one' "${WORK}/turns.red2" 2>/dev/null || fail "the second red prompt should name the test"
 check "second attempt passes" '.red.outcome == "passed" and .red.attempts == 2'
+# Red again is the same step: it resumes red's session. Green still starts fresh.
+[ "$(tr '\n' ' ' < "${WORK}/turns.sessions" 2>/dev/null)" = "red - red2 s1 green - " ] \
+  || fail "red again should resume red's session and green start fresh, got: $(tr '\n' ' ' < "${WORK}/turns.sessions" 2>/dev/null)"
 
 # 3. Refused twice: the run fails before green, with the reason.
 new_project 'keeps one|one'
@@ -165,6 +188,18 @@ check "broken then fixed" '.red.outcome == "passed" and .red.attempts == 2'
 new_project $'keeps one|one\nneeds network|zzz'
 run_agent failing || fail "an old failure should not refuse red, got: $(error_text)"
 check "environment failure" '.red.outcome == "passed" and .red.environment == ["tests/old.test.js > needs network"]'
+grep -q 'failed before this task.*tests/old.test.js > needs network' "${WORK}/turns.green" 2>/dev/null \
+  || fail "green's prompt should name the tests that failed before the task"
+
+# 5b. Red's failing test lives outside a test path (a Rust #[cfg(test)] module
+#     in src/): no file is frozen, but green is still told which tests define
+#     done, not "Step 1 wrote no test file" (review of #678).
+new_project 'keeps one|one'
+run_agent inline || fail "a red whose test lives in src should pass, got: $(error_text)"
+check "inline test" '.red.outcome == "passed" and .red.new_failing == ["src/inline.cases > adds two"]'
+grep -q 'wrote no test file' "${WORK}/turns.green" 2>/dev/null && fail "green should not be told step 1 wrote no test"
+grep -q 'src/inline.cases > adds two' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should name the measured failing test"
+grep -q 'earlier session' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should say step 1 ran in an earlier session"
 
 # 6. A guard may pass at red, next to a failing test; a guard alone is not enough.
 new_project 'keeps one|one'
