@@ -80,3 +80,49 @@ describe('service auth', () => {
     expect(requireServiceTokenFromEnv({ INTELLIGENCE_SERVICE_TOKEN: TOKEN })).toBe(TOKEN);
   });
 });
+
+describe('DELETE /kb/vector-db/collections/:name (tenant purge)', () => {
+  it('deletes an existing collection and treats a missing one as done', async () => {
+    const names = ['tenant_abc'];
+    const vectorStore = {
+      listCollections: async () => [...names],
+      deleteCollection: async (name: string) => {
+        names.splice(names.indexOf(name), 1);
+      },
+      createCollection: async () => undefined,
+      upsert: async () => undefined,
+      delete: async () => undefined,
+      search: async () => [],
+    };
+    const app = await buildServer({ logger: false, services: { vectorStore }, serviceToken: TOKEN });
+    const auth = { authorization: `Bearer ${TOKEN}` };
+
+    const first = await app.inject({ method: 'DELETE', url: '/kb/vector-db/collections/tenant_abc', headers: auth });
+    expect(first.statusCode).toBe(200);
+    expect(first.json()).toEqual({ deleted: true });
+    expect(names).toEqual([]);
+
+    const again = await app.inject({ method: 'DELETE', url: '/kb/vector-db/collections/tenant_abc', headers: auth });
+    expect(again.json()).toEqual({ deleted: false });
+
+    const noAuth = await app.inject({ method: 'DELETE', url: '/kb/vector-db/collections/tenant_abc' });
+    expect(noAuth.statusCode).toBe(401);
+    await app.close();
+  });
+
+  it('answers 503 for a collection delete when the configured store failed to start', async () => {
+    const app = await buildServer({
+      logger: false,
+      services: {},
+      serviceToken: TOKEN,
+      vectorStoreExpected: true,
+    });
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/kb/vector-db/collections/tenant_abc',
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(res.statusCode).toBe(503);
+    await app.close();
+  });
+});

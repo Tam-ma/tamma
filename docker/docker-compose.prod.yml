@@ -80,6 +80,8 @@ services:
 
   elsa-server:
     logging: *journald-logging
+    environment:
+      IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}
     restart: unless-stopped
     deploy:
       resources:

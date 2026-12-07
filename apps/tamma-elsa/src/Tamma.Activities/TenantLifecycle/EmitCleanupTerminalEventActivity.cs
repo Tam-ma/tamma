@@ -666,7 +666,7 @@ public sealed class EmitCleanupTerminalEventActivity : TammaAsyncActivity
         await UpdateTenantRowAsync(context, tenantId, note, failedSteps, stepDetails)
             .ConfigureAwait(false);
 
-        // Single terminal event.
+        // Terminal event (plus TENANT.PURGED.SUCCESS on full success).
         if (failedSteps.Count == 0)
         {
             await publisher.AppendAndPublishAsync(
@@ -677,6 +677,19 @@ public sealed class EmitCleanupTerminalEventActivity : TammaAsyncActivity
                     {
                         ["source"] = "cleanup-workflow",
                         ["note"] = note,
+                        ["succeededSteps"] = succeededSteps,
+                    }),
+                context.CancellationToken).ConfigureAwait(false);
+
+            // Every store is gone — only now record the purge.
+            await publisher.AppendAndPublishAsync(
+                TenantLifecycleEvents.BuildEvent(
+                    TenantLifecycleEvents.PurgedSuccess,
+                    tenantId,
+                    data: new Dictionary<string, object?>
+                    {
+                        ["source"] = "cleanup-workflow",
+                        ["purgedAt"] = DateTime.UtcNow,
                         ["succeededSteps"] = succeededSteps,
                     }),
                 context.CancellationToken).ConfigureAwait(false);

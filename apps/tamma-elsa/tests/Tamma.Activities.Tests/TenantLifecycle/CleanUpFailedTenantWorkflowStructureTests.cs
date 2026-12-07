@@ -38,6 +38,10 @@ public class CleanUpFailedTenantWorkflowStructureTests
         typeof(EvictTenantPoolForCleanupActivity),        // step 1
         typeof(DropTenantSchemaForCleanupActivity),       // step 2
         typeof(DropTenantRoleForCleanupActivity),         // step 3
+        typeof(PurgeTenantElsaHistoryActivity),           // step 3a (GDPR B5)
+        typeof(PurgeTenantControlPlaneEventsActivity),    // step 3b
+        typeof(DeleteTenantVectorCollectionActivity),     // step 3c
+        typeof(CleanupTenantRelationshipsActivity),       // step 3d
         typeof(SoftDeleteTenantRowActivity),              // step 4
         typeof(EmitCleanupTerminalEventActivity),         // terminal
     };
@@ -181,7 +185,7 @@ public class CleanUpFailedTenantWorkflowStructureTests
             .Where(a => a is not SetVariable and not EmitCleanupTerminalEventActivity and not Event)
             .ToList();
 
-        stepActivities.Should().HaveCount(4);
+        stepActivities.Should().HaveCount(8);
         foreach (var step in stepActivities)
         {
             step.Should().BeAssignableTo<CleanupStepActivity>(

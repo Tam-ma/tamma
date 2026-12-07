@@ -451,6 +451,10 @@ builder.Services.AddCors(options =>
 
 // HttpClientFactory — used by activities that call external APIs (e.g. UpdateCodeIndexActivity, CallLlmInlineActivity)
 builder.Services.AddHttpClient();
+// Tenant purge → intelligence sidecar collection delete: bounded wait.
+builder.Services.AddHttpClient(
+    Tamma.Activities.TenantLifecycle.DeleteTenantVectorCollectionActivity.HttpClientName,
+    c => c.Timeout = TimeSpan.FromSeconds(30));
 
 // Story 38-1 (Epic 38) — the ADL git activities (CreateBranch /
 // CreatePullRequest / MergePullRequest / UpdateIssueStatus / AnalyzeReview) NO

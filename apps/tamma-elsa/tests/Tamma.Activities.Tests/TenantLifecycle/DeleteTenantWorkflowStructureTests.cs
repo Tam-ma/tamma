@@ -41,6 +41,9 @@ public class DeleteTenantWorkflowStructureTests
         typeof(GuardTenantDeletingActivity),            // cancellation guard — last check before drop
         typeof(DropTenantSchemaForCleanupActivity),
         typeof(DropTenantRoleForCleanupActivity),
+        typeof(PurgeTenantElsaHistoryActivity),         // GDPR B5 — Elsa instances + logs
+        typeof(PurgeTenantControlPlaneEventsActivity),  // GDPR B5 — CP domain_events rows
+        typeof(DeleteTenantVectorCollectionActivity),   // GDPR B5 — KB collection
         typeof(CleanupTenantRelationshipsActivity),     // item #4 — CP relationship cleanup
         typeof(EmitDeleteTerminalEventActivity),        // item #3 — single terminal
     };
@@ -192,7 +195,7 @@ public class DeleteTenantWorkflowStructureTests
             .Where(a => a is not SetVariable and not EmitDeleteTerminalEventActivity and not Event)
             .ToList();
 
-        stepActivities.Should().HaveCount(7);
+        stepActivities.Should().HaveCount(10);
         foreach (var step in stepActivities)
         {
             step.Should().BeAssignableTo<CleanupStepActivity>(

@@ -43,6 +43,9 @@ public class OrgEndpointHandlerTests
     private Tamma.Data.Abstractions.IPlatformEventPublisher _publisher = null!;
     private InMemoryEmailService _emailInbox = null!;
     private DeleteConfirmationService _confirmation = null!;
+    private Tamma.Api.Services.TenantStatus.ITenantStatusCache _statusCache = null!;
+    private Tamma.Data.Abstractions.ITenantConnectionResolver _resolver = null!;
+    private Tamma.Data.Abstractions.ITenantStatusInvalidationBus _bus = null!;
     private ITenantProvisioningService _provisioning = null!;
     // Story 35-1 — tenant-create billing hook dependencies.
     private Tamma.Api.Services.Billing.IBillingProvider _billing = null!;
@@ -68,6 +71,9 @@ public class OrgEndpointHandlerTests
         _billing = _scope.ServiceProvider.GetRequiredService<Tamma.Api.Services.Billing.IBillingProvider>();
         _platformTasks = _scope.ServiceProvider.GetRequiredService<IPlatformQueuedTaskRepository>();
         _loggerFactory = _scope.ServiceProvider.GetRequiredService<ILoggerFactory>();
+        _statusCache = _scope.ServiceProvider.GetRequiredService<Tamma.Api.Services.TenantStatus.ITenantStatusCache>();
+        _resolver = _scope.ServiceProvider.GetRequiredService<Tamma.Data.Abstractions.ITenantConnectionResolver>();
+        _bus = _scope.ServiceProvider.GetRequiredService<Tamma.Data.Abstractions.ITenantStatusInvalidationBus>();
         _emailInbox = new InMemoryEmailService();
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -430,12 +436,12 @@ public class OrgEndpointHandlerTests
 
         var result = await OrgEndpoints.DeleteOrg(
             tenantId, _db, _tenantRepo, _membershipRepo, _inviteRepo, _userRepo,
-            _confirmation, _publisher, Principal(ownerId), ctx, confirm: null);
+            _confirmation, _publisher, _statusCache, _resolver, _bus, Principal(ownerId), ctx, confirm: null);
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status409Conflict);
     }
 
     [Test]
-    public async Task DeleteOrg_Returns202_OnPhase1AndMintsConfirmationToken()
+    public async Task DeleteOrg_Phase1_OnlyMintsAToken_AndChangesNothing()
     {
         var (tenantId, ownerId, _) = await SeedTenantWithOwnerAndMember();
         // Give the owner a second tenant so last-tenant guard passes.
@@ -445,45 +451,62 @@ public class OrgEndpointHandlerTests
         var ctx = HttpCtxWithRole(TenantRoleHierarchy.Owner);
         var result = await OrgEndpoints.DeleteOrg(
             tenantId, _db, _tenantRepo, _membershipRepo, _inviteRepo, _userRepo,
-            _confirmation, _publisher, Principal(ownerId), ctx, confirm: null);
+            _confirmation, _publisher, _statusCache, _resolver, _bus, Principal(ownerId), ctx, confirm: null);
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status202Accepted);
 
-        // Tenancy residual (post-#343): the terminal soft-delete event must
-        // land in the CONTROL-PLANE store (the tenant's own store is
-        // unreachable post-delete, defeating the audit purpose).
-        var cpEvents = await _db.PlatformEvents.AsNoTracking()
-            .Where(e => e.TenantId == tenantId && e.Type == "TENANT.DELETED.SUCCESS")
-            .ToListAsync();
-        cpEvents.Should().HaveCount(1);
-        cpEvents[0].UserId.Should().Be(ownerId);
-        cpEvents[0].Data.Should().Contain("soft-delete");
+        var row = await _db.Tenants.AsNoTracking().IgnoreQueryFilters().Where(t => t.Id == tenantId)
+            .Select(t => new { t.DeletedAt, Status = EF.Property<string?>(t, "Status") })
+            .SingleAsync();
+        row.DeletedAt.Should().BeNull();
+        row.Status.Should().NotBe("deleting");
+        (await _db.PlatformEvents.AsNoTracking().CountAsync(e => e.TenantId == tenantId)).Should().Be(0);
     }
 
     [Test]
-    public async Task DeleteOrg_Phase2_EmitsPurgedEventToControlPlaneStore()
+    public async Task DeleteOrg_Phase2_StartsThePurge_AndDoesNotClaimItIsDone()
     {
         var (tenantId, ownerId, _) = await SeedTenantWithOwnerAndMember();
         var second = await _tenantRepo.CreateAsync(new Tenant { Name = "Other", Slug = "other-co2", Type = "org" });
         await _membershipRepo.AddAsync(second.Id, ownerId, "owner");
 
         var ctx = HttpCtxWithRole(TenantRoleHierarchy.Owner);
-
-        // Phase 2: hard-delete with a VALID token. (The handler 404s
-        // already-soft-deleted rows, so phase 2 runs against the live row.)
         var token = _confirmation.Generate(tenantId, ownerId);
         var phase2 = await OrgEndpoints.DeleteOrg(
             tenantId, _db, _tenantRepo, _membershipRepo, _inviteRepo, _userRepo,
-            _confirmation, _publisher, Principal(ownerId), ctx, confirm: token.Token);
-        (await ExecuteAndGetStatus(phase2)).Should().Be(StatusCodes.Status204NoContent);
+            _confirmation, _publisher, _statusCache, _resolver, _bus, Principal(ownerId), ctx, confirm: token.Token);
+        (await ExecuteAndGetStatus(phase2)).Should().Be(StatusCodes.Status202Accepted);
 
-        // Terminal purge event survives in the control-plane store even
-        // though the tenant (and its event store) is gone.
-        var purged = await _db.PlatformEvents.AsNoTracking()
-            .Where(e => e.TenantId == tenantId && e.Type == "TENANT.PURGED.SUCCESS")
-            .ToListAsync();
-        purged.Should().HaveCount(1);
-        purged[0].UserId.Should().Be(ownerId);
-        purged[0].Data.Should().Contain("hard-delete");
+        // Memberships stay until the workflow's relationship cleanup, so an
+        // operator cancel during the cooling-off leaves a working org.
+        (await _db.TenantMemberships.AsNoTracking().CountAsync(m => m.TenantId == tenantId)).Should().Be(2);
+
+        // Queued for DeleteTenantWorkflow: 'deleting' + DeleteRequestedAt, not soft-deleted
+        // (the delete trigger skips soft-deleted rows; the workflow's terminal soft-deletes).
+        var row = await _db.Tenants.AsNoTracking().IgnoreQueryFilters().Where(t => t.Id == tenantId)
+            .Select(t => new
+            {
+                t.DeletedAt,
+                Status = EF.Property<string?>(t, "Status"),
+                DeleteRequestedAt = EF.Property<DateTime?>(t, "DeleteRequestedAt"),
+            })
+            .SingleAsync();
+        row.DeletedAt.Should().BeNull();
+        row.Status.Should().Be("deleting");
+        row.DeleteRequestedAt.Should().NotBeNull();
+
+        var events = await _db.PlatformEvents.AsNoTracking()
+            .Where(e => e.TenantId == tenantId).Select(e => e.Type).ToListAsync();
+        events.Should().Contain("TENANT.DELETE.REQUESTED");
+        events.Should().NotContain("TENANT.PURGED.SUCCESS", "the purge has not happened yet");
+
+        // A second confirmed request while the first is pending is refused.
+        var again = await OrgEndpoints.DeleteOrg(
+            tenantId, _db, _tenantRepo, _membershipRepo, _inviteRepo, _userRepo,
+            _confirmation, _publisher, _statusCache, _resolver, _bus, Principal(ownerId), ctx,
+            confirm: _confirmation.Generate(tenantId, ownerId).Token);
+        (await ExecuteAndGetStatus(again)).Should().Be(StatusCodes.Status409Conflict);
+        (await _db.PlatformEvents.CountAsync(e => e.TenantId == tenantId && e.Type == "TENANT.DELETE.REQUESTED"))
+            .Should().Be(1);
     }
 
     [Test]
@@ -496,7 +519,7 @@ public class OrgEndpointHandlerTests
         var ctx = HttpCtxWithRole(TenantRoleHierarchy.Owner);
         var result = await OrgEndpoints.DeleteOrg(
             tenantId, _db, _tenantRepo, _membershipRepo, _inviteRepo, _userRepo,
-            _confirmation, _publisher, Principal(ownerId), ctx, confirm: "junk.deadbeef");
+            _confirmation, _publisher, _statusCache, _resolver, _bus, Principal(ownerId), ctx, confirm: "junk.deadbeef");
         (await ExecuteAndGetStatus(result)).Should().Be(StatusCodes.Status400BadRequest);
     }
 
