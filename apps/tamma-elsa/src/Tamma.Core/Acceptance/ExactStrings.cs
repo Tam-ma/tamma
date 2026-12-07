@@ -285,7 +285,7 @@ public static class ExactStrings
     private static string Why(string? outcome) => outcome switch
     {
         "not_proven" => "the runner changed the literal and a test that passes did not fail each time",
-        "no_literal" => "it is not written literally in the code the change added",
+        "no_literal" => "neither the code nor the test lines the change added hold it as written",
         "baseline_failing" => "the tests failed before any change, so nothing could be shown",
         "not_measured" => "the tests could not be run",
         _ => "the runner did not report on it",

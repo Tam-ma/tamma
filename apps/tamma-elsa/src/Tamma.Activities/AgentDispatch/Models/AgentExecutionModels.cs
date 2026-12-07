@@ -339,7 +339,11 @@ public sealed record AgentExactCheck(
     [property: System.Text.Json.Serialization.JsonPropertyName("reused")] bool Reused = false,
     // SHA-256 of the test command and the whole diff the string was checked on (runner 1.18.0+,
     // tamma-desktop #574 round 6). A verdict is kept only for the same change.
-    [property: System.Text.Json.Serialization.JsonPropertyName("changeSha256")] string? ChangeSha256 = null)
+    [property: System.Text.Json.Serialization.JsonPropertyName("changeSha256")] string? ChangeSha256 = null,
+    // The places changed were the expected value in the change's added test lines: the code
+    // builds the string at run time, so it holds no literal of it (runner 1.24.0+, port of
+    // tamma-desktop #627).
+    [property: System.Text.Json.Serialization.JsonPropertyName("inTests")] bool InTests = false)
 {
     public static readonly IReadOnlyList<string> Outcomes = new[] { "proven", "not_proven", "no_literal", "baseline_failing", "not_measured" };
 

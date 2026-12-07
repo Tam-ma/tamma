@@ -161,7 +161,7 @@ public class ExactStringsTests
     }
 
     [TestCase("""[{"id":"ASK-2.1","outcome":"not_proven"}]""", "a test that passes")]
-    [TestCase("""[{"id":"ASK-2.1","outcome":"no_literal"}]""", "not written literally")]
+    [TestCase("""[{"id":"ASK-2.1","outcome":"no_literal"}]""", "nor the test lines the change added")]
     [TestCase("""[{"id":"ASK-2.1","outcome":"baseline_failing"}]""", "failed before")]
     [TestCase("""[{"id":"ASK-2.1","outcome":"not_measured"}]""", "could not be run")]
     [TestCase("[]", "did not report")]

@@ -277,7 +277,8 @@ public static class AgentResultArtifactParser
                 textSha is not null && Sha256Hex.IsMatch(textSha) ? textSha : null,
                 files,
                 isReused,
-                changeSha));
+                changeSha,
+                x.TryGetProperty("in_tests", out var inTests) && inTests.ValueKind == JsonValueKind.True));
         }
         return checks.Count == 0 ? null : checks;
 

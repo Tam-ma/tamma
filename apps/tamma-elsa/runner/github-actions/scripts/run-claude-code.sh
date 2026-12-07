@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.23.0
+# tamma-runner-version: 1.24.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -662,7 +662,8 @@ restore_red_work() {
 # time. A test that passed before any change must fail each time. One place with
 # every point caught proves the string; up to three places are tried. The file
 # is put back after each run.
-# Outcomes: proven, not_proven, no_literal (not written in the added code),
+# Outcomes: proven, not_proven, no_literal (not written in the added code or,
+# for a string built at run time, as an expected value in the added tests),
 # baseline_failing (no test passed before any change), not_measured (the tests
 # could not be run). A string is proven only by runs that caught the change.
 # The result goes to EXACT_CHECK_FILE as {ms, exact_check: [...]}, uploaded as
@@ -686,6 +687,18 @@ restore_red_work() {
 #     names inside the checkout, checked again before each write, so a test run
 #     that swaps the file for a link stops the check and nothing is written
 #     through the link.
+# Strings built at run time (port of tamma-desktop #627, runner 1.24.0):
+#   - A literal in the code counts only outside a comment, and prose documents
+#     (.md, .markdown, .rst, .adoc, .asciidoc) are never places.
+#   - When the code the change added holds no literal (formula text a row
+#     delete rewrites, a total it formats), the expected value of an assertion
+#     in the change's added test lines is changed instead, the same way: every
+#     change must fail a test that passed. Only an expected value counts, and
+#     only when nothing else in the same test, or outside every test, writes it
+#     (an input, an `expected` constant, a stub); fixture, mock, data and helper
+#     files never count. The entry says so ("in_tests": true).
+#   - The change hash is tamma-exact-change-v2, so no verdict from an older
+#     runner is kept.
 EXACT_CHECK_FILE="${TAMMA_EXACT_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-exact-check.json}}"
 MAX_EXACT_PLACES=3
 MAX_EXACT_NAMES=20
@@ -696,6 +709,7 @@ EXACT_SAVED=""
 EXACT_TEXT_SHA=""
 EXACT_HOLDERS='[]'
 EXACT_CHANGE_SHA=""
+EXACT_IN_TESTS=false
 
 # Milliseconds for timing a step: the time since boot when the system gives it
 # (Linux /proc/uptime does not move when the wall clock is set back), else the
@@ -747,7 +761,383 @@ exact_put_back() {
 #   that hold the text, as JSON [{path, sha256}] sorted by path (at most 50).
 exact_helper() {
   python3 -I -B - "$@" <<'PY'
-import json, os, re, stat, subprocess, sys
+import bisect, json, os, re, stat, subprocess, sys
+
+# Where a file writes the string as a literal, read the way its language reads it
+# (port of tamma-desktop #627, expected_literal.rs). In the program's code a
+# literal counts anywhere outside a comment (code_places). In a test file only a
+# string literal in the position of the value an assertion expects counts, and
+# only when nothing else in the same test, or outside every test, writes it
+# (expected_places): an input the test feeds in, an expected constant or a stub
+# that returns it is not one.
+CODE, STR, COMMENT = 0, 1, 2
+
+def lang_of(path):
+    ext = path.lower().rsplit(".", 1)[-1]
+    if ext in ("js", "mjs", "cjs", "jsx", "ts", "tsx", "mts", "cts"): return "js"
+    if ext in ("py", "pyi"): return "py"
+    if ext == "rs": return "rs"
+    if ext in ("rb", "sh", "bash", "zsh", "pl", "r", "yaml", "yml", "toml", "ex", "exs",
+               "cr", "nim", "jl", "coffee", "cmake"): return "hash"
+    if ext in ("c", "h", "cc", "cpp", "hpp", "cs", "java", "kt", "kts", "swift", "go",
+               "php", "scala", "dart", "m", "mm"): return "clike"
+    return "markup"
+
+def is_ident(c):
+    return c.isascii() and (c.isalnum() or c in "_$")
+
+def lex(text, lang):
+    n = len(text)
+    cls = [CODE] * n
+    strings = []  # (start, end, inner_start, inner_end)
+    def mark(a, b, c):
+        for x in range(a, min(b, n)):
+            cls[x] = c
+    def line_end(i):
+        k = text.find("\n", i)
+        return n if k < 0 else k
+    def find(sub, i):
+        k = text.find(sub, i)
+        return None if k < 0 else k
+    slashes = lang in ("js", "rs", "clike")
+    hashc = lang in ("py", "hash")
+    i = 0
+    while i < n:
+        c = text[i]
+        nxt = text[i + 1] if i + 1 < n else None
+        if lang == "markup":
+            if text.startswith("<!--", i):
+                k = find("-->", i); j = n if k is None else k + 3
+                mark(i, j, COMMENT); i = j
+            elif text.startswith("/*", i):
+                k = find("*/", i + 2); j = n if k is None else k + 2
+                mark(i, j, COMMENT); i = j
+            elif c == "/" and nxt == "/" and text[:i].rsplit("\n", 1)[-1].strip() == "":
+                j = line_end(i); mark(i, j, COMMENT); i = j
+            else:
+                i += 1
+            continue
+        if slashes and c == "/" and nxt == "/":
+            j = line_end(i); mark(i, j, COMMENT); i = j; continue
+        if slashes and c == "/" and nxt == "*":
+            k = find("*/", i + 2); j = n if k is None else k + 2
+            mark(i, j, COMMENT); i = j; continue
+        if hashc and c == "#":
+            j = line_end(i); mark(i, j, COMMENT); i = j; continue
+        if lang == "rs" and c == "r" and (i == 0 or not is_ident(text[i - 1]) or text[i - 1] == "b"):
+            h = 0
+            while i + 1 + h < n and text[i + 1 + h] == "#": h += 1
+            if i + 1 + h < n and text[i + 1 + h] == '"':
+                op = i + 1 + h + 1
+                close = '"' + "#" * h
+                k = find(close, op)
+                inner_end, end = (n, n) if k is None else (k, k + len(close))
+                mark(i, end, STR); strings.append((i, end, op, inner_end)); i = end
+                continue
+        if lang == "rs" and c == "'":
+            after = text[i + 1:]
+            ce = None
+            if after.startswith("\\"):
+                k = after.find("'", 2)
+                if k >= 0 and len(after) >= 2: ce = i + 1 + k
+            elif after:
+                if i + 2 < n and text[i + 2] == "'": ce = i + 2
+            if ce is not None:
+                mark(i, ce + 1, STR); strings.append((i, ce + 1, i + 1, ce)); i = ce + 1
+            else:
+                i += 1
+            continue
+        quote = c in "\"'" or (c == "`" and lang in ("js", "clike"))
+        if not quote:
+            i += 1; continue
+        if lang == "py" and nxt == c and i + 2 < n and text[i + 2] == c:
+            delim = text[i:i + 3]
+            k = find(delim, i + 3)
+            inner_end, end = (n, n) if k is None else (k, k + 3)
+            mark(i, end, STR); strings.append((i, end, i + 3, inner_end)); i = end
+            continue
+        multiline = c == "`"
+        escapes = not (c == "`" and lang == "clike")
+        j = i + 1
+        while j < n and text[j] != c and (multiline or text[j] != "\n"):
+            j += 2 if escapes and text[j] == "\\" else 1
+        inner_end = min(j, n)
+        end = j + 1 if j < n and text[j] == c else inner_end
+        mark(i, end, STR); strings.append((i, end, i + 1, inner_end)); i = end
+    return cls, strings
+
+def code_places(text, lang, exact):
+    if not exact: return []
+    cls, _ = lex(text, lang)
+    out, i = [], text.find(exact)
+    while i >= 0:
+        if all(c != COMMENT for c in cls[i:i + len(exact)]): out.append(i)
+        i = text.find(exact, i + 1)
+    return out
+
+def pairs(text, cls):
+    stack, out = [], []
+    for i, c in enumerate(text):
+        if cls[i] != CODE: continue
+        if c in "([{":
+            stack.append((i, c))
+        elif c in ")]}":
+            want = {")": "(", "]": "["}.get(c, "{")
+            for k in range(len(stack) - 1, -1, -1):
+                if stack[k][1] == want:
+                    o, kind = stack[k]; del stack[k:]; out.append((o, i, kind)); break
+    for o, kind in stack: out.append((o, len(text), kind))
+    return out
+
+def around(ps, at):
+    return sorted((p for p in ps if p[0] < at < p[1]), key=lambda p: -p[0])
+
+def callee(text, cls, op):
+    i = op
+    while i > 0 and text[i - 1] in " \t\r\n": i -= 1
+    end = i
+    if i > 0 and text[i - 1] == "!": i -= 1
+    while i > 0 and cls[i - 1] == CODE and (is_ident(text[i - 1]) or text[i - 1] in ".:"): i -= 1
+    path = text[i:end]
+    return (path, i) if path.strip(".!") else None
+
+def last(path):
+    return re.split(r"[.:]", path)[-1]
+
+def first(path):
+    return re.split(r"[.:]", path.lstrip("."))[0]
+
+MATCHERS = {"toBe", "toEqual", "toStrictEqual", "toContain", "toContainEqual", "toMatch", "toMatchObject",
+            "toHaveTextContent", "toHaveValue", "toHaveDisplayValue", "toMatchInlineSnapshot", "toThrow",
+            "toThrowError", "equal", "equals", "eql", "include", "contain"}
+TWO_ARG = {"equal", "strictEqual", "deepEqual", "deepStrictEqual", "assert_eq!", "assertEqual", "assertEquals",
+           "assert_equal", "assertIn", "assertMultiLineEqual", "is", "same", "deepEquals"}
+BOOLEAN = {"assert", "assert.ok", "assert!", "assertTrue", "self.assertTrue"}
+TEST_CALLS = {"it", "test", "specify", "bench"}
+TITLED = {"it", "test", "specify", "bench", "describe", "context", "suite"}
+
+def opener(ps):
+    return {p[0]: p for p in ps}
+
+def args(text, cls, op_at, frm, to):
+    out, start, i = [], frm, frm
+    while i < to:
+        if cls[i] == CODE:
+            p = op_at.get(i)
+            if p: i = p[1] + 1; continue
+            if text[i] == ",": out.append((start, i)); start = i + 1
+        i += 1
+    if text[start:to].strip(): out.append((start, to))
+    return out
+
+def equals(text, cls, op_at, frm, to):
+    i = frm
+    while i < to:
+        if cls[i] == CODE:
+            p = op_at.get(i)
+            if p: i = p[1] + 1; continue
+            if text[i] == "=" and text[i + 1:i + 2] == "=" and (i == 0 or text[i - 1] not in "!<>="):
+                return (i, 3 if text[i + 2:i + 3] == "=" else 2)
+        i += 1
+    return None
+
+def py_in(text, cls, op_at, frm, to):
+    i = frm
+    while i < to:
+        if cls[i] == CODE:
+            p = op_at.get(i)
+            if p: i = p[1] + 1; continue
+            if text.startswith(" in ", i) and i + 4 <= to and not text[frm:i].endswith(" not"): return i
+        i += 1
+    return None
+
+def compares(text, cls, op_at, frm, to):
+    i = frm
+    while i < to:
+        if cls[i] == CODE:
+            p = op_at.get(i)
+            if p and (p[2] != "(" or callee(text, cls, i) is not None):
+                i = p[1] + 1; continue
+            c = text[i]; nx = text[i + 1:i + 2]
+            if c in "=!": hit = nx == "="
+            elif c == "<": hit = True
+            elif c == ">": hit = i == 0 or text[i - 1] not in "=-"
+            else: hit = text.startswith(" in ", i) and i + 4 <= to
+            if hit: return True
+        i += 1
+    return False
+
+def clause(text, cls, op_at, span, at, lang):
+    frm, to = span
+    start = i = frm
+    while i < to:
+        if cls[i] == CODE:
+            p = op_at.get(i)
+            if p: i = p[1] + 1; continue
+            rest = text[i:to]
+            if rest.startswith("&&") or rest.startswith("||"): ln = 2
+            elif lang == "py" and rest.startswith(" and "): ln = 5
+            elif lang == "py" and rest.startswith(" or "): ln = 4
+            else: ln = 0
+            if ln:
+                if at < i: return (start, i)
+                start = i + ln; i += ln; continue
+        i += 1
+    return (start, to)
+
+def position(text, cls, ps, op_at, lit, lang):
+    """('expected', from, to) | ('title',) | ('other',)"""
+    s_start, s_end = lit[0], lit[1]
+    rings = around(ps, s_start)
+    for k, (op, close, kind) in enumerate(rings):
+        if kind != "(": continue
+        cal = callee(text, cls, op)
+        if cal is None: continue
+        path, path_start = cal
+        name = last(path)
+        bare = path.lstrip(".")
+        if first(path) in TITLED and not path.startswith("."):
+            a = args(text, cls, op_at, op + 1, close)
+            direct = k == 0 and name not in ("each", "for")
+            if a and direct and a[0][0] <= s_start and s_end <= a[0][1]: return ("title",)
+            return ("other",)
+        if path.startswith(".") and name in MATCHERS:
+            r = path_start
+            while r > 0 and text[r - 1] in " \t\r\n": r -= 1
+            recv = next((p for p in ps if p[2] == "(" and p[1] + 1 == r), None)
+            if recv:
+                rc = callee(text, cls, recv[0])
+                if rc and last(rc[0]) == "expect" and not compares(text, cls, op_at, op + 1, close):
+                    return ("expected", recv[0] + 1, recv[1])
+            return ("other",)
+        asserting = bare.startswith("assert") or bare.startswith("t.") or bare.startswith("self.assert") or bare.startswith("expect.")
+        if asserting and name in TWO_ARG:
+            a = args(text, cls, op_at, op + 1, close)
+            if len(a) < 2: return ("other",)
+            want = 0 if name == "assertIn" else 1
+            ws, we = a[want]; os_, oe = a[1 - want]
+            if ws <= s_start and s_end <= we and not compares(text, cls, op_at, ws, we):
+                return ("expected", os_, oe)
+            return ("other",)
+        if bare in BOOLEAN:
+            a = args(text, cls, op_at, op + 1, close)
+            if not a: return ("other",)
+            fa = a[0]
+            if s_start >= fa[1]: return ("other",)
+            cs, ce = clause(text, cls, op_at, fa, s_start, lang)
+            eq = equals(text, cls, op_at, cs, ce)
+            if eq and s_start >= eq[0] + eq[1] and not compares(text, cls, op_at, eq[0] + eq[1], ce):
+                return ("expected", cs, eq[0])
+            return ("other",)
+        if len(path) > len(name) and name in ("includes", "contains"):
+            outer = next((p for p in rings[k + 1:] if p[2] == "("), None)
+            if outer:
+                oc = callee(text, cls, outer[0])
+                if oc and oc[0] in BOOLEAN and not compares(text, cls, op_at, op + 1, close):
+                    return ("expected", outer[0] + 1, op)
+            return ("other",)
+        return ("other",)
+    if lang == "py":
+        n = len(text)
+        top = rings[-1][0] if rings else s_start
+        bottom = min(rings[-1][1] + 1 if rings else s_end, n)
+        ls = text.rfind("\n", 0, top) + 1
+        k = text.find("\n", bottom); le = n if k < 0 else k
+        head = text[ls:le]
+        stripped = head.lstrip()
+        indent = len(head) - len(stripped)
+        if stripped.startswith("assert "):
+            rest = stripped[len("assert "):]
+            frm = ls + indent + (len(stripped) - len(rest))
+            a = args(text, cls, op_at, frm, le)
+            to = a[0][1] if a else le
+            if s_start >= to: return ("other",)
+            frm, to = clause(text, cls, op_at, (frm, to), s_start, lang)
+            eq = equals(text, cls, op_at, frm, to)
+            if eq:
+                if s_start >= eq[0] + eq[1] and not compares(text, cls, op_at, eq[0] + eq[1], to):
+                    return ("expected", frm, eq[0])
+                return ("other",)
+            at = py_in(text, cls, op_at, frm, to)
+            if at is not None:
+                if s_end <= at and not compares(text, cls, op_at, frm, at):
+                    return ("expected", at, to)
+                return ("other",)
+    return ("other",)
+
+def test_scope(text, cls, ps, op_at, at, lang):
+    if lang == "py":
+        def line_start(i): return text.rfind("\n", 0, i) + 1
+        def indent(l): return len(l) - len(l.lstrip())
+        start = line_start(at)
+        depth = indent(text[start:])
+        pos = start
+        while pos > 0:
+            prev = line_start(pos - 1)
+            line = text[prev:pos]
+            trimmed = line.lstrip()
+            ii = prev + indent(line)
+            code = ii < len(cls) and cls[ii] == CODE
+            if code and trimmed.strip() and indent(line) < depth:
+                depth = indent(line)
+                t = trimmed[len("async "):] if trimmed.startswith("async ") else trimmed
+                if t.startswith("def ") and t[4:].startswith("test"): return prev
+            pos = prev
+        return None
+    rings = around(ps, at)
+    for k, (op, _, kind) in enumerate(rings):
+        if kind != "{": continue
+        if lang == "rs":
+            hs = max(text.rfind(ch, 0, op) for ch in "{};") + 1
+            head = text[hs:op]
+            if "fn " in head and ("#[test]" in head or "test]" in head): return op
+            continue
+        if k + 1 < len(rings) and rings[k + 1][2] == "(":
+            c = callee(text, cls, rings[k + 1][0])
+            if c and not c[0].startswith(".") and first(c[0]) in TEST_CALLS: return op
+    return None
+
+def expected_places(text, lang, exact):
+    if lang == "markup" or not exact: return []
+    cls, strings = lex(text, lang)
+    ps = pairs(text, cls)
+    op_at = opener(ps)
+    holding = [s for s in strings if exact in text[s[2]:s[3]]]
+    def holds(frm, to): return any(frm <= s[0] and s[1] <= to for s in holding)
+    expected, tainting = [], []
+    for s in holding:
+        pos = position(text, cls, ps, op_at, s, lang)
+        if pos[0] == "title": continue
+        if pos[0] == "expected" and not holds(pos[1], pos[2]):
+            expected.append(s)
+        else:
+            tainting.append(test_scope(text, cls, ps, op_at, s[0], lang))
+    out = []
+    for s in expected:
+        scope = test_scope(text, cls, ps, op_at, s[0], lang)
+        if any(t is None or scope is None or t == scope for t in tainting): continue
+        frm, to = s[2], s[3]
+        i = text.find(exact, frm)
+        while 0 <= i and i + len(exact) <= to:
+            out.append(i); i = text.find(exact, i + 1)
+    return out
+
+def is_test_data_or_helper(path):
+    """A fixture, mock, test data or a helper rather than a test: a literal there is
+    something a test feeds in or builds with, not what it expects."""
+    p = path.lower()
+    parts = p.split("/")
+    dirs, name = parts[:-1], parts[-1]
+    data_dirs = {"fixtures", "fixture", "testdata", "mocks", "mock", "snapshots", "helpers", "helper",
+                 "utils", "util", "support", "data", "stubs", "fakes", "testutils", "testhelpers", "testsupport"}
+    def data_dir(d):
+        bare = d.strip("_").replace("_", "").replace("-", "")
+        return bare in data_dirs or (bare.startswith("test") and any(
+            w in bare for w in ("util", "helper", "support", "data", "fixture", "mock", "stub", "fake")))
+    data = (".json", ".jsonc", ".json5", ".csv", ".tsv", ".txt", ".yaml", ".yml", ".toml", ".xml",
+            ".html", ".htm", ".snap", ".ini", ".env", ".log", ".dat", ".sql", ".svg")
+    helper = any(w in name for w in ("helper", "util", "fixture", "mock", "stub", "fake", "setup"))
+    return any(data_dir(d) for d in dirs) or helper or p.endswith(data)
 
 def read(path):
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
@@ -803,14 +1193,27 @@ def plain_lines(path):
 mode = sys.argv[1]
 if mode == "places":
     base, text = sys.argv[2], read(sys.argv[3])
+    tests = len(sys.argv) > 5 and sys.argv[5] == "tests"
     found = []
     for path in [p for p in read(sys.argv[4]).split("\0") if p]:
+        if tests and is_test_data_or_helper(path):
+            continue
         try:
             if not in_checkout(path) or os.lstat(path).st_size > 1048576:
                 continue
-            lines = read(path).split("\n")
+            whole = read(path)
         except (OSError, ValueError):
             continue
+        lines = whole.split("\n")
+        lang = lang_of(path)
+        offsets = expected_places(whole, lang, text) if tests else code_places(whole, lang, text)
+        starts = [0]
+        for line in lines[:-1]:
+            starts.append(starts[-1] + len(line) + 1)
+        literal = set()
+        for at in offsets:
+            n = bisect.bisect_right(starts, at) - 1
+            literal.add((n + 1, at - starts[n]))
         if base:
             diff = subprocess.run(["git", "diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", base, "HEAD", "--", path],
                                   capture_output=True).stdout.decode("utf-8", "surrogateescape")
@@ -820,12 +1223,7 @@ if mode == "places":
                 added.update(range(start, start + int(m.group(2) or "1")))
         else:
             added = set(range(1, len(lines) + 1))
-        for n in sorted(added):
-            if n - 1 < len(lines):
-                i = lines[n - 1].find(text)
-                while i >= 0:
-                    found.append([path, n, i])
-                    i = lines[n - 1].find(text, i + 1)
+        found.extend([path, n, col] for n, col in sorted(literal) if n in added)
     print(json.dumps(found))
 elif mode == "points":
     t = read(sys.argv[2])
@@ -924,9 +1322,9 @@ exact_install() {
 exact_entry() {
   jq -cn --arg id "$1" --arg outcome "$2" --argjson places "$3" --argjson cap "$4" --slurpfile runs "$5" \
     --argjson reused "${6:-false}" --arg text_sha "$EXACT_TEXT_SHA" --argjson files "$EXACT_HOLDERS" \
-    --arg change "$EXACT_CHANGE_SHA" \
+    --arg change "$EXACT_CHANGE_SHA" --argjson in_tests "${EXACT_IN_TESTS:-false}" \
     '{id: $id, outcome: $outcome, places: $places, cap_hit: $cap, runs: $runs,
-      text_sha256: $text_sha, change_sha256: $change, files: $files, reused: $reused}' >> "${AGENT_HOME}/exact-entries"
+      text_sha256: $text_sha, change_sha256: $change, files: $files, reused: $reused, in_tests: $in_tests}' >> "${AGENT_HOME}/exact-entries"
 }
 
 # The previous verdict to keep, as "<outcome> <places> <cap_hit>", or nothing.
@@ -947,14 +1345,19 @@ exact_previous() {
 }
 
 # A file the check may change: a regular file (not a link) outside the Tamma
-# folder, tests, snapshots and build or dependency output.
+# folder, snapshots, build or dependency output and prose documents (a README
+# or SPEC example is not what the program shows). $2 = "tests" for a test file,
+# else a file outside tests.
 exact_candidate() {
   case "$1" in "${TAMMA_DIR}/"*) return 1 ;; esac
   case "/$1" in
     *.snap|*/__snapshots__/*|*/node_modules/*|*/dist/*|*/build/*|*/out/*|*/bin/*|*/obj/*|*/target/*|*/coverage/*|*.min.js|*.map) return 1 ;;
   esac
+  case "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" in
+    *.md|*.markdown|*.rst|*.adoc|*.asciidoc) return 1 ;;
+  esac
   [ -f "$1" ] && [ ! -L "$1" ] || return 1
-  ! is_test_path "$1"
+  if [ "${2:-}" = tests ]; then is_test_path "$1"; else ! is_test_path "$1"; fi
 }
 
 # The change the strings are checked on: the SHA-256 of the test command (from
@@ -976,7 +1379,7 @@ open(sys.argv[1], "wb").write(b"\0".join(keep))' "$out" "$TAMMA_DIR" 2>/dev/null
   else
     git diff --binary --full-index --no-renames --no-ext-diff --no-color "$1" HEAD -- . ":(exclude)${TAMMA_DIR}" > "$out" 2>/dev/null || return 0
   fi
-  { printf 'tamma-exact-change-v1\0%s\0%s\0' "${2:-diff}" "$plan"; cat "$out"; } | sha256_stdin
+  { printf 'tamma-exact-change-v2\0%s\0%s\0' "${2:-diff}" "$plan"; cat "$out"; } | sha256_stdin
 }
 
 # Whether the run with a changed character (its full result $1, its output $2,
@@ -995,7 +1398,7 @@ exact_run_counts() {
 
 exact_check() {
   local plan="${TAMMA_DIR}/plan.json" count base_branch base="" since="" baseline="" i id places found tried cap
-  local p file line col point off start caught proven outcome runs textf pathsf allf f previous nruns began mutated counts
+  local p file line col point off start caught proven outcome runs textf pathsf testsf allf f previous nruns began mutated counts in_tests
   [ -n "$EXACT_CHECK_FILE" ] || return 0
   rm -f "$EXACT_CHECK_FILE"
   began="$(now_ms)"
@@ -1006,11 +1409,13 @@ exact_check() {
   echo "Exact strings: ${count} to show at runtime." >> "$LOG"
   textf="${AGENT_HOME}/exact-text"
   pathsf="${AGENT_HOME}/exact-paths"
+  testsf="${AGENT_HOME}/exact-test-paths"
   allf="${AGENT_HOME}/exact-all-paths"
   runs="${AGENT_HOME}/exact-runs"
   EXACT_SAVED="${AGENT_HOME}/exact-saved"
   : > "${AGENT_HOME}/exact-entries"
   : > "$pathsf"
+  : > "$testsf"
   : > "$allf"
   base_branch="$(jq -r '.baseBranch // empty | strings' "$plan" 2>/dev/null || true)"
   [ -z "$base_branch" ] || base="$(git merge-base "origin/${base_branch}" HEAD 2>/dev/null || true)"
@@ -1020,6 +1425,7 @@ exact_check() {
       case "$f" in "${TAMMA_DIR}/"*) continue ;; esac
       [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\0' "$f" >> "$allf"
       exact_candidate "$f" && printf '%s\0' "$f" >> "$pathsf"
+      exact_candidate "$f" tests && printf '%s\0' "$f" >> "$testsf"
     done < <(git diff --name-only -z --no-renames --diff-filter=AM "$base" HEAD 2>/dev/null)
   elif [ -n "$base" ]; then
     # Nothing added on the branch itself (a split's parent): the code as it is.
@@ -1028,6 +1434,7 @@ exact_check() {
       case "$f" in "${TAMMA_DIR}/"*) continue ;; esac
       [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\0' "$f" >> "$allf"
       exact_candidate "$f" && printf '%s\0' "$f" >> "$pathsf"
+      exact_candidate "$f" tests && printf '%s\0' "$f" >> "$testsf"
     done < <(git ls-files -z 2>/dev/null)
   fi
   EXACT_CHANGE_SHA=""
@@ -1038,6 +1445,7 @@ exact_check() {
   fi
   for ((i = 0; i < count; i++)); do
     : > "$runs"
+    EXACT_IN_TESTS=false
     id="$(jq -r --argjson i "$i" '.exactStrings[$i].id // "" | tostring' "$plan")"
     jq -j --argjson i "$i" '.exactStrings[$i].text // "" | tostring' "$plan" > "$textf"
     EXACT_TEXT_SHA="$(sha256_stdin < "$textf")"
@@ -1061,10 +1469,18 @@ exact_check() {
     fi
     places='[]'
     if [ -s "$textf" ]; then
-      places="$(exact_helper places "$since" "$textf" "$pathsf" 2>/dev/null)" || places='[]'
+      places="$(exact_helper places "$since" "$textf" "$pathsf" code 2>/dev/null)" || places='[]'
     fi
     found="$(printf '%s' "$places" | jq 'length' 2>/dev/null)" || found=0
     case "$found" in (''|*[!0-9]*) found=0 ;; esac
+    # Built at run time: no literal in the code, so the expected value in the
+    # change's added test lines is changed instead (port of tamma-desktop #627).
+    if [ "$found" -eq 0 ] && [ -s "$textf" ]; then
+      places="$(exact_helper places "$since" "$textf" "$testsf" tests 2>/dev/null)" || places='[]'
+      found="$(printf '%s' "$places" | jq 'length' 2>/dev/null)" || found=0
+      case "$found" in (''|*[!0-9]*) found=0 ;; esac
+      [ "$found" -eq 0 ] || EXACT_IN_TESTS=true
+    fi
     if [ "$found" -eq 0 ]; then
       exact_entry "$id" no_literal 0 false "$runs"
       continue
