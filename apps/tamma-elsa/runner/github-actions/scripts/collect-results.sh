@@ -344,19 +344,22 @@ tests_json() {
     def count: if type == "number" and . >= 0 and . == floor then . else 0 end;
     def word($allowed): . as $v | if type == "string" and any($allowed[]; . == $v) then . else null end;
     [ .[] | select(type == "object" and (.phase | word(["baseline", "red", "green"])) != null)
+      | ((.source | word(["report", "lines", "none"])) // "none") as $source
       | { phase,
-          source: ((.source | word(["report", "lines", "none"])) // "none"),
-          reason: (.reason | word(["no_test_command", "parser_unavailable", "parser_failed", "nothing_readable"])),
+          source: $source,
+          reason: (if $source == "none" then (.reason | word(["no_test_command", "parser_unavailable", "parser_failed", "nothing_readable"])) else null end),
           format: (.format | word(["jest-json", "junit-xml", "trx", "go-json", "libtest-json", "lines"])),
           exit_code: (if (.exit_code | type) == "number" then (.exit_code | floor) else null end),
           timed_out: (.timed_out == true),
-          counts: { passed: ((.counts // {}).passed | count), failed: ((.counts // {}).failed | count), skipped: ((.counts // {}).skipped | count) },
+          counts: ((if (.counts | type) == "object" then .counts else {} end)
+                   | { passed: (.passed | count), failed: (.failed | count), skipped: (.skipped | count) }),
           passed: (.passed | names), failed: (.failed | names), skipped: (.skipped | names),
           tail: (if (.tail | type) == "string" then .tail[-2000:] else "" end) } ]
     | .[0:4] | if length == 0 then null else . end'
 }
 TESTS_JSON="$(tests_json 2>/dev/null)" || TESTS_JSON=null
 case "$TESTS_JSON" in null|'['*']') ;; *) TESTS_JSON=null ;; esac
+printf '%s' "$TESTS_JSON" > "${INPUT_DIR}/tests.json"
 
 # ── Red and green checks (run-claude-code.sh) ─────────────────────────────
 # $RUNNER_TEMP/tamma-test-check.json: {red, green}, each an outcome word and
@@ -387,6 +390,7 @@ test_check_json() {
 }
 TEST_CHECK_JSON="$(test_check_json 2>/dev/null)" || TEST_CHECK_JSON=null
 case "$TEST_CHECK_JSON" in null|'{'*'}') ;; *) TEST_CHECK_JSON=null ;; esac
+printf '%s' "$TEST_CHECK_JSON" > "${INPUT_DIR}/test_check.json"
 
 # ── Emit ───────────────────────────────────────────────────────────────────
 if command -v jq >/dev/null 2>&1; then
@@ -416,8 +420,8 @@ if command -v jq >/dev/null 2>&1; then
     --rawfile push_outcome "${INPUT_DIR}/push_outcome" \
     --rawfile failure_kind "${INPUT_DIR}/failure_kind" \
     --argjson phases "$PHASES_JSON" \
-    --argjson tests "$TESTS_JSON" \
-    --argjson test_check "$TEST_CHECK_JSON" \
+    --slurpfile tests "${INPUT_DIR}/tests.json" \
+    --slurpfile test_check "${INPUT_DIR}/test_check.json" \
     --rawfile agent_model "${INPUT_DIR}/agent_model" \
     '{
       success: $success,
@@ -451,8 +455,8 @@ if command -v jq >/dev/null 2>&1; then
       failure_kind: (if $failure_kind == "" then null else $failure_kind end),
       phases: $phases,
       agent_model: (if $agent_model == "" then null else $agent_model end),
-      tests: $tests,
-      test_check: $test_check
+      tests: $tests[0],
+      test_check: $test_check[0]
     }' > "${RESULT_PATH}.raw"
 
   # ── Redaction ────────────────────────────────────────────────────────────
@@ -487,8 +491,8 @@ if command -v jq >/dev/null 2>&1; then
         else . end
     ' "${RESULT_PATH}.raw" > "$RESULT_PATH" 2>/dev/null || [ ! -s "$RESULT_PATH" ]; then
     # Redaction could not run, so the free text is not sent at all.
-    jq '.success = false | .review = null | .security_scan = null | .report = null | .agent_log_summary = null
-        | .error_message = "The result could not be checked for secrets, so its verdict, report and log are not sent."' \
+    jq '.success = false | .review = null | .security_scan = null | .report = null | .agent_log_summary = null | .tests = null
+        | .error_message = "The result could not be checked for secrets, so its verdict, report, log and test output are not sent."' \
       "${RESULT_PATH}.raw" > "$RESULT_PATH"
   fi
   rm -f "${RESULT_PATH}.raw"

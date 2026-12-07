@@ -102,6 +102,18 @@ red_test_hashes() {
   done | LC_ALL=C sort -k2 -u
 }
 
+# Red's tests after its second turn, from "<hash>  <path>" lines on stdin (the
+# test files changed now): the ones red's first turn wrote ($1, its hashes) and
+# the ones that changed after the tests ran ($2, the hashes then).
+red_retry_tests() {
+  awk 'function path(l) { return substr(l, index(l, "  ") + 2) }
+       function hash(l) { return substr(l, 1, index(l, "  ") - 1) }
+       FILENAME == ARGV[1] { if ($0 != "") first[path($0)] = 1; next }
+       FILENAME == ARGV[2] { if ($0 != "") ran[path($0)] = hash($0); next }
+       $0 != "" { p = path($0); if ((p in first) || !(p in ran) || ran[p] != hash($0)) print }' \
+    <(printf '%s\n' "$1") <(printf '%s\n' "$2") -
+}
+
 # The guarded paths green changed, comma-separated (empty when none did).
 # $1 = the hashes, $2 = the commit red started from.
 red_tests_edited() {
@@ -142,9 +154,9 @@ runs_red_then_green() {
 # collect-results.sh passes on as result.json "tests". The agent can write the
 # runner temp folder and its code runs inside the tests, so the measurement is
 # evidence for the engine, never a trusted verdict.
-TEST_FORMATS="jest-json junit-xml trx go-json libtest-json lines"
 TEST_TIMEOUT_SECONDS="${TAMMA_TEST_TIMEOUT_SECONDS:-900}"
 case "$TEST_TIMEOUT_SECONDS" in (''|*[!0-9]*) TEST_TIMEOUT_SECONDS=900 ;; esac
+[ "$TEST_TIMEOUT_SECONDS" -gt 0 ] 2>/dev/null || TEST_TIMEOUT_SECONDS=900
 MAX_TEST_NAMES=100
 MAX_TEST_TAIL_CHARS=2000
 TESTS_FILE="${TAMMA_TESTS_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-tests.jsonl}}"
@@ -154,36 +166,37 @@ TEST_LINES=""
 # wrote during a turn is replaced). $2 = the commit whose config is read,
 # $3 = the key of the full result (default: the phase).
 record_tests() {
-  TEST_LINES="${TEST_LINES}$(measure_tests "$1" "$2" "${3:-$1}")"$'\n'
+  local line
+  line="$(measure_tests "$1" "$2" "${3:-$1}")" || line=""
+  [ -z "$line" ] || TEST_LINES="${TEST_LINES}${line}"$'\n'
   [ -n "$TESTS_FILE" ] || return 0
-  { rm -f "$TESTS_FILE" && printf '%s' "$TEST_LINES" > "$TESTS_FILE"; } 2>/dev/null || true
+  { rm -rf "$TESTS_FILE" && printf '%s' "$TEST_LINES" > "$TESTS_FILE"; } 2>/dev/null || true
 }
 
 # The test command and its report format, as "<format>\t<command>". The command
 # writes its report to $TAMMA_TEST_REPORT (a file; a folder for trx).
 # $1 = the commit whose .tamma/config.json is read (the run's start, so the
-# agent cannot change it): "testCommand" plus "testReport" (one of
-# TEST_FORMATS; "lines" when absent). Otherwise the project type is detected.
+# agent cannot change it): "testCommand" plus "testReport" (jest-json,
+# junit-xml, trx, go-json, libtest-json or lines; "lines" when absent or
+# unknown). Otherwise the project type is detected.
 test_plan() {
   local config cmd fmt
   config="$(git show "${1}:${TAMMA_DIR}/config.json" 2>/dev/null || true)"
   cmd="$(printf '%s' "$config" | jq -r '.testCommand // empty | strings' 2>/dev/null || true)"
   if [ -n "$cmd" ]; then
     fmt="$(printf '%s' "$config" | jq -r '.testReport // "lines" | strings' 2>/dev/null || echo lines)"
-    case " $TEST_FORMATS " in *" $fmt "*) ;; *) fmt=lines ;; esac
+    case "$fmt" in jest-json|junit-xml|trx|go-json|libtest-json|lines) ;; *) fmt=lines ;; esac
     case "$cmd" in *$'\n'*|*$'\t'*) return 1 ;; esac
     printf '%s\t%s\n' "$fmt" "$cmd"
     return 0
   fi
   # shellcheck disable=SC2016  # $TAMMA_TEST_REPORT expands when the command runs
-  if [ -f package.json ]; then
-    if jq -e '(.devDependencies.vitest // .dependencies.vitest) != null' package.json >/dev/null 2>&1; then
-      printf 'jest-json\t%s\n' 'npx --no-install vitest run --reporter=json --outputFile="$TAMMA_TEST_REPORT"'
-    elif jq -e '(.devDependencies.jest // .dependencies.jest) != null' package.json >/dev/null 2>&1; then
-      printf 'jest-json\t%s\n' 'npx --no-install jest --ci --json --outputFile="$TAMMA_TEST_REPORT"'
-    else
-      return 1
-    fi
+  # A package.json without vitest or jest (tooling only) does not stop the
+  # other checks.
+  if [ -f package.json ] && jq -e '(.devDependencies.vitest // .dependencies.vitest) != null' package.json >/dev/null 2>&1; then
+    printf 'jest-json\t%s\n' 'npx --no-install vitest run --reporter=json --outputFile="$TAMMA_TEST_REPORT"'
+  elif [ -f package.json ] && jq -e '(.devDependencies.jest // .dependencies.jest) != null' package.json >/dev/null 2>&1; then
+    printf 'jest-json\t%s\n' 'npx --no-install jest --ci --json --outputFile="$TAMMA_TEST_REPORT"'
   elif [ -f go.mod ]; then
     printf 'go-json\t%s\n' 'go test -json ./... > "$TAMMA_TEST_REPORT"'
   elif [ -f Cargo.toml ]; then
@@ -193,7 +206,7 @@ test_plan() {
       printf 'lines\t%s\n' 'cargo test --no-fail-fast'
     fi
   elif [ -f pytest.ini ] || [ -f conftest.py ] || grep -qs pytest pyproject.toml setup.cfg tox.ini; then
-    printf 'junit-xml\t%s\n' 'python3 -m pytest -q -p no:cacheprovider --junitxml="$TAMMA_TEST_REPORT"'
+    printf 'junit-xml\t%s\n' 'python3 -B -m pytest -q -p no:cacheprovider --junitxml="$TAMMA_TEST_REPORT"'
   elif compgen -G '*.sln' >/dev/null || compgen -G '*.slnx' >/dev/null || compgen -G '*.csproj' >/dev/null; then
     printf 'trx\t%s\n' 'dotnet test --logger trx --results-directory "$TAMMA_TEST_REPORT"'
   else
@@ -215,12 +228,16 @@ import glob, json, os, re, sys
 import xml.etree.ElementTree as ET
 
 fmt, report, log, cap = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
-passed, failed, skipped = [], [], []
+# Each test's last result, by its full name (a retried test counts once).
+results = {}
 
-def add(bucket, name):
-    name = " ".join(str(name).split())[:200]
+def add(kind, name):
+    if not name:
+        return
+    name = " ".join(str(name).split())
     if name:
-        bucket.append(name)
+        results.pop(name, None)
+        results[name] = kind
 
 def local(tag):
     return tag.rsplit("}", 1)[-1]
@@ -231,21 +248,28 @@ def rel(path):
     except ValueError:
         return path
 
+def objects(path):
+    for line in open(path, encoding="utf-8", errors="replace"):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            yield e
+
 def jest(path):
     data = json.load(open(path, encoding="utf-8", errors="replace"))
     for suite in data.get("testResults") or []:
         file = rel(suite.get("name") or suite.get("testFilePath") or "")
-        results = suite.get("assertionResults") or suite.get("testResults") or []
-        for a in results:
+        results_ = suite.get("assertionResults") or suite.get("testResults") or []
+        for a in results_:
             name = "%s > %s" % (file, a.get("fullName") or a.get("title") or "")
             status = a.get("status")
-            if status == "passed": add(passed, name)
-            elif status == "failed": add(failed, name)
-            else: add(skipped, name)
-        # A file that failed to load (a compile error, a missing import) has no
-        # test results: it counts as one failed test named by the file.
-        if not results and suite.get("status") == "failed":
-            add(failed, file)
+            add("passed" if status == "passed" else "failed" if status == "failed" else "skipped", name)
+        # A file that failed outside its tests (it did not load, or a hook
+        # failed) counts as one failed test named by the file.
+        if suite.get("status") == "failed" and not any(a.get("status") == "failed" for a in results_):
+            add("failed", file)
 
 def junit(path):
     for case in ET.parse(path).getroot().iter():
@@ -253,9 +277,11 @@ def junit(path):
             continue
         name = "::".join(x for x in (case.get("classname"), case.get("name")) if x)
         kids = {local(k.tag) for k in case}
-        if kids & {"failure", "error"}: add(failed, name)
-        elif "skipped" in kids: add(skipped, name)
-        else: add(passed, name)
+        if kids & {"failure", "error"}: add("failed", name)
+        elif "skipped" in kids: add("skipped", name)
+        else: add("passed", name)
+
+TRX_FAILED = ("failed", "error", "timeout", "aborted", "notrunnable", "passedbutrunaborted", "disconnected")
 
 def trx(folder):
     files = sorted(glob.glob(os.path.join(folder, "**", "*.trx"), recursive=True)) if os.path.isdir(folder) else [folder]
@@ -265,60 +291,52 @@ def trx(folder):
         for r in ET.parse(f).getroot().iter():
             if local(r.tag) != "UnitTestResult":
                 continue
+            # A data-driven test wraps its rows: the rows are counted, not the wrapper.
+            if any(local(k.tag) == "InnerResults" for k in r):
+                continue
             outcome = (r.get("outcome") or "").lower()
             name = r.get("testName")
-            if outcome == "passed": add(passed, name)
-            elif outcome in ("failed", "error", "timeout", "aborted"): add(failed, name)
-            else: add(skipped, name)
+            add("passed" if outcome == "passed" else "failed" if outcome in TRX_FAILED else "skipped", name)
 
 def go(path):
-    tests, packages = {}, {}
-    for line in open(path, encoding="utf-8", errors="replace"):
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
+    packages, failed_pkgs = {}, set()
+    for e in objects(path):
         action, test, pkg = e.get("Action"), e.get("Test"), e.get("Package") or ""
         if action not in ("pass", "fail", "skip"):
             continue
         if test:
-            tests["%s.%s" % (pkg, test)] = (action, pkg)
+            add({"pass": "passed", "fail": "failed", "skip": "skipped"}[action], "%s.%s" % (pkg, test))
+            if action == "fail":
+                failed_pkgs.add(pkg)
         else:
             packages[pkg] = action
-    for key, (action, _) in tests.items():
-        add({"pass": passed, "fail": failed, "skip": skipped}[action], key)
     # A package that fails with no failed test (a build failure) counts as one failed test.
-    failed_pkgs = {pkg for action, pkg in tests.values() if action == "fail"}
     for pkg, action in packages.items():
         if action == "fail" and pkg not in failed_pkgs:
-            add(failed, pkg)
+            add("failed", pkg)
 
 def libtest(path):
-    for line in open(path, encoding="utf-8", errors="replace"):
-        try:
-            e = json.loads(line)
-        except ValueError:
-            continue
+    for e in objects(path):
         if e.get("type") != "test":
             continue
-        event = e.get("event")
-        if event == "ok": add(passed, e.get("name"))
-        elif event == "failed": add(failed, e.get("name"))
-        elif event == "ignored": add(skipped, e.get("name"))
+        kind = {"ok": "passed", "failed": "failed", "ignored": "skipped"}.get(e.get("event"))
+        if kind:
+            add(kind, e.get("name"))
 
+COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 LINES = [
-    (re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b"), {"ok": passed, "FAILED": failed, "ignored": skipped}),
-    (re.compile(r"^\s*--- (PASS|FAIL|SKIP): (\S+)"), {"PASS": passed, "FAIL": failed, "SKIP": skipped}),
-    (re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED) (\S+)"), {"PASSED": passed, "FAILED": failed, "ERROR": failed, "SKIPPED": skipped}),
+    (re.compile(r"^test (.+?) \.\.\. (ok|FAILED|ignored)\b"), 1, 2, {"ok": "passed", "FAILED": "failed", "ignored": "skipped"}),
+    (re.compile(r"^\s*--- (PASS|FAIL|SKIP): (\S+)"), 2, 1, {"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}),
+    (re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED) (\S+)"), 2, 1, {"PASSED": "passed", "FAILED": "failed", "ERROR": "failed", "SKIPPED": "skipped"}),
 ]
 
 def lines(path):
     for line in open(path, encoding="utf-8", errors="replace"):
-        for rx, buckets in LINES:
+        line = COLOUR.sub("", line)
+        for rx, name_group, word_group, kinds in LINES:
             m = rx.match(line)
             if m:
-                word, name = (m.group(2), m.group(1)) if rx is LINES[0][0] else (m.group(1), m.group(2))
-                add(buckets[word], name)
+                add(kinds[m.group(word_group)], m.group(name_group))
                 break
 
 source = "report"
@@ -326,28 +344,28 @@ try:
     if fmt == "lines":
         raise ValueError("no report")
     {"jest-json": jest, "junit-xml": junit, "trx": trx, "go-json": go, "libtest-json": libtest}[fmt](report)
-    if not (passed or failed or skipped):
+    if not results:
         raise ValueError("empty report")
 except Exception:
-    # Cleared in place: LINES holds these same lists.
-    del passed[:], failed[:], skipped[:]
+    results.clear()
     source = "lines"
     try:
         lines(log)
     except OSError:
         pass
-    if not (passed or failed or skipped):
+    if not results:
         source = "none"
 
-def unique(xs):
-    return list(dict.fromkeys(xs))
+# Counted by full name; the lists hold at most `cap` names of 200 characters.
+def names(kind):
+    return list(dict.fromkeys(n[:200] for n, k in results.items() if k == kind))[:cap]
 
-passed, failed, skipped = unique(passed), unique(failed), unique(skipped)
+counts = {kind: sum(1 for k in results.values() if k == kind) for kind in ("passed", "failed", "skipped")}
 print(json.dumps({
     "source": source,
     "reason": "nothing_readable" if source == "none" else None,
-    "counts": {"passed": len(passed), "failed": len(failed), "skipped": len(skipped)},
-    "passed": passed[:cap], "failed": failed[:cap], "skipped": skipped[:cap],
+    "counts": counts,
+    "passed": names("passed"), "failed": names("failed"), "skipped": names("skipped"),
 }))
 PY
 }
@@ -359,7 +377,7 @@ PY
 # every variable whose name says it is a secret is removed (the same rule as
 # the result's redaction). Best effort: a measurement never fails the run.
 measure_tests() {
-  local phase="$1" key="${3:-$1}" plan fmt cmd out log scrub=() name code=0 timed_out=false parsed full
+  local phase="$1" key="${3:-$1}" plan fmt cmd out log tailf scrub=() name code=0 timed_out=false parsed full
   full="${AGENT_HOME}/tests-${key}.full.json"
   if ! plan="$(test_plan "$2")"; then
     echo "Tests (${phase}): no test command found or configured; not measured." >> "$LOG"
@@ -373,7 +391,8 @@ measure_tests() {
   cmd="${plan#*$'\t'}"
   out="${AGENT_HOME}/tests-${key}.report"
   log="${AGENT_HOME}/tests-${key}.log"
-  rm -rf "$out"
+  tailf="${AGENT_HOME}/tests-${key}.tail"
+  rm -rf "$out" "$log" "$tailf" "$full"
   [ "$fmt" != trx ] || mkdir -p "$out"
   while IFS= read -r name; do
     case "$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')" in
@@ -382,19 +401,22 @@ measure_tests() {
   done < <(compgen -e)
   echo "Tests (${phase}): running the project's tests (${fmt})." >> "$LOG"
   set +e
+  # A test run that ignores the stop signal is killed 10 seconds later.
   if command -v timeout >/dev/null 2>&1; then
-    env ${scrub[@]+"${scrub[@]}"} TAMMA_TEST_REPORT="$out" timeout "$TEST_TIMEOUT_SECONDS" bash -c "$cmd" > "$log" 2>&1 < /dev/null
+    env ${scrub[@]+"${scrub[@]}"} TAMMA_TEST_REPORT="$out" timeout -k 10 "$TEST_TIMEOUT_SECONDS" bash -c -- "$cmd" > "$log" 2>&1 < /dev/null
+    code=$?
+    case "$code" in 124|137) timed_out=true ;; esac
   else
-    env ${scrub[@]+"${scrub[@]}"} TAMMA_TEST_REPORT="$out" bash -c "$cmd" > "$log" 2>&1 < /dev/null
+    env ${scrub[@]+"${scrub[@]}"} TAMMA_TEST_REPORT="$out" bash -c -- "$cmd" > "$log" 2>&1 < /dev/null
+    code=$?
   fi
-  code=$?
   set -e
-  [ "$code" -ne 124 ] || timed_out=true
+  tail -c "$MAX_TEST_TAIL_CHARS" "$log" > "$tailf" 2>/dev/null || : > "$tailf"
   parsed="$(parse_test_report "$fmt" "$out" "$log" 1000000 2>/dev/null)" || parsed=""
   printf '%s' "$parsed" | jq -e 'type == "object"' >/dev/null 2>&1 \
     || parsed='{"source":"none","reason":"parser_failed","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'
   printf '%s' "$parsed" | jq -c --arg phase "$phase" --arg format "$fmt" --argjson code "$code" \
-      --argjson timed_out "$timed_out" --arg tail "$(tail -c "$MAX_TEST_TAIL_CHARS" "$log" 2>/dev/null)" \
+      --argjson timed_out "$timed_out" --rawfile tail "$tailf" \
       '{phase: $phase, source, reason, format: $format, exit_code: $code, timed_out: $timed_out, counts, passed, failed, skipped, tail: $tail}' \
       > "$full" 2>/dev/null || printf '{}' > "$full"
   jq -c --argjson cap "$MAX_TEST_NAMES" '.passed |= .[0:$cap] | .failed |= .[0:$cap] | .skipped |= .[0:$cap]' "$full" || true
@@ -957,6 +979,13 @@ if runs_red_then_green; then
   run_turn "$RED_PROMPT"
   stop_if_turn_failed
   RED_SESSION="$(jq -r '.session_id // empty' "$OUTPUT_JSON" 2>/dev/null || true)"
+
+  # Red's tests are listed and hashed before the tests run, so files a test
+  # run writes are not taken for red's tests.
+  RED_FILES="${AGENT_HOME}/red-files"
+  RED_LIST_FAILED="The runner could not list the test files red wrote (or one has a line break in its name), so it cannot protect them."
+  red_changed_tests "$RED_START" > "$RED_FILES" || fail 70 "$RED_LIST_FAILED"
+  RED_TESTS="$(red_test_hashes < "$RED_FILES")"
   record_tests red "$RED_START" red-1
   measure_baseline "$RED_START"
   UNVERIFIED='{"outcome":"unverified","attempts":1,"reasons":["not_measured"],"new_failing":[],"broken":[],"environment":[],"already_passing":[],"guards":[]}'
@@ -975,9 +1004,15 @@ if runs_red_then_green; then
       echo
       echo "Fix this, still in step 1: change tests and the smallest stubs only, and leave the new tests failing."
     } > "$RED_RETRY_PROMPT"
+    # What the test runs left in test folders is not red's, unless red's next
+    # turn changes it.
+    red_changed_tests "$RED_START" > "$RED_FILES" || fail 70 "$RED_LIST_FAILED"
+    AFTER_TEST_RUNS="$(red_test_hashes < "$RED_FILES")"
     run_turn "$RED_RETRY_PROMPT" "$RED_SESSION"
     stop_if_turn_failed
     RED_SESSION="$(jq -r '.session_id // empty' "$OUTPUT_JSON" 2>/dev/null || true)"
+    red_changed_tests "$RED_START" > "$RED_FILES" || fail 70 "$RED_LIST_FAILED"
+    RED_TESTS="$(red_test_hashes < "$RED_FILES" | red_retry_tests "$RED_TESTS" "$AFTER_TEST_RUNS")"
     record_tests red "$RED_START" red-2
     RED_VERDICT="$(red_verdict "${AGENT_HOME}/tests-baseline.full.json" "${AGENT_HOME}/tests-red-2.full.json" 2 2>/dev/null)" \
       || RED_VERDICT="$(printf '%s' "$UNVERIFIED" | jq -c '.attempts = 2')"
@@ -988,12 +1023,8 @@ if runs_red_then_green; then
     fail 70 "red-refused: $(printf '%s' "$RED_VERDICT" | jq -r '.reasons | join(", ")'). $(red_refusal_note "$RED_VERDICT" | tr '\n' ' ')"
   fi
 
-  RED_FILES="${AGENT_HOME}/red-files"
-  red_changed_tests "$RED_START" > "$RED_FILES" \
-    || fail 70 "The runner could not list the test files red wrote (or one has a line break in its name), so it cannot protect them."
-  RED_TESTS="$(red_test_hashes < "$RED_FILES")"
-  RED_LIST="$(tr '\0' '\n' < "$RED_FILES" | sed 's/^/- /')"
-  echo "Red wrote $(tr -cd '\0' < "$RED_FILES" | wc -c | tr -d ' ') test file(s); green may not change them." >> "$LOG"
+  RED_LIST="$(printf '%s\n' "$RED_TESTS" | sed -n 's/^[^ ]*  /- /p')"
+  echo "Red wrote $(printf '%s' "$RED_LIST" | grep -c '^- ' || true) test file(s); green may not change them." >> "$LOG"
 
   GREEN_PROMPT="${AGENT_HOME}/green.md"
   {

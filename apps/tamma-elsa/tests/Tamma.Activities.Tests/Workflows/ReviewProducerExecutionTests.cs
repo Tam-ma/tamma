@@ -186,6 +186,28 @@ public class ReviewProducerExecutionTests
         Str(output, "memberReviewsJson").Should().Contain("reviewDocumentId");
     }
 
+    [Test]
+    public async Task Router_PassesTheAuthorsProvider_ToEveryReviewerCall_SingleAndPanel()
+    {
+        // Reviews on another provider than the author (Desktop #503): the reviewer's llm-call
+        // is told which provider wrote the document, so it can try every other provider first.
+        ScriptedResponder.SetRole("architect", CanonicalApprove());
+        ScriptedResponder.SetRole("developer", CanonicalApprove());
+        ScriptedResponder.SetRole("security", CanonicalApprove());
+        var capture = new CapturingHandler();
+        await using var provider = BuildProvider(capture);
+
+        var single = RouterInput(AcceptanceRulesJson.Serialize(AcceptanceDefaults.Rules));
+        single["avoidProvider"] = "anthropic";
+        await RunAsync(provider, "document-review", single);
+        var panel = RouterInput(AcceptanceRulesJson.Serialize(ThreeRolePanelRules()));
+        panel["avoidProvider"] = "anthropic";
+        await RunAsync(provider, "document-review", panel);
+
+        ScriptedResponder.AvoidSeen.Should().HaveCount(4, "one single reviewer and three panel members")
+            .And.OnlyContain(p => p == "anthropic");
+    }
+
     // ════════════════════════════════════════════════════════════════════
     // Harness
     // ════════════════════════════════════════════════════════════════════
@@ -314,7 +336,10 @@ public class ReviewProducerExecutionTests
         private static readonly Dictionary<string, List<string>> s_scripts = new();
         private static readonly Dictionary<string, int> s_counters = new();
 
-        public static void Reset() { s_scripts.Clear(); s_counters.Clear(); }
+        public static void Reset() { s_scripts.Clear(); s_counters.Clear(); lock (AvoidSeen) AvoidSeen.Clear(); }
+
+        /// <summary>The <c>avoidProvider</c> each reviewer llm-call received.</summary>
+        public static readonly List<string?> AvoidSeen = new();
 
         public static void SetRole(string role, params string[] replies) => s_scripts[role] = replies.ToList();
 
@@ -340,7 +365,11 @@ public class ReviewProducerExecutionTests
                     new SetOutput
                     {
                         Id = "OutResponse", OutputName = new("llmResponse"),
-                        OutputValue = new(ctx => (object)ScriptedResponder.ForRole(ctx.GetInput<string>("agentRole") ?? "")),
+                        OutputValue = new(ctx =>
+                        {
+                            lock (ScriptedResponder.AvoidSeen) ScriptedResponder.AvoidSeen.Add(ctx.GetInput<string>("avoidProvider"));
+                            return (object)ScriptedResponder.ForRole(ctx.GetInput<string>("agentRole") ?? "");
+                        }),
                     },
                 },
             };

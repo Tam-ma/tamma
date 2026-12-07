@@ -70,7 +70,7 @@ EOF
 chmod +x "${WORK}/bin/npm" "${WORK}/bin/claude"
 
 # A remote whose main has code and an older test (an earlier task's).
-git init -q --bare "${WORK}/remote.git"
+git init -q --bare -b main "${WORK}/remote.git"
 git init -q -b main "${WORK}/seed"
 (
   cd "${WORK}/seed" || exit 1

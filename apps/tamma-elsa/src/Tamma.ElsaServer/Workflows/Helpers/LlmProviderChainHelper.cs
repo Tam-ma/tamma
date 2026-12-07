@@ -69,4 +69,17 @@ public static class LlmProviderChainHelper
             .ToList();
         return cleaned.Count > 0 ? cleaned : null;
     }
+
+    /// <summary>
+    /// Reviews on another provider than the author (port of Desktop #503: "a review never goes back
+    /// to the provider that produced the work"). Moves <paramref name="avoid"/> to the end of the
+    /// chain, so every other enabled provider is tried first and the author's provider is only a
+    /// fallback. The chain is unchanged when <paramref name="avoid"/> is blank or not in it.
+    /// </summary>
+    public static List<string> PreferOtherThan(IReadOnlyList<string> chain, string? avoid)
+    {
+        if (string.IsNullOrWhiteSpace(avoid)) return chain.ToList();
+        var others = chain.Where(p => !string.Equals(p, avoid, StringComparison.OrdinalIgnoreCase)).ToList();
+        return others.Concat(chain.Where(p => string.Equals(p, avoid, StringComparison.OrdinalIgnoreCase))).ToList();
+    }
 }

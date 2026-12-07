@@ -291,6 +291,19 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_DropsTheMeasuredTestsAndCheck_OfAnotherSessionsResult()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_other"",
+            ""commit_sha"": ""abc"", ""tests"": [{ ""phase"": ""green"", ""source"": ""report"", ""counts"": { ""passed"": 1 },
+            ""passed"": [""A.B""], ""tail"": """" }],
+            ""test_check"": { ""red"": { ""outcome"": ""passed"", ""attempts"": 1 }, ""green"": { ""outcome"": ""passed"", ""failing"": [] } } }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.AgentSuccess.Should().BeFalse();
+        result.Tests.Should().BeNull("another session's measurements must not be recorded under this one");
+        result.TestCheck.Should().BeNull("another session's checks must not be recorded under this one");
+    }
+
+    [Test]
     public async Task Aggregate_RemovesCredentialShapes_FromTheReview_ButKeepsTheReportExact()
     {
         const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";

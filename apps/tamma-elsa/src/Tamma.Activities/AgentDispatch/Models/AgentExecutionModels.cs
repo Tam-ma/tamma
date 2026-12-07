@@ -308,22 +308,6 @@ public sealed record AgentGreenCheck(
     public static readonly IReadOnlyList<string> Outcomes = new[] { "passed", "failed", "unverified" };
 }
 
-/// <summary>The events a coding run's tests are recorded as, tagged like the run's wait events.</summary>
-public static class AgentRunTestEventTypes
-{
-    /// <summary>The runner measured the project's tests for one phase of a coding run (<c>data.phase</c>).</summary>
-    public const string Measured = "AGENT_RUN.TESTS.MEASURED";
-
-    /// <summary>The runner's red and green checks. Status <c>error</c> for a refused red or failed green, <c>partial</c> when unverified.</summary>
-    public const string Checked = "AGENT_RUN.TESTS.CHECKED";
-
-    /// <summary>The event status for a check: refused or failed is an error; unverified is partial, never success.</summary>
-    public static string StatusFor(AgentTestCheck check)
-        => check.Red?.Outcome == "refused" || check.Green?.Outcome == "failed" ? "error"
-            : check.Red?.Outcome == "passed" && check.Green?.Outcome is null or "passed" ? "success"
-            : "partial";
-}
-
 /// <summary>
 /// One runner phase and how long it took (result.json <c>phases</c>, runner 1.11.0+). The
 /// phases are <see cref="Names"/>, in that order; a skipped step has no entry. The agent runs
