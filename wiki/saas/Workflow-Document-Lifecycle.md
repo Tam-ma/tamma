@@ -47,6 +47,15 @@ See [How work documents are reviewed](Document-Lifecycle) for the idea behind it
 
 Defaults (`apps/tamma-elsa/src/Tamma.Core/Documents/Policy/AcceptanceDefaults.cs:36`): 2 repair attempts, 2 revision rounds, ambiguity threshold 0.7.
 
+## The reviewer avoids the author's provider
+
+A review never goes back to the provider that produced the work when another one can do it (port of Desktop #503).
+
+- The lifecycle passes the provider that wrote the draft under review to `document-review` as `avoidProvider`: `providerUsed` from the last produce, repair or revise `llm-call` that returned a draft. A draft loaded on re-entry has no known author, so nothing is avoided and nothing is recorded for its review. A custom review workflow (`reviewWorkflowDefinitionId`) gets `avoidProvider` too and must pass it on to use it. `document-review` passes it to the single reviewer or to every panel member, and each reviewer's `llm-call` gets it too.
+- That `llm-call` moves the author's provider to the end of its provider chain. The chain is the reviewer role's provider chain (its agent config, then `Llm:DefaultProviderChain`, filtered by the allowlist). It is not yet narrowed to the providers the tenant has set up: a provider in the chain without the tenant's key fails and the next one is tried. Every other provider is tried first, and the author's provider is used only when no other one is in the chain or every other one failed.
+- Each reviewer call writes `REVIEW.REVIEWER_PROVIDER.RECORDED`: `authorProvider`, `reviewerProvider`, `providerChain`, `independent`, `sameProviderFallback`, `reviewFailed` and `otherProviderInChain`. A review on the author's provider is a `warning` row; a review where every provider failed is an `error` row. `providerChain` is the order the chain is tried from, not the providers actually called.
+- Code reviews on the Actions runner use a different model rather than a different provider, because the runner has one provider today. See [Code Review Panel](Workflow-Code-Review-Panel).
+
 ## Inputs
 
 | Input | Type | Description |
