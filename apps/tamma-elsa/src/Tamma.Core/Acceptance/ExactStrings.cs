@@ -1,0 +1,225 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
+
+namespace Tamma.Core.Acceptance;
+
+/// <summary>A quoted string a check-list entry asks the program to show, exactly as written.</summary>
+/// <param name="Id">The entry id plus its number in the entry: <c>ASK-3.1</c>.</param>
+/// <param name="Item">The check-list entry (<c>AC-n</c> or <c>ASK-n</c>).</param>
+/// <param name="Text">The string, as the person wrote it.</param>
+public sealed record ExactString(string Id, string Item, string Text);
+
+/// <summary>
+/// Exact strings need runtime evidence (port of tamma-desktop #574, round 5). A quoted string
+/// that an acceptance criterion or an asked item tells the program to show, print, return or
+/// otherwise produce is sent to final acceptance's verify run. There the runner changes the
+/// literal in the added code at three points, one at a time, and a test that passed before
+/// must fail each time. A string it did not prove is a gap ("Not shown exact"), whatever the
+/// verifier said. The strings are picked from the request text, never from the source.
+/// </summary>
+public static class ExactStrings
+{
+    /// <summary>Longest string checked character for character.</summary>
+    public const int MaxChars = 200;
+
+    /// <summary>The runner's outcome for a string it proved.</summary>
+    public const string Proven = "proven";
+
+    // "…", “…” or `…`; a quote may wrap onto one more line.
+    private static readonly Regex Quote = new("\"([^\"\\n]+(?:\\n[^\"\\n]+)?)\"|“([^”]+)”|`([^`\\n]+)`", RegexOptions.CultureInvariant);
+
+    private static readonly Regex OutputVerb = new(
+        @"\b(show|shows|showing|shown|display|displays|displaying|print|prints|printing|say|says|saying|read|reads|reading|"
+        + @"output|outputs|outputting|render|renders|rendering|format|formats|formatting|label|labels|message|messages|"
+        + @"title|titles|reply|replies|replying|respond|responds|responding|return|returns|returning|produce|produces|producing|emit|emits|emitting)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // Verbs that may be output, when they come before the string.
+    private static readonly Regex MaybeOutputVerb = new(
+        @"\b(put|puts|write|writes|writing|written|log|logs|logging|send|sends|sending|echo|echoes|alert|alerts|notify|notifies|warn|warns|toast|announce|announces)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    // A string named before a passive output verb: "… is shown".
+    private static readonly Regex PassiveAfter = new(
+        @"^\s*(is|are|be|gets?)\s+(shown|displayed|printed|returned|rendered|output|written|logged)\b",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex Exactly = new(@"\bexactly\b|\bverbatim\b|character for character", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly Regex ClauseTurn = new(@", |; |: |\s(and|but|now|then|while|whereas|so)\s", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static readonly HashSet<string> Negations = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "not", "no", "never", "don't", "dont", "doesn't", "mustn't", "shouldn't", "cannot", "can't", "won't", "without",
+    };
+
+    /// <summary>The quoted strings in <paramref name="text"/> that it asks the program to show, in order.</summary>
+    public static IReadOnlyList<string> ToShow(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return Array.Empty<string>();
+        var quotes = Quote.Matches(text).Cast<Match>().ToList();
+        if (quotes.Count == 0) return Array.Empty<string>();
+
+        // Quotes become placeholders, so their own punctuation turns no clause or sentence.
+        var masked = new System.Text.StringBuilder();
+        var at = new List<(int Start, int End)>();
+        var last = 0;
+        foreach (var q in quotes)
+        {
+            masked.Append(text, last, q.Index - last);
+            var start = masked.Length;
+            masked.Append('\u0001');
+            at.Add((start, masked.Length));
+            last = q.Index + q.Length;
+        }
+        masked.Append(text, last, text.Length - last);
+        var m = masked.ToString().Replace('’', '\'');
+
+        var shown = new List<string>();
+        for (var k = 0; k < quotes.Count; k++)
+        {
+            var (start, end) = at[k];
+            var sentenceStart = SentenceStart(m, start);
+            var sentenceEnd = SentenceEnd(m, end);
+            var sentence = m[sentenceStart..sentenceEnd];
+            var before = m[sentenceStart..start];
+            var turns = ClauseTurn.Matches(before).Cast<Match>().ToList();
+            var clause = turns.Count == 0 ? before : before[(turns[^1].Index + turns[^1].Length)..];
+            var after = m[end..sentenceEnd];
+            var afterTurn = ClauseTurn.Match(after);
+            var afterClause = afterTurn.Success ? after[..afterTurn.Index] : after;
+
+            var verb = OutputVerb.Matches(clause).Cast<Match>().LastOrDefault()
+                ?? MaybeOutputVerb.Matches(clause).Cast<Match>().LastOrDefault();
+            var gated = verb is not null && !Negated(clause, verb.Index)
+                || PassiveAfter.IsMatch(afterClause) && !Negated(afterClause, afterClause.Length)
+                || Exactly.IsMatch(sentence) && !Negated(clause, clause.Length);
+            if (gated)
+            {
+                var q = quotes[k];
+                shown.Add(q.Groups[1].Success ? q.Groups[1].Value : q.Groups[2].Success ? q.Groups[2].Value : q.Groups[3].Value);
+            }
+        }
+        return shown;
+    }
+
+    /// <summary>The gated strings of every check-list entry, numbered per entry; longer ones are left out.</summary>
+    public static IReadOnlyList<ExactString> FromCheckList(IReadOnlyList<(string Id, string Text)> checkList)
+        => checkList.SelectMany(c => ToShow(c.Text)
+                .Where(s => s.Length <= MaxChars)
+                .Select((s, i) => new ExactString($"{c.Id}.{i + 1}", c.Id, s)))
+            .ToList();
+
+    /// <summary>
+    /// The verify run's plan with <c>exactStrings</c> (<c>[{id, item, text}]</c>) added for the
+    /// runner. Unchanged when there are none or the plan is not a JSON object.
+    /// </summary>
+    public static string PlanWith(string? planJson, IReadOnlyList<ExactString> strings)
+    {
+        var plan = string.IsNullOrWhiteSpace(planJson) ? "{}" : planJson;
+        if (strings.Count == 0) return plan;
+        try
+        {
+            if (JsonNode.Parse(plan) is not JsonObject root) return plan;
+            root["exactStrings"] = new JsonArray(strings
+                .Select(s => (JsonNode)new JsonObject { ["id"] = s.Id, ["item"] = s.Item, ["text"] = s.Text })
+                .ToArray());
+            return root.ToJsonString();
+        }
+        catch (JsonException)
+        {
+            return plan;
+        }
+    }
+
+    /// <summary>
+    /// The verifier's results with each entry holding a string the runner did not prove made
+    /// <c>unmet</c>, saying why. <paramref name="checkJson"/> is the runner's
+    /// <c>exact_check</c> (<c>[{id, outcome}]</c>); a string it does not list is not proven.
+    /// </summary>
+    public static IReadOnlyList<CriterionResult> Apply(
+        IReadOnlyList<CriterionResult> results, IReadOnlyList<ExactString> strings, string? checkJson)
+    {
+        if (strings.Count == 0) return results;
+        var outcomes = ReadOutcomes(checkJson);
+        var notShown = strings
+            .Where(s => !(outcomes.TryGetValue(s.Id, out var o) && o == Proven))
+            .GroupBy(s => s.Item, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => string.Join(" ", g.Select(s =>
+                $"Not shown exact: add an enabled test that asserts the produced output equals or contains {s.Item}'s \"{s.Text}\" written literally ({Why(outcomes.GetValueOrDefault(s.Id))}).")),
+                StringComparer.Ordinal);
+        return results
+            .Select(r => notShown.TryGetValue(r.Id, out var evidence) ? new CriterionResult(r.Id, FinalAcceptance.Unmet, evidence) : r)
+            .ToList();
+    }
+
+    private static string Why(string? outcome) => outcome switch
+    {
+        "not_proven" => "the runner changed the literal and a test that passes did not fail each time",
+        "no_literal" => "it is not written literally in the code the change added",
+        "baseline_failing" => "the tests failed before any change, so nothing could be shown",
+        "not_measured" => "the tests could not be run",
+        _ => "the runner did not report on it",
+    };
+
+    private static Dictionary<string, string> ReadOutcomes(string? checkJson)
+    {
+        var outcomes = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(checkJson)) return outcomes;
+        try
+        {
+            using var doc = JsonDocument.Parse(checkJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return outcomes;
+            foreach (var e in doc.RootElement.EnumerateArray())
+                if (e.ValueKind == JsonValueKind.Object
+                    && e.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+                    && e.TryGetProperty("outcome", out var o) && o.ValueKind == JsonValueKind.String)
+                    outcomes[id.GetString()!] = o.GetString()!;
+        }
+        catch (JsonException)
+        {
+            outcomes.Clear();
+        }
+        return outcomes;
+    }
+
+    // A negation in the three words before the verb (or the clause's end) rules it out.
+    private static bool Negated(string clause, int verbIndex)
+    {
+        var words = clause[..verbIndex].Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        return words.TakeLast(3).Any(w => Negations.Contains(w.Trim(',', '.', ';', ':')));
+    }
+
+    // A sentence ends at . ! ? before a space, or at a line break that does not follow a
+    // lead-in colon (so "…like this:\n\n`X`" stays one sentence).
+    private static int SentenceStart(string text, int index)
+    {
+        for (var i = index - 1; i >= 0; i--)
+        {
+            if (text[i] == '\n' && !AfterColon(text, i)) return i + 1;
+            if (text[i] is '.' or '!' or '?' && i + 1 < text.Length && char.IsWhiteSpace(text[i + 1])) return i + 1;
+        }
+        return 0;
+    }
+
+    private static int SentenceEnd(string text, int index)
+    {
+        for (var i = index; i < text.Length; i++)
+        {
+            if (text[i] == '\n' && !AfterColon(text, i)) return i;
+            if (text[i] is '.' or '!' or '?' && (i + 1 == text.Length || char.IsWhiteSpace(text[i + 1]))) return i;
+        }
+        return text.Length;
+    }
+
+    private static bool AfterColon(string text, int newline)
+    {
+        for (var i = newline - 1; i >= 0; i--)
+        {
+            if (char.IsWhiteSpace(text[i])) continue;
+            return text[i] == ':';
+        }
+        return false;
+    }
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.15.0
+# tamma-runner-version: 1.16.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -22,7 +22,8 @@ set -euo pipefail
 TAMMA_DIR="${TAMMA_DIR:-.tamma}"
 LOG="${TAMMA_DIR}/agent.log"
 mkdir -p "$TAMMA_DIR"
-: > "$LOG"
+# The exact-string check runs after the agent and adds to its log.
+[ "${1:-}" = "--exact-check" ] || : > "$LOG"
 
 fail() {
   # $1 = exit code, $2 = reason. The reason is what Tamma shows the user, so it
@@ -385,6 +386,18 @@ print(json.dumps({
 PY
 }
 
+# SCRUB: "-u <name>" for every variable whose name says it is a secret (the
+# same rule as the result's redaction), so commands from the branch never get one.
+set_scrub() {
+  local name
+  SCRUB=()
+  while IFS= read -r name; do
+    case "$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')" in
+      *KEY*|*TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*CREDENTIAL*) SCRUB+=(-u "$name") ;;
+    esac
+  done < <(compgen -e)
+}
+
 # Run the project's tests and print one JSON line for phase $1 (names capped).
 # The full, uncapped result is kept in $AGENT_HOME/tests-<key>.full.json for the
 # red and green checks. $3 = the key (default: the phase).
@@ -392,7 +405,7 @@ PY
 # every variable whose name says it is a secret is removed (the same rule as
 # the result's redaction). Best effort: a measurement never fails the run.
 measure_tests() {
-  local phase="$1" key="${3:-$1}" plan fmt cmd out log tailf scrub=() name code=0 timed_out=false parsed full
+  local phase="$1" key="${3:-$1}" plan fmt cmd out log tailf code=0 timed_out=false parsed full
   full="${AGENT_HOME}/tests-${key}.full.json"
   if ! plan="$(test_plan "$2")"; then
     echo "Tests (${phase}): no test command found or configured; not measured." >> "$LOG"
@@ -409,20 +422,16 @@ measure_tests() {
   tailf="${AGENT_HOME}/tests-${key}.tail"
   rm -rf "$out" "$log" "$tailf" "$full"
   [ "$fmt" != trx ] || mkdir -p "$out"
-  while IFS= read -r name; do
-    case "$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')" in
-      *KEY*|*TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*CREDENTIAL*) scrub+=(-u "$name") ;;
-    esac
-  done < <(compgen -e)
+  set_scrub
   echo "Tests (${phase}): running the project's tests (${fmt})." >> "$LOG"
   set +e
   # A test run that ignores the stop signal is killed 10 seconds later.
   if command -v timeout >/dev/null 2>&1; then
-    env ${scrub[@]+"${scrub[@]}"} TAMMA_TEST_REPORT="$out" timeout -k 10 "$TEST_TIMEOUT_SECONDS" bash -c -- "$cmd" > "$log" 2>&1 < /dev/null
+    env ${SCRUB[@]+"${SCRUB[@]}"} TAMMA_TEST_REPORT="$out" timeout -k 10 "$TEST_TIMEOUT_SECONDS" bash -c -- "$cmd" > "$log" 2>&1 < /dev/null
     code=$?
     case "$code" in 124|137) timed_out=true ;; esac
   else
-    env ${scrub[@]+"${scrub[@]}"} TAMMA_TEST_REPORT="$out" bash -c -- "$cmd" > "$log" 2>&1 < /dev/null
+    env ${SCRUB[@]+"${SCRUB[@]}"} TAMMA_TEST_REPORT="$out" bash -c -- "$cmd" > "$log" 2>&1 < /dev/null
     code=$?
   fi
   set -e
@@ -577,6 +586,248 @@ restore_red_work() {
   { git reset -q --hard && git clean -fdq -e "/${TAMMA_DIR}/" && git stash pop -q; } >/dev/null 2>&1 || return 1
   BASELINE_STASH=""
 }
+
+# ── Exact strings (port of tamma-desktop #574, round 5) ────────────────────
+# Final acceptance sends the quoted strings the request asks the program to
+# show exactly as written (plan.json "exactStrings": [{id, item, text}]). The
+# verifier only reads the change, so the runner shows each string at runtime.
+# This runs after the review, in its own step that holds no secret
+# (tamma-agent.yml "Check exact strings"), because it runs the branch's code.
+# The runner finds the string written literally in the lines the change added
+# outside test files. It changes one character of it at three points (the
+# first, the last and one inside: the first inner space, else the first inner
+# symbol, else the middle), one at a time, and runs the project's tests each
+# time. A test that passed before any change must fail each time. One place with
+# every point caught proves the string; up to three places are tried. The file
+# is put back after each run.
+# Outcomes: proven, not_proven, no_literal (not written in the added code),
+# baseline_failing (no test passed before any change), not_measured (the tests
+# could not be run). The result goes to EXACT_CHECK_FILE for collect-results.sh
+# ("exact_check"). It never holds the strings, only their ids.
+EXACT_CHECK_FILE="${TAMMA_EXACT_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-exact-check.json}}"
+MAX_EXACT_PLACES=3
+MAX_EXACT_NAMES=20
+# The file being changed and its saved copy, so an exit puts it back.
+EXACT_FILE=""
+EXACT_SAVED=""
+
+now_ms() {
+  local d
+  d="$(date +%s%3N)"
+  case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac
+  printf '%s' "$d"
+}
+
+exact_put_back() {
+  [ -n "$EXACT_FILE" ] || return 0
+  cp -p "$EXACT_SAVED" "$EXACT_FILE" 2>/dev/null || return 1
+  EXACT_FILE=""
+}
+
+# exact_helper places <base> <text-file> <paths-file>: every place the text is
+#   written in a line the change added (paths NUL-separated), as JSON
+#   [[path, line, column], ...]; columns count characters.
+# exact_helper points <text-file>: "<name> <offset>" for each point.
+# exact_helper mutate <path> <line> <column>: change that one character.
+exact_helper() {
+  python3 -I -B - "$@" <<'PY'
+import json, re, subprocess, sys
+
+def read(path):
+    with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
+        return f.read()
+
+mode = sys.argv[1]
+if mode == "places":
+    base, text = sys.argv[2], read(sys.argv[3])
+    found = []
+    for path in [p for p in read(sys.argv[4]).split("\0") if p]:
+        diff = subprocess.run(["git", "diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", base, "HEAD", "--", path],
+                              capture_output=True).stdout.decode("utf-8", "surrogateescape")
+        added = set()
+        for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
+            start = int(m.group(1))
+            added.update(range(start, start + int(m.group(2) or "1")))
+        if not added:
+            continue
+        lines = read(path).split("\n")
+        for n in sorted(added):
+            if n - 1 < len(lines):
+                i = lines[n - 1].find(text)
+                while i >= 0:
+                    found.append([path, n, i])
+                    i = lines[n - 1].find(text, i + 1)
+    print(json.dumps(found))
+elif mode == "points":
+    t = read(sys.argv[2])
+    n = len(t)
+    points = [("first", 0)]
+    if n > 1:
+        points.append(("last", n - 1))
+    if n > 2:
+        inner = next((i for i in range(1, n - 1) if t[i] == " "), None)
+        if inner is None:
+            inner = next((i for i in range(1, n - 1) if not t[i].isalnum()), None)
+        points.append(("inner", n // 2 if inner is None else inner))
+    for name, i in points:
+        print(name, i)
+elif mode == "mutate":
+    path, n, col = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
+    lines = read(path).split("\n")
+    line = lines[n - 1]
+    c = line[col]
+    if c in "0123456789":
+        r = str((int(c) + 1) % 10)
+    elif c.isalpha():
+        r = c.swapcase() if len(c.swapcase()) == 1 and c.swapcase() != c else ("y" if c == "x" else "x")
+    elif c == " ":
+        r = "_"
+    else:
+        r = "@" if c == "#" else "#"
+    lines[n - 1] = line[:col] + r + line[col + 1:]
+    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
+        f.write("\n".join(lines))
+PY
+}
+
+# Install the project's dependencies so its tests can run: .tamma/config.json
+# "installCommand" at commit $1, else the JavaScript lockfile (only when
+# node_modules is missing). Other ecosystems fetch what they need when the
+# tests build. Best effort: a failed install shows in the baseline.
+exact_install() {
+  local cmd
+  cmd="$(git show "${1}:${TAMMA_DIR}/config.json" 2>/dev/null | jq -r '.installCommand // empty | strings' 2>/dev/null || true)"
+  if [ -z "$cmd" ] && [ -f package.json ] && [ ! -d node_modules ]; then
+    if [ -f pnpm-lock.yaml ]; then cmd='corepack pnpm install --frozen-lockfile'
+    elif [ -f yarn.lock ]; then cmd='corepack yarn install --frozen-lockfile'
+    elif [ -f package-lock.json ]; then cmd='npm ci'
+    fi
+  fi
+  [ -n "$cmd" ] || return 0
+  case "$cmd" in *$'\n'*) return 0 ;; esac
+  set_scrub
+  echo "Exact strings: installing the project's dependencies." >> "$LOG"
+  if command -v timeout >/dev/null 2>&1; then
+    env ${SCRUB[@]+"${SCRUB[@]}"} timeout -k 10 "$TEST_TIMEOUT_SECONDS" bash -c -- "$cmd" >> "$LOG" 2>&1 < /dev/null \
+      || echo "Exact strings: the install failed." >> "$LOG"
+  else
+    env ${SCRUB[@]+"${SCRUB[@]}"} bash -c -- "$cmd" >> "$LOG" 2>&1 < /dev/null \
+      || echo "Exact strings: the install failed." >> "$LOG"
+  fi
+}
+
+# One string's entry. $1 = id, $2 = outcome, $3 = places tried, $4 = cap hit,
+# $5 = the runs file (JSON lines).
+exact_entry() {
+  jq -cn --arg id "$1" --arg outcome "$2" --argjson places "$3" --argjson cap "$4" --slurpfile runs "$5" \
+    '{id: $id, outcome: $outcome, places: $places, cap_hit: $cap, runs: $runs}' >> "${AGENT_HOME}/exact-entries"
+}
+
+exact_check() {
+  local plan="${TAMMA_DIR}/plan.json" count base_branch base="" baseline="" i id places found tried cap
+  local p file line col point off start caught proven outcome runs textf pathsf f
+  [ -n "$EXACT_CHECK_FILE" ] || return 0
+  rm -f "$EXACT_CHECK_FILE"
+  count="$(jq -r '.exactStrings // [] | if type == "array" then length else 0 end' "$plan" 2>/dev/null)" || count=0
+  case "$count" in (''|*[!0-9]*) count=0 ;; esac
+  [ "$count" -gt 0 ] || return 0
+  echo "Exact strings: ${count} to show at runtime." >> "$LOG"
+  textf="${AGENT_HOME}/exact-text"
+  pathsf="${AGENT_HOME}/exact-paths"
+  runs="${AGENT_HOME}/exact-runs"
+  EXACT_SAVED="${AGENT_HOME}/exact-saved"
+  : > "${AGENT_HOME}/exact-entries"
+  : > "$pathsf"
+  base_branch="$(jq -r '.baseBranch // empty | strings' "$plan" 2>/dev/null || true)"
+  [ -z "$base_branch" ] || base="$(git merge-base "origin/${base_branch}" HEAD 2>/dev/null || true)"
+  if [ -n "$base" ]; then
+    while IFS= read -r -d '' f; do
+      case "$f" in "${TAMMA_DIR}/"*) continue ;; esac
+      is_test_path "$f" || printf '%s\0' "$f" >> "$pathsf"
+    done < <(git diff --name-only -z --no-renames --diff-filter=AM "$base" HEAD 2>/dev/null)
+  fi
+  for ((i = 0; i < count; i++)); do
+    : > "$runs"
+    id="$(jq -r --argjson i "$i" '.exactStrings[$i].id // "" | tostring' "$plan")"
+    jq -j --argjson i "$i" '.exactStrings[$i].text // "" | tostring' "$plan" > "$textf"
+    if [ -z "$base" ] || ! command -v python3 >/dev/null 2>&1; then
+      exact_entry "$id" not_measured 0 false "$runs"
+      continue
+    fi
+    places='[]'
+    if [ -s "$textf" ]; then
+      places="$(exact_helper places "$base" "$textf" "$pathsf" 2>/dev/null)" || places='[]'
+    fi
+    found="$(printf '%s' "$places" | jq 'length' 2>/dev/null)" || found=0
+    case "$found" in (''|*[!0-9]*) found=0 ;; esac
+    if [ "$found" -eq 0 ]; then
+      exact_entry "$id" no_literal 0 false "$runs"
+      continue
+    fi
+    tried=$(( found < MAX_EXACT_PLACES ? found : MAX_EXACT_PLACES ))
+    cap=false
+    [ "$found" -le "$MAX_EXACT_PLACES" ] || cap=true
+    # The tests before any change, measured once.
+    if [ -z "$baseline" ]; then
+      exact_install "$base"
+      measure_tests exact-base "$base" exact-base > /dev/null
+      baseline="$(jq -r 'if .source == "none" or .timed_out == true then "not_measured"
+        elif (.counts.passed // 0) > 0 then "ok"
+        elif (.counts.failed // 0) > 0 then "baseline_failing" else "not_measured" end' \
+        "${AGENT_HOME}/tests-exact-base.full.json" 2>/dev/null)" || baseline=not_measured
+      [ -n "$baseline" ] || baseline=not_measured
+    fi
+    if [ "$baseline" != ok ]; then
+      exact_entry "$id" "$baseline" "$tried" "$cap" "$runs"
+      continue
+    fi
+    proven=false
+    for ((p = 0; p < tried; p++)); do
+      file="$(printf '%s' "$places" | jq -r --argjson p "$p" '.[$p][0]')"
+      line="$(printf '%s' "$places" | jq -r --argjson p "$p" '.[$p][1]')"
+      col="$(printf '%s' "$places" | jq -r --argjson p "$p" '.[$p][2]')"
+      proven=true
+      while read -r point off; do
+        start="$(now_ms)"
+        cp -p "$file" "$EXACT_SAVED" || { proven=false; break; }
+        EXACT_FILE="$file"
+        if exact_helper mutate "$file" "$line" "$(( col + off ))" 2>/dev/null; then
+          measure_tests exact-run "$base" exact-run > /dev/null
+        else
+          printf '{"source":"none"}' > "${AGENT_HOME}/tests-exact-run.full.json"
+        fi
+        exact_put_back || { echo "Exact strings: the runner could not put ${file} back." >> "$LOG"; return 1; }
+        caught="$(jq -cn --slurpfile b "${AGENT_HOME}/tests-exact-base.full.json" --slurpfile r "${AGENT_HOME}/tests-exact-run.full.json" \
+          --argjson place "$(( p + 1 ))" --arg point "$point" --argjson ms "$(( $(now_ms) - start ))" --argjson cap "$MAX_EXACT_NAMES" '
+          (($b[0].passed // []) | map({(.): true}) | add // {}) as $passed
+          | ($r[0] // {}) as $run
+          | [($run.failed // [])[] | select($passed[.] == true)] as $failing
+          | {place: $place, point: $point,
+             caught: ($run.source != "none" and $run.timed_out != true and ($failing | length) > 0),
+             failing_count: ($failing | length), failing: [$failing[0:$cap][] | .[0:200]], ms: $ms}' 2>/dev/null)" \
+          || caught='{"caught":false}'
+        printf '%s\n' "$caught" >> "$runs"
+        [ "$(printf '%s' "$caught" | jq -r '.caught')" = true ] || { proven=false; break; }
+      done < <(exact_helper points "$textf")
+      [ "$proven" = false ] || break
+    done
+    outcome=not_proven
+    [ "$proven" = false ] || outcome=proven
+    echo "Exact strings: ${id} ${outcome}." >> "$LOG"
+    exact_entry "$id" "$outcome" "$tried" "$cap" "$runs"
+  done
+  jq -cs '.' "${AGENT_HOME}/exact-entries" > "$EXACT_CHECK_FILE"
+}
+
+# Run by tamma-agent.yml "Check exact strings", after a review, with no secret
+# in the step's environment:
+#   run-claude-code.sh --exact-check
+if [ "${1:-}" = "--exact-check" ]; then
+  AGENT_HOME="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-exact.XXXXXX")" || exit 0
+  trap 'exact_put_back || true; rm -rf "$AGENT_HOME"' EXIT
+  exact_check || echo "Exact strings: the check stopped early." >> "$LOG"
+  exit 0
+fi
 
 # Test seams (tests/test-reports.test.sh):
 #   run-claude-code.sh --test-plan                         (in a checkout: "<format>\t<command>" from HEAD)

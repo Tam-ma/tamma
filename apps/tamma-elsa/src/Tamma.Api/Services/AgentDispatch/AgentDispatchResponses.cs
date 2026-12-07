@@ -126,6 +126,9 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     /// <summary>The runner's red and green checks (runner 1.15.0+); null when not reported.</summary>
     public Tamma.Activities.AgentDispatch.Models.AgentTestCheck? TestCheck { get; init; }
 
+    /// <summary>Whether each exact string was shown at runtime (runner 1.16.0+); null when not reported.</summary>
+    public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentExactCheck>? ExactCheck { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }

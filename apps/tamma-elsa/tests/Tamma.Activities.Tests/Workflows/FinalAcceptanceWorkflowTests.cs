@@ -45,6 +45,14 @@ public class FinalAcceptanceWorkflowTests
     }
 
     [Test]
+    public void TheVerifyRun_ReturnsTheRunnersExactStringCheck()
+    {
+        var f = Build(new FinalAcceptanceWorkflow());
+        var run = f.Activities.OfType<WaitForAgentRunActivity>().Single(a => a.Id == "VerifyAcceptanceRun");
+        run.ExactCheckJson.Should().NotBeNull("a string the runner did not prove is a gap, so its check must be read");
+    }
+
+    [Test]
     public void ATrackerWriteFailure_IsAnError()
     {
         var f = Build(new FinalAcceptanceWorkflow());

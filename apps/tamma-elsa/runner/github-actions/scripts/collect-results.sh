@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.15.0
+# tamma-runner-version: 1.16.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -29,7 +29,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check exact_check"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -76,7 +76,7 @@ phases_json() {
   head -c 4096 "$PHASES_FILE" | awk -v end="$1" '
     BEGIN { n = 0; ok = 1 }
     {
-      if ($0 !~ /^(setup|prepare|agent|scan|push|collect) [0-9]+$/ || length($2) < 10 || length($2) > 16) { ok = 0; next }
+      if ($0 !~ /^(setup|prepare|agent|exact|scan|push|collect) [0-9]+$/ || length($2) < 10 || length($2) > 16) { ok = 0; next }
       n++; name[n] = $1; at[n] = $2 + 0
       if (n > 1 && at[n] < at[n - 1]) ok = 0
     }
@@ -393,6 +393,36 @@ TEST_CHECK_JSON="$(test_check_json 2>/dev/null)" || TEST_CHECK_JSON=null
 case "$TEST_CHECK_JSON" in null|'{'*'}') ;; *) TEST_CHECK_JSON=null ;; esac
 printf '%s' "$TEST_CHECK_JSON" > "${INPUT_DIR}/test_check.json"
 
+# ── Exact strings (run-claude-code.sh --exact-check, review runs) ─────────
+# $RUNNER_TEMP/tamma-exact-check.json: one entry per string id, with its
+# outcome word and the runs that changed it. Only the known words, ids shaped
+# like AC-1.1, at most 3 places and 9 runs, and at most 20 names of at most 200
+# characters per run get through; anything else is null. Withheld with the
+# workspace details. The tests run the branch's code, so it is advisory.
+EXACT_CHECK_FILE="${TAMMA_EXACT_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-exact-check.json}}"
+exact_check_json() {
+  [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -n "$EXACT_CHECK_FILE" ] && [ -f "$EXACT_CHECK_FILE" ] && [ ! -L "$EXACT_CHECK_FILE" ] \
+    || { printf 'null'; return; }
+  # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+  head -c 1048576 "$EXACT_CHECK_FILE" | jq -cs '
+    def count($max): if type == "number" and . >= 0 and . <= $max and . == floor then . else 0 end;
+    def word($allowed): . as $v | if type == "string" and any($allowed[]; . == $v) then . else null end;
+    if length != 1 or (.[0] | type) != "array" then null else
+      [ .[0][] | select(type == "object" and (.id | type) == "string" and (.id | test("^[A-Za-z]{1,16}-[0-9]{1,6}[.][0-9]{1,4}$")))
+        | ((.outcome | word(["proven", "not_proven", "no_literal", "baseline_failing", "not_measured"])) // "not_measured") as $outcome
+        | { id, outcome: $outcome, places: (.places | count(3)), cap_hit: (.cap_hit == true),
+            runs: [ (if (.runs | type) == "array" then .runs else [] end)[] | select(type == "object")
+              | { place: (.place | count(3)), point: (.point | word(["first", "last", "inner"])),
+                  caught: (.caught == true), failing_count: (.failing_count | count(1000000)),
+                  failing: (if (.failing | type) == "array" then [.failing[] | strings | .[0:200]][0:20] else [] end),
+                  ms: (.ms | count(86400000)) } ][0:9] } ]
+      | .[0:50]
+    end'
+}
+EXACT_CHECK_JSON="$(exact_check_json 2>/dev/null)" || EXACT_CHECK_JSON=null
+case "$EXACT_CHECK_JSON" in null|'['*']') ;; *) EXACT_CHECK_JSON=null ;; esac
+printf '%s' "$EXACT_CHECK_JSON" > "${INPUT_DIR}/exact_check.json"
+
 # ── Emit ───────────────────────────────────────────────────────────────────
 if command -v jq >/dev/null 2>&1; then
   # jq owns all escaping: every text value is untrusted (agent output, branch
@@ -423,6 +453,7 @@ if command -v jq >/dev/null 2>&1; then
     --argjson phases "$PHASES_JSON" \
     --slurpfile tests "${INPUT_DIR}/tests.json" \
     --slurpfile test_check "${INPUT_DIR}/test_check.json" \
+    --slurpfile exact_check "${INPUT_DIR}/exact_check.json" \
     --rawfile agent_model "${INPUT_DIR}/agent_model" \
     '{
       success: $success,
@@ -457,7 +488,8 @@ if command -v jq >/dev/null 2>&1; then
       phases: $phases,
       agent_model: (if $agent_model == "" then null else $agent_model end),
       tests: $tests[0],
-      test_check: $test_check[0]
+      test_check: $test_check[0],
+      exact_check: $exact_check[0]
     }' > "${RESULT_PATH}.raw"
 
   # ── Redaction ────────────────────────────────────────────────────────────
@@ -492,7 +524,7 @@ if command -v jq >/dev/null 2>&1; then
         else . end
     ' "${RESULT_PATH}.raw" > "$RESULT_PATH" 2>/dev/null || [ ! -s "$RESULT_PATH" ]; then
     # Redaction could not run, so the free text is not sent at all.
-    jq '.success = false | .review = null | .security_scan = null | .report = null | .agent_log_summary = null | .tests = null | .test_check = null
+    jq '.success = false | .review = null | .security_scan = null | .report = null | .agent_log_summary = null | .tests = null | .test_check = null | .exact_check = null
         | .error_message = "The result could not be checked for secrets, so its verdict, report, log and test output are not sent."' \
       "${RESULT_PATH}.raw" > "$RESULT_PATH"
   fi
@@ -546,7 +578,8 @@ else
   "phases": ${PHASES_JSON},
   "agent_model": ${agent_model_json},
   "tests": null,
-  "test_check": null
+  "test_check": null,
+  "exact_check": null
 }
 EOF
 fi

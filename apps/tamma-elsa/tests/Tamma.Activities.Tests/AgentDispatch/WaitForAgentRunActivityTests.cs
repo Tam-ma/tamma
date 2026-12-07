@@ -363,6 +363,35 @@ public class WaitForAgentRunActivityTests
         row.GetProperty("tags").GetProperty("correlationId").GetString().Should().NotBeNullOrEmpty();
     }
 
+    [Test]
+    public async Task TheExactCheck_IsRecordedAsOneEventPerString_WithoutTheString()
+    {
+        var runs = new[] { new AgentExactRun(1, "first", true, 1, new[] { "a > shows" }, 40), new AgentExactRun(1, "last", false, 0, Array.Empty<string>(), 38) };
+        _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) => Collected(r, m) with
+            {
+                ExactCheck = new[]
+                {
+                    new AgentExactCheck("ASK-2.1", "proven", 1, false, runs[..1]),
+                    new AgentExactCheck("ASK-2.2", "not_proven", 1, false, runs),
+                    new AgentExactCheck("AC-1.1", "not_measured", 0, false, Array.Empty<AgentExactRun>()),
+                },
+            });
+        await using var sp = BuildProvider("github_actions");
+        var (suspended, wf) = await RunAsync(sp);
+
+        await ResumeAsync(sp, wf, suspended.WorkflowState, ResultBookmarkId(suspended), Completion(401, "success"));
+
+        var rows = PostedEvents(AgentRunTestEventTypes.ExactStringChecked);
+        rows.Select(r => r.GetProperty("data").GetProperty("id").GetString()).Should().Equal("ASK-2.1", "ASK-2.2", "AC-1.1");
+        rows.Select(r => r.GetProperty("status").GetString()).Should().Equal("success", "error", "partial");
+        var notProven = rows[1].GetProperty("data");
+        notProven.GetProperty("outcome").GetString().Should().Be("not_proven");
+        notProven.GetProperty("runs").EnumerateArray().Select(r => r.GetProperty("caught").GetBoolean()).Should().Equal(true, false);
+        notProven.GetProperty("workflowRunId").GetInt64().Should().Be(401);
+        rows[0].GetProperty("tags").GetProperty("correlationId").GetString().Should().NotBeNullOrEmpty();
+    }
+
     // ── Provider limit: wait, then re-dispatch from the pushed work ──────
 
     private void CollectFailureKindOnFailure(string failureKind)

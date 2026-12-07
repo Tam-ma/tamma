@@ -90,13 +90,13 @@ rm -f "${TAMMA_DIR}/failure-kind"
 # until the result is written. No marks file -> null; a bad line -> null.
 PHASES="${WORK}/tamma-phases"
 now_s="$(date +%s)"
-printf 'setup %s000\nprepare %s000\nagent %s000\npush %s000\n' \
-  "$((now_s - 100))" "$((now_s - 90))" "$((now_s - 60))" "$((now_s - 5))" > "$PHASES"
+printf 'setup %s000\nprepare %s000\nagent %s000\nexact %s000\npush %s000\n' \
+  "$((now_s - 100))" "$((now_s - 90))" "$((now_s - 60))" "$((now_s - 20))" "$((now_s - 5))" > "$PHASES"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (phases)"
-[ "$("$REAL_JQ" -c '[.phases[].phase]' "$RESULT")" = '["setup","prepare","agent","push","collect"]' ] \
-  || fail "phases did not list setup, prepare, agent, push, collect: $("$REAL_JQ" -c '.phases' "$RESULT")"
-[ "$("$REAL_JQ" -c '[.phases[0:3][].ms]' "$RESULT")" = '[10000,30000,55000]' ] \
+[ "$("$REAL_JQ" -c '[.phases[].phase]' "$RESULT")" = '["setup","prepare","agent","exact","push","collect"]' ] \
+  || fail "phases did not list setup, prepare, agent, exact, push, collect: $("$REAL_JQ" -c '.phases' "$RESULT")"
+[ "$("$REAL_JQ" -c '[.phases[0:4][].ms]' "$RESULT")" = '[10000,30000,40000,15000]' ] \
   || fail "phase durations are wrong: $("$REAL_JQ" -c '.phases' "$RESULT")"
 "$REAL_JQ" -e '.phases[3].ms >= 5000 and .phases[4].ms >= 0' "$RESULT" >/dev/null \
   || fail "push and collect durations are wrong: $("$REAL_JQ" -c '.phases' "$RESULT")"
@@ -194,6 +194,28 @@ printf '"passed"' > "$CHECK"
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (bad test check)"
 [ "$("$REAL_JQ" -r '.test_check' "$RESULT")" = "null" ] || fail "an unreadable test check must be null"
 rm -f "$CHECK"
+
+# exact_check: entries pass through in a fixed shape; a bad id is dropped, an
+# unknown outcome is not_measured, names are redacted and capped.
+EXACT="${WORK}/tamma-exact-check.json"
+printf '[{"id":"ASK-2.1","outcome":"proven","places":1,"cap_hit":false,"runs":[{"place":1,"point":"first","caught":true,"failing_count":1,"failing":["k=sk-collect-secret-123"],"ms":40,"extra":1}],"text":"Moved."},{"id":"rm -rf","outcome":"proven"},{"id":"AC-1.1","outcome":"great","places":9,"runs":"x"}]' > "$EXACT"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_EXACT_CHECK_FILE="$EXACT" \
+  ANTHROPIC_API_KEY=sk-collect-secret-123 TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) \
+  || fail "collect-results.sh exited non-zero (exact check)"
+"$REAL_JQ" -e '.exact_check | length == 2
+    and .[0] == {id: "ASK-2.1", outcome: "proven", places: 1, cap_hit: false,
+                 runs: [{place: 1, point: "first", caught: true, failing_count: 1, failing: ["k=[redacted]"], ms: 40}]}
+    and .[1] == {id: "AC-1.1", outcome: "not_measured", places: 0, cap_hit: false, runs: []}' "$RESULT" >/dev/null \
+  || fail "the exact check should pass through in shape: $("$REAL_JQ" -c '.exact_check' "$RESULT")"
+printf '[]\n[]\n' > "$EXACT"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_EXACT_CHECK_FILE="$EXACT" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (two exact checks)"
+[ "$("$REAL_JQ" -r '.exact_check' "$RESULT")" = "null" ] || fail "two exact checks must be null"
+printf '[{"id":"ASK-2.1","outcome":"proven"}]' > "$EXACT"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin-noredact:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_EXACT_CHECK_FILE="$EXACT" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (exact, no redaction)"
+[ "$("$REAL_JQ" -r '.exact_check' "$RESULT")" = "null" ] || fail "the exact check must be dropped when redaction cannot run"
+rm -f "$EXACT"
 
 # agent_model: the model run-claude-code.sh recorded; null when absent or not a
 # model id, so the field can carry no other text.

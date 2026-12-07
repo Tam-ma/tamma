@@ -296,11 +296,13 @@ public class ActionsResultAggregatorTests
         SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_other"",
             ""commit_sha"": ""abc"", ""tests"": [{ ""phase"": ""green"", ""source"": ""report"", ""counts"": { ""passed"": 1 },
             ""passed"": [""A.B""], ""tail"": """" }],
-            ""test_check"": { ""red"": { ""outcome"": ""passed"", ""attempts"": 1 }, ""green"": { ""outcome"": ""passed"", ""failing"": [] } } }");
+            ""test_check"": { ""red"": { ""outcome"": ""passed"", ""attempts"": 1 }, ""green"": { ""outcome"": ""passed"", ""failing"": [] } },
+            ""exact_check"": [{ ""id"": ""ASK-1.1"", ""outcome"": ""proven"", ""places"": 1, ""cap_hit"": false, ""runs"": [] }] }");
         var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
         result.AgentSuccess.Should().BeFalse();
         result.Tests.Should().BeNull("another session's measurements must not be recorded under this one");
         result.TestCheck.Should().BeNull("another session's checks must not be recorded under this one");
+        result.ExactCheck.Should().BeNull("another session's exact-string check must not prove this one's strings");
     }
 
     [Test]

@@ -196,6 +196,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             // Another session's (or an unusable) result's measurements and checks are not this run's.
             Tests = unusable is null ? artifact?.Tests : null,
             TestCheck = unusable is null ? artifact?.TestCheck : null,
+            ExactCheck = unusable is null ? artifact?.ExactCheck : null,
             CorrelationId = request.CorrelationId,
         };
     }

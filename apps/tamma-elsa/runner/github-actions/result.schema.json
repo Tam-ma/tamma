@@ -28,7 +28,8 @@
     "phases",
     "agent_model",
     "tests",
-    "test_check"
+    "test_check",
+    "exact_check"
   ],
   "properties": {
     "success": {
@@ -171,6 +172,39 @@
         }
       }
     },
+    "exact_check": {
+      "type": ["array", "null"],
+      "maxItems": 50,
+      "description": "Final acceptance's verify run only (runner 1.16.0+): for each quoted string the request asks the program to show exactly (plan.json exactStrings, by id), whether the runner proved it. The runner changes one character of the string where the change added it, at the first, the last and an inner point, one at a time, and runs the project's tests: a test that passed before must fail each time. proven: every point caught at one place (up to 3 places tried). not_proven, no_literal (not written in the added code outside tests), baseline_failing (no test passed before any change), not_measured (the tests could not be run). Never holds the strings. Null for other runs or when the workspace details are withheld.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "outcome", "places", "cap_hit", "runs"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Za-z]{1,16}-[0-9]{1,6}[.][0-9]{1,4}$" },
+          "outcome": { "type": "string", "enum": ["proven", "not_proven", "no_literal", "baseline_failing", "not_measured"] },
+          "places": { "type": "integer", "minimum": 0, "maximum": 3 },
+          "cap_hit": { "type": "boolean" },
+          "runs": {
+            "type": "array",
+            "maxItems": 9,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["place", "point", "caught", "failing_count", "failing", "ms"],
+              "properties": {
+                "place": { "type": "integer", "minimum": 0, "maximum": 3 },
+                "point": { "type": ["string", "null"], "enum": ["first", "last", "inner", null] },
+                "caught": { "type": "boolean" },
+                "failing_count": { "type": "integer", "minimum": 0 },
+                "failing": { "type": "array", "maxItems": 20, "items": { "type": "string", "maxLength": 200 } },
+                "ms": { "type": "integer", "minimum": 0 }
+              }
+            }
+          }
+        }
+      }
+    },
     "review": {
       "type": ["object", "null"],
       "description": "task=review only: the reviewer's structured verdict, null for every other task. A review run without a valid verdict reports success:false.",
@@ -275,7 +309,7 @@
         "additionalProperties": false,
         "required": ["phase", "ms"],
         "properties": {
-          "phase": { "type": "string", "enum": ["setup", "prepare", "agent", "scan", "push", "collect"] },
+          "phase": { "type": "string", "enum": ["setup", "prepare", "agent", "exact", "scan", "push", "collect"] },
           "ms": { "type": "integer", "minimum": 0 }
         }
       }

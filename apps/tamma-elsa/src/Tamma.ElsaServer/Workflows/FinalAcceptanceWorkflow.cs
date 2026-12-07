@@ -94,6 +94,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var verifiedSha = builder.WithVariable<string>("VerifiedSha", "").Persisted();
         var runDecision = builder.WithVariable<string>("RunDecision", "").Persisted();
         var runCommentsJson = builder.WithVariable<string>("RunCommentsJson", "").Persisted();
+        var exactCheckJson = builder.WithVariable<string>("ExactCheckJson", "").Persisted();
         var resultsJson = builder.WithVariable<string>("ResultsJson", "[]").Persisted();
         var llmResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
 
@@ -114,6 +115,15 @@ public class FinalAcceptanceWorkflow : WorkflowBase
 
         IReadOnlyList<(string Id, string Text)> CheckList(Elsa.Expressions.Models.ExpressionExecutionContext ctx)
             => FinalAcceptance.CheckList(criteriaDocJson.Get(ctx), workItemJson.Get(ctx), requestAnswers.Get(ctx));
+
+        // The verifier's results, with each entry whose exact string the runner did not show at
+        // runtime made unmet (port of tamma-desktop #574, round 5).
+        IReadOnlyList<CriterionResult> Verification(Elsa.Expressions.Models.ExpressionExecutionContext ctx)
+        {
+            var criteria = CheckList(ctx);
+            return ExactStrings.Apply(FinalAcceptance.ReadVerification(criteria, runCommentsJson.Get(ctx)),
+                ExactStrings.FromCheckList(criteria), exactCheckJson.Get(ctx));
+        }
 
         string IssueId(Elsa.Expressions.Models.ExpressionExecutionContext ctx)
             => $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}";
@@ -266,7 +276,8 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             IssueNumber = new Input<int>(ctx => issueNumber.Get(ctx)),
             IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx) ?? ""),
             Task = new Input<string>("review"),
-            PlanJson = new Input<string>(ctx => verifyPlanJson.Get(ctx) ?? "{}"),
+            // The quoted strings the request asks the program to show: the runner proves each at runtime.
+            PlanJson = new Input<string>(ctx => ExactStrings.PlanWith(verifyPlanJson.Get(ctx), ExactStrings.FromCheckList(CheckList(ctx)))),
             SessionId = new Input<string>(ctx => SessionIdFor(issueNumber.Get(ctx), round.Get(ctx)) + "-" + runKey.Get(ctx)),
             AgentProvider = new Input<string>("claude-code"),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
@@ -277,6 +288,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             CommitSha = new Output<string>(verifiedSha),
             ReviewDecision = new Output<string?>(runDecision),
             ReviewCommentsJson = new Output<string?>(runCommentsJson),
+            ExactCheckJson = new Output<string?>(exactCheckJson),
         };
         verifyRun.SetDisplayText("Verify Acceptance (read-only run)");
 
@@ -315,8 +327,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             Variable = resultsJson,
             Value = new Input<object?>(ctx =>
             {
-                var criteria = CheckList(ctx);
-                var results = FinalAcceptance.ReadVerification(criteria, runCommentsJson.Get(ctx));
+                var results = Verification(ctx);
                 countMet.Set(ctx, FinalAcceptance.Count(results, FinalAcceptance.Met));
                 countUnmet.Set(ctx, FinalAcceptance.Count(results, FinalAcceptance.Unmet));
                 countUntested.Set(ctx, FinalAcceptance.Count(results, FinalAcceptance.Untested));
@@ -363,7 +374,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             Value = new Input<object?>(ctx =>
             {
                 var criteria = CheckList(ctx);
-                var results = FinalAcceptance.ReadVerification(criteria, runCommentsJson.Get(ctx));
+                var results = Verification(ctx);
                 var po = FinalAcceptance.ReadDecision(ReadLlmResponse(llmResult.Get(ctx)));
                 var outcome = FinalAcceptance.Decide(results, po, canRevise.Get(ctx), criteria);
                 var isUnsure = po?.Decision == FinalAcceptance.Unsure && FinalAcceptance.AllMet(results);

@@ -126,7 +126,8 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
             Phases: response.Phases,
             AgentModel: ModelIds.IsModelId(response.AgentModel) ? response.AgentModel : null,
             Tests: response.Tests,
-            TestCheck: response.TestCheck);
+            TestCheck: response.TestCheck,
+            ExactCheck: response.ExactCheck);
     }
 
     private static bool TryParseRepository(string? repository)

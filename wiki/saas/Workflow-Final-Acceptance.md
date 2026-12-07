@@ -43,6 +43,7 @@ Read accepted acceptance criteria, triage decision, findings
 |------|---------------|--------------|
 | Read inputs | — | Reads the accepted `acceptance-criteria`, `triage-decision` and `findings` documents for the issue |
 | Verify | `tester` / `verify-acceptance` | A read-only review run of the Tamma runner (`task=review`). The runner puts the branch diff in the prompt. For every criterion and asked item: `met`, `unmet` or `untested`, with evidence. An asked item that the change, its docs or its tests call out of scope or not supported is `unmet`. An entry the tester did not report counts as `untested`; a result for any other id is dropped |
+| Exact strings | — (runner) | A quoted string that a criterion or asked item tells the program to show, print, return or otherwise produce (up to 200 characters) is sent to the verify run as `exactStrings`. In a step of its own, with no secret, the runner finds the string written in the lines the change added outside tests. It changes one character at the first, last and an inner point, one at a time, and runs the project's tests. A test that passed before must fail each time. A string not proven this way makes its entry `unmet` ("Not shown exact: add an enabled test that asserts the produced output equals or contains …"), whatever the tester said. Strings are picked from the request, never from the code |
 | Decide | `product_owner` / `review-acceptance` | Gets the request, the triage context, the criteria and the tester's results. Answers `accept`, `gaps` (with what is missing per criterion) or `unsure`. The answer is the JSON object at the end of the reply, or the last complete ```` ```json ```` block (text after that block is ignored). Text after the answer outside a fence makes it unreadable |
 | Guard | — | `accept` only when the product owner accepts **and** the tester reported 0 `unmet` and 0 `untested`. Every `unmet` or `untested` criterion or asked item is a gap. Gaps with no revision budget left, `unsure`, or an unreadable answer become `needs_human` |
 | Record | — | Comments on the issue with the per-criterion table and the gaps, adds one label and removes the other two |
@@ -95,7 +96,7 @@ Read accepted acceptance criteria, triage decision, findings
 
 ## Events
 
-`ACCEPTANCE.CRITERIA.MISSING`, `ACCEPTANCE.VERIFIED.SUCCESS` / `ACCEPTANCE.VERIFIED.FAILED` (counts: criteria, asked, met, unmet, untested; the person's words are never in the event), `ACCEPTANCE.DECIDED.ACCEPTED` / `ACCEPTANCE.DECIDED.GAPS` / `ACCEPTANCE.DECIDED.NEEDS_HUMAN`, `ACCEPTANCE.RECORDED.SUCCESS` / `ACCEPTANCE.RECORDED.FAILED`.
+`ACCEPTANCE.CRITERIA.MISSING`, `ACCEPTANCE.VERIFIED.SUCCESS` / `ACCEPTANCE.VERIFIED.FAILED` (counts: criteria, asked, met, unmet, untested; the person's words are never in the event), `ACCEPTANCE.DECIDED.ACCEPTED` / `ACCEPTANCE.DECIDED.GAPS` / `ACCEPTANCE.DECIDED.NEEDS_HUMAN`, `ACCEPTANCE.RECORDED.SUCCESS` / `ACCEPTANCE.RECORDED.FAILED`. The verify run also records one `AGENT_RUN.EXACT_STRING.CHECKED` per exact string, by id (`ASK-2.1`), never the string: `success` when proven, `error` when not proven or not written in the added code, `partial` when the tests could not run.
 
 ---
 
