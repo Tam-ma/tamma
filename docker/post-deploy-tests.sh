@@ -243,7 +243,12 @@ if [ "${TARGET}" = "localhost" ]; then
       timeout 5 "${READER}" serve </dev/null 2>/dev/null | head -1)
     READER_SHA=$(docker exec "${API_ID}" sha256sum "${READER}" 2>/dev/null | cut -d' ' -f1)
   fi
-  if printf '%s' "${READY}" | grep -Eq '^\{.*"ready":true.*"protocol":1.*"reader":"[0-9]+\.[0-9]+\.[0-9]+[^"]*".*\}$'; then
+  # Each field on its own, in any order and spacing, as the API's client reads it:
+  # ready true, protocol exactly 1, reader a semver (build metadata allowed).
+  if printf '%s' "${READY}" | grep -Eq '^\{.*\}$' \
+    && printf '%s' "${READY}" | grep -Eq '"ready"[[:space:]]*:[[:space:]]*true([,[:space:]]|\})' \
+    && printf '%s' "${READY}" | grep -Eq '"protocol"[[:space:]]*:[[:space:]]*1([,[:space:]]|\})' \
+    && printf '%s' "${READY}" | grep -Eq '"reader"[[:space:]]*:[[:space:]]*"[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]*)?"'; then
     PASS=$((PASS + 1))
     printf "  ${GREEN}PASS${RESET}  %-55s  %s sha256=%s\n" "tamma-api shell reader starts (ready line)" "${READY}" "${READER_SHA:-?}"
   else
