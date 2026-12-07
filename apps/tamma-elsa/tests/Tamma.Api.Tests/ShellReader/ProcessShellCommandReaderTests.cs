@@ -444,7 +444,7 @@ public sealed class ProcessShellCommandReaderTests
         var text = new StreamReader(stream).ReadToEnd();
 
         // tamma-desktop v0.1.55, both hashes checked against the release's own .sha256 files.
-        ShellReaderLock.Parse(text, "linux-x64").Should().Be(new ShellReaderLock(1, "0.1.55", RealShellReaderTests.PinnedBinarySha256));
+        ShellReaderLock.Parse(text, "linux-x64").Should().Be(new ShellReaderLock(1, "0.1.55", "c143f6134cd5f5266e65f8e2bfa4180a6a9cae6fe88c4bad7fffef35dfce8bc6"));
         text.Should().Contain("linux-x64.url=https://github.com/Tam-ma/tamma-desktop/releases/download/v0.1.55/tamma-shell-reader-0.1.55-linux-x64.tar.gz\n")
             .And.Contain("linux-x64.sha256=07ec32bc924c3a56d8050d74f2e8d7b6cb216e58812cdab13ee0fc06a9e3b4aa\n");
     }

@@ -355,6 +355,7 @@ jobs:
       # RealShellReaderTests run the API's reader client against the reader pinned in
       # shell-reader.lock, fetched and checked by the same script as the image build.
       - name: Fetch the pinned shell reader
+        if: startsWith(matrix.slice, 'api-')
         run: |
           sh scripts/fetch-shell-reader.sh shell-reader.lock "$RUNNER_TEMP/shell-reader" linux-x64
           echo "TAMMA_SHELL_READER_PATH=$RUNNER_TEMP/shell-reader/tamma-shell-reader" >> "$GITHUB_ENV"
