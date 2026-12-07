@@ -619,11 +619,15 @@ A run counts as catching the change only when the test command exited with a
 failure on its own (exit 1–125: not 0, not a timeout or a kill) and its output
 shows no build, parse or collection error (`SyntaxError`, `error TS`,
 `error CS`, `Test suite failed to run`, `ERROR collecting` and the like; runner
-1.18.0+, port of tamma-desktop #574 round 6). A changed character that breaks
+1.18.0+, port of tamma-desktop #574 round 6). A sign counts when it shows on
+more lines than in the baseline's output (so a passing test named "throws
+SyntaxError" does not), with colours removed, and not when the string itself
+holds it (its failing assertion prints it). A changed character that breaks
 the build is not a test noticing it.
 
-The runner writes only a regular file (not a link) whose path is plain names
-inside the checkout, and checks it again before each change and before putting
+The runner reads and writes only a regular file whose path is plain names
+inside the checkout, with no link on the way (not the file, not a folder), and
+checks it again before each change and before putting
 it back. A test run that swaps the file, or its folder, for a link stops the
 check: nothing is written through the link and no verdict is uploaded.
 

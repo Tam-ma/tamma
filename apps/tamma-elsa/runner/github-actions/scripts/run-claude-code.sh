@@ -681,12 +681,6 @@ EXACT_SAVED=""
 EXACT_TEXT_SHA=""
 EXACT_HOLDERS='[]'
 EXACT_CHANGE_SHA=""
-# Output that shows the tests did not build, load or get collected: a changed
-# character that breaks the build is not a test noticing it.
-EXACT_BROKEN_SIGNS=('error[E' 'could not compile' 'error TS' 'SyntaxError' 'Cannot find module'
-  'ModuleNotFoundError' 'ImportError' 'undefined: ' '[build failed]' 'error CS' 'COMPILATION ERROR'
-  'Transform failed' 'ParseError' 'IndentationError' 'TabError' 'ERROR collecting'
-  'Test suite failed to run' 'syntax error')
 
 # Milliseconds for timing a step: the time since boot when the system gives it
 # (Linux /proc/uptime does not move when the wall clock is set back), else the
@@ -723,11 +717,17 @@ exact_put_back() {
 #   counts every line. Links, other non-regular files, files over 1 MB and
 #   files that cannot be read are skipped.
 # exact_helper points <text-file>: "<name> <offset>" for each point.
-# exact_helper mutate <path> <line> <column>: change that one character.
+# exact_helper mutate <path> <line> <column> <saved>: save the file's bytes to
+#   <saved>, then change that one character.
 # exact_helper restore <path> <saved>: write the saved bytes back.
-# Every file it reads for places, changes or restores must be a regular file
-# (not a link) whose path is plain names inside the checkout; mutate and
-# restore check it again right before writing.
+# exact_helper broken <run-log> <base-log> <text-file>: exit 0 when the run's
+#   output shows the tests did not build, load or get collected: a sign
+#   (Desktop's compile_error and BROKEN_RUN) on more lines than at the baseline,
+#   colours removed. A sign the string itself holds does not count (its failing
+#   assertion prints it). An output that cannot be read counts as broken.
+# Every file it reads for places, holders, changes or restores must be a
+# regular file whose path is plain names inside the checkout, with no link on
+# the way; mutate and restore check it again right before reading and writing.
 # exact_helper holders <text-file> <paths-file>: the files (NUL-separated paths)
 #   that hold the text, as JSON [{path, sha256}] sorted by path (at most 50).
 exact_helper() {
@@ -743,6 +743,9 @@ def in_checkout(path):
     if os.path.isabs(path) or any(p in ("", ".", "..") for p in parts):
         return False
     try:
+        for i in range(1, len(parts)):
+            if stat.S_ISLNK(os.lstat("/".join(parts[:i])).st_mode):
+                return False
         if not stat.S_ISREG(os.lstat(path).st_mode):
             return False
         root = os.path.realpath(".")
@@ -750,12 +753,37 @@ def in_checkout(path):
     except OSError:
         return False
 
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
 def write(path, data):
     if not in_checkout(path):
         sys.exit(3)
-    fd = os.open(path, os.O_WRONLY | os.O_TRUNC | getattr(os, "O_NOFOLLOW", 0))
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_TRUNC | NOFOLLOW)
+    except OSError:
+        sys.exit(3)
     with os.fdopen(fd, "wb") as f:
         f.write(data)
+
+def read_checked(path):
+    if not in_checkout(path):
+        sys.exit(3)
+    try:
+        fd = os.open(path, os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        sys.exit(3)
+    with os.fdopen(fd, "rb") as f:
+        return f.read()
+
+BROKEN_SIGNS = ["error[E", "could not compile", "error TS", "SyntaxError", "Cannot find module",
+                "ModuleNotFoundError", "ImportError", "undefined: ", "[build failed]", "error CS",
+                "COMPILATION ERROR", "Transform failed", "ParseError", "IndentationError", "TabError",
+                "ERROR collecting", "Test suite failed to run", "syntax error"]
+
+def plain_lines(path):
+    with open(path, "rb") as f:
+        text = f.read().decode("utf-8", "surrogateescape")
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).split("\n")
 
 mode = sys.argv[1]
 if mode == "places":
@@ -798,10 +826,11 @@ elif mode == "points":
     for name, i in points:
         print(name, i)
 elif mode == "mutate":
-    path, n, col = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-    if not in_checkout(path):
-        sys.exit(3)
-    lines = read(path).split("\n")
+    path, n, col, saved = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+    data = read_checked(path)
+    with open(saved, "wb") as f:
+        f.write(data)
+    lines = data.decode("utf-8", "surrogateescape").split("\n")
     line = lines[n - 1]
     c = line[col]
     if c in "0123456789":
@@ -817,14 +846,24 @@ elif mode == "mutate":
 elif mode == "restore":
     with open(sys.argv[3], "rb") as f:
         write(sys.argv[2], f.read())
+elif mode == "broken":
+    try:
+        run, base, text = plain_lines(sys.argv[2]), plain_lines(sys.argv[3]), read(sys.argv[4])
+    except OSError:
+        sys.exit(0)
+    for sign in BROKEN_SIGNS:
+        if sign in text:
+            continue
+        if sum(sign in l for l in run) > sum(sign in l for l in base):
+            sys.exit(0)
+    sys.exit(1)
 elif mode == "holders":
     import hashlib
     text = read(sys.argv[2])
     held = []
     for path in sorted(p for p in read(sys.argv[3]).split("\0") if p):
         try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+            if not in_checkout(path) or os.lstat(path).st_size > 1048576:
                 continue
             with open(path, "rb") as f:
                 data = f.read()
@@ -909,30 +948,34 @@ exact_candidate() {
 # of its own: then the change is every tracked file as it is. Nothing when the
 # diff cannot be read.
 exact_change_sha() {
-  local plan diff
+  local plan out="${AGENT_HOME}/exact-change"
   plan="$(test_plan "$1" 2>/dev/null)" || plan="none"
   if [ "${2:-}" = tree ]; then
-    diff="$(git ls-tree -r --full-tree HEAD 2>/dev/null | awk -v d="${TAMMA_DIR}/" -F '\t' 'index($2, d) != 1')" || return 0
+    git -c core.quotepath=off ls-tree -r -z --full-tree HEAD > "$out" 2>/dev/null || return 0
+    # Records are "<mode> <type> <object>\t<path>", NUL-ended: drop the Tamma folder's.
+    python3 -I -B -c 'import sys
+d = sys.argv[2].encode() + b"/"
+recs = open(sys.argv[1], "rb").read().split(b"\0")
+keep = [r for r in recs if r and not r.split(b"\t", 1)[-1].startswith(d)]
+open(sys.argv[1], "wb").write(b"\0".join(keep))' "$out" "$TAMMA_DIR" 2>/dev/null || return 0
   else
-    diff="$(git diff --binary --full-index --no-renames --no-ext-diff --no-color "$1" HEAD -- . ":(exclude)${TAMMA_DIR}" 2>/dev/null)" || return 0
+    git diff --binary --full-index --no-renames --no-ext-diff --no-color "$1" HEAD -- . ":(exclude)${TAMMA_DIR}" > "$out" 2>/dev/null || return 0
   fi
-  printf 'tamma-exact-change-v1\0%s\0%s\0%s' "${2:-diff}" "$plan" "$diff" | sha256_stdin
+  { printf 'tamma-exact-change-v1\0%s\0%s\0' "${2:-diff}" "$plan"; cat "$out"; } | sha256_stdin
 }
 
-# Whether the run with a changed character (its full result $1 and its output
-# $2) shows the change was noticed by the test command itself: it exited with a
-# failure on its own (1-125: not passed, not timed out or killed) and its output
-# shows no build, parse or collection error. Which test failed is checked next.
+# Whether the run with a changed character (its full result $1, its output $2,
+# the baseline's output $3, the string $4) shows the change was noticed by the
+# test command itself: it exited with a failure on its own (1-125: not passed,
+# not timed out or killed) and its output shows no new build, parse or
+# collection error (exact_helper broken). Which test failed is checked next.
 exact_run_counts() {
-  local code sign
+  local code
   code="$(jq -r '.exit_code // empty | numbers' "$1" 2>/dev/null)" || return 1
   case "$code" in (''|*[!0-9]*) return 1 ;; esac
   [ "$code" -ge 1 ] && [ "$code" -le 125 ] || return 1
   [ "$(jq -r '.timed_out' "$1" 2>/dev/null)" != true ] || return 1
-  for sign in "${EXACT_BROKEN_SIGNS[@]}"; do
-    ! grep -qF -- "$sign" "$2" 2>/dev/null || return 1
-  done
-  return 0
+  ! exact_helper broken "$2" "$3" "$4" 2>/dev/null
 }
 
 exact_check() {
@@ -1038,16 +1081,20 @@ exact_check() {
       while read -r point off; do
         start="$(now_ms)"
         nruns=$((nruns + 1))
-        cp -p -- "$file" "$EXACT_SAVED" || { proven=false; break; }
+        rm -f "$EXACT_SAVED"
         EXACT_FILE="$file"
-        exact_helper mutate "$file" "$line" "$(( col + off ))" 2>/dev/null; mutated=$?
+        mutated=0
+        exact_helper mutate "$file" "$line" "$(( col + off ))" "$EXACT_SAVED" 2>/dev/null || mutated=$?
         if [ "$mutated" -eq 3 ]; then
           # Not a regular file inside the checkout any more (a test run swapped
-          # it): nothing is written, and the check stops.
+          # it or a folder on its path): nothing is read or written, and the
+          # check stops.
           EXACT_FILE=""
           echo "Exact strings: ${file} is no longer a regular file in the checkout; the check stopped." >> "$LOG"
           return 1
         fi
+        # Nothing saved means nothing was changed: nothing to put back.
+        [ -s "$EXACT_SAVED" ] || [ "$mutated" -eq 0 ] || EXACT_FILE=
         if [ "$mutated" -eq 0 ]; then
           measure_tests exact-run "$base" exact-run > /dev/null
         else
@@ -1056,7 +1103,8 @@ exact_check() {
         fi
         exact_put_back || { echo "Exact strings: the runner could not put ${file} back (not a regular file in the checkout); the check stopped." >> "$LOG"; return 1; }
         counts=false
-        ! exact_run_counts "${AGENT_HOME}/tests-exact-run.full.json" "${AGENT_HOME}/tests-exact-run.log" || counts=true
+        ! exact_run_counts "${AGENT_HOME}/tests-exact-run.full.json" "${AGENT_HOME}/tests-exact-run.log" \
+          "${AGENT_HOME}/tests-exact-base.log" "$textf" || counts=true
         caught="$(jq -cn --slurpfile b "${AGENT_HOME}/tests-exact-base.full.json" --slurpfile r "${AGENT_HOME}/tests-exact-run.full.json" \
           --argjson place "$(( p + 1 ))" --arg point "$point" --argjson ms "$(ms_since "$start")" --argjson cap "$MAX_EXACT_NAMES" \
           --argjson counts "$counts" '

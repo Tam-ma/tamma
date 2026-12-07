@@ -10,6 +10,7 @@
 # "<name>|<text>": the test passes when src/app.js contains <text>. A test with
 # the whole string is exact; one with part of it is loose. It exits 1 (or
 # EXIT_CODE) when a test failed, printing BROKEN_SIGN first when that is set.
+# ALWAYS_SAY is printed on every run.
 # SWAP_AT=<n> swaps src/app.js (SWAP_WHAT=file) or src (dir) for a link to a
 # copy in SWAP_OUT at the n-th run, counting runs in SWAP_COUNT. The claude
 # shim plays the verifier: it approves and keeps the prompt.
@@ -57,9 +58,11 @@ if [ -n "${SWAP_AT:-}" ]; then
     case "$SWAP_WHAT" in
       file) cp src/app.js "$SWAP_OUT/app.js" && rm src/app.js && ln -s "$SWAP_OUT/app.js" src/app.js ;;
       dir) cp -R src "$SWAP_OUT/src" && rm -rf src && ln -s "$SWAP_OUT/src" src ;;
+      inside) mkdir -p other && cp -R src/. other/ && rm -rf src && ln -s other src ;;
     esac
   fi
 fi
+[ -z "${ALWAYS_SAY:-}" ] || echo "$ALWAYS_SAY"
 rows=""
 for f in tests/*.test.js; do
   while IFS='|' read -r name text; do
@@ -317,6 +320,21 @@ for sign in SyntaxError 'Test suite failed to run' 'ERROR collecting' 'error TS'
   run_review "$(plan_for "$STRING")"
   check "a broken run (${sign}) is not caught" '.[0].outcome == "not_proven" and (.[0].runs | map(.caught)) == [false]'
 done
+# A sign the baseline printed too (a passing test's name, say) is not new; a
+# sign the string itself holds is its failing assertion; colours are removed.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" \
+  '{"testCommand":"ALWAYS_SAY=\u0027ok - throws SyntaxError on bad input\u0027 bash run-tests.sh","testReport":"jest-json"}'
+run_review "$(plan_for "$STRING")"
+check "a sign the baseline printed too" '.[0].outcome == "proven"'
+SIGNED='Fix the syntax error now'
+new_review "export const msg = \"${SIGNED}\";" "shows the fix|${SIGNED}" \
+  '{"testCommand":"BROKEN_SIGN=\u0027Expected: Fix the syntax error now\u0027 bash run-tests.sh","testReport":"jest-json"}'
+run_review "$(plan_for "$SIGNED")"
+check "a sign inside the string" '.[0].outcome == "proven"'
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" \
+  "$(jq -cn '{testCommand: "BROKEN_SIGN=$\u0027ERROR\\e[0m collecting\u0027 bash run-tests.sh", testReport: "jest-json"}')"
+run_review "$(plan_for "$STRING")"
+check "a coloured sign" '.[0].outcome == "not_proven" and (.[0].runs | map(.caught)) == [false]'
 for code in 0 130; do
   new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" \
     "{\"testCommand\":\"EXIT_CODE=${code} bash run-tests.sh\",\"testReport\":\"jest-json\"}"
@@ -342,6 +360,14 @@ new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" "$(swa
 run_review "$(plan_for "$STRING")"
 [ "$(cat "${WORK}/swap-count")" = 1 ] || fail "a folder swapped for a link: nothing is changed through it, got $(cat "${WORK}/swap-count") runs"
 grep -q 'no longer a regular file in the checkout' "${WORK}/p/.tamma/agent.log" || fail "the log should say why the check stopped"
+[ ! -e "${WORK}/tmp/tamma-exact-check.json" ] || fail "a folder swapped for a link: no verdict"
+grep -qF -- "$STRING" "${WORK}/outside/src/app.js" || fail "the file behind the linked folder must not be changed"
+rm -rf "${WORK}/outside" "${WORK}/swap-count"
+# A folder swapped for a link to another folder inside the checkout: still a link on the way.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" "$(swap_config 1 inside)"
+run_review "$(plan_for "$STRING")"
+[ "$(cat "${WORK}/swap-count")" = 1 ] || fail "a folder linked inside the checkout: nothing is changed through it, got $(cat "${WORK}/swap-count") runs"
+grep -qF -- "$STRING" "${WORK}/p/other/app.js" || fail "the file behind a folder linked inside the checkout must not be changed"
 rm -rf "${WORK}/outside" "${WORK}/swap-count"
 
 if [ "$failures" -ne 0 ]; then
