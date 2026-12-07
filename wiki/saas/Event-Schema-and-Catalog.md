@@ -206,6 +206,7 @@ Grouped by domain. Each group cites its catalog class; the listed strings are th
 |---|---|
 | `BranchEvents` | `BRANCH.CREATED.SUCCESS`, `BRANCH.CREATED.FAILED` |
 | `CycleEvents` | `CYCLE.STARTED`, `CYCLE.STEP_FAILED`, `CYCLE.COMPLETED`, `CYCLE.FAILED` |
+| `StageTimingEvents` (`Tamma.Activities/Core`) | `WORKFLOW.STAGE.STARTED`, `WORKFLOW.STAGE.ENDED`: when each stage of a run starts and ends (a waiting sub-workflow or an agent run), with `attempt`, `after`, `parentStageId` and `durationMs`. See [Single Issue Cycle: where a cycle's time went](Workflow-Single-Issue-Cycle#where-a-cycles-time-went) |
 | `PrEvents` | `PR.CREATED.SUCCESS`, `PR.CREATED.FAILED`, `PR.MARKED_READY.SUCCESS` |
 | `MergeEvents` | `MERGE.SUCCESS`, `MERGE.FAILED`, `MERGE.READINESS.CHECKED`, `ISSUE.CLOSED.SUCCESS`, `ISSUE.CLOSED.FAILED`, `BRANCH.DELETED.SUCCESS`, `BRANCH.DELETED.FAILED` |
 | `MergeApprovalEvents` | `MERGE_APPROVAL.DECISION.MERGED`, `MERGE_APPROVAL.DECISION.TEST`, `MERGE_APPROVAL.DECISION.REJECTED`, `MERGE_APPROVAL.DECISION.INVALID`, `MERGE_APPROVAL.ESCALATED`, `MERGE_APPROVAL.TEST_REQUESTED`, `MERGE.REQUESTED`, `MERGE.FAILED` (+ `APPROVAL.GATE*` bookmark prefix) |
@@ -264,7 +265,7 @@ The generic document lifecycle (`produce → validate → review → revise → 
 |---|---|
 | `AgentEventTypes` | `AGENT.SELECTED_FOR_ROLE.SUCCESS`, `AGENT.RESOLVE.FAILED/DEGRADED/NO_ENABLED_DEFAULT`, `AGENT.SELECT.NOT_ENABLED` (+ inline `AGENT.RESOLVE.NO_DEFAULT/NO_TENANT/NO_USER`, `AGENT.SELECT.NOT_FOUND`) |
 | `AgentEnablementEventTypes` | `AGENT.ENABLED.SUCCESS`, `AGENT.DISABLED.SUCCESS` |
-| `AgentRunEventTypes` | `AGENT.RUN.STARTED`, `AGENT.RUN.SUCCESS`, `AGENT.RUN.FAILED` |
+| `AgentRunEventTypes` | `AGENT.RUN.STARTED`, `AGENT.RUN.SUCCESS`, `AGENT.RUN.FAILED`: one model turn. Tags carry `role`, `action`, `phase`, and the run's `stageId`, `stepId` and `workflow` when the engine made the call; `SUCCESS` and `FAILED` data carry `durationMs` |
 | `AgentTrailEventTypes` | `AGENT.TASK.SUCCESS/FAILED/PARTIAL`, `AGENT.TOOL_CALL.SUCCESS/FAILED`, `AGENT.ITERATION.COMPLETED`, `AGENT.PANEL.AGGREGATED`, `REVIEW.BUG.RECORDED`, `AGENT.TRAIL.WRITE_FAILED` |
 | `AgentDispatchEventTypes` | `AGENT_DISPATCH.RUN_TRIGGERED.SUCCESS/FAILED`, `AGENT_DISPATCH.RUN_POLLED.SUCCESS/FAILED`, `AGENT_DISPATCH.RESULTS_COLLECTED.SUCCESS/FAILED` |
 | Agent registry (inline) | `AGENT.CREATED.SUCCESS`, `AGENT.ARCHIVED.SUCCESS`, `AGENT_CONFIG.UPDATED.SUCCESS`, `AGENT.VERSION_PUBLISHED.SUCCESS`, `AGENT.DISPATCH.SUCCESS/FAILED` |
