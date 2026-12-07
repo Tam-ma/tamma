@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.12.0
+# tamma-runner-version: 1.13.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -33,91 +33,102 @@ fail() {
   exit "$1"
 }
 
-# ── Red tests (port of tamma-desktop #553) ─────────────────────────────────
-# The tests this issue's branch wrote before a coding run define done, so the
-# run may not change them. Tamma, not the agent, hashes them: each test file the
-# branch added or changed against its base, whole, with line ends made LF (a
-# CRLF checkout is not an edit). The hashes stay in this script's memory, where
-# the agent cannot rewrite them, and are compared after the agent ran.
+# ── Red, then green (port of tamma-desktop #553) ───────────────────────────
+# A coding run (task=implement with the developer implement-feature action) runs
+# the agent twice: red writes the failing tests for the plan slice, then green
+# (the same session, resumed) makes them pass. The tests red wrote define done,
+# so green may not change them. Tamma, not the agent, hashes them: each test file
+# red added or changed, whole, with line ends made LF (a CRLF checkout is not an
+# edit). The hashes stay in this script's memory, where the agent cannot rewrite
+# them, and are compared after green: the working tree, the file as HEAD holds it
+# if green committed, and no skip-worktree or assume-unchanged bit that would keep
+# an edit out of `git add -A`. Older tests (an earlier task's) are not guarded:
+# a later task can extend them in its own red step.
 #
-# A test file is named by the common test layouts: a test folder (test/, tests/,
-# __tests__/, spec/, e2e/, testdata/, __mocks__/, __fixtures__/, Foo.Tests/) or a
-# test file name (*.test.*, *.spec.*, *_test.*, *_spec.*, test_*.py,
-# conftest.py, *Test(s).cs/java/kt/swift).
+# A test file is named by the common test layouts (folders and file names below).
+# Jest snapshots are not guarded: the tests' own run rewrites them.
 is_test_path() {
   local path="/$1" base="${1##*/}"
   case "$path" in
-    */test/*|*/tests/*|*/__tests__/*|*/spec/*|*/specs/*|*/e2e/*|*/testdata/*|*/__mocks__/*|*/__fixtures__/*) return 0 ;;
+    */__snapshots__/*) return 1 ;;
+    */test/*|*/tests/*|*/Test/*|*/Tests/*|*/UnitTests/*|*/__tests__/*|*/spec/*|*/e2e/*|*/testdata/*|*/__mocks__/*|*/__fixtures__/*) return 0 ;;
     *.Tests/*|*.Test/*|*.UnitTests/*|*.IntegrationTests/*|*.Specs/*) return 0 ;;
   esac
   case "$base" in
-    *.test.*|*.spec.*|*_test.*|*_spec.*|test_*.py|conftest.py) return 0 ;;
+    *.test.*|*.spec.*|*_test.*|*_spec.*|*.cy.*|test_*.py|conftest.py) return 0 ;;
     *Test.cs|*Tests.cs|*Test.java|*Tests.java|*Test.kt|*Tests.kt|*Test.swift|*Tests.swift) return 0 ;;
+    *Test.js|*Test.ts|*Test.php|*Spec.scala|*Spec.kt) return 0 ;;
   esac
   return 1
-}
-
-# One file's hash: its bytes with every CR removed; a link hashes its target
-# text; a missing file is "missing".
-red_test_hash() {
-  if [ -L "$1" ]; then
-    printf 'link:%s' "$(readlink "$1")" | sha256_stdin
-  elif [ -f "$1" ]; then
-    tr -d '\r' < "$1" | sha256_stdin
-  else
-    printf 'missing'
-  fi
 }
 
 sha256_stdin() {
   if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi
 }
 
-# The commit the branch started from: the merge base with the plan's base
-# branch, else the repository's default branch, else main. Prints nothing when
-# none can be found.
-red_tests_base() {
-  local branch
-  branch="$(jq -r '.baseBranch // empty' "${TAMMA_DIR}/plan.json" 2>/dev/null || true)"
-  [ -n "$branch" ] || branch="${TAMMA_DEFAULT_BRANCH:-}"
-  [ -n "$branch" ] || branch=main
-  if ! git rev-parse --verify --quiet "origin/${branch}^{commit}" >/dev/null 2>&1; then
-    git fetch --no-tags --quiet origin "$branch" >/dev/null 2>&1 || true
+# One file's hash: its bytes with every CR removed; a link hashes its target
+# text; a missing file is "missing"; a file that cannot be read is "unreadable".
+red_test_hash() {
+  if [ -L "$1" ]; then
+    printf 'link:%s' "$(readlink "$1")" | sha256_stdin
+  elif [ -f "$1" ]; then
+    if [ -r "$1" ]; then tr -d '\r' < "$1" | sha256_stdin; else printf 'unreadable'; fi
+  elif [ -e "$1" ]; then
+    printf 'not-a-file'
+  else
+    printf 'missing'
   fi
-  git merge-base "origin/${branch}" HEAD 2>/dev/null || true
 }
 
-# "<hash>  <path>" for each test file the branch added or changed since $1,
-# sorted by path.
+# The test files changed in the working tree since commit $1 (tracked or new),
+# NUL-separated. Exit 2 when a name holds a line break (it could not be
+# guarded, so the caller fails closed).
+red_changed_tests() {
+  local f
+  { git -c core.quotepath=off diff --name-only -z --no-renames "$1" -- \
+      && git -c core.quotepath=off ls-files -o --exclude-standard -z; } \
+    | while IFS= read -r -d '' f; do
+        case "$f" in *$'\n'*) exit 2 ;; esac
+        if is_test_path "$f"; then printf '%s\0' "$f"; fi
+      done
+}
+
+# "<hash>  <path>" for each NUL-separated path on stdin, sorted by path.
 red_test_hashes() {
   local f
-  git -c core.quotepath=off diff --name-only -z --no-renames --diff-filter=AMT "$1" HEAD -- 2>/dev/null \
-    | while IFS= read -r -d '' f; do
-        case "$f" in *$'\n'*) continue ;; esac
-        is_test_path "$f" || continue
-        printf '%s  %s\n' "$(red_test_hash "$f")" "$f"
-      done | LC_ALL=C sort -k2
+  while IFS= read -r -d '' f; do
+    printf '%s  %s\n' "$(red_test_hash "$f")" "$f"
+  done | LC_ALL=C sort -k2 -u
 }
 
-# The guarded paths whose hash changed, comma-separated (empty when none did).
+# The guarded paths green changed, comma-separated (empty when none did).
+# $1 = the hashes, $2 = the commit red started from.
 red_tests_edited() {
-  local line hash path edited=""
+  local line hash path edited="" head flags
+  head="$(git rev-parse HEAD 2>/dev/null || true)"
   while IFS= read -r line; do
     [ -n "$line" ] || continue
     hash="${line%%  *}"
     path="${line#*  }"
-    if [ "$(red_test_hash "$path")" != "$hash" ]; then
+    flags="$(git ls-files -v -- "$path" 2>/dev/null | cut -c1)"
+    if [ "$(red_test_hash "$path")" != "$hash" ] \
+        || case "$flags" in [a-z]|S) true ;; *) false ;; esac \
+        || { [ "$head" != "$2" ] && git cat-file -e "HEAD:${path}" 2>/dev/null \
+             && [ "$(git cat-file blob "HEAD:${path}" | tr -d '\r' | sha256_stdin)" != "$hash" ]; }; then
       edited="${edited}${edited:+, }${path}"
     fi
   done <<< "$1"
   printf '%s' "$edited"
 }
 
-# Which runs are guarded: an implement run (one plan task). A fix run is review
-# or acceptance rework, or a debugging fix, where changing a test can be the
-# point (a reviewer found it weak, a regression test is added); it is not guarded.
-guards_red_tests() {
-  [ "${TAMMA_TASK:-implement}" = "implement" ]
+# Which runs split into red and green: a coding run, task=implement with the
+# developer implement-feature action (the default). Infrastructure tasks, fixes,
+# reviews and the rest run once.
+runs_red_then_green() {
+  [ "${TAMMA_TASK:-implement}" = "implement" ] || return 1
+  local action
+  action="$(jq -r '.tammaAction // "implement-feature"' "${TAMMA_DIR}/plan.json" 2>/dev/null || echo implement-feature)"
+  [ "$action" = "implement-feature" ]
 }
 
 # ── Review verdict ─────────────────────────────────────────────────────────
@@ -292,19 +303,55 @@ agent_failed_stop() {
   esac
 }
 
-# Test seam (red-tests.test.sh): print the guarded red tests and their hashes.
-#   run-claude-code.sh --red-tests
-if [ "${1:-}" = "--red-tests" ]; then
-  base="$(red_tests_base)"
-  [ -n "$base" ] || { echo "no base" >&2; exit 64; }
-  red_test_hashes "$base"
-  exit 0
-fi
-
 # Test seam (RunnerContractTests): print the failure kind.
 #   run-claude-code.sh --failure-kind <claude-output.json> <agent-stderr-file>
 if [ "${1:-}" = "--failure-kind" ]; then
   failure_kind "${2:-}" "${3:-}"
+  exit 0
+fi
+
+# ── Models ─────────────────────────────────────────────────────────────────
+# A model id: letters, digits, . _ : / - and an optional [suffix] such as [1m].
+MODEL_ID_RE='^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\[[0-9A-Za-z]{1,16}\])?$'
+
+# The model a review plan asks for (plan.json "model"), or nothing. Tamma writes
+# plan.json; the id is still checked so it can only be a model name, never
+# another flag. Exit 1 = the plan names something that is not a model id.
+review_model_from_plan() {
+  local m=""
+  if [ -s "$1" ] && command -v jq >/dev/null 2>&1; then
+    # "!" = a model that is not a string. The whole value is checked below, so a
+    # value with a line break is refused, never cut to its first line.
+    m="$(jq -r 'if type != "object" or .model == null then "" elif (.model | type) == "string" then .model else "!" end' "$1" 2>/dev/null)" || m=""
+  fi
+  [ -z "$m" ] && return 0
+  [[ "$m" =~ $MODEL_ID_RE ]] || return 1
+  printf '%s\n' "$m"
+}
+
+# The model that did the work: the one with the most output tokens in the
+# CLI's modelUsage (small helper calls run on another model), else $2 (the model
+# asked for), else nothing. Never prints anything that is not a model id.
+agent_model_from_output() {
+  local m=""
+  if [ -s "$1" ] && command -v jq >/dev/null 2>&1; then
+    # Only keys that are model ids compete, so a bad key never hides the fallback.
+    m="$(jq -r --arg re "$MODEL_ID_RE" '(.modelUsage // {}) | if type == "object" then ([to_entries[] | select((.value | type) == "object" and (.key | test($re)))] | sort_by(.value.outputTokens // 0) | last | .key // empty) else empty end' "$1" 2>/dev/null)" || m=""
+  fi
+  [ -n "$m" ] || m="${2:-}"
+  [[ "$m" =~ $MODEL_ID_RE ]] || return 0
+  printf '%s\n' "$m"
+}
+
+# Test seams (RunnerContractTests): run only the model reads.
+#   run-claude-code.sh --review-model <plan.json>
+#   run-claude-code.sh --agent-model <claude-output.json> [requested-model]
+if [ "${1:-}" = "--review-model" ]; then
+  review_model_from_plan "${2:-}" || exit 64
+  exit 0
+fi
+if [ "${1:-}" = "--agent-model" ]; then
+  agent_model_from_output "${2:-}" "${3:-}"
   exit 0
 fi
 
@@ -364,6 +411,9 @@ npm install -g "@anthropic-ai/claude-code@${CLI_VERSION}" >> "$LOG" 2>&1 \
 
 command -v claude >/dev/null 2>&1 || fail 70 "claude-code CLI is not on PATH after install."
 claude --version > "${TAMMA_DIR}/agent-version" 2>/dev/null || echo "unknown" > "${TAMMA_DIR}/agent-version"
+# The model the run used is written after the agent runs; a copy already in the
+# checkout is never read as this run's.
+rm -f "${TAMMA_DIR}/agent-model"
 
 # Permission mode: the agent must be able to edit files AND run the app and the
 # repo's tests unattended (local servers, sockets, dev servers included). This
@@ -423,14 +473,14 @@ case "${TAMMA_TASK:-implement}" in
     [ "$IS_REVIEW" = true ] || CLAUDE_ARGS+=(--setting-sources user) ;;
 esac
 
-# The red tests, hashed before the agent starts (see is_test_path above).
-RED_TESTS=""
-if guards_red_tests; then
-  RED_BASE="$(red_tests_base)"
-  [ -n "$RED_BASE" ] || fail 70 "The runner cannot find the branch's base commit, so it cannot protect the tests written before this step. Check that the base branch exists on origin."
-  RED_TESTS="$(red_test_hashes "$RED_BASE")" \
-    || fail 70 "The runner could not list the test files the branch wrote, so it cannot protect them."
-  echo "Protecting $(printf '%s' "$RED_TESTS" | grep -c .) test file(s) the branch wrote before this step." >> "$LOG"
+# A review runs on the model Tamma chose for it (plan.json "model"): a model
+# other than the author's, so the review is independent. Only a review reads it;
+# other plans can carry free text.
+REQUESTED_MODEL=""
+if [ "$IS_REVIEW" = true ]; then
+  REQUESTED_MODEL="$(review_model_from_plan "${TAMMA_DIR}/plan.json")" \
+    || fail 64 "The review plan names a model that is not a model id."
+  [ -z "$REQUESTED_MODEL" ] || CLAUDE_ARGS+=(--model "$REQUESTED_MODEL")
 fi
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
@@ -438,49 +488,111 @@ OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
 # not the install output above; it is appended to the log after the run (or on
 # exit, if the run is killed first).
 AGENT_STDERR="${TAMMA_DIR}/agent-stderr.txt"
-AGENT_STDERR_UNLOGGED="$AGENT_STDERR"
-set +e
-# The prompt arrives on stdin: INSTRUCTIONS.md carries an untrusted plan slice
-# and can exceed the OS argument limit.
-claude --print --output-format json "${CLAUDE_ARGS[@]}" \
-  < "${TAMMA_DIR}/INSTRUCTIONS.md" > "$OUTPUT_JSON" 2> "$AGENT_STDERR"
-AGENT_EXIT=$?
-cat "$AGENT_STDERR" >> "$LOG" 2>/dev/null
-AGENT_STDERR_UNLOGGED=""
-set -e
-# The agent can write anywhere in the workspace: only this script decides the
-# failure kind, so whatever the agent left there is removed.
-rm -f "${TAMMA_DIR}/failure-kind"
-
-# Token accounting is best-effort: a missing/unparseable usage block must not
-# fail a run that produced good code.
 TOKENS=0
-if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
-  TOKENS="$(jq -r '
-      (.usage.input_tokens // 0)
-    + (.usage.output_tokens // 0)
-    + (.usage.cache_creation_input_tokens // 0)
-    + (.usage.cache_read_input_tokens // 0)' "$OUTPUT_JSON" 2>/dev/null || echo 0)"
-  case "$TOKENS" in (''|*[!0-9]*) TOKENS=0 ;; esac
-  jq -r '.result // ""' "$OUTPUT_JSON" >> "$LOG" 2>/dev/null || true
-fi
-printf '%s\n' "$TOKENS" > "${TAMMA_DIR}/tokens"
 
-# Before anything else, even a provider-limit stop (whose work would be pushed
-# as partial): a run that changed the red tests fails, and nothing is pushed.
-if [ -n "$RED_TESTS" ]; then
-  RED_EDITED="$(red_tests_edited "$RED_TESTS")"
-  [ -z "$RED_EDITED" ] || fail 70 "red-tests-edited: ${RED_EDITED}. The tests written for this issue before this step define done and must not change. Change the code instead; if a test is wrong, stop and say which one and why."
-fi
-
-[ "$AGENT_EXIT" -eq 0 ] || agent_failed_stop "claude-code exited with ${AGENT_EXIT}."
-
-# `is_error` is the agent's own verdict; a zero exit with is_error:true is still
-# a failed task.
-if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
-  if [ "$(jq -r '.is_error // false' "$OUTPUT_JSON" 2>/dev/null)" = "true" ]; then
-    agent_failed_stop "claude-code reported an error result."
+# One agent turn. $1 = the prompt file, $2 = a session to resume (optional).
+# Sets AGENT_EXIT; adds the turn's tokens to TOKENS.
+run_turn() {
+  local resume=()
+  [ -z "${2:-}" ] || resume=(--resume "$2")
+  AGENT_STDERR_UNLOGGED="$AGENT_STDERR"
+  set +e
+  # The prompt arrives on stdin: INSTRUCTIONS.md carries an untrusted plan slice
+  # and can exceed the OS argument limit.
+  claude --print --output-format json "${CLAUDE_ARGS[@]}" ${resume[@]+"${resume[@]}"} \
+    < "$1" > "$OUTPUT_JSON" 2> "$AGENT_STDERR"
+  AGENT_EXIT=$?
+  cat "$AGENT_STDERR" >> "$LOG" 2>/dev/null
+  AGENT_STDERR_UNLOGGED=""
+  set -e
+  # The agent can write anywhere in the workspace: only this script decides the
+  # failure kind, so whatever the agent left there is removed.
+  rm -f "${TAMMA_DIR}/failure-kind"
+  # Token accounting is best-effort: a missing/unparseable usage block must not
+  # fail a run that produced good code.
+  local turn=0
+  if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
+    turn="$(jq -r '
+        (.usage.input_tokens // 0)
+      + (.usage.output_tokens // 0)
+      + (.usage.cache_creation_input_tokens // 0)
+      + (.usage.cache_read_input_tokens // 0)' "$OUTPUT_JSON" 2>/dev/null || echo 0)"
+    case "$turn" in (''|*[!0-9]*) turn=0 ;; esac
+    jq -r '.result // ""' "$OUTPUT_JSON" >> "$LOG" 2>/dev/null || true
   fi
+  TOKENS=$(( TOKENS + turn ))
+  printf '%s\n' "$TOKENS" > "${TAMMA_DIR}/tokens"
+  # Recorded for failed turns too; Tamma uses it to keep the reviewer on a
+  # different model than the author.
+  agent_model_from_output "$OUTPUT_JSON" "$REQUESTED_MODEL" > "${TAMMA_DIR}/agent-model" || true
+}
+
+# A turn that failed stops the run. `is_error` is the agent's own verdict; a
+# zero exit with is_error:true is still a failed task.
+stop_if_turn_failed() {
+  [ "$AGENT_EXIT" -eq 0 ] || agent_failed_stop "claude-code exited with ${AGENT_EXIT}."
+  if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
+    if [ "$(jq -r '.is_error // false' "$OUTPUT_JSON" 2>/dev/null)" = "true" ]; then
+      agent_failed_stop "claude-code reported an error result."
+    fi
+  fi
+}
+
+if runs_red_then_green; then
+  RED_START="$(git rev-parse HEAD 2>/dev/null)" || fail 70 "The runner cannot read HEAD, so it cannot tell which tests red writes."
+  RED_PROMPT="${AGENT_HOME}/red.md"
+  {
+    cat "${TAMMA_DIR}/INSTRUCTIONS.md"
+    echo
+    echo "## This run has two steps. Step 1 of 2: red"
+    echo
+    echo "Write the tests for the plan slice first, before any code: tests that fail now because the behaviour they check is missing."
+    echo "Change tests only, plus the smallest stubs the tests need to compile. Do not implement the change in this step."
+    echo "Run the new tests and leave them failing. End with a short report: the test files you wrote and how each one fails."
+  } > "$RED_PROMPT"
+  echo "Step 1 of 2: red." >> "$LOG"
+  run_turn "$RED_PROMPT"
+  stop_if_turn_failed
+  RED_SESSION="$(jq -r '.session_id // empty' "$OUTPUT_JSON" 2>/dev/null || true)"
+
+  RED_FILES="${AGENT_HOME}/red-files"
+  red_changed_tests "$RED_START" > "$RED_FILES" \
+    || fail 70 "The runner could not list the test files red wrote (or one has a line break in its name), so it cannot protect them."
+  RED_TESTS="$(red_test_hashes < "$RED_FILES")"
+  RED_LIST="$(tr '\0' '\n' < "$RED_FILES" | sed 's/^/- /')"
+  echo "Red wrote $(tr -cd '\0' < "$RED_FILES" | wc -c | tr -d ' ') test file(s); green may not change them." >> "$LOG"
+
+  GREEN_PROMPT="${AGENT_HOME}/green.md"
+  {
+    # A resumed session already holds the instructions; a fresh one needs them.
+    [ -n "$RED_SESSION" ] || { cat "${TAMMA_DIR}/INSTRUCTIONS.md"; echo; }
+    echo "## Step 2 of 2: green"
+    echo
+    if [ -n "$RED_TESTS" ]; then
+      echo "The tests written in step 1 define done:"
+      echo "$RED_LIST"
+      echo
+      echo "Make them pass by changing the code. Do not change these test files: the runner checks them, and a run that changed one fails."
+      echo "If one is wrong, leave it as it is and stop: say in the report which test and why."
+    else
+      echo "Step 1 wrote no test file. Implement the plan slice."
+    fi
+    echo "Then follow the instructions above: run the repo's tests and make them pass, and do not commit."
+  } > "$GREEN_PROMPT"
+  echo "Step 2 of 2: green." >> "$LOG"
+  run_turn "$GREEN_PROMPT" "$RED_SESSION"
+
+  # Before anything else, even a provider-limit stop (whose work would be
+  # pushed as partial): a run whose green changed red's tests fails, and
+  # nothing is pushed.
+  if [ -n "$RED_TESTS" ]; then
+    RED_EDITED="$(red_tests_edited "$RED_TESTS" "$RED_START")"
+    [ -z "$RED_EDITED" ] || fail 70 "red-tests-edited: ${RED_EDITED}. The tests written in the red step define done and must not change. Change the code instead; if a test is wrong, stop and say which one and why."
+  fi
+  stop_if_turn_failed
+else
+  run_turn "${TAMMA_DIR}/INSTRUCTIONS.md"
+  stop_if_turn_failed
 fi
 
 # Review: prove the run changed nothing, then extract the verdict.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.12.0
+# tamma-runner-version: 1.13.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -29,7 +29,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -99,6 +99,13 @@ TOKENS=0
 # ── Agent version ──────────────────────────────────────────────────────────
 AGENT_VERSION=""
 [ -f "${TAMMA_DIR}/agent-version" ] && AGENT_VERSION="$(head -c 200 "${TAMMA_DIR}/agent-version" | tr -d '\r\n')"
+
+# ── Agent model ────────────────────────────────────────────────────────────
+# run-claude-code.sh writes the model that did the work. Anything that is not a
+# model id is dropped (null), so the field can never carry other text.
+AGENT_MODEL=""
+[ -f "${TAMMA_DIR}/agent-model" ] && AGENT_MODEL="$(head -c 200 "${TAMMA_DIR}/agent-model" | tr -d '\r\n')"
+[[ "$AGENT_MODEL" =~ ^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}(\[[0-9A-Za-z]{1,16}\])?$ ]] || AGENT_MODEL=""
 
 # ── Hygiene check (repo-hygiene contract, git-commit-push) ───────────────
 # check-secret-paths.sh writes .tamma/hygiene.json in the commit step. It holds
@@ -301,6 +308,7 @@ printf '%s' "$COMMIT_SHA" > "${INPUT_DIR}/commit_sha"
 printf '%s' "$ERROR_MESSAGE" > "${INPUT_DIR}/error_message"
 printf '%s' "$PROVIDER" > "${INPUT_DIR}/agent_provider"
 printf '%s' "$AGENT_VERSION" > "${INPUT_DIR}/agent_version"
+printf '%s' "$AGENT_MODEL" > "${INPUT_DIR}/agent_model"
 printf '%s' "$HYGIENE_OUTCOME" > "${INPUT_DIR}/hygiene_outcome"
 printf '%s' "$PUSH_OUTCOME" > "${INPUT_DIR}/push_outcome"
 printf '%s' "$FAILURE_KIND" > "${INPUT_DIR}/failure_kind"
@@ -347,6 +355,7 @@ if command -v jq >/dev/null 2>&1; then
     --rawfile push_outcome "${INPUT_DIR}/push_outcome" \
     --rawfile failure_kind "${INPUT_DIR}/failure_kind" \
     --argjson phases "$PHASES_JSON" \
+    --rawfile agent_model "${INPUT_DIR}/agent_model" \
     '{
       success: $success,
       task: $task,
@@ -377,7 +386,8 @@ if command -v jq >/dev/null 2>&1; then
         counts: { secret: $hygiene_secrets }
       } end),
       failure_kind: (if $failure_kind == "" then null else $failure_kind end),
-      phases: $phases
+      phases: $phases,
+      agent_model: (if $agent_model == "" then null else $agent_model end)
     }' > "${RESULT_PATH}.raw"
 
   # ── Redaction ────────────────────────────────────────────────────────────
@@ -439,6 +449,9 @@ else
   # FAILURE_KIND is one of four fixed words or empty (checked above).
   failure_kind_json=null
   [ -z "$FAILURE_KIND" ] || failure_kind_json="\"${FAILURE_KIND}\""
+  # AGENT_MODEL passed the model-id check above: no quote or backslash in it.
+  agent_model_json=null
+  [ -z "$AGENT_MODEL" ] || agent_model_json="\"${AGENT_MODEL}\""
   cat > "$RESULT_PATH" <<EOF
 {
   "success": false,
@@ -460,7 +473,8 @@ else
   "report": null,
   "hygiene": null,
   "failure_kind": ${failure_kind_json},
-  "phases": ${PHASES_JSON}
+  "phases": ${PHASES_JSON},
+  "agent_model": ${agent_model_json}
 }
 EOF
 fi

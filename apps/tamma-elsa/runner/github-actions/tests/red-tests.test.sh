@@ -1,12 +1,16 @@
 #!/usr/bin/env bash
-# Tests for the red-test guard in scripts/run-claude-code.sh (port of
-# tamma-desktop #553): the tests the branch wrote before a coding run are hashed
-# by the runner, and a run that changed them fails with nothing pushed.
+# Tests for red, then green in scripts/run-claude-code.sh (port of tamma-desktop
+# #553): a coding run writes its failing tests first (red), then makes them pass
+# in the same session (green). The runner hashes the tests red wrote, and a run
+# whose green changed one fails with nothing pushed.
 #
 #   bash apps/tamma-elsa/runner/github-actions/tests/red-tests.test.sh
 #
-# A claude shim on PATH plays the agent: it applies the edit named in FAKE_EDIT
-# and exits with FAKE_EXIT. An npm shim makes the CLI install a no-op.
+# A claude shim on PATH plays the agent. It tells the step from the prompt:
+# "Step 1 of 2" is red (applies FAKE_RED), "Step 2 of 2" is green (applies
+# FAKE_GREEN, exits with FAKE_EXIT, prints FAKE_STDERR), anything else is a
+# single run (applies FAKE_GREEN). It logs each turn's step and arguments, and
+# keeps the green prompt. An npm shim makes the CLI install a no-op.
 
 set -uo pipefail
 
@@ -26,22 +30,44 @@ EOF
 cat > "${WORK}/bin/claude" <<'EOF'
 #!/usr/bin/env bash
 if [ "${1:-}" = "--version" ]; then echo "2.1.300 (Claude Code)"; exit 0; fi
-cat > /dev/null
-case "${FAKE_EDIT:-}" in
-  append-red) printf 'test("changed", () => {});\n' >> tests/new.test.js ;;
-  delete-red) rm -f tests/old.test.js ;;
-  crlf-red) sed 's/$/\r/' tests/new.test.js > tests/new.tmp && mv tests/new.tmp tests/new.test.js ;;
-  code-only) printf 'export const two = 2;\n' >> src/app.js ;;
-  new-test) printf 'test("extra", () => {});\n' > tests/extra.test.js ;;
-  base-test) printf 'test("more", () => {});\n' >> tests/base.test.js ;;
+prompt="$(cat)"
+edit() {
+  case "$1" in
+    red-test) mkdir -p tests && printf 'test("new", () => { expect(two).toBe(2); });\n' > tests/new.test.js ;;
+    red-none) ;;
+    red-newline) mkdir -p tests && printf 'test("x", () => {});\n' > "tests/a
+.test.js" ;;
+    code) printf 'export const two = 2;\n' >> src/app.js ;;
+    edit-red) printf 'test("weaker", () => {});\n' >> tests/new.test.js ;;
+    delete-red) rm -f tests/new.test.js ;;
+    crlf-red) sed 's/$/\r/' tests/new.test.js > tests/new.tmp && mv tests/new.tmp tests/new.test.js ;;
+    old-test) printf 'test("more", () => {});\n' >> tests/old.test.js ;;
+    add-test) printf 'test("extra", () => {});\n' > tests/extra.test.js ;;
+    skip-worktree)
+      # Stage the original, mark it skip-worktree, then edit: `git add -A` would not see it.
+      git add tests/new.test.js && git update-index --skip-worktree tests/new.test.js
+      printf 'test("hidden", () => {});\n' >> tests/new.test.js ;;
+    commit-restore)
+      # Commit an edited test, then put the working tree back.
+      cp tests/new.test.js "${TMPDIR:-/tmp}/red-orig.$$"
+      printf 'test("committed", () => {});\n' >> tests/new.test.js
+      git add -A >/dev/null && git commit -qm sneak >/dev/null
+      cp "${TMPDIR:-/tmp}/red-orig.$$" tests/new.test.js && rm -f "${TMPDIR:-/tmp}/red-orig.$$" ;;
+  esac
+}
+case "$prompt" in
+  *"Step 1 of 2"*) step=red; edit "${FAKE_RED:-red-test}"; code=0 ;;
+  *"Step 2 of 2"*) step=green; printf '%s' "$prompt" > "${FAKE_LOG}.green"; edit "${FAKE_GREEN:-code}"; code="${FAKE_EXIT:-0}" ;;
+  *) step=single; edit "${FAKE_GREEN:-code}"; code="${FAKE_EXIT:-0}" ;;
 esac
-printf '{"result":"done","is_error":false,"usage":{"input_tokens":1,"output_tokens":1}}\n'
-exit "${FAKE_EXIT:-0}"
+printf '%s %s\n' "$step" "$*" >> "$FAKE_LOG"
+[ -z "${FAKE_STDERR:-}" ] || [ "$step" = red ] || printf '%s\n' "$FAKE_STDERR" >&2
+printf '{"result":"done","is_error":false,"session_id":"sess-%s","usage":{"input_tokens":1,"output_tokens":1}}\n' "$step"
+exit "$code"
 EOF
 chmod +x "${WORK}/bin/npm" "${WORK}/bin/claude"
 
-# A remote whose main has one old test; the branch adds a test and changes the
-# old one (both are red tests), changes code, and leaves base.test.js alone.
+# A remote whose main has code and an older test (an earlier task's).
 git init -q --bare "${WORK}/remote.git"
 git init -q -b main "${WORK}/seed"
 (
@@ -50,93 +76,110 @@ git init -q -b main "${WORK}/seed"
   mkdir -p src tests
   printf 'export const one = 1;\n' > src/app.js
   printf 'test("old", () => {});\n' > tests/old.test.js
-  printf 'test("base", () => {});\n' > tests/base.test.js
   git add -A && git commit -q -m base
   git remote add origin "${WORK}/remote.git" && git push -q origin main
 )
 
-new_checkout() {
-  rm -rf "${WORK}/repo"
+new_checkout() { # $1 = plan.json (optional)
+  rm -rf "${WORK}/repo" "${WORK}/turns" "${WORK}/turns.green"
   git clone -q "${WORK}/remote.git" "${WORK}/repo"
   (
     cd "${WORK}/repo" || exit 1
     git config user.name Test && git config user.email test@example.invalid
     git checkout -q -b tamma/1-test
-    printf 'test("new", () => {});\n' > tests/new.test.js
-    printf 'test("old", () => { expect(1).toBe(1); });\n' > tests/old.test.js
-    printf 'export const one = 1; // touched\n' > src/app.js
-    git add -A && git commit -q -m "red tests"
     mkdir -p .tamma
     echo "Do the task." > .tamma/INSTRUCTIONS.md
     printf '%s' "${1:-{\}}" > .tamma/plan.json
   )
 }
 
-run_agent() { # $1 = FAKE_EDIT, $2 = FAKE_EXIT, $3 = task
+run_agent() { # $1 = FAKE_GREEN, $2 = FAKE_EXIT, $3 = task, $4 = FAKE_RED, $5 = FAKE_STDERR
   (cd "${WORK}/repo" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
-    ANTHROPIC_API_KEY=test-key TAMMA_TASK="${3:-implement}" FAKE_EDIT="$1" FAKE_EXIT="${2:-0}" \
+    ANTHROPIC_API_KEY=test-key TAMMA_TASK="${3:-implement}" FAKE_GREEN="$1" FAKE_EXIT="${2:-0}" \
+    FAKE_RED="${4:-red-test}" FAKE_STDERR="${5:-}" FAKE_LOG="${WORK}/turns" \
     bash "$RUN" >/dev/null 2>&1)
 }
 
 error_text() { cat "${WORK}/repo/.tamma/agent-error.txt" 2>/dev/null || true; }
+steps() { cut -d' ' -f1 "${WORK}/turns" 2>/dev/null | tr '\n' ' '; }
+expect_edit_refused() { # $1 = exit code, $2 = case name, $3 = the file the error must name
+  local code=$1 name=$2 file=$3
+  [ "$code" -eq 70 ] || fail "${name}: should exit 70, got ${code}"
+  case "$(error_text)" in
+    "red-tests-edited: ${file}."*) ;;
+    *) fail "${name}: the error should name ${file}, got: $(error_text)" ;;
+  esac
+}
 
-# 1. The guarded files are the test files the branch changed, not code and not
-#    tests it left alone.
+# 1. A coding run is two turns, red then green; green resumes red's session and
+#    its prompt names the tests red wrote.
 new_checkout
-listed="$(cd "${WORK}/repo" && TAMMA_DIR=.tamma bash "$RUN" --red-tests | sed 's/^[0-9a-f]*  //')"
-[ "$listed" = "$(printf 'tests/new.test.js\ntests/old.test.js')" ] \
-  || fail "the red tests should be tests/new.test.js and tests/old.test.js, got: ${listed}"
+run_agent code || fail "red then green that changes only code should pass, got: $(error_text)"
+[ "$(steps)" = "red green " ] || fail "a coding run should be red then green, got: $(steps)"
+grep -q '^green .*--resume sess-red' "${WORK}/turns" || fail "green should resume red's session"
+grep -q -- '- tests/new.test.js' "${WORK}/turns.green" 2>/dev/null || fail "the green prompt should list the red test"
 
-# 2. A run that changes only code passes.
+# 2. Green edits a red test: the run fails and names it.
 new_checkout
-run_agent code-only || fail "a run that changes only code should pass"
+run_agent edit-red; expect_edit_refused $? "editing a red test" tests/new.test.js
 
-# 3. A run that edits a red test fails and names it.
+# 3. Green deletes a red test.
 new_checkout
-run_agent append-red
-[ $? -eq 70 ] || fail "a run that edits a red test should exit 70"
-case "$(error_text)" in
-  "red-tests-edited: tests/new.test.js."*) ;;
-  *) fail "the error should name the edited red test, got: $(error_text)" ;;
-esac
+run_agent delete-red; expect_edit_refused $? "deleting a red test" tests/new.test.js
 
-# 4. A run that deletes a red test fails.
-new_checkout
-run_agent delete-red
-[ $? -eq 70 ] || fail "a run that deletes a red test should exit 70"
-case "$(error_text)" in *"tests/old.test.js"*) ;; *) fail "the error should name the deleted red test" ;; esac
-
-# 5. Line ends alone are not an edit.
+# 4. Line ends alone are not an edit.
 new_checkout
 run_agent crlf-red || fail "changing only line ends should pass, got: $(error_text)"
 
-# 6. A new test file, and a test file the branch never touched, are not red tests.
+# 5. An older test (an earlier task's) and a test green adds are not guarded.
 new_checkout
-run_agent new-test || fail "adding a test file should pass, got: $(error_text)"
+run_agent old-test || fail "green extending an older test should pass, got: $(error_text)"
 new_checkout
-run_agent base-test || fail "editing a test the branch did not write should pass, got: $(error_text)"
+run_agent add-test || fail "green adding a test should pass, got: $(error_text)"
 
-# 7. A run that stopped (a provider limit, say) after editing a red test still
-#    fails on the edit, with no failure kind, so nothing is pushed as partial.
+# 6. Green stops at a provider limit after editing a red test: the edit wins,
+#    with no failure kind, so nothing is pushed as partial work.
 new_checkout
-run_agent append-red 1
-[ $? -eq 70 ] || fail "a stopped run that edited a red test should exit 70"
-case "$(error_text)" in "red-tests-edited:"*) ;; *) fail "a stopped run should report the edit, got: $(error_text)" ;; esac
+run_agent edit-red 1 implement red-test "You have hit your usage limit."
+expect_edit_refused $? "a stopped green that edited a red test" tests/new.test.js
 [ ! -e "${WORK}/repo/.tamma/failure-kind" ] || fail "a run that edited a red test must have no failure kind (no partial push)"
 
-# 8. A fix run (review or acceptance rework, a debugging fix) is not guarded:
-#    changing a test can be what it was asked to do.
+# 7. The same stop without an edit keeps its failure kind.
 new_checkout
-run_agent append-red 0 fix || fail "a fix run should not be guarded, got: $(error_text)"
+run_agent code 1 implement red-test "You have hit your usage limit."
+[ "$(cat "${WORK}/repo/.tamma/failure-kind" 2>/dev/null)" = "quota_exhausted" ] \
+  || fail "a stopped green with no edit should keep its failure kind, got: $(cat "${WORK}/repo/.tamma/failure-kind" 2>/dev/null)"
 
-# 9. No base branch on origin: the run fails closed before the agent runs.
-new_checkout '{"baseBranch":"no-such-branch"}'
-run_agent code-only
-[ $? -eq 70 ] || fail "a run with no base should fail"
-case "$(error_text)" in *"base commit"*) ;; *) fail "the error should say the base is missing, got: $(error_text)" ;; esac
+# 8. Hiding an edit from `git add -A` with skip-worktree is still an edit.
+new_checkout
+run_agent skip-worktree; expect_edit_refused $? "a skip-worktree edit" tests/new.test.js
+
+# 9. Committing an edit and restoring the working tree is still an edit.
+new_checkout
+run_agent commit-restore; expect_edit_refused $? "a committed edit" tests/new.test.js
+
+# 10. Red writes no test: green runs with nothing guarded.
+new_checkout
+run_agent code 0 implement red-none || fail "a run whose red wrote no test should pass, got: $(error_text)"
+grep -q 'Step 1 wrote no test file' "${WORK}/turns.green" 2>/dev/null || fail "the green prompt should say red wrote no test"
+
+# 11. A fix run and an infrastructure action are one turn, not guarded.
+new_checkout
+run_agent edit-red 0 fix red-none || fail "a fix run should pass, got: $(error_text)"
+[ "$(steps)" = "single " ] || fail "a fix run should be one turn, got: $(steps)"
+new_checkout '{"tammaAction":"implement-infrastructure"}'
+run_agent code || fail "an infrastructure run should pass, got: $(error_text)"
+[ "$(steps)" = "single " ] || fail "an infrastructure run should be one turn, got: $(steps)"
+
+# 12. A red test whose name holds a line break cannot be guarded: the run
+#     fails before green.
+new_checkout
+run_agent code 0 implement red-newline
+[ $? -eq 70 ] || fail "a red test with a line break in its name should fail the run"
+[ "$(steps)" = "red " ] || fail "green should not run when the red tests cannot be listed, got: $(steps)"
 
 if [ "$failures" -ne 0 ]; then
-  echo "${failures} red-test guard check(s) failed"
+  echo "${failures} red/green check(s) failed"
   exit 1
 fi
-echo "red-test guard: all checks passed"
+echo "red/green: all checks passed"

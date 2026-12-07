@@ -88,7 +88,7 @@ jobs:
       - name: Test the runner partial push after a provider limit
         run: bash apps/tamma-elsa/runner/github-actions/tests/partial-push.test.sh
 
-      - name: Test the runner red-test guard
+      - name: Test the runner red, then green
         run: bash apps/tamma-elsa/runner/github-actions/tests/red-tests.test.sh
 
       - name: Lint GitHub Actions workflows

@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.12.0 to enable code review and security scan" with the upgrade
+runner to 1.13.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -412,27 +412,49 @@ The agent runs on the same machine and can write `$RUNNER_TEMP`, so the
 timings are advisory: only the six names and whole numbers get through, never
 other text.
 
-## The tests a coding run must keep (runner 1.12.0+)
+## Which model ran (runner 1.12.0+)
 
-The tests an issue's branch wrote before an `implement` run define done, so the
-run may not change them (port of tamma-desktop #553). Before the agent starts,
-`run-claude-code.sh` hashes each test file the branch added or changed against
-its base: the merge base with the plan's `baseBranch`, else the repository's
-default branch, else `main`. Each file is hashed whole, with line ends made LF,
-so a CRLF checkout is not an edit. A test file is named by the common layouts
-(`test/`, `tests/`, `__tests__/`, `spec/`, `e2e/`, `testdata/`, `__mocks__/`,
-`__fixtures__/`, `Foo.Tests/`; `*.test.*`, `*.spec.*`, `*_test.*`, `*_spec.*`,
-`test_*.py`, `conftest.py`, `*Test(s).cs/java/kt/swift`).
+`run-claude-code.sh` writes `.tamma/agent-model`: the model with the most
+output tokens in the CLI's `modelUsage`, or else the model the review plan asked
+for. `collect-results.sh` reports it as `agent_model`; anything that is not a
+model id (letters, digits, `. _ : / -`, an optional `[suffix]`) reads as `null`.
+A `task=review` plan may name a `model`. The script checks its shape, so it can
+never be another flag, and passes it as `--model`. Tamma uses this to run each
+reviewer on a different model than the author's. Other tasks ignore the key,
+because their plans carry free text.
 
-After the agent, the runner hashes them again. If one changed or was deleted,
-the run fails with `red-tests-edited: <files>` and nothing is pushed, even when
-the agent stopped at a provider limit. The issue cycle's debug retry gets that
-message. New test files, and test files the branch did not change, are not
-guarded. When the base cannot be found, the run fails before the agent starts.
+## Red, then green (runner 1.13.0+)
 
-The hashes stay in the script's memory, so the agent cannot rewrite them. `fix`
-runs (review or acceptance rework, debugging fixes) are not guarded: changing a
-test can be what they were asked to do.
+A coding run (`task=implement` with the `implement-feature` action, the
+default) is two turns of the agent (port of tamma-desktop #553):
+
+1. **Red.** The agent gets the instructions plus "Step 1 of 2: red": write the
+   failing tests for the plan slice first, change only tests and the smallest
+   stubs they need, and leave them failing.
+2. **Green.** The same session is resumed with "Step 2 of 2: green", which lists
+   the test files red wrote. The agent makes them pass by changing the code.
+
+Between the turns, the runner lists the test files red added or changed (since
+the commit the run started from) and hashes each one whole, with line ends made
+LF, so a CRLF checkout is not an edit. A test file is named by the common
+layouts (`test/`, `tests/`, `Tests/`, `__tests__/`, `spec/`, `e2e/`,
+`testdata/`, `__mocks__/`, `__fixtures__/`, `Foo.Tests/`; `*.test.*`,
+`*.spec.*`, `*_test.*`, `*_spec.*`, `*.cy.*`, `test_*.py`, `conftest.py`,
+`*Test(s).cs/java/kt/swift`, `*Test.js/ts/php`, `*Spec.scala/kt`). Jest
+`__snapshots__` are not guarded, since a test run rewrites them. The hashes stay
+in the script's memory, so the agent cannot rewrite them.
+
+After green, the runner checks each one: the working tree, the file as HEAD
+holds it if green committed, and no skip-worktree or assume-unchanged bit that
+would keep an edit out of `git add -A`. If one changed or was deleted, the run
+fails with `red-tests-edited: <files>` and nothing is pushed, even when green
+stopped at a provider limit (which would otherwise push partial work). The issue
+cycle's debug retry gets that message. If the red tests cannot be listed (or a
+name holds a line break), the run fails before green.
+
+Not guarded: tests from earlier tasks (a later task may extend them in its own
+red step) and tests green adds. Fixes, infrastructure actions and reviews run
+once, as before.
 
 ## History
 

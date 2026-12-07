@@ -74,6 +74,10 @@ public class CodeReviewPanelWorkflow : WorkflowBase
         // The rework round (0 first). Each round's review runs get their own session ids.
         var round = builder.WithVariable<int>("Round", 0).Persisted();
         var runKey = builder.WithVariable<string>("RunKey", "").Persisted();
+        // The model that wrote the change, so each reviewer runs on a different one (Desktop #503).
+        var authorModel = builder.WithVariable<string>("AuthorModel", "").Persisted();
+        var reviewerModelJson = builder.WithVariable<string>("ReviewerModelJson", "").Persisted();
+        var runModel = builder.WithVariable<string>("RunModel", "").Persisted();
 
         var seatsJson = builder.WithVariable<string>("SeatsJson", "[]").Persisted();
         var seatsError = builder.WithVariable<string>("SeatsError", "").Persisted();
@@ -120,6 +124,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                 tenantId.Set(ctx, ctx.GetInput<string>("tenantId") ?? "");
                 rulesJson.Set(ctx, ctx.GetInput<string>("panelRulesJson") ?? "");
                 round.Set(ctx, ctx.GetInput<int>("round"));
+                authorModel.Set(ctx, ctx.GetInput<string>("authorModel") ?? "");
                 runKey.Set(ctx, Guid.NewGuid().ToString("N"));
                 memberIndex.Set(ctx, 0);
                 membersJson.Set(ctx, "[]");
@@ -213,7 +218,10 @@ public class CodeReviewPanelWorkflow : WorkflowBase
             TenantId = new Input<string?>(ctx => tenantId.Get(ctx)),
             Role = new Input<string?>(ctx => CodeReviewPanelHelper.SeatAt(seatsJson.Get(ctx), memberIndex.Get(ctx))?.Role),
             Action = new Input<string?>(ctx => CodeReviewPanelHelper.SeatAt(seatsJson.Get(ctx), memberIndex.Get(ctx))?.Action),
+            ChooseReviewerModel = new Input<bool>(true),
+            AuthorModel = new Input<string?>(ctx => string.IsNullOrWhiteSpace(authorModel.Get(ctx)) ? null : authorModel.Get(ctx)),
             ReviewPlanJson = new Output<string?>(reviewPlanJson),
+            ReviewerModelJson = new Output<string?>(reviewerModelJson),
             Error = new Output<string?>(promptError),
         };
         resolvePrompt.SetDisplayText("Resolve Reviewer Prompt");
@@ -245,6 +253,7 @@ public class CodeReviewPanelWorkflow : WorkflowBase
             ReviewDecision = new Output<string?>(runDecision),
             ReviewSummary = new Output<string?>(runSummary),
             ReviewCommentsJson = new Output<string?>(runCommentsJson),
+            AgentModel = new Output<string?>(runModel),
         };
         reviewRun.SetDisplayText("Review Pull Request (read-only run)");
 
@@ -311,6 +320,9 @@ public class CodeReviewPanelWorkflow : WorkflowBase
                 Role = new Input<string?>(ctx => lastRole.Get(ctx)),
                 Outcome = new Input<string?>(ctx => lastOutcome.Get(ctx)),
                 Detail = new Input<string?>(ctx => lastDetail.Get(ctx)),
+                // Which model reviewed, and whether it differs from the author's.
+                DataJson = new Input<string?>(ctx => CodeReviewPanelHelper.MemberModelJson(
+                    reviewerModelJson.Get(ctx), id == "EmitMemberVerdict" ? runModel.Get(ctx) : null)),
             };
             emit.SetDisplayText(name);
             return emit;

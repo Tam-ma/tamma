@@ -111,11 +111,17 @@ A provider already stopped by a limit is not tried again until the task has wait
 
 A new run uses the same branch and session, so it starts from the partial work the stopped run pushed. Each step is recorded on the task's stream: `AGENT_RUN.PROVIDER_LIMIT.WAITING` (`delaySeconds`, `basis`, `resumeAt`), `AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED` (`step` = `switch` or `wait`) and `AGENT_RUN.PROVIDER_LIMIT.ESCALATED` (status `error`).
 
+## Red, then green
+
+A coding run (`implement`, `implement-feature` action) is two agent turns on the runner (runner 1.13.0+, port of Desktop #553). Red writes the failing tests for the plan slice and stops. Green resumes the same session and makes them pass. The runner, not the agent, hashes each test file red wrote (whole files, line ends made LF) and checks them after green: the working tree, HEAD if green committed, and no skip-worktree or assume-unchanged bit. A changed or deleted one fails the run with `red-tests-edited: <files>`, nothing is pushed (not even partial work after a provider limit), and the issue cycle's debug retry gets the message. Tests from earlier tasks and tests green adds are not guarded. Fixes, infrastructure actions and reviews run once. See the runner README, "Red, then green".
+
 ## Where a run's time went
 
-An `implement` run may not change the tests the issue's branch wrote before it (runner 1.12.0+, port of Desktop #553). The runner, not the agent, hashes each test file the branch added or changed against its base (whole files, line ends made LF) before the agent starts, and again after. A changed or deleted one fails the run with `red-tests-edited: <files>`, nothing is pushed (not even partial work), and the issue cycle's debug retry gets the message. `fix` runs are not guarded. See the runner README, "The tests a coding run must keep".
-
 The runner reports how long each phase took (`result.json` `phases`, runner 1.11.0+): `setup` (checkout and the install check), `prepare`, `agent` (the agent works and runs the tests), `scan`, `push` and `collect`, each in milliseconds and in order. A skipped step has no entry. `AGENT_RUN.RECEIVED` records `phases`, `durationSeconds`, `agentProvider` and `agentVersion` (the CLI's own `--version` answer), so every run's timing and agent CLI are in the tenant's event stream. The agent can write the runner's temp folder, so the timings are advisory; only the six names and whole numbers get through.
+
+## Which model ran
+
+`result.json` `agent_model` (runner 1.12.0+) is the model that did the work: the model with the most output tokens in the agent CLI's model usage, or else the model the review plan asked for. Anything that is not a model id reads as null. `WaitForAgentRunActivity` exposes it as `AgentModel`, and `AGENT_RUN.RECEIVED` records it as `agentModel`. A review plan may name a `model` (only a `task=review` run reads it). The runner checks that it is a model id and passes it to the agent CLI as `--model`. See [Code Review Panel](Workflow-Code-Review-Panel).
 
 ## Role and action on a run
 
