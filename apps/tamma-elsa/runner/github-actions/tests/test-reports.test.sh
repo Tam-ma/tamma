@@ -242,6 +242,7 @@ new_repo; echo '{}' > "${WORK}/p/package.json"; commit_all
 plan_in "${WORK}/p" >/dev/null && fail "a package.json with no test runner should give no plan"
 # node --test (Desktop #508's project): read through its JUnit reporter, with
 # the script's own paths kept; a script with shell operators is not guessed at.
+# shellcheck disable=SC2016  # the plan's text, expanded by the runner, not here
 NODE_REPORTERS='node --test --test-reporter=junit --test-reporter-destination="$TAMMA_TEST_REPORT" --test-reporter=spec --test-reporter-destination=stdout'
 new_repo; echo '{"scripts":{"test":"node --test"}}' > "${WORK}/p/package.json"; commit_all
 [ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"$NODE_REPORTERS" ] || fail "node --test should be detected, got: $(plan_in "${WORK}/p")"
@@ -249,7 +250,9 @@ new_repo; echo '{"scripts":{"test":"node --test tests/"}}' > "${WORK}/p/package.
 [ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"$NODE_REPORTERS tests/" ] || fail "node --test should keep its paths, got: $(plan_in "${WORK}/p")"
 new_repo; echo '{"scripts":{"test":"node --test && rm -rf /tmp/x"}}' > "${WORK}/p/package.json"; commit_all
 plan_in "${WORK}/p" >/dev/null && fail "a node --test script with shell operators should give no plan"
-new_repo; echo '{"scripts":{"test":"node --test $(id)"}}' > "${WORK}/p/package.json"; commit_all
+new_repo
+# shellcheck disable=SC2016  # a literal substitution the plan must refuse
+echo '{"scripts":{"test":"node --test $(id)"}}' > "${WORK}/p/package.json"; commit_all
 plan_in "${WORK}/p" >/dev/null && fail "a node --test script with a substitution should give no plan"
 # Flags of node's own that break or never end the measured run, and anything
 # else the shell would read (#, ~, braces), give no plan (review of #674).
