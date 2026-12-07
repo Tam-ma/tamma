@@ -153,6 +153,28 @@ printf '\033[32mtest app::adds ... ok\033[0m\ntest src/lib.rs - add (line 12) ..
 check "colour and doc tests" "$(parse lines /nonexistent "$F/color.log")" \
   '.passed == ["app::adds"] and .failed == ["src/lib.rs - add (line 12)"]'
 
+# TRX names carry the class (NUnit and MSTest give only the method in testName),
+# so two classes' tests with the same method name are two tests.
+cat > "$F/trx-class.trx" <<'EOF'
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010">
+  <TestDefinitions>
+    <UnitTest id="a"><TestMethod className="App.Tests.OldTests" name="ReturnsNotFound"/></UnitTest>
+    <UnitTest id="b"><TestMethod className="App.Tests.NewTests" name="ReturnsNotFound"/></UnitTest>
+  </TestDefinitions>
+  <Results>
+    <UnitTestResult testId="a" testName="ReturnsNotFound" outcome="Passed"/>
+    <UnitTestResult testId="b" testName="ReturnsNotFound" outcome="Failed"/>
+  </Results>
+</TestRun>
+EOF
+check "TRX class names" "$(parse trx "$F/trx-class.trx" /dev/null)" \
+  '.passed == ["App.Tests.OldTests.ReturnsNotFound"] and .failed == ["App.Tests.NewTests.ReturnsNotFound"]'
+
+# A report that is read and lists no tests is a measured zero, not "none".
+printf '{"testResults":[]}' > "$F/jest-empty.json"
+check "an empty report" "$(parse jest-json "$F/jest-empty.json" /dev/null)" \
+  '.source == "report" and .reason == null and .counts == {"passed":0,"failed":0,"skipped":0}'
+
 # ── 2. Which command runs ──────────────────────────────────────────────────
 plan_in() { # $1 = folder; the plan comes from its committed HEAD
   (cd "$1" && bash "$RUN" --test-plan)

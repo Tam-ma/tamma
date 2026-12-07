@@ -12,9 +12,13 @@ public static class AgentRunTestEventTypes
     /// <summary>The runner's red and green checks. Status <c>error</c> for a refused red or failed green, <c>partial</c> when unverified.</summary>
     public const string Checked = "AGENT_RUN.TESTS.CHECKED";
 
-    /// <summary>The event status for a check: refused or failed is an error; unverified is partial, never success.</summary>
+    /// <summary>
+    /// The event status for a check: refused or failed is an error; success only when red and
+    /// green both passed; anything else (unverified, or a run that stopped before green was
+    /// checked) is partial.
+    /// </summary>
     public static string StatusFor(AgentTestCheck check)
         => check.Red?.Outcome == "refused" || check.Green?.Outcome == "failed" ? "error"
-            : check.Red?.Outcome == "passed" && check.Green?.Outcome is null or "passed" ? "success"
+            : check.Red?.Outcome == "passed" && check.Green?.Outcome == "passed" ? "success"
             : "partial";
 }

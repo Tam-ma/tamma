@@ -335,6 +335,7 @@ public class WaitForAgentRunActivityTests
     [TestCase("refused", null, "error")]
     [TestCase("passed", "failed", "error")]
     [TestCase("passed", "passed", "success")]
+    [TestCase("passed", null, "partial")] // the run stopped before green was checked
     [TestCase("unverified", "unverified", "partial")]
     public async Task TheTestCheck_IsRecordedAsOneEvent_AnErrorWhenRefused(string red, string? green, string status)
     {

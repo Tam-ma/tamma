@@ -123,7 +123,7 @@ The runner then judges red and green from those measurements (runner 1.15.0+). A
 - **Environment failures** (fail at the baseline too). These are recorded, and they aren't red's fault.
 - **New tests that already pass.** These refuse red, unless they are `[guard]` tests that check a constraint.
 
-A refused red gets one more red turn with a note. If red is refused again, the run fails with `red-refused` and nothing is pushed. After green, every test red added must pass, or the run fails with `green-tests-failing`. A phase where nothing was read makes the check `unverified`, which is never a pass. `result.json` `test_check` carries the verdicts, and the engine records them as one `AGENT_RUN.TESTS.CHECKED` event. Its status is `error` when red is refused or green fails, and `partial` when the check is unverified.
+A refused red gets one more red turn with a note. If red is refused again, the run fails with `red-refused` and nothing is pushed. After green, every test red added must pass, or the run fails with `green-tests-failing`. If nothing was read at red, the check is `unverified`, which is never a pass. Once red was measured, a later phase that reads nothing (a build failure) keeps a second red refused and fails green. A test skipped at the baseline counts as new, and a report with no tests is a measured zero. `result.json` `test_check` carries the verdicts, and the engine records them as one `AGENT_RUN.TESTS.CHECKED` event. Its status is `error` when red is refused or green fails, `success` only when both passed, and `partial` otherwise (unverified, or the run stopped before green was checked).
 
 ## Where a run's time went
 

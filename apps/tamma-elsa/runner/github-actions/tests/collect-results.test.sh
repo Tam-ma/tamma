@@ -173,6 +173,22 @@ printf '{"red":{"outcome":"refused","attempts":2,"reasons":["already_passing","r
     and .red.broken == ["b"] and .red.environment == [] and .red.already_passing == ["k=[redacted]"]
     and (.red | has("extra") | not) and .green == null' "$RESULT" >/dev/null \
   || fail "the test check should pass through in shape: $("$REAL_JQ" -c '.test_check' "$RESULT")"
+# Attempts are whole numbers, repeated reasons are listed once, and a test
+# check holding more than one JSON value is null (not an empty result).
+printf '{"red":{"outcome":"refused","attempts":1.0,"reasons":["already_passing","already_passing"]},"green":null}' > "$CHECK"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TEST_CHECK_FILE="$CHECK" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (float attempts)"
+[ "$("$REAL_JQ" -c '[.test_check.red.attempts, .test_check.red.reasons]' "$RESULT")" = '[1,["already_passing"]]' ] \
+  || fail "attempts should be a whole number and reasons listed once: $("$REAL_JQ" -c '.test_check.red' "$RESULT")"
+printf '{"red":{"outcome":"passed"}}\n{"red":{"outcome":"passed"}}\n' > "$CHECK"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TEST_CHECK_FILE="$CHECK" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (two checks)"
+[ "$("$REAL_JQ" -r '.test_check' "$RESULT" 2>/dev/null)" = "null" ] || fail "two test checks must be null, got: $(cat "$RESULT")"
+# When redaction cannot run, the test check is not sent either.
+printf '{"red":{"outcome":"passed","attempts":1},"green":null}' > "$CHECK"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin-noredact:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TEST_CHECK_FILE="$CHECK" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (check, no redaction)"
+[ "$("$REAL_JQ" -r '.test_check' "$RESULT")" = "null" ] || fail "the test check must be dropped when redaction cannot run"
 printf '"passed"' > "$CHECK"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TEST_CHECK_FILE="$CHECK" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (bad test check)"

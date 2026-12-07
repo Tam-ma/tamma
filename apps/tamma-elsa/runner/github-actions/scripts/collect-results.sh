@@ -371,14 +371,15 @@ test_check_json() {
   [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -n "$TEST_CHECK_FILE" ] && [ -f "$TEST_CHECK_FILE" ] && [ ! -L "$TEST_CHECK_FILE" ] \
     || { printf 'null'; return; }
   # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
-  head -c 1048576 "$TEST_CHECK_FILE" | jq -c '
+  head -c 1048576 "$TEST_CHECK_FILE" | jq -cs '
     def names: if type == "array" then [.[] | strings | .[0:200]][0:100] else [] end;
     def word($allowed): . as $v | if type == "string" and any($allowed[]; . == $v) then . else null end;
-    if type != "object" then null else
+    if length != 1 or (.[0] | type) != "object" then null else .[0] |
       { red: (if (.red | type) == "object" then (.red | {
             outcome: (.outcome | word(["passed", "refused", "unverified"])),
-            attempts: (if .attempts == 1 or .attempts == 2 then .attempts else null end),
-            reasons: [(.reasons // [])[]? | word(["not_measured", "no_failing_test", "broke_old_tests", "already_passing"]) | select(. != null)],
+            attempts: (if .attempts == 1 then 1 elif .attempts == 2 then 2 else null end),
+            reasons: ([(.reasons // [])[]? | word(["not_measured", "no_failing_test", "broke_old_tests", "already_passing"]) | select(. != null)]
+                      | reduce .[] as $w ([]; if any(.[]; . == $w) then . else . + [$w] end)),
             new_failing: (.new_failing | names), broken: (.broken | names), environment: (.environment | names),
             already_passing: (.already_passing | names), guards: (.guards | names) }
             | if .outcome == null then null else . end) else null end),
@@ -491,7 +492,7 @@ if command -v jq >/dev/null 2>&1; then
         else . end
     ' "${RESULT_PATH}.raw" > "$RESULT_PATH" 2>/dev/null || [ ! -s "$RESULT_PATH" ]; then
     # Redaction could not run, so the free text is not sent at all.
-    jq '.success = false | .review = null | .security_scan = null | .report = null | .agent_log_summary = null | .tests = null
+    jq '.success = false | .review = null | .security_scan = null | .report = null | .agent_log_summary = null | .tests = null | .test_check = null
         | .error_message = "The result could not be checked for secrets, so its verdict, report, log and test output are not sent."' \
       "${RESULT_PATH}.raw" > "$RESULT_PATH"
   fi
