@@ -267,6 +267,9 @@ public class DocumentLifecycleExecutionTests
         // the gate request is published (or the run ends without one).
         await ElsaRuntimeHarness.WaitAsync(
             client, s => publisher.Last is not null || ElsaRuntimeHarness.IsFinished(s), "document-lifecycle gate");
+        // The request is published before the gate's bookmark is stored: wait for the gate.
+        if (publisher.Last is { } published)
+            await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, published.DecisionSessionId);
         return new SuspendedRun(response.WorkflowInstanceId, publisher.Last);
     }
 

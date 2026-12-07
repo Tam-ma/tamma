@@ -168,8 +168,7 @@ public class SingleIssueCycleCrashReEntryTests
         }, "the wait's two durable timers");
         var deadline = timers.OrderByDescending(b => ResumeAt(b)).First();
         ResumeAt(deadline).Should().BeAfter(DateTimeOffset.UtcNow.AddMinutes(30), "the deadline is the agent budget plus a margin");
-        var client = await a.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
-        await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = deadline.Id });
+        await ElsaRuntimeHarness.ResumeBookmarkAsync(a, instanceId, deadline.Id);
 
         await WaitUntilAsync(() => _world.Events("CYCLE.STEP_FAILED").Any(), "the cycle escalated");
         _world.Events(AgentRunWaitEventTypes.TimedOut).Should().ContainSingle();

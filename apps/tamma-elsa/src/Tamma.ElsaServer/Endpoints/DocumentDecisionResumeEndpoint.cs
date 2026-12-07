@@ -69,6 +69,35 @@ public static class DocumentDecisionResumeEndpoint
     public static string BookmarkName(ResumeRequest request)
         => WaitForDocumentDecisionActivity.DecisionBookmarkName(request.TenantId, request.SessionId);
 
+    /// <summary>How long a resume waits for a gate that is about to be stored before it answers 404.</summary>
+    public static TimeSpan GateWait { get; set; } = TimeSpan.FromSeconds(5);
+
+    private static readonly TimeSpan GatePoll = TimeSpan.FromMilliseconds(50);
+
+    // 2026-08-13 (engine-driven E2E, single-user mode-awareness): the API's
+    // service-plane binding gives every caller the sole user's PERSONAL
+    // tenant, but a single-user cycle dispatches its gates with an EMPTY
+    // tenant — so the tenant-scoped name missed a gate that IS waiting. One
+    // principal, two spellings: when the tenant-scoped lookup misses, try
+    // the tenantless (platform-plane) name for the SAME session. SaaS gates
+    // always carry their tenant, so the fallback name matches nothing
+    // cross-tenant — and the session id itself is an unguessable per-gate uuidv7.
+    private static async Task<(List<Elsa.Workflows.Runtime.Entities.StoredBookmark> Bookmarks, string Name)> FindGateAsync(
+        IBookmarkStore bookmarkStore, ResumeRequest request, string name, CancellationToken ct)
+    {
+        var bookmarks = (await bookmarkStore
+            .FindManyAsync(new BookmarkFilter { Name = name }, ct)
+            .ConfigureAwait(false)).ToList();
+        if (bookmarks.Count > 0 || string.IsNullOrWhiteSpace(request.TenantId))
+            return (bookmarks, name);
+
+        var tenantlessName = WaitForDocumentDecisionActivity.DecisionBookmarkName(null, request.SessionId);
+        var tenantless = (await bookmarkStore
+            .FindManyAsync(new BookmarkFilter { Name = tenantlessName }, ct)
+            .ConfigureAwait(false)).ToList();
+        return tenantless.Count > 0 ? (tenantless, tenantlessName) : (bookmarks, name);
+    }
+
     public static async Task<IResult> Resume(
         [FromBody] ResumeRequest request,
         [FromServices] IBookmarkStore bookmarkStore,
@@ -85,35 +114,24 @@ public static class DocumentDecisionResumeEndpoint
         // keyed by tenant A and therefore can only ever resolve tenant A's gate.
         var name = BookmarkName(request);
 
-        var bookmarks = (await bookmarkStore
-            .FindManyAsync(new BookmarkFilter { Name = name }, ct)
-            .ConfigureAwait(false)).ToList();
-
-        // 2026-08-13 (engine-driven E2E, single-user mode-awareness): the API's
-        // service-plane binding gives every caller the sole user's PERSONAL
-        // tenant, but a single-user cycle dispatches its gates with an EMPTY
-        // tenant — so the tenant-scoped name missed a gate that IS waiting
-        // (the deployed single-user dashboard accept 404s the same way). One
-        // principal, two spellings: when the tenant-scoped lookup misses, try
-        // the tenantless (platform-plane) name for the SAME session. SaaS
-        // gates always carry their tenant, so the fallback name matches
-        // nothing cross-tenant — and the session id itself is an unguessable
-        // per-gate uuidv7.
-        if (bookmarks.Count == 0 && !string.IsNullOrWhiteSpace(request.TenantId))
+        // The workflow publishes its acceptance request before it stores the gate's bookmark,
+        // and the Orchestrator's rule-only answers (pre-gate escalation, spend cap) can arrive in
+        // that gap. A 404 there reads as "already answered" and the decision is lost, so a gate
+        // that is not there yet gets a short wait before the 404.
+        var (bookmarks, foundName) = await FindGateAsync(bookmarkStore, request, name, ct).ConfigureAwait(false);
+        var until = DateTime.UtcNow + GateWait;
+        while (bookmarks.Count == 0 && DateTime.UtcNow < until)
         {
-            var tenantlessName = WaitForDocumentDecisionActivity
-                .DecisionBookmarkName(null, request.SessionId);
-            bookmarks = (await bookmarkStore
-                .FindManyAsync(new BookmarkFilter { Name = tenantlessName }, ct)
-                .ConfigureAwait(false)).ToList();
-            if (bookmarks.Count > 0)
-            {
-                logger.LogInformation(
-                    "Document-decision bookmark resolved via the tenantless fallback " +
-                    "({Tenantless}) — single-user gate dispatched without a tenant scope",
-                    tenantlessName);
-                name = tenantlessName;
-            }
+            await Task.Delay(GatePoll, ct).ConfigureAwait(false);
+            (bookmarks, foundName) = await FindGateAsync(bookmarkStore, request, name, ct).ConfigureAwait(false);
+        }
+        if (foundName != name)
+        {
+            logger.LogInformation(
+                "Document-decision bookmark resolved via the tenantless fallback " +
+                "({Tenantless}) — single-user gate dispatched without a tenant scope",
+                foundName);
+            name = foundName;
         }
 
         if (bookmarks.Count == 0)
