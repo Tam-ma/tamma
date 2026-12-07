@@ -14,6 +14,8 @@ Line references without a path point into the source file above.
 
 Writes the implementation plan for one issue. It is a thin binding over [Document Lifecycle](Workflow-Document-Lifecycle): the architect produces a `plan` document, the lifecycle validates and reviews it, and a decider accepts it. Plan review happens inside the lifecycle; [Plan Review](Workflow-Plan-Review) only reads the result.
 
+The plan's validator also bounds its size (port of tamma-desktop #509): a plan over 48 KiB is `PLAN_TOO_LARGE`, with its size and the limit in the message, and goes back through the repair loop; it is never stored. The size is the plan as later steps get it: compact JSON with non-ASCII and HTML-sensitive characters written as `\uXXXX` escapes. Every later step (task creation, task review, the PR) is given the plan whole, so it must fit their prompts (`Tamma.Core/Documents/DocumentSizeBound.cs`). Task creation's own `plan` (the detailed task breakdown) has the same bound.
+
 ## Steps
 
 1. **Read Inputs** (line 109). Builds `issueId` as `repository#issueNumber` unless given.
