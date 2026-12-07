@@ -291,6 +291,7 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         level = r.Level,
         routingKind = r.RoutingKind,
         failure = r.Failure,
-        parts = r.Parts.Select(p => new { command = p.Command, subcommand = p.Subcommand, actionId = p.ActionId, level = p.Level, raisedBy = p.RaisedBy, opaqueCause = p.OpaqueCause }),
+        // The reason is kept only when the reader gave a plain name (ProcessShellCommandReader).
+        parts = r.Parts.Select(p => new { command = p.Command, subcommand = p.Subcommand, actionId = p.ActionId, level = p.Level, reason = p.Reason, raisedBy = p.RaisedBy, opaqueCause = p.OpaqueCause }),
     };
 }
