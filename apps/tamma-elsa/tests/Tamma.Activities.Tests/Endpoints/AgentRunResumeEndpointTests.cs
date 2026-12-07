@@ -130,6 +130,41 @@ public class AgentRunResumeEndpointTests
             Times.Once, "the bookmark is claimed atomically before the instance runs");
     }
 
+    private static bool WaitingOf(IResult r) =>
+        System.Text.Json.JsonSerializer.SerializeToElement(((IValueHttpResult)r).Value)
+            .GetProperty("waiting").GetBoolean();
+
+    [Test]
+    public async Task A_wake_that_leaves_the_instance_done_with_the_wait_is_not_waiting()
+    {
+        StoreHas(Name(), Bookmark("bm-1", Name(), "wf-1"));
+
+        var result = await Call(Request(bookmarkName: Name(), instanceId: "wf-1"));
+
+        StatusOf(result).Should().Be(200);
+        WaitingOf(result).Should().BeFalse("only the claimed bookmark had the name");
+    }
+
+    [Test]
+    public async Task A_wake_after_which_the_instance_waits_again_under_the_same_name_says_so()
+    {
+        // The instance ignored a late copy of a stopped run (or dispatched the task again)
+        // and armed a new wait with the same name: the API must keep the row pending.
+        StoreHas(Name(), Bookmark("bm-1", Name(), "wf-1"));
+        _client.Setup(c => c.RunInstanceAsync(It.IsAny<RunWorkflowInstanceRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<RunWorkflowInstanceRequest, CancellationToken>((r, _) =>
+            {
+                _ran = r;
+                StoreHasRows(Name(), Bookmark("bm-2", Name(), "wf-1"));
+            })
+            .ReturnsAsync(new RunWorkflowInstanceResponse());
+
+        var result = await Call(Request(bookmarkName: Name(), instanceId: "wf-1"));
+
+        StatusOf(result).Should().Be(200);
+        WaitingOf(result).Should().BeTrue();
+    }
+
     [Test]
     public async Task A_resume_before_the_instance_state_is_stored_is_buffered_not_lost()
     {

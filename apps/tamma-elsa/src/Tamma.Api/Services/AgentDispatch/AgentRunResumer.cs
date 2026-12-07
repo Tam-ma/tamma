@@ -187,6 +187,7 @@ public sealed class AgentRunResumer : IAgentRunResumer
         }
 
         HttpStatusCode status;
+        var stillWaiting = false;
         try
         {
             var engine = _httpClientFactory.CreateClient(ElsaClientName);
@@ -209,6 +210,8 @@ public sealed class AgentRunResumer : IAgentRunResumer
                 wakePath = AgentRunCompletionSignal.NormalizeWakePath(completion.WakePath),
             }, Json, ct).ConfigureAwait(false);
             status = response.StatusCode;
+            if (status == HttpStatusCode.OK)
+                stillWaiting = await ReadsStillWaitingAsync(response, ct).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException && !ct.IsCancellationRequested)
         {
@@ -218,6 +221,15 @@ public sealed class AgentRunResumer : IAgentRunResumer
 
         switch (status)
         {
+            case HttpStatusCode.OK when stillWaiting:
+                // The engine woke the wait, and the wait is armed again under the same name (a
+                // late copy of a stopped run was ignored, or the task was dispatched again). The
+                // row stays pending for the run the wait now expects.
+                _logger.LogInformation(
+                    "agent-run wait {WaitId} ({Bookmark}) woke on workflow_run {RunId} and waits again — row stays pending",
+                    row.Id, row.BookmarkName, completion.WorkflowRunId);
+                return AgentRunResumeOutcome.Resumed;
+
             case HttpStatusCode.OK:
             case HttpStatusCode.Accepted:
             case HttpStatusCode.NotFound:
@@ -245,6 +257,27 @@ public sealed class AgentRunResumer : IAgentRunResumer
                 _logger.LogWarning(
                     "agent-run resume for wait {WaitId} returned {Status} — row stays pending", row.Id, (int)status);
                 return AgentRunResumeOutcome.EngineError;
+        }
+    }
+
+    /// <summary>
+    /// True when the engine's 200 body says the instance waits again under the same name.
+    /// An unreadable body reads as false (the row is marked, as before).
+    /// </summary>
+    private static async Task<bool> ReadsStillWaitingAsync(HttpResponseMessage response, CancellationToken ct)
+    {
+        try
+        {
+            var body = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            if (string.IsNullOrWhiteSpace(body)) return false;
+            using var doc = System.Text.Json.JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && doc.RootElement.TryGetProperty("waiting", out var w)
+                && w.ValueKind == System.Text.Json.JsonValueKind.True;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
         }
     }
 

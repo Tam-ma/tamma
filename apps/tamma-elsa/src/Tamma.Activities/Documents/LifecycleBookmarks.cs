@@ -147,6 +147,19 @@ public static class LifecycleBookmarks
     public const string AgentRunGate = "agent-run";
 
     /// <summary>
+    /// The person's re-run of an agent run held after a <c>model_unavailable</c> stop (no
+    /// other provider could take it). Same four inputs as <see cref="ForAgentRun"/>, so a
+    /// caller stating tenant A only ever reaches tenant A's held run. Its own gate, never a
+    /// prefix match of <see cref="AgentRunGate"/>, so the buffered-completion reconcile
+    /// (which matches <c>agent-run-</c>) never sees it.
+    /// </summary>
+    public static string ForAgentRunRerun(string? tenantId, string repository, string branchName, string sessionId)
+        => Compose(AgentRunRerunGate, tenantId, repository, branchName, sessionId);
+
+    /// <summary>The gate prefix of <see cref="ForAgentRunRerun"/>.</summary>
+    public const string AgentRunRerunGate = "agent-rerun";
+
+    /// <summary>
     /// Story 39-10 (D4) — the CANONICAL-gate registry as production data: each
     /// sanctioned suspend-activity <see cref="Type"/> mapped to its gate prefix. The
     /// structural build gate walks built graphs for activity nodes whose type is in

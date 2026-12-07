@@ -285,6 +285,39 @@ public class AgentRunResumerTests
     }
 
     [Test]
+    public async Task A_wake_after_which_the_engine_waits_again_keeps_the_row_pending()
+    {
+        // A late copy of a stopped run (or a provider switch) wakes the wait, and the
+        // engine arms it again under the same name: the row must stay pending, or the run
+        // the wait now expects would find no row to resume.
+        _engine.Status = HttpStatusCode.OK;
+        _engine.Body = "{\"resumed\":true,\"waiting\":true}";
+        var row = Row(_tenantId, null, _tenantId);
+        TenantRows(row);
+
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
+
+        outcome.Should().Be(AgentRunResumeOutcome.Resumed);
+        _waits.Verify(w => w.TryMarkReceivedByTenantAsync(It.IsAny<Guid>(), It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [TestCase("{\"resumed\":true,\"waiting\":false}")]
+    [TestCase("{}")]
+    [TestCase("not json")]
+    public async Task A_wake_that_ends_the_wait_marks_the_row_received(string body)
+    {
+        _engine.Status = HttpStatusCode.OK;
+        _engine.Body = body;
+        var row = Row(_tenantId, null, _tenantId);
+        TenantRows(row);
+
+        var outcome = await Sut().ResumeFromWorkflowRunAsync(Completion());
+
+        outcome.Should().Be(AgentRunResumeOutcome.Resumed);
+        _waits.Verify(w => w.TryMarkReceivedByTenantAsync(_tenantId, row.Id, 991, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
     public async Task Lost_received_CAS_is_already_resumed()
     {
         TenantRows(Row(_tenantId, null, _tenantId));
@@ -440,6 +473,7 @@ public class AgentRunResumerTests
     internal sealed class StubEngine(HttpStatusCode status) : HttpMessageHandler
     {
         public HttpStatusCode Status { get; set; } = status;
+        public string Body { get; set; } = "{}";
         public List<string> Calls { get; } = new();
         public List<JsonElement> Bodies { get; } = new();
 
@@ -448,7 +482,7 @@ public class AgentRunResumerTests
             Calls.Add(request.RequestUri!.AbsolutePath);
             var json = await request.Content!.ReadAsStringAsync(ct);
             Bodies.Add(JsonDocument.Parse(json).RootElement.Clone());
-            return new HttpResponseMessage(Status) { Content = new StringContent("{}", Encoding.UTF8, "application/json") };
+            return new HttpResponseMessage(Status) { Content = new StringContent(Body, Encoding.UTF8, "application/json") };
         }
     }
 
