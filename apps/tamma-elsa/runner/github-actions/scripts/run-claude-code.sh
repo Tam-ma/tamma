@@ -37,7 +37,7 @@ fail() {
 # ── Red, then green (port of tamma-desktop #553) ───────────────────────────
 # A coding run (task=implement with the developer implement-feature action) runs
 # the agent twice: red writes the failing tests for the plan slice, then green
-# (the same session, resumed) makes them pass. The tests red wrote define done,
+# (a fresh session) makes them pass. The tests red wrote define done,
 # so green may not change them. Tamma, not the agent, hashes them: each test file
 # red added or changed, whole, with line ends made LF (a CRLF checkout is not an
 # edit). The hashes stay in this script's memory, where the agent cannot rewrite
@@ -1472,7 +1472,6 @@ if runs_red_then_green; then
     AFTER_TEST_RUNS="$(red_test_hashes < "$RED_FILES")"
     run_turn "$RED_RETRY_PROMPT" "$RED_SESSION"
     stop_if_turn_failed
-    RED_SESSION="$(jq -r '.session_id // empty' "$OUTPUT_JSON" 2>/dev/null || true)"
     red_changed_tests "$RED_START" > "$RED_FILES" || fail 70 "$RED_LIST_FAILED"
     RED_TESTS="$(red_test_hashes < "$RED_FILES" | red_retry_tests "$RED_TESTS" "$AFTER_TEST_RUNS")"
     record_tests red "$RED_START" red-2
@@ -1494,25 +1493,47 @@ if runs_red_then_green; then
   RED_LIST="$(printf '%s\n' "$RED_TESTS" | sed -n 's/^[^ ]*  /- /p')"
   echo "Red wrote $(printf '%s' "$RED_LIST" | grep -c '^- ' || true) test file(s); green may not change them." >> "$LOG"
 
+  # Green starts a fresh session (port of tamma-desktop #522): resuming red's
+  # session piles red's turns on top of green's own inputs until the session
+  # compacts and drops them. A fresh session remembers nothing of step 1, so
+  # its prompt carries the whole instructions, says where step 1's changes
+  # are, names the tests the runner measured (those that define done, the
+  # guards, and those that failed before the task) and the test files red
+  # froze. Red's second turn is the same step, so it resumes red's session.
   GREEN_PROMPT="${AGENT_HOME}/green.md"
+  NEW_FAILING="$(printf '%s' "$RED_VERDICT" | jq -c '.new_failing // []')"
+  GUARDS="$(printf '%s' "$RED_VERDICT" | jq -c '.guards // []')"
+  ENVIRONMENT="$(printf '%s' "$RED_VERDICT" | jq -c '.environment // []')"
   {
-    # A resumed session already holds the instructions; a fresh one needs them.
-    [ -n "$RED_SESSION" ] || { cat "${TAMMA_DIR}/INSTRUCTIONS.md"; echo; }
+    cat "${TAMMA_DIR}/INSTRUCTIONS.md"
+    echo
     echo "## Step 2 of 2: green"
     echo
+    echo "Step 1 (red) ran in an earlier session. Its changes (tests, and any stubs they need) are in the working tree, not committed: see git status and git diff."
+    if [ "$NEW_FAILING" != "[]" ]; then
+      echo "The runner ran the tests after step 1. These fail and define done; make them pass: $(note_names "$NEW_FAILING")."
+    fi
+    if [ "$GUARDS" != "[]" ]; then
+      echo "These pass and must keep passing: $(note_names "$GUARDS")."
+    fi
+    if [ "$ENVIRONMENT" != "[]" ]; then
+      echo "These tests failed before this task too, so they are not this task's to fix: $(note_names "$ENVIRONMENT")."
+    fi
     if [ -n "$RED_TESTS" ]; then
-      echo "The tests written in step 1 define done:"
+      echo
+      echo "The test files step 1 wrote:"
       echo "$RED_LIST"
       echo
-      echo "Make them pass by changing the code. Do not change these test files: the runner checks them, and a run that changed one fails."
+      echo "Make the tests pass by changing the code. Do not change these test files: the runner checks them, and a run that changed one fails."
       echo "If one is wrong, leave it as it is and stop: say in the report which test and why."
-    else
+    elif [ "$NEW_FAILING" = "[]" ]; then
       echo "Step 1 wrote no test file. Implement the plan slice."
     fi
-    echo "Then follow the instructions above: run the repo's tests and make them pass, and do not commit."
+    echo
+    echo "Then follow the instructions above: run the repo's tests, make the tests above pass, and do not commit. Where this step and the instructions above differ, this step wins."
   } > "$GREEN_PROMPT"
   echo "Step 2 of 2: green." >> "$LOG"
-  run_turn "$GREEN_PROMPT" "$RED_SESSION"
+  run_turn "$GREEN_PROMPT"
 
   # Before anything else, even a provider-limit stop (whose work would be
   # pushed as partial): a run whose green changed red's tests fails, and

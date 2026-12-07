@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for red, then green in scripts/run-claude-code.sh (port of tamma-desktop
 # #553): a coding run writes its failing tests first (red), then makes them pass
-# in the same session (green). The runner hashes the tests red wrote, and a run
+# in a fresh session (green). The runner hashes the tests red wrote, and a run
 # whose green changed one fails with nothing pushed.
 #
 #   bash apps/tamma-elsa/runner/github-actions/tests/red-tests.test.sh
@@ -113,12 +113,12 @@ expect_edit_refused() { # $1 = exit code, $2 = case name, $3 = the file the erro
   esac
 }
 
-# 1. A coding run is two turns, red then green; green resumes red's session and
-#    its prompt names the tests red wrote.
+# 1. A coding run is two turns, red then green; green starts a fresh session
+#    (Desktop #522) and its prompt names the tests red wrote.
 new_checkout
 run_agent code || fail "red then green that changes only code should pass, got: $(error_text)"
 [ "$(steps)" = "red green " ] || fail "a coding run should be red then green, got: $(steps)"
-grep -q '^green .*--resume sess-red' "${WORK}/turns" || fail "green should resume red's session"
+grep -q '^green .*--resume' "${WORK}/turns" && fail "green should start a fresh session, not resume red's"
 grep -q -- '- tests/new.test.js' "${WORK}/turns.green" 2>/dev/null || fail "the green prompt should list the red test"
 
 # 2. Green edits a red test: the run fails and names it.
