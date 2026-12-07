@@ -99,15 +99,18 @@ public class ExactStringsTests
         // printf '%s' 'Moved.' | shasum -a 256 — the runner hashes the same UTF-8 bytes.
         => ExactStrings.Sha256("Moved.").Should().Be("12206c35411a5e107b28d7644fbaa2b6fdff4c8c4f668acb8c63d9d20c91d163");
 
-    private static string VerdictData(string outcome, string? sha = null, string files = "[{\"path\":\"src/a.js\",\"sha256\":\"" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "\"}]")
-        => $$"""{"id":"ASK-2.1","outcome":"{{outcome}}","places":1,"capHit":true,"textSha256":"{{sha ?? ExactStrings.Sha256("Moved.")}}","files":{{files}},"reused":false}""";
+    private static readonly string Change = new('c', 64);
+
+    private static string VerdictData(string outcome, string? sha = null, string files = "[{\"path\":\"src/a.js\",\"sha256\":\"" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "\"}]",
+        string change = "\"cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc\"")
+        => $$"""{"id":"ASK-2.1","outcome":"{{outcome}}","places":1,"capHit":true,"textSha256":"{{sha ?? ExactStrings.Sha256("Moved.")}}","changeSha256":{{change}},"files":{{files}},"reused":false}""";
 
     [TestCase("proven")]
     [TestCase("not_proven")]
     public void AVerdictAboutTheCode_CanBeKept(string outcome)
     {
         var v = ExactStrings.ReadVerdict(VerdictData(outcome))!;
-        v.Should().BeEquivalentTo(new { Outcome = outcome, Places = 1, CapHit = true, TextSha256 = ExactStrings.Sha256("Moved.") });
+        v.Should().BeEquivalentTo(new { Outcome = outcome, Places = 1, CapHit = true, TextSha256 = ExactStrings.Sha256("Moved."), ChangeSha256 = Change });
         v.Files.Should().Equal(("src/a.js", new string('a', 64)));
     }
 
@@ -122,6 +125,8 @@ public class ExactStringsTests
         ExactStrings.ReadVerdict(VerdictData("proven", files: "null")).Should().BeNull("without the files there is nothing to compare");
         ExactStrings.ReadVerdict(VerdictData("proven", files: "[{\"path\":\"a\",\"sha256\":\"x\"}]")).Should().BeNull();
         ExactStrings.ReadVerdict("not json").Should().BeNull();
+        ExactStrings.ReadVerdict(VerdictData("proven", change: "null")).Should().BeNull("a verdict recorded before runner 1.18.0 has no change: it is measured again");
+        ExactStrings.ReadVerdict(VerdictData("proven", change: "\"abc\"")).Should().BeNull();
     }
 
     [Test]
@@ -135,6 +140,7 @@ public class ExactStringsTests
         var previous = strings[0].GetProperty("previous");
         previous.GetProperty("outcome").GetString().Should().Be("not_proven");
         previous.GetProperty("cap_hit").GetBoolean().Should().BeTrue();
+        previous.GetProperty("change_sha256").GetString().Should().Be(Change, "the runner keeps it only for the same test command and diff");
         previous.GetProperty("files")[0].GetProperty("sha256").GetString().Should().Be(new string('a', 64));
         strings[1].TryGetProperty("previous", out _).Should().BeFalse("only a recorded verdict is sent");
         ExactStrings.WithPrevious("""{"a":1}""", new[] { newest }).Should().Be("""{"a":1}""");

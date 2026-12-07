@@ -196,7 +196,7 @@ public class AgentDispatchMediationServiceTests
         Tags = JsonSerializer.Serialize(new { repository = repo, issueNumber = issue.ToString() }),
         Data = JsonSerializer.Serialize(new
         {
-            id = "ASK-1.1", outcome, places = 1, capHit = false, textSha256 = MovedSha,
+            id = "ASK-1.1", outcome, places = 1, capHit = false, textSha256 = MovedSha, changeSha256 = new string('c', 64),
             files = new[] { new { path = "src/app.js", sha256 = new string('a', 64) } }, reused = false,
         }),
     };
@@ -234,6 +234,7 @@ public class AgentDispatchMediationServiceTests
         var previous = strings[0].GetProperty("previous");
         previous.GetProperty("outcome").GetString().Should().Be("proven", "the newest verdict about the code on this repository and issue");
         previous.GetProperty("files")[0].GetProperty("path").GetString().Should().Be("src/app.js");
+        previous.GetProperty("change_sha256").GetString().Should().Be(new string('c', 64));
         strings[1].TryGetProperty("previous", out _).Should().BeFalse("no verdict was recorded for this string");
     }
 
@@ -258,7 +259,7 @@ public class AgentDispatchMediationServiceTests
         InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
         var many = Enumerable.Range(0, 400).Select(i => new { path = $"src/f{i:D4}/{new string('p', 120)}.js", sha256 = new string('a', 64) }).ToArray();
         var big = ExactVerdict(7, "proven", 10);
-        big.Data = JsonSerializer.Serialize(new { id = "ASK-1.1", outcome = "proven", places = 1, capHit = false, textSha256 = MovedSha, files = many, reused = false });
+        big.Data = JsonSerializer.Serialize(new { id = "ASK-1.1", outcome = "proven", places = 1, capHit = false, textSha256 = MovedSha, changeSha256 = new string('c', 64), files = many, reused = false });
         _events.Stored.Add(big);
 
         var result = await _sut.TriggerRunAsync(_tenant, Repo, ExactReviewBody());

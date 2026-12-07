@@ -615,6 +615,18 @@ code), `baseline_failing` (no test passed at the baseline) or `not_measured`
 (no test command, nothing readable, or a timeout). Only a test that passed at
 the baseline counts, so an old failure neither proves nor hides anything.
 
+A run counts as catching the change only when the test command exited with a
+failure on its own (exit 1–125: not 0, not a timeout or a kill) and its output
+shows no build, parse or collection error (`SyntaxError`, `error TS`,
+`error CS`, `Test suite failed to run`, `ERROR collecting` and the like; runner
+1.18.0+, port of tamma-desktop #574 round 6). A changed character that breaks
+the build is not a test noticing it.
+
+The runner writes only a regular file (not a link) whose path is plain names
+inside the checkout, and checks it again before each change and before putting
+it back. A test run that swaps the file, or its folder, for a link stops the
+check: nothing is written through the link and no verdict is uploaded.
+
 The step `Upload exact-string check` uploads `$RUNNER_TEMP/tamma-exact-check.json`
 as the artifact `tamma-exact-check`: `{ms, exact_check: [...]}`, each string by
 id with its outcome, the places tried and each run (`place`, `point`, `caught`,
@@ -628,21 +640,26 @@ final acceptance makes every entry with a string that is not proven `unmet`.
 ### Reuse (runner 1.17.0+)
 
 Mutation runs happen once, not on every verify run (port of tamma-desktop #574).
-Each entry also carries `text_sha256` (the string's SHA-256), `files` (every
+Each entry also carries `text_sha256` (the string's SHA-256), `change_sha256`
+(runner 1.18.0+: the SHA-256 of the test command and the whole diff from the
+merge base, outside `.tamma/`; every tracked file when the branch adds no
+commit of its own), `files` (every
 file the change added or changed, tests included, that holds the string, as
 `{path, sha256}`, at most 50) and `reused`. When Tamma dispatches a verify run,
 it adds the last verdict recorded for that string on the same issue
 (`AGENT_RUN.EXACT_STRING.CHECKED`, matched by the string's hash) as
-`exactStrings[].previous`: `{outcome, places, cap_hit, files}`, if it still
+`exactStrings[].previous`: `{outcome, places, cap_hit, change_sha256, files}`, if it still
 fits GitHub's dispatch input limit, and only from this issue's events. The
 runner keeps a `proven` or `not_proven` verdict, with `reused: true` and no
-test run, when the files holding the string now are exactly those files (at
+test run, only for the same `change_sha256` (another test command or any other
+edit measures it again; a verdict without it is never kept) and when the files
+holding the string now are exactly those files (at
 least one) with the same hashes. Any change to one of them, or a new file
 holding the string, measures it again, and so does a string held by more than
 50 files or holders that could not be read (no files are recorded then).
 `no_literal` runs no test, so it is looked up again; `baseline_failing` and
 `not_measured` are always measured again. Tamma reads a reused proof only with
-its hash and files, and never a new proof without a run that caught the
+its hash, its change hash and files, and never a new proof without a run that caught the
 change.
 
 ## History

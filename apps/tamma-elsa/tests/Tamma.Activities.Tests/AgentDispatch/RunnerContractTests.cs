@@ -506,13 +506,16 @@ public class RunnerContractTests
     public void ExactCheck_ReadsTheHashesForReuse()
     {
         var sha = new string('a', 64);
+        var change = new string('c', 64);
         var check = AgentResultArtifactParser.ParseExactCheckJson($$"""
             {"exact_check":[{"id":"ASK-2.1","outcome":"proven","places":1,"cap_hit":false,"runs":[],"reused":true,"text_sha256":"{{sha}}",
-              "files":[{"path":"src/a.js","sha256":"{{sha}}"},{"path":"src/b.js","sha256":"ABC"},{"path":"","sha256":"{{sha}}"}]},
+              "change_sha256":"{{change}}","files":[{"path":"src/a.js","sha256":"{{sha}}"},{"path":"src/b.js","sha256":"ABC"},{"path":"","sha256":"{{sha}}"}]},
              {"id":"ASK-2.2","outcome":"proven","text_sha256":"not a hash"}]}
             """)!.Strings;
         check[0].Reused.Should().BeTrue();
         check[0].TextSha256.Should().Be(sha);
+        check[0].ChangeSha256.Should().Be(change);
+        check[1].ChangeSha256.Should().BeNull();
         check[0].Files.Should().Equal(new AgentExactFile("src/a.js", sha));
         check[1].TextSha256.Should().BeNull();
         check[1].Files.Should().BeEmpty();
@@ -523,7 +526,10 @@ public class RunnerContractTests
 
     [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true}""")]
     [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true,"text_sha256":"{{sha}}","files":[]}""")]
-    [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true,"text_sha256":"{{sha}}","files":[{"path":"a.js","sha256":"{{sha}}"}],"runs":[{"caught":false}]}""")]
+    [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true,"text_sha256":"{{sha}}","change_sha256":"{{sha}}","files":[{"path":"a.js","sha256":"{{sha}}"}],"runs":[{"caught":false}]}""")]
+    // Kept without the change it was kept for (runner 1.18.0: the same test command and diff).
+    [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true,"text_sha256":"{{sha}}","files":[{"path":"a.js","sha256":"{{sha}}"}],"runs":[]}""")]
+    [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true,"text_sha256":"{{sha}}","change_sha256":"no","files":[{"path":"a.js","sha256":"{{sha}}"}],"runs":[]}""")]
     public void ExactCheck_AReuseClaimWithoutWhatItWasKeptFor_IsNotAProof(string entry)
     {
         var check = AgentResultArtifactParser.ParseExactCheckJson(

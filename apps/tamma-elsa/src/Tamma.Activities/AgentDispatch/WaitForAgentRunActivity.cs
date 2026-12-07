@@ -971,8 +971,10 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
                     ["places"] = x.Places,
                     ["capHit"] = x.CapHit,
                     ["runs"] = x.Runs,
-                    // For reuse: the next verify run keeps this verdict while these files are unchanged.
+                    // For reuse: the next verify run keeps this verdict for the same change
+                    // (test command and whole diff) while these files are unchanged.
                     ["textSha256"] = x.TextSha256,
+                    ["changeSha256"] = x.ChangeSha256,
                     ["files"] = x.Files ?? Array.Empty<AgentExactFile>(),
                     ["reused"] = x.Reused,
                 });
