@@ -95,7 +95,7 @@ A plan can ask the agent to write `.tamma/report.json`. The runner passes it bac
 
 ## Why a run's agent stopped
 
-A failed run's `result.json` carries `failure_kind`: `quota_exhausted`, `rate_limited` or `model_unavailable` (a provider limit; the runner tries to push the work so far as a partial commit) or `agent_failed` (anything else; nothing was pushed). It is null when the agent succeeded, and an unknown word reads as null. `WaitForAgentRunActivity` exposes it as `FailureKind`. See [Git Commit Push](Workflow-Git-Commit-Push) for the partial commit (runner 1.10.0+).
+A failed run's `result.json` carries `failure_kind`: `quota_exhausted`, `rate_limited` or `model_unavailable` (a provider limit; the runner tries to push the work so far as a partial commit), `missing_tool` (the agent needed a program it could not install; nothing was pushed) or `agent_failed` (anything else; nothing was pushed). It is null when the agent succeeded, and an unknown word reads as null. `WaitForAgentRunActivity` exposes it as `FailureKind`. See [Git Commit Push](Workflow-Git-Commit-Push) for the partial commit (runner 1.10.0+).
 
 ### After a provider limit
 
@@ -111,6 +111,18 @@ A provider already stopped by a limit is not tried again until the task has wait
 `AGENT_RUN.RECEIVED` for the stopped run carries its `failureKind`; a provider limit there is not the end of the task when a `PROVIDER_LIMIT` event follows. `waits` and `waitedSeconds` on these events include the wait they describe.
 
 A new run uses the same branch and session, so it starts from the partial work the stopped run pushed. Each step is recorded on the task's stream: `AGENT_RUN.PROVIDER_LIMIT.WAITING` (`delaySeconds`, `basis`, `resumeAt`), `AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED` (`step` = `switch`, `wait` or `rerun`; a re-run carries `requestedBy`) and `AGENT_RUN.PROVIDER_LIMIT.ESCALATED` (status `error`; a held task adds `heldForRerun`, `rerunBookmark` and `holdUntil`).
+
+### A missing program: asked once
+
+The runner tells the agent to install a program it needs into the checkout first (for npm, `npm install --no-save --ignore-scripts <package>`), never for the whole machine. Only when it cannot, the agent ends its reply with `MISSING_TOOL: <program> — <why>`, and the run stops with `failure_kind` `missing_tool` (port of tamma-desktop #538). `WaitForAgentRunActivity` then asks the person once:
+
+1. **Asked.** The task is held on the same re-run bookmark as a `model_unavailable` hold. `AGENT_RUN.MISSING_TOOL.ASKED` (status `started`) names the `program` (one name however the agent spelled it: `npx wrangler`, `pnpm dlx wrangler`, `wrangler@4`, `./node_modules/.bin/wrangler` and `wrangler dev` are all `wrangler`; at most 80 characters), `why` (one line, at most 400), the `choices` (`skip`, `alternative`, `stop`), `rerunBookmark` and `holdUntil`.
+2. **Answered.** The person answers with `POST /api/adl/agent-run/rerun` (`repository`, `branchName`, `sessionId`, `answer`, and `note` for an alternative; tenant owner or admin; any other `answer` is a 400). `AGENT_RUN.MISSING_TOOL.ANSWERED` records `answer`, `note` and `requestedBy`.
+   - `skip` and `alternative`: the task is dispatched again, from the same branch, with the answer in the plan (`missingTool`). The runner adds it to the agent's instructions: for `skip`, report the checks that need the program as not applicable and do not look for it again; for `alternative`, the person's words. A re-run with no `answer` is an alternative with no words: try again.
+   - `stop`: the activity takes `Received` with the failure.
+3. **Once.** A program missing again after the answer, whatever it is called, is not asked about: `AGENT_RUN.MISSING_TOOL.ESCALATED` (status `error`, `reason` = `missing_tool_after_answer`) and the activity takes `Received` with the failure.
+
+With no answer within 7 days, the activity takes `Received` with the failure. The question and its answer belong to one task: a later task that needs the same program asks again.
 
 ## Red, then green
 

@@ -386,6 +386,7 @@ error answer and the CLI's stderr, never a good answer) and writes one word to
 | `quota_exhausted` | the usage limit or credits are used up | the work so far, as partial, if it passes the checks |
 | `rate_limited` | a rate limit or an overloaded provider (429, 529) | the work so far, as partial, if it passes the checks |
 | `model_unavailable` | the model is not available to the key | the work so far, as partial, if it passes the checks |
+| `missing_tool` | the agent needed a program it could not install (below) | nothing |
 | `agent_failed` | any other failure | nothing |
 
 A partial commit is `tamma(<task>): issue #<n> (partial: stopped at <kind>)` with
@@ -397,6 +398,25 @@ writes `.tamma/failure-kind`: it removes whatever the agent left there. So
 `failure_kind` says why the agent stopped, not that anything was pushed; when
 the push fails, the error message says so. The run still fails, and `result.json`
 carries `failure_kind` (null when the agent succeeded) so Tamma knows why.
+
+### A missing program (port of tamma-desktop #538)
+
+Every task but a review gets a section in its instructions: install a program
+the work or its checks need into the checkout first (for npm,
+`npm install --no-save --ignore-scripts <package>`), never for the whole machine
+(no `-g`, `--global`, `sudo`, `brew` or `apt`; a self-hosted runner can be
+reused). Only when it cannot, the agent makes the last line of its reply
+`MISSING_TOOL: <program> — <why>`. The script then stops the run with
+`missing_tool` and the error `missing-tool: <program> — <why>` (one line,
+control characters removed, at most 500 bytes). A `MISSING_TOOL:` line that is
+not the reply's last line is not a stop. In a coding run, red's stop ends the
+run before green.
+
+Tamma asks the person once and sends the answer back in `plan.json`
+(`missingTool`: `program`, `answer` = `skip` or `alternative`, `note`). The
+script adds it to the instructions: for `skip`, report the checks that need the
+program as not applicable and do not run, install or look for it again; for an
+alternative, the person's words (one line, at most 1,000 bytes).
 
 ## Where a run's time went (runner 1.11.0+)
 

@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Elsa.Extensions;
 using Elsa.Workflows;
@@ -73,6 +75,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     private const string LimitTriedProperty = "Tamma:AgentRunLimitTried";
     private const string LimitRunIdProperty = "Tamma:AgentRunLimitRunId";
     private const string HoldReasonProperty = "Tamma:AgentRunHoldReason";
+    private const string MissingProgramProperty = "Tamma:AgentRunMissingProgram";
+    private const string MissingWhyProperty = "Tamma:AgentRunMissingWhy";
+    private const string MissingAnswerProperty = "Tamma:AgentRunMissingToolAnswer";
 
     private readonly ILogger<WaitForAgentRunActivity>? _logger;
 
@@ -220,7 +225,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "The structured report the plan asked the agent to write (.tamma/report.json), as JSON; null when the run produced none")]
     public Output<string?> ReportJson { get; set; } = default!;
 
-    [Output(Description = "Why the agent stopped, for a failed run: quota_exhausted, rate_limited, model_unavailable (work so far pushed as partial) or agent_failed; null otherwise")]
+    [Output(Description = "Why the agent stopped, for a failed run: quota_exhausted, rate_limited, model_unavailable (work so far pushed as partial), missing_tool or agent_failed; null otherwise")]
     public Output<string?> FailureKind { get; set; } = default!;
 
     [Output(Description = "Final acceptance's verify run: JSON array [{id, outcome, places, capHit, runs}], whether the runner showed each exact string at runtime (runner 1.16.0+); null when not reported")]
@@ -487,6 +492,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (!result.Success
             && await TryContinueAfterProviderLimitAsync(context, request, result, readable ? monitorResult.WorkflowRunId : null))
             return true;
+        if (!result.Success && result.FailureKind == AgentFailureKinds.MissingTool
+            && TryAskAboutMissingTool(context, request, result, readable ? monitorResult.WorkflowRunId : null))
+            return true;
 
         SetResult(context, result);
         EmitEnd(context, result, Elapsed(context));
@@ -649,6 +657,145 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         SetResult(context, result);
         EmitEnd(context, result, Elapsed(context));
         await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
+    }
+
+    /// <summary>
+    /// The agent needed a program it could not install (<see cref="MissingTool"/>, port of
+    /// tamma-desktop #538). Tamma asks the person once: the task is held on the re-run bookmark
+    /// (<c>POST /api/adl/agent-run/rerun</c> with <c>answer</c> skip | alternative | stop and an
+    /// optional <c>note</c>). A program missing again after the answer, whatever it is called,
+    /// is not asked about: the task ends (the usual <c>Received</c> failure path). Returns false
+    /// then, and when the stop names no program.
+    /// </summary>
+    private bool TryAskAboutMissingTool(
+        ActivityExecutionContext context, AgentExecutionRequest request, AgentExecutionResult result, long? runId)
+    {
+        if (!MissingTool.TryRead(result.ErrorMessage, out var program, out var why)) return false;
+        var data = new Dictionary<string, object?>
+        {
+            ["program"] = program,
+            ["why"] = why,
+            ["agentProvider"] = request.AgentProvider,
+        };
+
+        if (context.GetProperty<object?>(MissingAnswerProperty) is not null)
+        {
+            var reason = $"{program} is missing after the person's answer about a missing program, so Tamma does not ask again.";
+            data["reason"] = MissingTool.AfterAnswerReason;
+            _logger?.LogWarning("Missing program for session {SessionId} after the answer: {Program}", request.SessionId, program);
+            EmitWait(context, MissingToolEventTypes.Escalated, data, reason);
+            return false;
+        }
+
+        DropRunBookmarks(context);
+        if (runId is { } id) context.SetProperty(LimitRunIdProperty, id.ToString(CultureInfo.InvariantCulture));
+        context.SetProperty(MissingProgramProperty, program);
+        context.SetProperty(MissingWhyProperty, why);
+
+        var rerunBookmark = LifecycleBookmarks.ForAgentRunRerun(
+            TenantId.GetOrDefault(context), Repository.Get(context), BranchName.Get(context), SessionId.Get(context));
+        var holdUntil = DateTimeOffset.UtcNow + ProviderLimitRetry.RerunHold;
+        data["choices"] = MissingTool.Choices;
+        data["rerunBookmark"] = rerunBookmark;
+        data["holdUntil"] = holdUntil.ToString("O", CultureInfo.InvariantCulture);
+
+        context.CreateBookmark(new CreateBookmarkArgs
+        {
+            BookmarkName = rerunBookmark,
+            Callback = OnMissingToolAnswerAsync,
+            AutoBurn = true,
+            IncludeActivityInstanceId = false,
+        });
+        context.DelayFor(ProviderLimitRetry.RerunHold, OnMissingToolDeadlineAsync);
+
+        _logger?.LogWarning("Missing program for session {SessionId}: {Program}. Asking the person until {HoldUntil}",
+            request.SessionId, program, holdUntil);
+        EmitWait(context, MissingToolEventTypes.Asked, data);
+        return true;
+    }
+
+    /// <summary>
+    /// The person answered the missing-program question. Stop ends the task; skip and an
+    /// alternative dispatch it again with the answer in the plan (<c>missingTool</c>), which
+    /// the runner puts in the agent's instructions. No answer, or an unknown one, is an
+    /// alternative with no words: try again.
+    /// </summary>
+    private async ValueTask OnMissingToolAnswerAsync(ActivityExecutionContext context)
+    {
+        DropRunBookmarks(context);
+        var request = BuildRequest(context);
+        var program = context.GetProperty<object?>(MissingProgramProperty)?.ToString() ?? string.Empty;
+        var why = context.GetProperty<object?>(MissingWhyProperty)?.ToString() ?? string.Empty;
+        var input = context.WorkflowInput;
+        var requestedBy = input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null;
+        var answer = MissingTool.NormalizeAnswer(input.TryGetValue("answer", out var a) ? a?.ToString() : null)
+                     ?? MissingTool.Alternative;
+        var note = MissingTool.OneLine(input.TryGetValue("note", out var n) ? n?.ToString() : null, MissingTool.MaxNoteChars);
+
+        EmitWait(context, MissingToolEventTypes.Answered, new()
+        {
+            ["program"] = program,
+            ["answer"] = answer,
+            ["note"] = note.Length == 0 ? null : note,
+            ["requestedBy"] = requestedBy,
+            ["agentProvider"] = request.AgentProvider,
+        });
+        _logger?.LogInformation("Missing program {Program} for session {SessionId}: {Answer} (by {RequestedBy})",
+            program, request.SessionId, answer, requestedBy ?? "<unknown>");
+
+        if (answer == MissingTool.Stop)
+        {
+            await EndMissingToolAsync(context, request,
+                $"The person stopped the task: {program} is missing.{(why.Length > 0 ? $" {why}" : "")}");
+            return;
+        }
+
+        context.SetProperty(MissingAnswerProperty, JsonSerializer.Serialize(new Dictionary<string, string?>
+        {
+            ["program"] = program,
+            ["answer"] = answer,
+            ["note"] = note.Length == 0 ? null : note,
+        }));
+        await RedispatchAsync(context);
+    }
+
+    /// <summary>No answer within <see cref="ProviderLimitRetry.RerunHold"/>: the task ends as failed (<c>Received</c>).</summary>
+    private async ValueTask OnMissingToolDeadlineAsync(ActivityExecutionContext context)
+    {
+        DropRunBookmarks(context);
+        var program = context.GetProperty<object?>(MissingProgramProperty)?.ToString() ?? string.Empty;
+        var why = context.GetProperty<object?>(MissingWhyProperty)?.ToString() ?? string.Empty;
+        await EndMissingToolAsync(context, BuildRequest(context),
+            $"{program} is missing.{(why.Length > 0 ? $" {why}" : "")} No answer was given within {ProviderLimitRetry.RerunHold.TotalDays:0} days.");
+    }
+
+    private async ValueTask EndMissingToolAsync(ActivityExecutionContext context, AgentExecutionRequest request, string message)
+    {
+        var result = AgentExecutionResult.Failed(message, request.AgentProvider, ExecutionModeNames.GitHubActions)
+            with { FailureKind = AgentFailureKinds.MissingTool };
+        SetResult(context, result);
+        EmitEnd(context, result, Elapsed(context));
+        await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
+    }
+
+    /// <summary>
+    /// The plan to dispatch: the input plan, plus the person's answer about a missing program
+    /// (<c>missingTool</c>) once there is one. A plan that is not a JSON object is sent as it is.
+    /// </summary>
+    private string PlanWithAnswer(ActivityExecutionContext context)
+    {
+        var plan = PlanJson.Get(context);
+        if (context.GetProperty<object?>(MissingAnswerProperty)?.ToString() is not { Length: > 0 } answer) return plan;
+        try
+        {
+            if (JsonNode.Parse(plan) is not JsonObject obj) return plan;
+            obj["missingTool"] = JsonNode.Parse(answer);
+            return obj.ToJsonString();
+        }
+        catch (JsonException)
+        {
+            return plan;
+        }
     }
 
     /// <summary>The provider-limit wait is over: re-dispatch on the same provider from the pushed work.</summary>
@@ -868,8 +1015,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         return new TammaEvent
         {
             EventType = type,
-            Status = ProviderLimitEventTypes.All.Contains(type)
-                ? ProviderLimitEventTypes.StatusFor(type)
+            Status = ProviderLimitEventTypes.All.Contains(type) ? ProviderLimitEventTypes.StatusFor(type)
+                : MissingToolEventTypes.All.Contains(type) ? MissingToolEventTypes.StatusFor(type)
                 : AgentRunWaitEventTypes.StatusFor(type),
             Error = error,
             Tags = tags,
@@ -894,7 +1041,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             IssueNumber: IssueNumber.Get(context),
             IssueTitle: IssueTitle.Get(context) ?? string.Empty,
             Task: Task.Get(context),
-            PlanJson: PlanJson.Get(context),
+            PlanJson: PlanWithAnswer(context),
             SessionId: SessionId.Get(context),
             AgentProvider: context.GetProperty<object?>(ProviderProperty)?.ToString() is { Length: > 0 } switched
                 ? switched

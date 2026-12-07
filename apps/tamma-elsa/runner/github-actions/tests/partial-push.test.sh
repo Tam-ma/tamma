@@ -49,6 +49,14 @@ rm "$TAMMA_DIR/failure-kind"
 AGENT_OUTCOME=failure bash "$work/commit"
 test "$(remote_head)" = "$start"
 
+# A missing program (port of tamma-desktop #538): the run stopped before its
+# checks, so nothing is pushed; the person's answer starts the task again.
+printf 'missing_tool\n' > "$TAMMA_DIR/failure-kind"
+AGENT_OUTCOME=failure bash "$work/commit"
+test "$(git rev-parse HEAD)" = "$start"
+test "$(remote_head)" = "$start"
+rm "$TAMMA_DIR/failure-kind"
+
 # A provider limit: the work so far is committed as partial and pushed.
 printf 'quota_exhausted\n' > "$TAMMA_DIR/failure-kind"
 AGENT_OUTCOME=failure bash "$work/commit"

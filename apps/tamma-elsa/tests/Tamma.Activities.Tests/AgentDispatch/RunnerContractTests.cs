@@ -279,6 +279,7 @@ public class RunnerContractTests
     [TestCase("quota_exhausted", "quota_exhausted")]
     [TestCase("rate_limited", "rate_limited")]
     [TestCase("model_unavailable", "model_unavailable")]
+    [TestCase("missing_tool", "missing_tool")]
     [TestCase("agent_failed", "agent_failed")]
     [TestCase("something_else", null)]
     public void FailureKind_ParsesOnlyTheKnownWords(string written, string? read)

@@ -38,28 +38,55 @@ public class AgentRunRerunApiTests
 
     private static int? StatusOf(IResult result) => (result as IStatusCodeHttpResult)?.StatusCode;
 
-    private static AdlEndpoints.AgentRunRerunRequest Request(string repo = "acme/widgets", string branch = "tamma/issue-7", string session = "adl-7-task-0")
-        => new(repo, branch, session);
+    private static AdlEndpoints.AgentRunRerunRequest Request(string repo = "acme/widgets", string branch = "tamma/issue-7", string session = "adl-7-task-0",
+        string? answer = null, string? note = null)
+        => new(repo, branch, session, answer, note);
 
     [Test]
     public async Task A_held_run_is_forwarded_with_the_callers_tenant_and_the_person_who_asked()
     {
         var tenant = Guid.NewGuid();
-        _elsa.Setup(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "alice@example.com"))
+        _elsa.Setup(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "alice@example.com", null, null))
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
 
         var result = await AdlEndpoints.RerunAgentRun(
             Request(), _elsa.Object, TenantContext(tenant), Principal("alice@example.com"), NullLoggerFactory.Instance);
 
         StatusOf(result).Should().Be(StatusCodes.Status200OK);
-        _elsa.Verify(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "alice@example.com"), Times.Once);
+        _elsa.Verify(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "alice@example.com", null, null), Times.Once);
+    }
+
+    [TestCase("skip", "skip")]
+    [TestCase("Alternative", "alternative")]
+    [TestCase("stop", "stop")]
+    public async Task The_answer_about_a_missing_program_is_forwarded(string answer, string forwarded)
+    {
+        var tenant = Guid.NewGuid();
+        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .ReturnsAsync(new MergeApprovalResumeResult(Resumed: true, GateNotFound: false, WorkflowInstanceId: "wf-1"));
+
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(answer: answer, note: "Use miniflare."), _elsa.Object, TenantContext(tenant), Principal("alice@example.com"), NullLoggerFactory.Instance);
+
+        StatusOf(result).Should().Be(StatusCodes.Status200OK);
+        _elsa.Verify(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "alice@example.com", forwarded, "Use miniflare."), Times.Once);
+    }
+
+    [Test]
+    public async Task An_unknown_answer_is_400_and_nothing_is_forwarded()
+    {
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(answer: "maybe"), _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.c"), NullLoggerFactory.Instance);
+
+        StatusOf(result).Should().Be(StatusCodes.Status400BadRequest);
+        _elsa.VerifyNoOtherCalls();
     }
 
     [Test]
     public async Task A_run_that_is_not_held_in_the_callers_tenant_is_404()
     {
         var tenant = Guid.NewGuid();
-        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>()))
+        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
             .ReturnsAsync(new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null));
 
         var result = await AdlEndpoints.RerunAgentRun(
@@ -83,7 +110,7 @@ public class AgentRunRerunApiTests
     [Test]
     public async Task An_engine_failure_is_502()
     {
-        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>()))
+        _elsa.Setup(s => s.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
             .ThrowsAsync(new HttpRequestException("engine down"));
 
         var result = await AdlEndpoints.RerunAgentRun(

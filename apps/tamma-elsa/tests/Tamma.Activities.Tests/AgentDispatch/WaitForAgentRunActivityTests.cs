@@ -661,6 +661,154 @@ public class WaitForAgentRunActivityTests
             .GetProperty("error").GetString().Should().Contain("502 bad gateway");
     }
 
+    // ── A missing program: asked once, the answer acted on (port of tamma-desktop #538) ──
+
+    private const string MissingWrangler = "missing-tool: npx wrangler dev — a global install is refused on this runner";
+
+    private void CollectMissingToolOnFailure(string errorMessage = MissingWrangler)
+        => _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) =>
+                m.Conclusion == "success" ? Collected(r, m)
+                : Collected(r, m) with { FailureKind = AgentFailureKinds.MissingTool, ErrorMessage = errorMessage });
+
+    private static Dictionary<string, object> Answer(string answer, string? note = null)
+    {
+        var input = new Dictionary<string, object> { ["requestedBy"] = "user-7", ["answer"] = answer };
+        if (note is not null) input["note"] = note;
+        return input;
+    }
+
+    private List<AgentExecutionRequest> Dispatched()
+        => _dispatch.Invocations.Where(i => i.Method.Name == nameof(IAgentDispatchService.DispatchAsync))
+            .Select(i => (AgentExecutionRequest)i.Arguments[0]).ToList();
+
+    [Test]
+    public async Task AMissingProgram_IsAskedAboutOnce_AndTheTaskIsHeld()
+    {
+        CollectMissingToolOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(381, "failure"));
+
+        held.WorkflowState.Status.Should().Be(WorkflowStatus.Running, "the task waits for the person's answer");
+        Terminal(held).Should().BeNull();
+        held.WorkflowState.Bookmarks.Select(b => b.CallbackMethodName)
+            .Should().BeEquivalentTo(new[] { "OnMissingToolAnswerAsync", "OnMissingToolDeadlineAsync" });
+        held.WorkflowState.Bookmarks.Should().ContainSingle(b => b.Name == RerunBookmark,
+            "the person answers through the re-run endpoint");
+        var asked = PostedEvents(MissingToolEventTypes.Asked).Should().ContainSingle().Subject;
+        asked.GetProperty("data").GetProperty("program").GetString().Should().Be("wrangler", "npx and the subcommand are not the program");
+        asked.GetProperty("data").GetProperty("why").GetString().Should().Be("a global install is refused on this runner");
+        asked.GetProperty("data").GetProperty("rerunBookmark").GetString().Should().Be(RerunBookmark);
+        asked.GetProperty("data").GetProperty("holdUntil").GetString().Should().NotBeNullOrEmpty();
+        asked.GetProperty("data").GetProperty("choices").EnumerateArray().Select(c => c.GetString())
+            .Should().Equal("skip", "alternative", "stop");
+        asked.GetProperty("tags").GetProperty("tenantId").GetString().Should().Be(Tenant);
+        _dispatch.Verify(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task SkippingTheProgram_DispatchesAgain_WithTheAnswerInThePlan()
+    {
+        CollectMissingToolOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(382, "failure"));
+
+        var again = await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held), Answer("skip"));
+
+        var plans = Dispatched().Select(r => r.PlanJson).ToList();
+        plans.Should().HaveCount(2);
+        plans[0].Should().NotContain("missingTool");
+        using (var plan = JsonDocument.Parse(plans[1]))
+        {
+            var answer = plan.RootElement.GetProperty("missingTool");
+            answer.GetProperty("program").GetString().Should().Be("wrangler");
+            answer.GetProperty("answer").GetString().Should().Be("skip");
+        }
+        var answered = PostedEvents(MissingToolEventTypes.Answered).Should().ContainSingle().Subject;
+        answered.GetProperty("data").GetProperty("answer").GetString().Should().Be("skip");
+        answered.GetProperty("data").GetProperty("requestedBy").GetString().Should().Be("user-7");
+        CallbackOf(again, "OnMissingToolDeadlineAsync").Should().BeNull("the question is answered");
+        CallbackOf(again, "OnTimeoutAsync").Should().NotBeNull("the new run has its own deadline");
+
+        var done = await ResumeAsync(sp, wf, again.WorkflowState, ResultBookmarkId(again), Completion(383, "success"));
+        Terminal(done).Should().Be("Received");
+        Output(done, "success").Should().Be("True");
+    }
+
+    [Test]
+    public async Task AnAlternative_ReachesThePlan_InThePersonsWords()
+    {
+        CollectMissingToolOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(384, "failure"));
+
+        await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held), Answer("alternative", "Use miniflare from devDependencies."));
+
+        using var plan = JsonDocument.Parse(Dispatched()[1].PlanJson);
+        plan.RootElement.GetProperty("missingTool").GetProperty("answer").GetString().Should().Be("alternative");
+        plan.RootElement.GetProperty("missingTool").GetProperty("note").GetString().Should().Be("Use miniflare from devDependencies.");
+    }
+
+    [Test]
+    public async Task Stop_EndsTheTaskAsFailed_WithNoOtherRun()
+    {
+        CollectMissingToolOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(385, "failure"));
+
+        var ended = await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held), Answer("stop"));
+
+        Terminal(ended).Should().Be("Received");
+        Output(ended, "success").Should().Be("False");
+        ended.WorkflowState.Bookmarks.Should().BeEmpty();
+        PostedEvents(MissingToolEventTypes.Answered).Should().ContainSingle()
+            .Which.GetProperty("data").GetProperty("answer").GetString().Should().Be("stop");
+        _dispatch.Verify(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task AMissingProgramAfterTheAnswer_Escalates_WithoutAskingAgain()
+    {
+        CollectMissingToolOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(386, "failure"));
+        var again = await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held), Answer("skip"));
+        CollectMissingToolOnFailure("missing-tool: docker — the runner has no Docker daemon");
+
+        var ended = await ResumeAsync(sp, wf, again.WorkflowState, ResultBookmarkId(again), Completion(387, "failure"));
+
+        Terminal(ended).Should().Be("Received");
+        Output(ended, "success").Should().Be("False");
+        PostedEvents(MissingToolEventTypes.Asked).Should().ContainSingle("Tamma asks once");
+        var escalated = PostedEvents(MissingToolEventTypes.Escalated).Should().ContainSingle().Subject;
+        escalated.GetProperty("data").GetProperty("reason").GetString().Should().Be("missing_tool_after_answer");
+        escalated.GetProperty("data").GetProperty("program").GetString().Should().Be("docker");
+        escalated.GetProperty("status").GetString().Should().Be("error");
+    }
+
+    [Test]
+    public async Task AMissingProgramQuestion_WithNoAnswerBeforeTheDeadline_EndsAsFailed()
+    {
+        CollectMissingToolOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(388, "failure"));
+
+        var ended = await ResumeAsync(sp, wf, held.WorkflowState, CallbackOf(held, "OnMissingToolDeadlineAsync")!.Id,
+            new Dictionary<string, object>());
+
+        Terminal(ended).Should().Be("Received");
+        Output(ended, "success").Should().Be("False");
+        Output(ended, "error").Should().Contain("wrangler");
+        ended.WorkflowState.Bookmarks.Should().BeEmpty();
+    }
+
     [Test]
     public async Task ALateCopyOfTheStoppedRun_BufferedDuringTheRedispatch_LeavesTheNewRunWaiting()
     {
