@@ -46,6 +46,17 @@ public class WaitForAgentRunActivityTests
 
     private Mock<IAgentDispatchService> _dispatch = null!;
     private Mock<IAgentResultCollectorService> _collector = null!;
+    private RecordingChannelPublisher _channel = null!;
+
+    private sealed class RecordingChannelPublisher : Tamma.Activities.Documents.IEngineChannelPublisher
+    {
+        public List<Tamma.Core.Documents.Channels.ChannelEnvelope> Sent { get; } = new();
+        public Task PublishAsync(Tamma.Core.Documents.Channels.ChannelEnvelope envelope, CancellationToken ct)
+        {
+            Sent.Add(envelope);
+            return Task.CompletedTask;
+        }
+    }
     private PendingAgentRunCompletionBuffer _buffer = null!;
     private string _localWorkDir = null!;
     private CapturingHandler _capture = null!;
@@ -57,6 +68,7 @@ public class WaitForAgentRunActivityTests
         _dispatch.Setup(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AgentDispatchResult(true, null, null, DateTime.UtcNow));
         _collector = new Mock<IAgentResultCollectorService>();
+        _channel = new RecordingChannelPublisher();
         _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) => Collected(r, m));
         _buffer = new PendingAgentRunCompletionBuffer();
@@ -844,6 +856,15 @@ public class WaitForAgentRunActivityTests
         asked.GetProperty("tags").GetProperty("tenantId").GetString().Should().Be(Tenant);
         asked.GetProperty("status").GetString().Should().Be("started");
         _dispatch.Verify(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+
+        // The Orchestrator gets the question, for the person in the main chat.
+        var sent = _channel.Sent.Should().ContainSingle().Subject;
+        sent.TenantId.Should().Be(Guid.Parse(Tenant));
+        sent.Audience.Should().Be(Tamma.Core.Documents.Channels.ChannelAudience.Orchestrator);
+        var q = sent.Message.Should().BeOfType<Tamma.Core.Documents.Channels.AgentQuestionAsked>().Subject;
+        q.Question.Should().Be("Which store should the session cache use: Redis or Postgres?");
+        q.SessionId.Should().Be(Dispatched()[0].SessionId);
+        q.BranchName.Should().Be(Dispatched()[0].BranchName);
     }
 
     [Test]
@@ -1470,6 +1491,7 @@ public class WaitForAgentRunActivityTests
         services.AddSingleton(_ => new Tamma.Activities.LlmCall.TammaApiClient(
             new HttpClient(capture), NullLogger<Tamma.Activities.LlmCall.TammaApiClient>.Instance, config));
 
+        services.AddSingleton<Tamma.Activities.Documents.IEngineChannelPublisher>(_channel);
         if (registerDispatch) services.AddSingleton(_dispatch.Object);
         if (registerCollector) services.AddSingleton(_collector.Object);
         services.AddSingleton(_buffer);

@@ -1,6 +1,6 @@
 # Orchestrator Agent
 
-Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs`). It reads one inbox and answers four kinds of message: acceptance requests, escalations, guidance questions from workflows, and chat from tenant users. Every answer and every tool call is an event on the tenant's stream.
+Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs`). It reads one inbox and answers five kinds of message: acceptance requests, escalations, guidance questions from workflows, runner agents' questions for a person, and chat from tenant users. Every answer and every tool call is an event on the tenant's stream.
 
 ## The inbox
 
@@ -8,6 +8,10 @@ Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/Orchest
 - Acceptance turns run on one worker beside the inbox loop, in the order they arrive, so a long acceptance never holds an escalation or a guidance question behind it. An acceptance item is acknowledged when its turn finishes; one that fails stays unacknowledged and is delivered again.
 - The acceptance turn works on a copy of the conversation. Its new messages are added to the conversation when it ends. It reads the config again under the turn lock, so it runs on the current model.
 - When the agent stops (idle eviction or shutdown), it waits for a running acceptance turn to finish. While a turn runs, the agent does not count as idle.
+
+## An agent's question for a person
+
+A runner agent's question (`agent-question`, sent when a task parks on it, see [Agent Dispatch](Agent-Dispatch)) is routed by rule, with no model call: it goes to the main chat of each admin or owner who can see the repository. Each chat turn of that person then carries the open questions (from the stream, at most 5), so the person's answer re-runs the held step through `workflow_control` `resume` with `agentRun`, as that person. Only a chat user answers; the Orchestrator never answers for a person.
 
 ## A weak or too-small model stops the turn
 
@@ -37,6 +41,7 @@ The agent records `ORCHESTRATOR.SESSION.HANDED_OFF` with `fromModel`, `toModel`,
 |---|---|---|
 | `ORCHESTRATOR.TOOL.INVOKED` | Each tool call | Tags gain `workflowInstanceId` and `documentId` when a successful call names one (plain ids of up to 64 characters) |
 | `ORCHESTRATOR.WORKFLOW.DISPATCHED` | `workflow_control` started a workflow; recorded before `TOOL.INVOKED` | Tag `workflowInstanceId`; data `workflowName`, `repository`, `initialTask` (the dispatch input, or the whole arguments when there is none, credentials redacted, up to 4000 characters), `correlationId` |
+| `ORCHESTRATOR.DECISION.MADE` (kind `agent_question`) | A runner agent's question was routed | Routing `person` (sent to the main chat) or `unrouted` (nobody can be asked); tag `correlationId` = the agent session |
 | `ORCHESTRATOR.SESSION.HANDED_OFF` | First turn on a new provider or model | See above |
 | `ORCHESTRATOR.SESSION.HANDOFF_FAILED` | The handoff could not be built | See above |
 

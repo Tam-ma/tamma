@@ -135,7 +135,11 @@ The runner's agent asks with Claude Code's `AskUserQuestion` (runner 1.22.0+, po
    - `stop`: the activity takes `Received` with the failure, and the [Single Issue Cycle](Workflow-Single-Issue-Cycle) ends the task (no debug retry, which would run the agent again).
 4. **Again.** A later question in the same task is asked the same way; each answer is kept for the next run.
 
-Answering from the main chat, through the Orchestrator, comes next. The Orchestrator answering an agent's question itself comes with the port of Desktop #587.
+### Asked and answered in the main chat
+
+When the question is recorded, `WaitForAgentRunActivity` also sends it to the tenant's Orchestrator over the engine channel (`agent-question`: repository, branch, session id, issue number, question). The Orchestrator routes it by rule, with no model call: it goes to the main chat of each admin or owner who can see the repository, one conversation per question and person, and the Orchestrator records `ORCHESTRATOR.DECISION.MADE` (kind `agent_question`, routing `person`). When nobody can be asked, the routing is `unrouted`, nothing is sent, and the task still waits for `POST /api/adl/agent-run/rerun`.
+
+On each of that person's chat turns, the Orchestrator reads the open questions from the stream (the latest `AGENT_RUN.QUESTION.ASKED` per session with no later `ANSWERED`, in repositories the person can see, at most 5) and puts them before the person's message, marked as Tamma's context, not the person's words. Reading them each turn means an answer days later still works after a restart. When the person answers, the Orchestrator calls `workflow_control` with `verb` `resume`, `agentRun` `{repository, branchName, sessionId}`, `answer` (`reply` with the person's words in `note`, or `stop`). This is the same engine hold as the endpoint, with the same limits. The answerer is always the chat user (never an argument), the user must be able to see the repository, and an Orchestrator turn with no chat user cannot answer. The Orchestrator answering an agent's question itself comes with the port of Desktop #587.
 
 ## Red, then green
 

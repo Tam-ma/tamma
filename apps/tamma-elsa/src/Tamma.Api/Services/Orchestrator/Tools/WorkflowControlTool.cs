@@ -68,7 +68,8 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
     public string Description =>
         "Inspect or control Elsa workflows. Read verb: 'inspect' (instanceId). " +
         "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input), " +
-        "'resume' (instanceId or sessionId+decisionKind), 'cancel' (instanceId).";
+        "'resume' (instanceId or sessionId+decisionKind; or, for a person's answer to an agent run that waits on them, " +
+        "agentRun {repository, branchName, sessionId} + answer reply|stop|skip|alternative + note), 'cancel' (instanceId).";
 
     public Dictionary<string, object> InputSchema => new()
     {
@@ -86,6 +87,19 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
             ["reason"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Optional reject/escalate reason." },
             ["detail"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Optional escalate detail." },
             ["feedback"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "Optional decision feedback." },
+            ["agentRun"] = new Dictionary<string, object>
+            {
+                ["type"] = "object",
+                ["description"] = "The agent run that waits on the person (resume): repository, branchName, sessionId exactly as given.",
+                ["properties"] = new Dictionary<string, object>
+                {
+                    ["repository"] = new Dictionary<string, object> { ["type"] = "string" },
+                    ["branchName"] = new Dictionary<string, object> { ["type"] = "string" },
+                    ["sessionId"] = new Dictionary<string, object> { ["type"] = "string" },
+                },
+            },
+            ["answer"] = new Dictionary<string, object> { ["type"] = "string", ["enum"] = new[] { "reply", "stop", "skip", "alternative" }, ["description"] = "The person's answer to an agent run (with agentRun)." },
+            ["note"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "The person's own words (required for reply and alternative)." },
         },
         ["required"] = new[] { "verb" },
     };
@@ -189,6 +203,9 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     // Story 39-19 AC5 / D8: when acting for a chat user, task completion MUST flow
                     // through Story 39-8's DocumentDecisionSubmissionService with server-derived
                     // decider identity (never a caller/LLM-supplied decider or raw workflow bypass).
+                    if (root.TryGetProperty("agentRun", out var agentRun))
+                        return await AnswerAgentRunAsync(toolCallId, sw, root, agentRun).ConfigureAwait(false);
+
                     if (_ctx.ActingUserId is { } actingUserId && actingUserId != Guid.Empty)
                     {
                         var sessionRaw = GetString(root, "sessionId");
@@ -276,6 +293,63 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         {
             return Fail(toolCallId, sw, $"workflow_control failed: {ex.Message}");
         }
+    }
+
+    /// <summary>The answers an agent run waiting on a person takes (the agent's question, a missing program).</summary>
+    public static readonly IReadOnlySet<string> AgentRunAnswers =
+        new HashSet<string>(StringComparer.Ordinal) { "reply", "stop", "skip", "alternative" };
+
+    /// <summary>
+    /// A person's answer, given in the main chat, to an agent run that waits on them (port of
+    /// tamma-desktop #578: the agent's question; also a missing program's skip / alternative /
+    /// stop). Only for a chat user who can see the repository: the answerer recorded on
+    /// <c>AGENT_RUN.QUESTION.ANSWERED</c> is the acting user, never a value from the arguments,
+    /// and the engine folds the caller's tenant into the wait it looks up. The Orchestrator
+    /// never answers for a person here.
+    /// </summary>
+    private async Task<ToolExecutionResult> AnswerAgentRunAsync(
+        string toolCallId, Stopwatch sw, JsonElement root, JsonElement agentRun)
+    {
+        if (_ctx.ActingUserId is not { } actingUserId || actingUserId == Guid.Empty)
+            return Fail(toolCallId, sw, "Only a person answers an agent run that waits on them: agentRun needs a chat user.");
+        if (_ctx.TenantId is not { } tenantId || tenantId == Guid.Empty)
+            return Fail(toolCallId, sw, "agentRun needs the tenant.");
+        if (agentRun.ValueKind != JsonValueKind.Object)
+            return Fail(toolCallId, sw, "agentRun must be an object {repository, branchName, sessionId}.");
+
+        var repository = GetString(agentRun, "repository")?.Trim();
+        var branchName = GetString(agentRun, "branchName")?.Trim();
+        var sessionId = GetString(agentRun, "sessionId")?.Trim();
+        if (string.IsNullOrEmpty(repository) || string.IsNullOrEmpty(branchName) || string.IsNullOrEmpty(sessionId))
+            return Fail(toolCallId, sw, "agentRun needs repository, branchName and sessionId.");
+
+        var answer = GetString(root, "answer")?.Trim().ToLowerInvariant();
+        if (answer is null || !AgentRunAnswers.Contains(answer))
+            return Fail(toolCallId, sw, "answer must be reply, stop, skip or alternative.");
+        var note = GetString(root, "note") ?? GetString(root, "notes");
+        if (answer is "reply" or "alternative" && (note is null || !note.Any(c => !char.IsControl(c) && !char.IsWhiteSpace(c))))
+            return Fail(toolCallId, sw, $"answer '{answer}' needs the person's words in note.");
+        if (note is { Length: > AdlEndpoints.MaxRerunNoteChars })
+            return Fail(toolCallId, sw, $"note must be at most {AdlEndpoints.MaxRerunNoteChars} characters.");
+
+        // Fail closed: with no audience check, nobody answers from chat.
+        if (_audienceResolver is null)
+            return Fail(toolCallId, sw, "The task's audience cannot be checked, so the answer is refused.");
+        if (!await _audienceResolver.CanSeeAsync(actingUserId, new TaskRef(tenantId, InitiatorUserId: null, RepoKey: repository, IssueId: null)).ConfigureAwait(false))
+            return Fail(toolCallId, sw, "Acting user is not authorized to answer for this repository.");
+
+        var result = await _elsa.RerunAgentRunAsync(
+            tenantId.ToString("D"), repository, branchName, sessionId, actingUserId.ToString("D"), answer, note).ConfigureAwait(false);
+        if (result.GateNotFound)
+            return Fail(toolCallId, sw, "run_not_held: no agent run waits for an answer under this repository, branch and session.");
+
+        return Ok(toolCallId, sw, JsonSerializer.Serialize(new
+        {
+            resumed = result.Resumed,
+            workflowInstanceId = result.WorkflowInstanceId,
+            answer,
+            requestedBy = actingUserId.ToString("D"),
+        }));
     }
 
     private static Guid ParseChatConversationId(string? correlationId)
