@@ -49,7 +49,8 @@ public static class SecretsServiceCollectionExtensions
     {
         ArgumentNullException.ThrowIfNull(services);
 
-        // Audit pipe — null until a future story wires the real one.
+        // Audit pipe — null here; the API host replaces it with the
+        // event-store auditor via AddTammaSecretAccessAudit().
         // Singleton because the auditor is stateless and every
         // backend call emits one event so per-request scope churn
         // would be wasteful.
@@ -68,6 +69,21 @@ public static class SecretsServiceCollectionExtensions
         // also relied on one.
         services.TryAddSingleton(TimeProvider.System);
 
+        return services;
+    }
+
+    /// <summary>
+    /// GDPR audit B8: replace the no-op auditor with
+    /// <see cref="EventStoreSecretAccessAuditor"/>, which writes every secret
+    /// access to the tenant's <c>domain_events</c> or to <c>platform_events</c>.
+    /// The API host calls this; bare <see cref="AddTammaSecrets"/> keeps the
+    /// null auditor for unit tests that have no event store.
+    /// </summary>
+    public static IServiceCollection AddTammaSecretAccessAudit(this IServiceCollection services)
+    {
+        ArgumentNullException.ThrowIfNull(services);
+        services.RemoveAll<ISecretAccessAuditor>();
+        services.AddSingleton<ISecretAccessAuditor, EventStoreSecretAccessAuditor>();
         return services;
     }
 
