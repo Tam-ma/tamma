@@ -392,7 +392,8 @@ public class ActionCatalogLevelTests
         // 83 → 84 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
         // 84 → 85 (+ effect:governance.approval-memory.remove — machinery).
         // 85 → 86 (+ effect:agent_run.rerun — machinery).
-        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(86);
+        // 86 → 87 (+ effect:runner.channel.open — machinery).
+        ActionCatalog.All.Count(d => d.IsMachinery).Should().Be(87);
         ActionCatalog.All.Where(d => d.IsMachinery).Select(d => d.Key.ToWire())
             .Should().OnlyContain(k => !LevelTable.ContainsKey(k));
     }

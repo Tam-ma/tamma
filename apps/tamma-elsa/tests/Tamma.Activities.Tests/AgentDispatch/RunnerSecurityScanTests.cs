@@ -56,10 +56,10 @@ public class RunnerSecurityScanTests
 
         yaml.Should().Contain("TAMMA_AGENT_OUTCOME: ${{ inputs.task == 'security-scan' && steps.scan.outcome || steps.agent.outcome }}",
             "the collector reads the scan step's outcome for a scan run");
-        yaml.Should().Contain("files=(run-claude-code.sh run-security-scan.sh collect-results.sh)",
+        yaml.Should().Contain("files=(run-claude-code.sh run-security-scan.sh collect-results.sh tamma-channel.sh)",
             "the install check covers the scan script");
         ReadRunnerFile("install-runner.sh").Should().Contain(
-            "RUNNER_SCRIPTS=\"run-claude-code.sh run-security-scan.sh collect-results.sh check-secret-paths.sh secret-paths.v1.json\"");
+            "RUNNER_SCRIPTS=\"run-claude-code.sh run-security-scan.sh collect-results.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh\"");
     }
 
     [Test]
@@ -690,6 +690,7 @@ public class RunnerSecurityScanTests
         ("collect-results.sh", "TAMMA_SHA256_COLLECT_RESULTS"),
         ("check-secret-paths.sh", "TAMMA_SHA256_CHECK_SECRET_PATHS"),
         ("secret-paths.v1.json", "TAMMA_SHA256_SECRET_PATHS_SPEC"),
+        ("tamma-channel.sh", "TAMMA_SHA256_TAMMA_CHANNEL"),
     };
 
     private static string PinnedHash(string yaml, string variable) =>
@@ -784,6 +785,7 @@ public class RunnerSecurityScanTests
     [TestCase("security-scan", "collect-results.sh")]
     [TestCase("implement", "check-secret-paths.sh")]
     [TestCase("implement", "secret-paths.v1.json")]
+    [TestCase("review", "tamma-channel.sh")]
     public void VerifyStep_RefusesAChangedScriptOnTheBase_SoNothingRuns(string task, string script)
     {
         // What a write token can do: push a changed script to an unprotected base branch.

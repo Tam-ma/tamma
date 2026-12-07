@@ -325,7 +325,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void PlatformAutomation_has_the_87_expected_members()
+    public void PlatformAutomation_has_the_88_expected_members()
     {
         var expected = new List<string>
         {
@@ -366,6 +366,8 @@ public class ActionGroupMembershipTests
             // project-setup: a person starts setup and answers its conventions wait (machinery).
             "effect:project.setup.start",
             "effect:project.setup.conventions",
+            // runner channel: the runner opens its live channel (machinery).
+            "effect:runner.channel.open",
             "effect:billing.webhook.receive",
             "effect:billing.webhook.replay",
             "effect:billing.subscription.checkout",
@@ -404,12 +406,12 @@ public class ActionGroupMembershipTests
         // 79 → 80 (db flow: + effect:db.approval.resume).
         // 82 → 84 (project-setup: + effect:project.setup.{start,conventions}).
         // 84 → 85 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
-        expected.Should().HaveCount(87, "1 agent-run re-run effect + 1 approval-memory-remove effect + 1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 36 automation + 11 platform tasks");
+        expected.Should().HaveCount(88, "1 runner-channel effect + 1 agent-run re-run effect + 1 approval-memory-remove effect + 1 tenant-workflow-start effect + 1 tool + 5 engine effects + 3 schedule effects + 3 policy/level effects + 11 access-admin effects + 2 orchestrator-config effects + 1 pricing-backfill effect + 1 release-start effect + 1 db-approval effect + 1 access-decide effect + 2 project-setup effects + 6 billing effects + 36 automation + 11 platform tasks");
         WiresIn(ActionGroup.PlatformAutomation).Should().BeEquivalentTo(expected);
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_311()
+    public void The_per_group_counts_sum_to_312()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -479,7 +481,7 @@ public class ActionGroupMembershipTests
             // 84 → 85 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
             // 85 → 86 (+ effect:governance.approval-memory.remove).
             // 86 → 87 (+ effect:agent_run.rerun).
-            [ActionGroup.PlatformAutomation] = 87,
+            [ActionGroup.PlatformAutomation] = 88,
         };
 
         // 223 → 225 (2026-08-18): platform-automation 47 → 49 (+AdlLoopWatchdogService
@@ -521,7 +523,8 @@ public class ActionGroupMembershipTests
         // 308 → 309 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
         // 309 → 310: platform-automation +1 (governance.approval-memory.remove).
         // 310 → 311: platform-automation +1 (agent_run.rerun).
-        counts.Values.Sum().Should().Be(311);
+        // 311 → 312: platform-automation +1 (runner.channel.open).
+        counts.Values.Sum().Should().Be(312);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

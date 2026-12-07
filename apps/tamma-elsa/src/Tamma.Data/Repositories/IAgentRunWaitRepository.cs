@@ -67,6 +67,10 @@ public interface IAgentRunWaitRepository
 
     Task<AgentRunWait?> GetByTenantAsync(Guid tenantId, Guid waitId, CancellationToken ct = default);
 
+    /// <summary>The tenant's pending wait for a dispatched run's session id (the runner channel
+    /// binds a run to it), or null. Newest first when a session was dispatched more than once.</summary>
+    Task<AgentRunWait?> FindPendingBySessionByTenantAsync(Guid tenantId, string sessionId, CancellationToken ct = default);
+
     Task<IReadOnlyList<AgentRunWait>> ListPendingForReconciliationAsync(CancellationToken ct = default);
 
     // ── Story 40-3b — the reconciler's reads/writes ──

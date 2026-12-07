@@ -131,7 +131,8 @@ public class ActionVocabularyCountTests
         // 113 → 116 (project-setup: + effect:git.project-setup.bootstrap, project.setup.{start,conventions} — the last two are machinery).
         // 116 → 117 (+ effect:governance.approval-memory.remove — machinery).
         // 117 → 118 (+ effect:agent_run.rerun, the held agent-run re-run route — machinery).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(118);
+        // 118 → 119 (+ effect:runner.channel.open, the runner channel's session and socket routes — machinery).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(119);
     }
 
     [Test]
@@ -196,7 +197,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_311()
+    public void TotalCatalogMembers_is_312()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -262,7 +263,8 @@ public class ActionVocabularyCountTests
         // 308 → 309 (2026-12-04: + automation:live-connection-guard, closes the live connections of deactivated accounts — machinery).
         // 309 → 310 (+ effect:governance.approval-memory.remove).
         // 310 → 311 (+ effect:agent_run.rerun).
-        ActionCatalog.All.Should().HaveCount(311);
-        ActionCatalog.ByKey.Should().HaveCount(311);
+        // 311 → 312 (+ effect:runner.channel.open).
+        ActionCatalog.All.Should().HaveCount(312);
+        ActionCatalog.ByKey.Should().HaveCount(312);
     }
 }

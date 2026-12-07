@@ -250,6 +250,9 @@ services:
       # after restoring a backup. Empty (the default) keeps today's behaviour.
       TAMMA_PRESERVE_DB: ${TAMMA_PRESERVE_DB:-}
       Cranl__EncryptionKey: ${CRANL_ENCRYPTION_KEY:?CRANL_ENCRYPTION_KEY is required}
+      # The runner channel's public base URL (e.g. https://api.tamma.dev). Empty:
+      # the channel is off and dispatched runs carry no channel.
+      RunnerChannel__PublicUrl: ${TAMMA_RUNNER_CHANNEL_URL:-}
       TAMMA_SECRET_STORE_KEK_PRIMARY: ${TAMMA_SECRET_STORE_KEK_PRIMARY:?TAMMA_SECRET_STORE_KEK_PRIMARY is required}
       GitHub__AppId: ${GITHUB_APP_ID:?GITHUB_APP_ID is required}
       GitHub__PrivateKeyPath: /etc/tamma/private-key.pem

@@ -191,6 +191,23 @@ server {
     listen 443 ssl;
     server_name api.tamma.dev;
 
+    # The runner channel (runner 1.19.0+): a WebSocket from each customer's
+    # Actions job. The API pings every 20 s, so an idle socket stays open; the
+    # long read timeout covers a run's whole length.
+    location = /api/runner/channel {
+        proxy_pass http://tamma-api:3100;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_buffering off;
+        proxy_read_timeout 6h;
+        proxy_send_timeout 6h;
+    }
+
     location /api/github/webhooks {
         proxy_pass http://tamma-api:3100;
         proxy_http_version 1.1;

@@ -855,6 +855,7 @@ public class RunnerContractTests
             RunnerPath("scripts", "run-security-scan.sh"),
             RunnerPath("scripts", "collect-results.sh"),
             RunnerPath("scripts", "check-secret-paths.sh"),
+            RunnerPath("scripts", "tamma-channel.sh"),
             RunnerPath("install-runner.sh"),
         };
 
@@ -885,6 +886,7 @@ public class RunnerContractTests
             (RunnerPath("scripts", "collect-results.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "collect-results.sh")),
             (RunnerPath("scripts", "check-secret-paths.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "check-secret-paths.sh")),
             (RunnerPath("scripts", "secret-paths.v1.json"), Path.Combine(repo, ".github", "tamma", "scripts", "secret-paths.v1.json")),
+            (RunnerPath("scripts", "tamma-channel.sh"), Path.Combine(repo, ".github", "tamma", "scripts", "tamma-channel.sh")),
         };
 
         foreach (var (canonical, installed) in pairs)
@@ -936,12 +938,12 @@ public class RunnerContractTests
         var yaml = ReadRunnerFile("tamma-agent.yml").Replace("\r", "");
         var review = yaml[yaml.IndexOf("\n  tamma-review:\n", StringComparison.Ordinal)..];
         const string readOnly = "fromJSON('[\"review\",\"security-scan\",\"investigate\",\"review-migration\",\"db-read\",\"db-dry-run\",\"db-write\",\"db-apply\"]')";
-        review.Should().Contain($"if: ${{{{ contains({readOnly}, inputs.task) }}}}");
+        review.Should().Contain($"if: ${{{{ !cancelled() && contains({readOnly}, inputs.task) }}}}");
         review.Should().Contain("      contents: read\n");
         review.Should().NotContain("contents: write");
         review.Should().NotContain(": write", "a review or a scan holds no write permission at all; Tamma posts their results");
         review.Should().Contain("steps: *tamma-steps", "the review job runs the same steps, not a drifting copy");
-        yaml.Should().Contain($"if: ${{{{ !contains({readOnly}, inputs.task) }}}}",
+        yaml.Should().Contain($"if: ${{{{ !cancelled() && !contains({readOnly}, inputs.task) }}}}",
             "the write job never runs a review, a scan, an investigation or a database step");
         yaml.Should().Contain(PersistCredentials, "a review, scan, investigation or database checkout keeps no git token");
     }

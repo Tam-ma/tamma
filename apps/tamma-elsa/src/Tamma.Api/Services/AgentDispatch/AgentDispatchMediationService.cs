@@ -32,6 +32,7 @@ namespace Tamma.Api.Services.AgentDispatch;
 /// </summary>
 public sealed class AgentDispatchMediationService : IAgentDispatchMediationService
 {
+    private readonly Tamma.Api.Services.RunnerChannel.RunnerChannelOptions? _runnerChannel;
     private readonly IGitRepoAuthorizer _authorizer;
     private readonly IPlatformResolver _platformResolver;
     private readonly IInstallationRepository _installations;
@@ -69,8 +70,11 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
         IEventRepository events,
         ILogger<AgentDispatchMediationService> logger,
         IAgentRunWaitRecorder? waitRecorder = null,
-        IAgentRunPromptRenderer? promptRenderer = null)
+        IAgentRunPromptRenderer? promptRenderer = null,
+        Tamma.Api.Services.RunnerChannel.RunnerChannelOptions? runnerChannel = null)
     {
+        // Optional: without it (or with no public URL) runs are dispatched with no channel.
+        _runnerChannel = runnerChannel;
         // Optional: without it, a dispatch that names a role and action fails closed.
         _promptRenderer = promptRenderer;
         // Story 40-3 — optional so non-suspending deployments/tests compose unchanged;
@@ -370,13 +374,14 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 null, ct).ConfigureAwait(false);
         }
 
+        var dispatchInputs = WithRunnerChannel(body.Inputs, tenantId, _runnerChannel);
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
             ct.ThrowIfCancellationRequested();
 
             var api = await driver.Actions.DispatchWorkflowAsync(
                 owner, name,
-                new PModels.WorkflowDispatchRequest(body.Ref, workflowFile, body.Inputs ?? new()),
+                new PModels.WorkflowDispatchRequest(body.Ref, workflowFile, dispatchInputs),
                 ct).ConfigureAwait(false);
 
             switch (api)
@@ -499,7 +504,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
-    internal const string ShippedRunnerVersion = "1.18.0";
+    internal const string ShippedRunnerVersion = "1.19.0";
 
     /// <summary>The first runner version with the db flow tasks (db-*, write-migration, review-migration).</summary>
     internal const string DbFlowRunnerVersion = "1.9.0";
@@ -1098,6 +1103,41 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     // ===================================================================
     // DCB audit (exactly one terminal AGENT_DISPATCH.* event per call)
     // ===================================================================
+
+    /// <summary>
+    /// Adds the runner channel to the run's <c>agent_config_json</c>: the API's public URL, the
+    /// tenant id and the OIDC audience. None of it is secret (public repositories show the
+    /// inputs); the runner proves its run with its job's own GitHub OIDC token. Unchanged when
+    /// the channel is off, the run has no tenant, or the existing config is not a JSON object.
+    /// </summary>
+    internal static Dictionary<string, string> WithRunnerChannel(
+        Dictionary<string, string>? inputs, Guid? tenantId, Tamma.Api.Services.RunnerChannel.RunnerChannelOptions? channel)
+    {
+        var result = new Dictionary<string, string>(inputs ?? new(), StringComparer.Ordinal);
+        if (channel is not { Enabled: true } || tenantId is not { } tenant || tenant == Guid.Empty) return result;
+
+        System.Text.Json.Nodes.JsonObject? config;
+        try
+        {
+            config = result.TryGetValue("agent_config_json", out var raw) && !string.IsNullOrWhiteSpace(raw)
+                ? System.Text.Json.Nodes.JsonNode.Parse(raw) as System.Text.Json.Nodes.JsonObject
+                : new System.Text.Json.Nodes.JsonObject();
+        }
+        catch (JsonException)
+        {
+            config = null;
+        }
+        if (config is null) return result;
+
+        config["channel"] = new System.Text.Json.Nodes.JsonObject
+        {
+            ["url"] = channel.PublicUrl!.TrimEnd('/'),
+            ["tenantId"] = tenant.ToString(),
+            ["audience"] = channel.Audience,
+        };
+        result["agent_config_json"] = config.ToJsonString();
+        return result;
+    }
 
     private async Task EmitAsync(
         string eventType, string operation, Guid? tenantId, string repo, string correlationId,

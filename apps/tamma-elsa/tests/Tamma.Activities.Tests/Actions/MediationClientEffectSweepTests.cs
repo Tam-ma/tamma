@@ -366,6 +366,8 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.AgentRunRerun] = new(SiteKind.RouteOnly, null,
                 "POST /api/adl/agent-run/rerun — a tenant owner/admin re-runs a held agent run (machinery member), no TammaApiClient method"),
 
+            [ExternalEffect.RunnerChannelOpen] = new(SiteKind.RouteOnly, null,
+                "POST /api/runner/channel/session — the runner in a tenant's Actions job opens its live channel (machinery member), no TammaApiClient method"),
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
             [ExternalEffect.BillingWebhookReplay] = new(SiteKind.RouteOnly, null,

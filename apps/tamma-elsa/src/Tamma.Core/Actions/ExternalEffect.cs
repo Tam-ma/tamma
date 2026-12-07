@@ -631,6 +631,10 @@ public enum ExternalEffect
     /// <summary><c>POST /api/project-setup/conventions</c> — <c>ProjectSetupEndpoints.AnswerConventions</c>.</summary>
     [Wire("project.setup.conventions")] ProjectSetupConventions,
 
+    // ── runner channel — the runner in a tenant's Actions job opens its live channel (machinery) ──
+    /// <summary><c>POST /api/runner/channel/session</c> and the <c>/api/runner/channel</c> socket — <c>RunnerChannelEndpoints</c>.</summary>
+    [Wire("runner.channel.open")] RunnerChannelOpen,
+
     [Wire("billing.webhook.receive")] BillingWebhookReceive,
     [Wire("billing.webhook.replay")] BillingWebhookReplay,
     [Wire("billing.subscription.checkout")] BillingSubscriptionCheckout,
