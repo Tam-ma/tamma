@@ -4081,45 +4081,49 @@ dashboard.MapGet("/summary", DashboardEndpoints.GetSummary);
 dashboard.MapGet("/engines", DashboardEndpoints.GetEngines);
 dashboard.MapGet("/workflows", DashboardEndpoints.GetWorkflows);
 
-// ── Knowledge Base (30 stub routes) ──
+// ── Knowledge Base ──
+// Tenant isolation (GDPR audit B7): vector search/upsert/delete are scoped to
+// the caller's tenant collection inside KbEndpoints. Every other route reads or
+// changes the sidecar's shared state (one index, RAG pipeline, MCP pool,
+// cross-collection stats, query history), so only platform admins may call it.
 var kb = app.MapGroup("/api/kb").RequireAuthorization("SettingsView");
 // Index (6)
-kb.MapGet("/index/status", KbEndpoints.GetIndexStatus);
-kb.MapPost("/index/trigger", KbEndpoints.TriggerIndex).RequireAuthorization("SettingsManage");
-kb.MapGet("/index/config", KbEndpoints.GetIndexConfig);
-kb.MapPut("/index/config", KbEndpoints.UpdateIndexConfig).RequireAuthorization("SettingsManage");
-kb.MapGet("/index/stats", KbEndpoints.GetIndexStats);
-kb.MapDelete("/index", KbEndpoints.ClearIndex).RequireAuthorization("SettingsManage");
+kb.MapGet("/index/status", KbEndpoints.GetIndexStatus).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/index/trigger", KbEndpoints.TriggerIndex).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/index/config", KbEndpoints.GetIndexConfig).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPut("/index/config", KbEndpoints.UpdateIndexConfig).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/index/stats", KbEndpoints.GetIndexStats).RequireAuthorization("PlatformOwnerAccess");
+kb.MapDelete("/index", KbEndpoints.ClearIndex).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
 // Vector DB (6)
-kb.MapGet("/vector-db/status", KbEndpoints.GetVectorDbStatus);
+kb.MapGet("/vector-db/status", KbEndpoints.GetVectorDbStatus).RequireAuthorization("PlatformOwnerAccess");
 kb.MapPost("/vector-db/search", KbEndpoints.SearchVectors);
 kb.MapPost("/vector-db/upsert", KbEndpoints.UpsertVectors).RequireAuthorization("SettingsManage");
 kb.MapDelete("/vector-db/delete", KbEndpoints.DeleteVectors).RequireAuthorization("SettingsManage");
-kb.MapGet("/vector-db/collections", KbEndpoints.GetVectorCollections);
-kb.MapGet("/vector-db/stats", KbEndpoints.GetVectorStats);
+kb.MapGet("/vector-db/collections", KbEndpoints.GetVectorCollections).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/vector-db/stats", KbEndpoints.GetVectorStats).RequireAuthorization("PlatformOwnerAccess");
 // RAG (4)
-kb.MapGet("/rag/config", KbEndpoints.GetRagConfig);
-kb.MapPut("/rag/config", KbEndpoints.UpdateRagConfig).RequireAuthorization("SettingsManage");
-kb.MapPost("/rag/query", KbEndpoints.QueryRag);
-kb.MapGet("/rag/metrics", KbEndpoints.GetRagMetrics);
+kb.MapGet("/rag/config", KbEndpoints.GetRagConfig).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPut("/rag/config", KbEndpoints.UpdateRagConfig).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/rag/query", KbEndpoints.QueryRag).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/rag/metrics", KbEndpoints.GetRagMetrics).RequireAuthorization("PlatformOwnerAccess");
 // MCP (6) — sidecar KB administration ONLY, NOT the governed tool catalog (Story 42-6 Part A D2).
 // GET /api/kb/mcp/tools and POST /api/kb/mcp/tools/invoke were retired by Story 42-6 Part A.
 // NOTE: This surface becomes AllowAnonymous in the dev-without-JWT branch, so it must NEVER grow
 // a tool-invoking route (enforced by McpRouteRetirementTests over EndpointDataSource).
-kb.MapGet("/mcp/servers", KbEndpoints.ListMcpServers);
-kb.MapGet("/mcp/servers/{id}", KbEndpoints.GetMcpServer);
-kb.MapPost("/mcp/servers/{id}/start", KbEndpoints.StartMcpServer).RequireAuthorization("SettingsManage");
-kb.MapPost("/mcp/servers/{id}/stop", KbEndpoints.StopMcpServer).RequireAuthorization("SettingsManage");
-kb.MapGet("/mcp/config", KbEndpoints.GetMcpConfig);
-kb.MapPut("/mcp/config", KbEndpoints.UpdateMcpConfig).RequireAuthorization("SettingsManage");
+kb.MapGet("/mcp/servers", KbEndpoints.ListMcpServers).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/mcp/servers/{id}", KbEndpoints.GetMcpServer).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/mcp/servers/{id}/start", KbEndpoints.StartMcpServer).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/mcp/servers/{id}/stop", KbEndpoints.StopMcpServer).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/mcp/config", KbEndpoints.GetMcpConfig).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPut("/mcp/config", KbEndpoints.UpdateMcpConfig).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
 // Context (3)
-kb.MapGet("/context/history", KbEndpoints.GetContextHistory);
-kb.MapPost("/context/feedback", KbEndpoints.PostContextFeedback).RequireAuthorization("SettingsManage");
-kb.MapGet("/context/config", KbEndpoints.GetContextConfig);
+kb.MapGet("/context/history", KbEndpoints.GetContextHistory).RequireAuthorization("PlatformOwnerAccess");
+kb.MapPost("/context/feedback", KbEndpoints.PostContextFeedback).RequireAuthorization("SettingsManage").RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/context/config", KbEndpoints.GetContextConfig).RequireAuthorization("PlatformOwnerAccess");
 // Analytics (3)
-kb.MapGet("/analytics", KbEndpoints.GetKbAnalytics);
-kb.MapGet("/analytics/usage", KbEndpoints.GetKbUsage);
-kb.MapGet("/analytics/costs", KbEndpoints.GetKbCosts);
+kb.MapGet("/analytics", KbEndpoints.GetKbAnalytics).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/analytics/usage", KbEndpoints.GetKbUsage).RequireAuthorization("PlatformOwnerAccess");
+kb.MapGet("/analytics/costs", KbEndpoints.GetKbCosts).RequireAuthorization("PlatformOwnerAccess");
 
 // ────────────────────────────────────────────────────────────────────────────
 // Database Migration

@@ -142,6 +142,9 @@ services:
       EMBEDDING_MODEL: ${INTELLIGENCE_EMBEDDING_MODEL:-nomic-embed-text}
       EMBEDDING_BASE_URL: ${INTELLIGENCE_EMBEDDING_BASE_URL:-http://ollama:11434}
       LOG_LEVEL: ${INTELLIGENCE_LOG_LEVEL:-info}
+      # Service auth: only the API may call the sidecar (it holds every
+      # tenant's embeddings). Production requires a real value (prod overlay).
+      INTELLIGENCE_SERVICE_TOKEN: ${INTELLIGENCE_SERVICE_TOKEN:-dev-only-intelligence-token}
     depends_on:
       chromadb:
         condition: service_healthy
@@ -287,6 +290,7 @@ services:
       Dashboard__AdditionalOrigins: ${DASHBOARD_ADDITIONAL_ORIGINS:-}
       ChromaDb__Url: http://chromadb:8000
       IntelligenceServer__Url: http://intelligence-server:4100
+      IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:-dev-only-intelligence-token}
       IntelligenceServer__TimeoutSeconds: "10"
       OpenSearch__Url: ${OPENSEARCH_URL:-http://opensearch:9200}
       OpenSearch__Enabled: ${OPENSEARCH_ENABLED:-true}

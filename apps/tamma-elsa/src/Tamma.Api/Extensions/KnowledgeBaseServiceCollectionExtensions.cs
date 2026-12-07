@@ -41,11 +41,20 @@ public static class KnowledgeBaseServiceCollectionExtensions
             ? TimeSpan.FromSeconds(timeoutSeconds.Value)
             : DefaultTimeout;
 
+        // The sidecar requires this shared secret on every KB route (it holds
+        // every tenant's embeddings). Compose passes the same value to both.
+        var serviceToken = configuration["IntelligenceServer:ServiceToken"];
+
         services.AddHttpClient<IIntelligenceHttpClient, IntelligenceHttpClient>(HttpClientName, client =>
         {
             client.BaseAddress = new Uri(baseUrl);
             client.Timeout = timeout;
             client.DefaultRequestHeaders.Add("User-Agent", "Tamma-Api/1.0 (intelligence-bridge)");
+            if (!string.IsNullOrWhiteSpace(serviceToken))
+            {
+                client.DefaultRequestHeaders.Authorization =
+                    new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", serviceToken.Trim());
+            }
         });
 
         return services;
