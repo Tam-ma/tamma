@@ -82,13 +82,15 @@ public class AuthRegisterLogAssertionTests
         var req = new RegisterRequest(
             Email: "user-under-test@example.com",
             Password: "Sup3rSecure!",
-            DisplayName: "Test User");
+            DisplayName: "Test User",
+            AcceptTerms: true);
 
         // ── Act ──
         await AuthEndpoints.Register(
             req, userRepo.Object, passwordSvc.Object,
             emailSvc.Object, config, _loggerFactory,
-            new Microsoft.AspNetCore.Http.DefaultHttpContext());
+            new Microsoft.AspNetCore.Http.DefaultHttpContext(),
+            new Moq.Mock<Tamma.Data.Abstractions.IPlatformEventPublisher>().Object);
 
         // The first-user platform-admin claim belongs to VerifyEmail now.
         bootstrapRepo.Verify(

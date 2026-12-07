@@ -1,3 +1,5 @@
+using Tamma.Api.Services.Legal;
+using Tamma.Data.Abstractions;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
@@ -193,6 +195,17 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
             "Proxy bridge: user resolved id={UserId} resolution={Resolution} tenantId={TenantId}",
             user.Id, match.Resolution, user.TenantId);
 
+        // GDPR audit: a GitHub sign-up accepts the Terms/Privacy shown next to
+        // the "Sign up with GitHub" button; record the versions and time.
+        if (match.Resolution == ResolutionAccountCreated)
+        {
+            var publisher = context.RequestServices?.GetService<IPlatformEventPublisher>();
+            if (publisher is not null)
+                await publisher.AppendAndPublishAsync(
+                    LegalAcceptance.BuildEvent(user.Id, LegalAcceptance.MethodGitHub, _config, DateTime.UtcNow),
+                    CancellationToken.None);
+        }
+
         var memberships = await _membershipRepo.GetUserTenantsAsync(user.Id);
         var selected = Tamma.Api.Endpoints.AuthEndpoints.ReadActiveTenantId(user);
         var active = memberships.FirstOrDefault(m => m.TenantId == selected);
@@ -222,6 +235,7 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
 
     private static readonly TimeSpan IdentityCacheTtl = TimeSpan.FromMinutes(5);
     private const string ResolutionIdMatch = "github_id_match";
+    private const string ResolutionAccountCreated = "account_created";
 
     private static IMemoryCache? TryResolveCache(HttpContext context)
     {
@@ -337,7 +351,7 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
 
         var byEmail = await _userRepo.GetByEmailAsync(email);
         if (byEmail is null)
-            return AccountMatch.SignIn(await CreateUserAsync(github), "account_created");
+            return AccountMatch.SignIn(await CreateUserAsync(github), ResolutionAccountCreated);
 
         if (!byEmail.IsActive) return AccountMatch.Reject(ReasonDeactivated, byEmail);
 

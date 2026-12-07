@@ -52,6 +52,7 @@ public class ProxyHeaderAuthMiddlewareTests
     [SetUp]
     public void Setup()
     {
+        _platformEvents.Clear();
         _userRepo = new Mock<IUserRepository>(MockBehavior.Loose);
         _membershipRepo = new Mock<ITenantMembershipRepository>(MockBehavior.Loose);
         _bootstrapRepo = new Mock<IPlatformBootstrapRepository>(MockBehavior.Loose);
@@ -446,6 +447,10 @@ public class ProxyHeaderAuthMiddlewareTests
             u.Email == "alice@example.com" && u.GitHubId == AliceGitHubId && u.GitHubLogin == "alice"
             && u.AuthMethod == "github" && u.EmailVerified && u.PasswordHash == null)), Times.Once);
         _emitter.Single(SensitiveActionCatalog.LoginSuccess).Tags["resolution"].Should().Be("account_created");
+
+        // GitHub sign-up records the accepted Terms/Privacy versions and time.
+        var accepted = _platformEvents.Should().ContainSingle(e => e.Type == "USER.TERMS_ACCEPTED.SUCCESS").Subject;
+        accepted.Data.Should().Contain("terms-version-placeholder").And.Contain("github-signup");
     }
 
     /// <summary>
@@ -727,10 +732,19 @@ public class ProxyHeaderAuthMiddlewareTests
             log ?? NullLogger<ProxyHeaderAuthMiddleware>.Instance);
     }
 
+    private readonly List<PlatformEvent> _platformEvents = new();
+
     private DefaultHttpContext BuildContext(bool authenticated, string? proxyCookie, IMemoryCache? cache = null)
     {
         var ctx = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
-        var services = new ServiceCollection().AddSingleton<ISensitiveActionEmitter>(_emitter);
+        var publisher = new Mock<Tamma.Data.Abstractions.IPlatformEventPublisher>();
+        publisher
+            .Setup(p => p.AppendAndPublishAsync(It.IsAny<PlatformEvent>(), It.IsAny<CancellationToken>()))
+            .Callback((PlatformEvent e, CancellationToken _) => _platformEvents.Add(e))
+            .ReturnsAsync((PlatformEvent e, CancellationToken _) => e);
+        var services = new ServiceCollection()
+            .AddSingleton<ISensitiveActionEmitter>(_emitter)
+            .AddSingleton(publisher.Object);
         if (cache is not null) services.AddSingleton(cache);
         ctx.RequestServices = services.BuildServiceProvider();
         if (proxyCookie is not null)

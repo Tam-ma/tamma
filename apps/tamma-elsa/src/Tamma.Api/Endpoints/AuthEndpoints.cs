@@ -10,6 +10,7 @@ using Tamma.Api.Dtos.Auth;
 using Tamma.Api.Services.Audit;
 using Tamma.Api.Services.Auth;
 using Tamma.Api.Services.Email;
+using Tamma.Api.Services.Legal;
 using Tamma.Api.Services.RateLimit;
 using Tamma.Core.Audit;
 using Tamma.Core.Identity;
@@ -232,10 +233,17 @@ public static class AuthEndpoints
         [FromServices] IEmailService emailService,
         [FromServices] IConfiguration config,
         [FromServices] ILoggerFactory loggerFactory,
-        HttpContext httpContext)
+        HttpContext httpContext,
+        [FromServices] IPlatformEventPublisher publisher)
     {
         if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
             return Results.BadRequest(new { error = "Email and password are required" });
+        if (!req.AcceptTerms)
+            return Results.BadRequest(new
+            {
+                error = "terms_not_accepted",
+                message = "You must accept the Terms of Service and Privacy Policy to create an account",
+            });
         if (!EmailNormalizer.TryNormalize(req.Email, out var email))
             return Results.BadRequest(new { error = "A valid email address is required" });
 
@@ -275,6 +283,11 @@ public static class AuthEndpoints
             // (Phase-1 hardening migration ix_users_email_lower) caught it.
             return Results.Conflict(new { error = "Email already registered" });
         }
+
+        // GDPR audit: record which Terms/Privacy versions were accepted, and when.
+        await publisher.AppendAndPublishAsync(
+                LegalAcceptance.BuildEvent(user.Id, LegalAcceptance.MethodCheckbox, config, DateTime.UtcNow),
+                CancellationToken.None);
 
         // Remember, in this browser only, that it set this account's
         // password. VerifyEmail keeps the password only when the link is

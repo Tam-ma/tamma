@@ -815,7 +815,8 @@ public class AuthVerificationHardeningTests
     {
         var ctx = NewContext();
         var result = await AuthEndpoints.Register(
-            new RegisterRequest(email, Password, "Display"), _users, _passwords, _email, _config, _loggers, ctx);
+            new RegisterRequest(email, Password, "Display", AcceptTerms: true), _users, _passwords, _email, _config, _loggers, ctx,
+            new Moq.Mock<Tamma.Data.Abstractions.IPlatformEventPublisher>().Object);
         await result.ExecuteAsync(ctx);
         return ctx.Response.StatusCode;
     }
@@ -828,7 +829,8 @@ public class AuthVerificationHardeningTests
         var before = _email.Sent.Count;
         var ctx = NewContext();
         var result = await AuthEndpoints.Register(
-            new RegisterRequest(email, Password, displayName), _users, _passwords, _email, _config, _loggers, ctx);
+            new RegisterRequest(email, Password, displayName, AcceptTerms: true), _users, _passwords, _email, _config, _loggers, ctx,
+            new Moq.Mock<Tamma.Data.Abstractions.IPlatformEventPublisher>().Object);
         await result.ExecuteAsync(ctx);
         ctx.Response.StatusCode.Should().Be(StatusCodes.Status201Created);
 

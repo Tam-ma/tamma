@@ -50,12 +50,58 @@ public class AuthRegisterEmailIntegrationTests
     }
 
     [Test]
+    public async Task Register_Returns400_WhenTermsNotAccepted()
+    {
+        using var client = CreateClient();
+
+        var response = await client.PostAsJsonAsync("/api/v1/auth/register", new
+        {
+            email = "no-terms@example.com",
+            password = "Sup3rSecure!",
+            displayName = "No Terms",
+        });
+
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        (await response.Content.ReadAsStringAsync()).Should().Contain("terms_not_accepted");
+        _inbox.SentMessages.Should().BeEmpty("no account is created without acceptance");
+    }
+
+    [Test]
+    public async Task Register_RecordsTermsAndPrivacyVersions_AndTime()
+    {
+        using var client = CreateClient();
+        var before = DateTime.UtcNow.AddSeconds(-5);
+
+        var response = await client.PostAsJsonAsync("/api/v1/auth/register", new
+        {
+            acceptTerms = true,
+            email = "terms@example.com",
+            password = "Sup3rSecure!",
+        });
+        response.StatusCode.Should().Be(HttpStatusCode.Created);
+
+        using var scope = ApiTestFixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<Tamma.Data.ControlPlaneDbContext>();
+        var userId = db.Users.Single(u => u.Email == "terms@example.com").Id;
+        var evt = db.PlatformEvents.Single(e => e.UserId == userId && e.Type == Tamma.Api.Services.Legal.LegalAcceptance.EventType);
+        using var data = System.Text.Json.JsonDocument.Parse(evt.Data);
+        data.RootElement.GetProperty("termsVersion").GetString()
+            .Should().Be(Tamma.Api.Services.Legal.LegalAcceptance.DefaultTermsVersion);
+        data.RootElement.GetProperty("privacyVersion").GetString()
+            .Should().Be(Tamma.Api.Services.Legal.LegalAcceptance.DefaultPrivacyVersion);
+        data.RootElement.GetProperty("method").GetString().Should().Be("signup-checkbox");
+        data.RootElement.GetProperty("acceptedAt").GetDateTime().Should().BeAfter(before);
+        evt.Tags.Should().NotContain("terms@example.com");
+    }
+
+    [Test]
     public async Task Register_SendsVerificationEmailToNewUser()
     {
         using var client = CreateClient();
 
         var response = await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "newuser@example.com",
             password = "Sup3rSecure!",
             displayName = "New User"
@@ -80,6 +126,7 @@ public class AuthRegisterEmailIntegrationTests
 
         var first = await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "dupe@example.com",
             password = "Sup3rSecure!",
         });
@@ -87,6 +134,7 @@ public class AuthRegisterEmailIntegrationTests
 
         var second = await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "dupe@example.com",
             password = "Sup3rSecure!",
         });
@@ -103,6 +151,7 @@ public class AuthRegisterEmailIntegrationTests
 
         var register = await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "resend@example.com",
             password = "Sup3rSecure!",
         });

@@ -87,6 +87,8 @@ export function AuthProvider({ children }: { children: ReactNode }): JSX.Element
         email,
         password,
         displayName,
+        // The form only submits once the Terms/Privacy box is ticked.
+        acceptTerms: true,
       });
       // Registration usually requires email verification before /auth/me
       // returns a user, so we refresh but don't force authenticated state.
