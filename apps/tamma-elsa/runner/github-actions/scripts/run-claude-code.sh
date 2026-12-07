@@ -591,10 +591,12 @@ restore_red_work() {
 # Final acceptance sends the quoted strings the request asks the program to
 # show exactly as written (plan.json "exactStrings": [{id, item, text}]). The
 # verifier only reads the change, so the runner shows each string at runtime.
-# This runs after the review, in its own step that holds no secret
-# (tamma-agent.yml "Check exact strings"), because it runs the branch's code.
-# The runner finds the string written literally in the lines the change added
-# outside test files. It changes one character of it at three points (the
+# This runs after the review's result is uploaded, in its own step that holds
+# no secret (tamma-agent.yml "Check exact strings"), because it runs the
+# branch's code; no step that holds a secret comes after it. The runner finds
+# the string written literally in the lines the change added outside test files
+# (regular files only; snapshots are tests). When the branch adds nothing of
+# its own (its merge base is HEAD), every tracked file outside tests counts. It changes one character of it at three points (the
 # first, the last and one inside: the first inner space, else the first inner
 # symbol, else the middle), one at a time, and runs the project's tests each
 # time. A test that passed before any change must fail each time. One place with
@@ -602,8 +604,10 @@ restore_red_work() {
 # is put back after each run.
 # Outcomes: proven, not_proven, no_literal (not written in the added code),
 # baseline_failing (no test passed before any change), not_measured (the tests
-# could not be run). The result goes to EXACT_CHECK_FILE for collect-results.sh
-# ("exact_check"). It never holds the strings, only their ids and hashes.
+# could not be run). A string is proven only by runs that caught the change.
+# The result goes to EXACT_CHECK_FILE as {ms, exact_check: [...]}, uploaded as
+# its own artifact (tamma-exact-check). It never holds the strings, only their
+# ids and hashes. At most MAX_EXACT_STRINGS strings are checked.
 # Reuse (runner 1.17.0+): each entry records the string's hash and every file
 # the change added or changed (tests included) that holds the string, with the
 # file's hash. Tamma sends the last verdict back as exactStrings[].previous; a
@@ -612,6 +616,7 @@ restore_red_work() {
 EXACT_CHECK_FILE="${TAMMA_EXACT_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-exact-check.json}}"
 MAX_EXACT_PLACES=3
 MAX_EXACT_NAMES=20
+MAX_EXACT_STRINGS=50
 # The file being changed and its saved copy, so an exit puts it back.
 EXACT_FILE=""
 EXACT_SAVED=""
@@ -627,20 +632,22 @@ now_ms() {
 
 exact_put_back() {
   [ -n "$EXACT_FILE" ] || return 0
-  cp -p "$EXACT_SAVED" "$EXACT_FILE" 2>/dev/null || return 1
+  cp -p -- "$EXACT_SAVED" "$EXACT_FILE" 2>/dev/null || return 1
   EXACT_FILE=""
 }
 
 # exact_helper places <base> <text-file> <paths-file>: every place the text is
 #   written in a line the change added (paths NUL-separated), as JSON
-#   [[path, line, column], ...]; columns count characters.
+#   [[path, line, column], ...]; columns count characters. An empty <base>
+#   counts every line. Links, other non-regular files, files over 1 MB and
+#   files that cannot be read are skipped.
 # exact_helper points <text-file>: "<name> <offset>" for each point.
 # exact_helper mutate <path> <line> <column>: change that one character.
 # exact_helper holders <text-file> <paths-file>: the files (NUL-separated paths)
 #   that hold the text, as JSON [{path, sha256}] sorted by path (at most 50).
 exact_helper() {
   python3 -I -B - "$@" <<'PY'
-import json, re, subprocess, sys
+import json, os, re, stat, subprocess, sys
 
 def read(path):
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
@@ -651,15 +658,22 @@ if mode == "places":
     base, text = sys.argv[2], read(sys.argv[3])
     found = []
     for path in [p for p in read(sys.argv[4]).split("\0") if p]:
-        diff = subprocess.run(["git", "diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", base, "HEAD", "--", path],
-                              capture_output=True).stdout.decode("utf-8", "surrogateescape")
-        added = set()
-        for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
-            start = int(m.group(1))
-            added.update(range(start, start + int(m.group(2) or "1")))
-        if not added:
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+                continue
+            lines = read(path).split("\n")
+        except (OSError, ValueError):
             continue
-        lines = read(path).split("\n")
+        if base:
+            diff = subprocess.run(["git", "diff", "-U0", "--no-color", "--no-renames", "--no-ext-diff", base, "HEAD", "--", path],
+                                  capture_output=True).stdout.decode("utf-8", "surrogateescape")
+            added = set()
+            for m in re.finditer(r"^@@ -\S+ \+(\d+)(?:,(\d+))? @@", diff, re.M):
+                start = int(m.group(1))
+                added.update(range(start, start + int(m.group(2) or "1")))
+        else:
+            added = set(range(1, len(lines) + 1))
         for n in sorted(added):
             if n - 1 < len(lines):
                 i = lines[n - 1].find(text)
@@ -702,6 +716,9 @@ elif mode == "holders":
     held = []
     for path in sorted(p for p in read(sys.argv[3]).split("\0") if p):
         try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+                continue
             with open(path, "rb") as f:
                 data = f.read()
         except OSError:
@@ -762,14 +779,27 @@ exact_previous() {
   ' "${TAMMA_DIR}/plan.json" 2>/dev/null || true
 }
 
+# A file the check may change: a regular file (not a link) outside the Tamma
+# folder, tests, snapshots and build or dependency output.
+exact_candidate() {
+  case "$1" in "${TAMMA_DIR}/"*) return 1 ;; esac
+  case "/$1" in
+    *.snap|*/__snapshots__/*|*/node_modules/*|*/dist/*|*/build/*|*/out/*|*/bin/*|*/obj/*|*/target/*|*/coverage/*|*.min.js|*.map) return 1 ;;
+  esac
+  [ -f "$1" ] && [ ! -L "$1" ] || return 1
+  ! is_test_path "$1"
+}
+
 exact_check() {
-  local plan="${TAMMA_DIR}/plan.json" count base_branch base="" baseline="" i id places found tried cap
-  local p file line col point off start caught proven outcome runs textf pathsf allf f previous
+  local plan="${TAMMA_DIR}/plan.json" count base_branch base="" since="" baseline="" i id places found tried cap
+  local p file line col point off start caught proven outcome runs textf pathsf allf f previous nruns began
   [ -n "$EXACT_CHECK_FILE" ] || return 0
   rm -f "$EXACT_CHECK_FILE"
+  began="$(now_ms)"
   count="$(jq -r '.exactStrings // [] | if type == "array" then length else 0 end' "$plan" 2>/dev/null)" || count=0
   case "$count" in (''|*[!0-9]*) count=0 ;; esac
   [ "$count" -gt 0 ] || return 0
+  [ "$count" -le "$MAX_EXACT_STRINGS" ] || count="$MAX_EXACT_STRINGS"
   echo "Exact strings: ${count} to show at runtime." >> "$LOG"
   textf="${AGENT_HOME}/exact-text"
   pathsf="${AGENT_HOME}/exact-paths"
@@ -781,12 +811,21 @@ exact_check() {
   : > "$allf"
   base_branch="$(jq -r '.baseBranch // empty | strings' "$plan" 2>/dev/null || true)"
   [ -z "$base_branch" ] || base="$(git merge-base "origin/${base_branch}" HEAD 2>/dev/null || true)"
-  if [ -n "$base" ]; then
+  if [ -n "$base" ] && [ "$base" != "$(git rev-parse HEAD 2>/dev/null)" ]; then
+    since="$base"
     while IFS= read -r -d '' f; do
       case "$f" in "${TAMMA_DIR}/"*) continue ;; esac
-      printf '%s\0' "$f" >> "$allf"
-      is_test_path "$f" || printf '%s\0' "$f" >> "$pathsf"
+      [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\0' "$f" >> "$allf"
+      exact_candidate "$f" && printf '%s\0' "$f" >> "$pathsf"
     done < <(git diff --name-only -z --no-renames --diff-filter=AM "$base" HEAD 2>/dev/null)
+  elif [ -n "$base" ]; then
+    # Nothing added on the branch itself (a split's parent): the code as it is.
+    echo "Exact strings: the branch adds no commit of its own, so every tracked file is searched." >> "$LOG"
+    while IFS= read -r -d '' f; do
+      case "$f" in "${TAMMA_DIR}/"*) continue ;; esac
+      [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\0' "$f" >> "$allf"
+      exact_candidate "$f" && printf '%s\0' "$f" >> "$pathsf"
+    done < <(git ls-files -z 2>/dev/null)
   fi
   for ((i = 0; i < count; i++)); do
     : > "$runs"
@@ -809,7 +848,7 @@ exact_check() {
     fi
     places='[]'
     if [ -s "$textf" ]; then
-      places="$(exact_helper places "$base" "$textf" "$pathsf" 2>/dev/null)" || places='[]'
+      places="$(exact_helper places "$since" "$textf" "$pathsf" 2>/dev/null)" || places='[]'
     fi
     found="$(printf '%s' "$places" | jq 'length' 2>/dev/null)" || found=0
     case "$found" in (''|*[!0-9]*) found=0 ;; esac
@@ -840,9 +879,11 @@ exact_check() {
       line="$(printf '%s' "$places" | jq -r --argjson p "$p" '.[$p][1]')"
       col="$(printf '%s' "$places" | jq -r --argjson p "$p" '.[$p][2]')"
       proven=true
+      nruns=0
       while read -r point off; do
         start="$(now_ms)"
-        cp -p "$file" "$EXACT_SAVED" || { proven=false; break; }
+        nruns=$((nruns + 1))
+        cp -p -- "$file" "$EXACT_SAVED" || { proven=false; break; }
         EXACT_FILE="$file"
         if exact_helper mutate "$file" "$line" "$(( col + off ))" 2>/dev/null; then
           measure_tests exact-run "$base" exact-run > /dev/null
@@ -862,6 +903,8 @@ exact_check() {
         printf '%s\n' "$caught" >> "$runs"
         [ "$(printf '%s' "$caught" | jq -r '.caught')" = true ] || { proven=false; break; }
       done < <(exact_helper points "$textf")
+      # No run, no proof.
+      [ "$nruns" -gt 0 ] || proven=false
       [ "$proven" = false ] || break
     done
     outcome=not_proven
@@ -869,11 +912,11 @@ exact_check() {
     echo "Exact strings: ${id} ${outcome}." >> "$LOG"
     exact_entry "$id" "$outcome" "$tried" "$cap" "$runs"
   done
-  jq -cs '.' "${AGENT_HOME}/exact-entries" > "$EXACT_CHECK_FILE"
+  jq -cs --argjson ms "$(( $(now_ms) - began ))" '{ms: $ms, exact_check: .}' "${AGENT_HOME}/exact-entries" > "$EXACT_CHECK_FILE"
 }
 
-# Run by tamma-agent.yml "Check exact strings", after a review, with no secret
-# in the step's environment:
+# Run by tamma-agent.yml "Check exact strings", after a review's result is
+# uploaded, with no secret in the step's environment:
 #   run-claude-code.sh --exact-check
 if [ "${1:-}" = "--exact-check" ]; then
   AGENT_HOME="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-exact.XXXXXX")" || exit 0

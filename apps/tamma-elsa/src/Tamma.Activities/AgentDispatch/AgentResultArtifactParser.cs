@@ -90,8 +90,36 @@ public static class AgentResultArtifactParser
                 Phases: ReadPhases(root),
                 AgentModel: ReadModelId(root, "agent_model"),
                 Tests: ReadTests(root),
-                TestCheck: ReadTestCheck(root),
-                ExactCheck: ReadExactCheck(root));
+                TestCheck: ReadTestCheck(root));
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The artifact a review run uploads after its result, holding the exact-string check.</summary>
+    public const string ExactCheckArtifactName = "tamma-exact-check";
+
+    /// <summary>The file in <see cref="ExactCheckArtifactName"/>.</summary>
+    public const string ExactCheckFileName = "tamma-exact-check.json";
+
+    /// <summary>
+    /// The exact-string check file (<c>{ms, exact_check: [...]}</c>). It is written after the
+    /// branch's code ran, so it is read with the same caps as everything else and never
+    /// trusted further: an unknown outcome is not proven. Null when unreadable or empty.
+    /// </summary>
+    public static AgentExactCheckReport? ParseExactCheckJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || ReadExactCheck(root) is not { } strings) return null;
+            long? ms = root.TryGetProperty("ms", out var m) && m.ValueKind == JsonValueKind.Number
+                && m.TryGetInt64(out var v) && v >= 0 && v <= 86_400_000 ? v : null;
+            return new AgentExactCheckReport(strings, ms);
         }
         catch (JsonException)
         {
@@ -233,11 +261,16 @@ public static class AgentResultArtifactParser
                         files.Add(new AgentExactFile(path, sha));
                 }
             var textSha = ReadString(x, "text_sha256");
+            var isReused = x.TryGetProperty("reused", out var reused) && reused.ValueKind == JsonValueKind.True;
+            // Proven needs a run that caught the change, unless it is an earlier proof kept
+            // because the files holding the string did not change: a check that ran nothing
+            // new proved nothing new.
+            if (outcome == "proven" && !isReused && !runs.Any(r => r.Caught)) outcome = "not_proven";
             checks.Add(new AgentExactCheck(id, outcome, Whole(x, "places", AgentExactCheck.MaxPlaces),
                 x.TryGetProperty("cap_hit", out var cap) && cap.ValueKind == JsonValueKind.True, runs,
                 textSha is not null && Sha256Hex.IsMatch(textSha) ? textSha : null,
                 files,
-                x.TryGetProperty("reused", out var reused) && reused.ValueKind == JsonValueKind.True));
+                isReused));
         }
         return checks.Count == 0 ? null : checks;
 
