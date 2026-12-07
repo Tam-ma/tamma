@@ -560,6 +560,9 @@ public static class AdlEndpoints
     private static readonly HashSet<string> AllowedMissingToolAnswers =
         new(StringComparer.OrdinalIgnoreCase) { "skip", "alternative", "stop" };
 
+    /// <summary>The longest note accepted. The engine keeps the first 1,000 characters, on one line.</summary>
+    public const int MaxRerunNoteChars = 4000;
+
     /// <summary>Route: <c>POST /api/adl/agent-run/rerun</c>.</summary>
     public static async Task<IResult> RerunAgentRun(
         [FromBody] AgentRunRerunRequest req,
@@ -576,6 +579,8 @@ public static class AdlEndpoints
         var answer = string.IsNullOrWhiteSpace(req.Answer) ? null : req.Answer.Trim().ToLowerInvariant();
         if (answer is not null && !AllowedMissingToolAnswers.Contains(answer))
             return Results.BadRequest(new { error = "answer must be skip, alternative or stop" });
+        if (req.Note is { Length: > MaxRerunNoteChars })
+            return Results.BadRequest(new { error = $"note must be at most {MaxRerunNoteChars} characters" });
 
         var tenantId = tenantContext.TenantId?.ToString();
         var requestedBy = ResolveApprover(principal);

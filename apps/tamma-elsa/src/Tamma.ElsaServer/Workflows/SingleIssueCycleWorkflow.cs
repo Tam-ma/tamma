@@ -11,6 +11,7 @@ using Elsa.Workflows.Runtime.Activities;
 using Tamma.Activities.ADL;
 using Tamma.Activities.Core;
 using Tamma.Activities.AgentDispatch;
+using Tamma.Activities.AgentDispatch.Models;
 using Tamma.Activities.Context;
 using Tamma.Activities.Documents;
 using Tamma.Core.Documents.Resume;
@@ -129,6 +130,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         // Story 40-2 — the per-task agent run's result (TddForTask outputs), read by TddResultOk.
         var tddAgentSuccess = builder.WithVariable<bool>("TddAgentSuccess", false).Persisted();
         var tddAgentError = builder.WithVariable<string>("TddAgentError", "").Persisted();
+        var tddAgentFailureKind = builder.WithVariable<string>("TddAgentFailureKind", "").Persisted();
         // The model of the last coding run on the branch (task or rework): the review panel
         // runs each reviewer on a different model (Desktop #503). Empty = not known.
         var authorModel = builder.WithVariable<string>("AuthorModel", "").Persisted();
@@ -1315,6 +1317,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             TaskId = new Input<string?>(ctx => ReadTaskId(currentTaskJson.Get(ctx))),
             Success = new Output<bool>(tddAgentSuccess),
             ErrorMessage = new Output<string?>(tddAgentError),
+            FailureKind = new Output<string?>(tddAgentFailureKind),
             AgentModelFallback = new Input<string?>(ctx => authorModel.Get(ctx)),
             AgentModel = new Output<string?>(authorModel),
         };
@@ -1328,6 +1331,17 @@ public class SingleIssueCycleWorkflow : WorkflowBase
             Name = "Agent Run Succeeded?",
         };
         tddResultOk.SetDisplayText("Agent Run Succeeded?");
+
+        // A run that stopped on a missing program already asked the person (port of
+        // tamma-desktop #538): their stop, no answer, or a second missing program ends the
+        // task. A debug retry would run the agent again and ask again.
+        var tddStoppedOnMissingTool = new FlowDecision(ctx =>
+            tddAgentFailureKind.Get(ctx) == AgentFailureKinds.MissingTool)
+        {
+            Id = "TddStoppedOnMissingTool",
+            Name = "Stopped on a Missing Program?",
+        };
+        tddStoppedOnMissingTool.SetDisplayText("Stopped on a Missing Program?");
 
         var incrementTask = Assign(currentTaskIndex, ctx =>
             (object)(currentTaskIndex.Get(ctx) + 1),
@@ -2438,7 +2452,7 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 emitTaskDispatchedDocs, dispatchDocsTask, docsImpactCheck,
                 emitTaskUnknownKind, unknownTaskKindEscalate,
                 tddForTask, incrementTask,
-                tddResultOk, tddWaitEscalate,
+                tddResultOk, tddStoppedOnMissingTool, tddWaitEscalate,
                 dispatchTddRetry, tddRetryOk, notifyTddRetry, notifyTddFailed,
                 branchSync, branchSyncRoute, branchSyncUnknown, notifyBranchSyncNeedsHuman, reportBranchSyncNeedsHuman,
                 checkCiSupported, markCiSkipped, ciGate, ciUnsupportedRouter, ciOk, notifyCiPassed,
@@ -2706,8 +2720,10 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 // the same debug-retry leg as before). Timeout / Failed (no run) → escalate.
                 ConnectOutcome(tddForTask, WaitForAgentRunActivity.OutcomeReceived, tddResultOk),
                 ConnectOutcome(tddResultOk, "True", incrementTask),
-                ConnectOutcome(tddResultOk, "False", notifyTddRetry),
-                ConnectOutcome(tddResultOk, "False", dispatchTddRetry),
+                ConnectOutcome(tddResultOk, "False", tddStoppedOnMissingTool),
+                ConnectOutcome(tddStoppedOnMissingTool, "True", tddWaitEscalate),
+                ConnectOutcome(tddStoppedOnMissingTool, "False", notifyTddRetry),
+                ConnectOutcome(tddStoppedOnMissingTool, "False", dispatchTddRetry),
                 ConnectOutcome(tddForTask, WaitForAgentRunActivity.OutcomeTimeout, tddWaitEscalate),
                 ConnectOutcome(tddForTask, WaitForAgentRunActivity.OutcomeFailed, tddWaitEscalate),
                 ConnectOutcome(tddWaitEscalate, "False", notifyTddFailed),

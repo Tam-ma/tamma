@@ -32,6 +32,12 @@ public static class MissingTool
 
     /// <summary>Why a second missing program after the answer is not asked about.</summary>
     public const string AfterAnswerReason = "missing_tool_after_answer";
+    /// <summary>No answer came before the hold ran out.</summary>
+    public const string NoAnswerReason = "no_answer";
+    /// <summary>The answer came, but the next run could not be dispatched.</summary>
+    public const string NotDispatchedReason = "not_dispatched";
+
+    private static readonly string[] Separators = { " — ", " – ", " -- ", " - " };
 
     /// <summary>The known answer in lower case, or null.</summary>
     public static string? NormalizeAnswer(string? raw)
@@ -49,12 +55,16 @@ public static class MissingTool
         why = string.Empty;
         if (errorMessage is null || !errorMessage.StartsWith(ErrorPrefix, StringComparison.Ordinal)) return false;
         var rest = errorMessage[ErrorPrefix.Length..];
-        // The runner asks for an em dash; an agent may write a hyphen.
-        var dash = rest.IndexOf(" — ", StringComparison.Ordinal);
-        if (dash < 0) dash = rest.IndexOf(" - ", StringComparison.Ordinal);
+        // The runner asks for an em dash; an agent may write another dash.
+        var (dash, width) = (-1, 0);
+        foreach (var separator in Separators)
+        {
+            var at = rest.IndexOf(separator, StringComparison.Ordinal);
+            if (at >= 0 && (dash < 0 || at < dash)) (dash, width) = (at, separator.Length);
+        }
         var name = dash < 0 ? rest : rest[..dash];
         program = NormalizeProgram(OneLine(name, 400));
-        why = dash < 0 ? string.Empty : OneLine(rest[(dash + 3)..], MaxWhyChars);
+        why = dash < 0 ? string.Empty : OneLine(rest[(dash + width)..], MaxWhyChars);
         return program.Length > 0;
     }
 
@@ -102,7 +112,13 @@ public static class MissingTool
         return Cap(sb.ToString(), cap);
     }
 
-    private static string Cap(string s, int cap) => s.Length <= cap ? s : s[..(cap - 1)] + "…";
+    private static string Cap(string s, int cap)
+    {
+        if (s.Length <= cap) return s;
+        var end = cap - 1;
+        if (char.IsHighSurrogate(s[end - 1])) end--; // never half a character
+        return s[..end] + "…";
+    }
 }
 
 /// <summary>
@@ -122,8 +138,10 @@ public static class MissingToolEventTypes
     public const string Answered = "AGENT_RUN.MISSING_TOOL.ANSWERED";
 
     /// <summary>
-    /// A program was missing again after the answer, so the task ends without a second
-    /// question (<c>data.reason</c> = <c>missing_tool_after_answer</c>).
+    /// The question ends without a run that has the program: missing again after the answer,
+    /// so no second question (<c>data.reason</c> = <c>missing_tool_after_answer</c>); no answer
+    /// before the hold ran out (<c>no_answer</c>); or the next run could not be dispatched
+    /// (<c>not_dispatched</c>).
     /// </summary>
     public const string Escalated = "AGENT_RUN.MISSING_TOOL.ESCALATED";
 

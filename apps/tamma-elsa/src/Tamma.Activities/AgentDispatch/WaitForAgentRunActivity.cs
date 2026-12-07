@@ -756,7 +756,17 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["answer"] = answer,
             ["note"] = note.Length == 0 ? null : note,
         }));
-        await RedispatchAsync(context);
+        if (!await DispatchAndSuspendAsync(context, BuildRequest(context), DateTime.UtcNow)
+            && context.GetVariable<object?>("LastAgentExecutionResult") is AgentExecutionResult failed)
+        {
+            var reason = $"The task could not be dispatched again after the person's answer about {program}: {failed.ErrorMessage}";
+            EmitWait(context, MissingToolEventTypes.Escalated, new()
+            {
+                ["program"] = program,
+                ["agentProvider"] = request.AgentProvider,
+                ["reason"] = MissingTool.NotDispatchedReason,
+            }, reason);
+        }
     }
 
     /// <summary>No answer within <see cref="ProviderLimitRetry.RerunHold"/>: the task ends as failed (<c>Received</c>).</summary>
@@ -765,8 +775,15 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         DropRunBookmarks(context);
         var program = context.GetProperty<object?>(MissingProgramProperty)?.ToString() ?? string.Empty;
         var why = context.GetProperty<object?>(MissingWhyProperty)?.ToString() ?? string.Empty;
-        await EndMissingToolAsync(context, BuildRequest(context),
-            $"{program} is missing.{(why.Length > 0 ? $" {why}" : "")} No answer was given within {ProviderLimitRetry.RerunHold.TotalDays:0} days.");
+        var request = BuildRequest(context);
+        var message = $"{program} is missing.{(why.Length > 0 ? $" {why}" : "")} No answer was given within {ProviderLimitRetry.RerunHold.TotalDays:0} days.";
+        EmitWait(context, MissingToolEventTypes.Escalated, new()
+        {
+            ["program"] = program,
+            ["agentProvider"] = request.AgentProvider,
+            ["reason"] = MissingTool.NoAnswerReason,
+        }, message);
+        await EndMissingToolAsync(context, request, message);
     }
 
     private async ValueTask EndMissingToolAsync(ActivityExecutionContext context, AgentExecutionRequest request, string message)
@@ -779,20 +796,25 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     }
 
     /// <summary>
-    /// The plan to dispatch: the input plan, plus the person's answer about a missing program
-    /// (<c>missingTool</c>) once there is one. A plan that is not a JSON object is sent as it is.
+    /// The plan to dispatch: the input plan, with the person's answer about a missing program
+    /// (<c>missingTool</c>) once this activity has one. The input plan comes from an LLM that
+    /// read an untrusted issue, so a <c>missingTool</c> it carries is removed: only the
+    /// person's answer reaches the runner. A plan that is not a JSON object is sent as it is.
     /// </summary>
     private string PlanWithAnswer(ActivityExecutionContext context)
     {
         var plan = PlanJson.Get(context);
-        if (context.GetProperty<object?>(MissingAnswerProperty)?.ToString() is not { Length: > 0 } answer) return plan;
+        var answer = context.GetProperty<object?>(MissingAnswerProperty)?.ToString();
+        if (string.IsNullOrWhiteSpace(plan) || !plan.Contains("missingTool", StringComparison.Ordinal) && string.IsNullOrEmpty(answer))
+            return plan;
         try
         {
             if (JsonNode.Parse(plan) is not JsonObject obj) return plan;
-            obj["missingTool"] = JsonNode.Parse(answer);
+            obj.Remove("missingTool");
+            if (!string.IsNullOrEmpty(answer)) obj["missingTool"] = JsonNode.Parse(answer);
             return obj.ToJsonString();
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or ArgumentException)
         {
             return plan;
         }

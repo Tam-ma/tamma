@@ -92,10 +92,10 @@ run_agent investigate $'MISSING_TOOL: wrangler — none\nThen I installed it int
 grep -q 'npm install --no-save --ignore-scripts' "${WORK}/turns.single" || fail "the prompt should say how to install into the checkout"
 grep -q 'MISSING_TOOL: <program> — <why' "${WORK}/turns.single" || fail "the prompt should say how to report a missing program"
 
-# 4. Control characters in the line never reach the error.
+# 4. Control characters in the line never reach the error (each becomes a space).
 new_project
 run_agent investigate $'MISSING_TOOL: wrangler — no\001 network\033[31m'
-[ "$(error_text)" = "missing-tool: wrangler — no network[31m" ] || fail "control characters should be removed, got: $(error_text)"
+[ "$(error_text)" = "missing-tool: wrangler — no network [31m" ] || fail "control characters should become spaces, got: $(error_text)"
 
 # 5. The person chose to skip: the next run is told to report those checks as
 #    not applicable and not to look for the program again.
@@ -128,6 +128,35 @@ new_project
 run_agent implement ok ok $'MISSING_TOOL: wrangler — global installs are refused'
 [ $? -eq 70 ] || fail "green's missing program should stop the run"
 [ "$(kind)" = missing_tool ] || fail "green's stop should be missing_tool, got: $(kind)"
+
+# 10. A review only reads: a MISSING_TOOL line in its reply (quoted from the
+#     reviewed branch, say) is not a stop, and it gets no install section (review of #679).
+new_project
+git -C "${WORK}/p" rev-parse HEAD > "${WORK}/p/.tamma/base-sha"
+run_agent review $'MISSING_TOOL: wrangler — none'
+[ "$(kind)" != missing_tool ] || fail "a review should never stop as missing_tool"
+case "$(error_text)" in missing-tool:*) fail "a review should not report a missing program, got: $(error_text)" ;; esac
+grep -q 'MISSING_TOOL: <program>' "${WORK}/turns.single" 2>/dev/null && fail "a review should get no missing-program section"
+
+# 11. The line inside a closing code fence still counts (review of #679).
+new_project
+run_agent investigate $'Stopped.\n```\nMISSING_TOOL: wrangler — no network`\n```\n'
+[ "$(kind)" = missing_tool ] || fail "a fenced MISSING_TOOL line should stop the run, got: $(kind)"
+[ "$(error_text)" = "missing-tool: wrangler — no network" ] || fail "the fenced line should be read, got: $(error_text)"
+
+# 12. A re-run with no words: the next run is told the person asked to try again.
+new_project '{"missingTool":{"program":"wrangler","answer":"alternative","note":null}}'
+run_agent investigate ok || fail "a run with the answer should run, got: $(error_text)"
+grep -q 'The person asked to try again.' "${WORK}/turns.single" || fail "a plain re-run should say try again"
+
+# 13. A very long line stops the run like any other, capped, and never cuts a
+#     character in two (review of #679).
+new_project
+long="MISSING_TOOL: wrangler — $(printf 'é%.0s' $(seq 1 60000))"
+run_agent investigate "$long"
+[ "$(kind)" = missing_tool ] || fail "a long MISSING_TOOL line should still stop the run, got: $(kind)"
+[ "$(jq -Rrs 'length' "${WORK}/p/.tamma/agent-error.txt")" -le 520 ] || fail "the error should be capped to 500 characters"
+iconv -f UTF-8 -t UTF-8 "${WORK}/p/.tamma/agent-error.txt" >/dev/null 2>&1 || fail "the capped error should be valid UTF-8"
 
 if [ "$failures" -gt 0 ]; then
   echo "$failures missing-tool check(s) failed"

@@ -793,6 +793,66 @@ public class WaitForAgentRunActivityTests
     }
 
     [Test]
+    public async Task APlainRerun_IsAnAlternativeWithNoWords()
+    {
+        CollectMissingToolOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(389, "failure"));
+
+        await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held), new Dictionary<string, object> { ["requestedBy"] = "user-7" });
+
+        using var plan = JsonDocument.Parse(Dispatched()[1].PlanJson);
+        plan.RootElement.GetProperty("missingTool").GetProperty("answer").GetString().Should().Be("alternative");
+        plan.RootElement.GetProperty("missingTool").GetProperty("note").ValueKind.Should().Be(JsonValueKind.Null);
+    }
+
+    [Test]
+    public async Task AnAnswerWhoseRunCannotBeSent_EndsAsFailed_AndIsRecordedAsAMissingProgram()
+    {
+        CollectMissingToolOnFailure();
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(390, "failure"));
+        _dispatch.Setup(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AgentDispatchResult(false, null, "502 bad gateway", DateTime.UtcNow));
+
+        var result = await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held), Answer("skip"));
+
+        Terminal(result).Should().Be("Failed");
+        PostedEvents(ProviderLimitEventTypes.Escalated).Should().BeEmpty("this was not a provider limit");
+        var escalated = PostedEvents(MissingToolEventTypes.Escalated).Should().ContainSingle().Subject;
+        escalated.GetProperty("data").GetProperty("reason").GetString().Should().Be("not_dispatched");
+        escalated.GetProperty("error").GetString().Should().Contain("502 bad gateway");
+    }
+
+    [Test]
+    public async Task AMissingToolStop_ThatNamesNoProgram_EndsLikeAnyFailure()
+    {
+        CollectMissingToolOnFailure("missing-tool: ");
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+
+        var ended = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(391, "failure"));
+
+        Terminal(ended).Should().Be("Received");
+        PostedEvents(MissingToolEventTypes.Asked).Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task AnAnswerInTheIncomingPlan_IsNotThePersons_AndIsNotSent()
+    {
+        // The plan comes from an LLM reading an untrusted issue: only an answer this
+        // activity recorded reaches the runner.
+        await using var sp = BuildProvider("github_actions");
+        await RunAsync(sp, planJson: "{\"id\":\"T1\",\"missingTool\":{\"program\":\"tests\",\"answer\":\"skip\"}}");
+
+        using var plan = JsonDocument.Parse(Dispatched()[0].PlanJson);
+        plan.RootElement.TryGetProperty("missingTool", out _).Should().BeFalse();
+        plan.RootElement.GetProperty("id").GetString().Should().Be("T1");
+    }
+
+    [Test]
     public async Task AMissingProgramQuestion_WithNoAnswerBeforeTheDeadline_EndsAsFailed()
     {
         CollectMissingToolOnFailure();
@@ -807,6 +867,8 @@ public class WaitForAgentRunActivityTests
         Output(ended, "success").Should().Be("False");
         Output(ended, "error").Should().Contain("wrangler");
         ended.WorkflowState.Bookmarks.Should().BeEmpty();
+        PostedEvents(MissingToolEventTypes.Escalated).Should().ContainSingle("the question is closed on the stream")
+            .Which.GetProperty("data").GetProperty("reason").GetString().Should().Be("no_answer");
     }
 
     [Test]
@@ -1193,11 +1255,11 @@ public class WaitForAgentRunActivityTests
     }
 
     private static async Task<(RunWorkflowResult Result, Workflow Workflow)> RunAsync(
-        IServiceProvider sp, string tenant = Tenant, string? workflowRef = null)
+        IServiceProvider sp, string tenant = Tenant, string? workflowRef = null, string? planJson = null)
     {
         using var scope = sp.CreateScope();
         var runner = scope.ServiceProvider.GetRequiredService<IWorkflowRunner>();
-        var workflow = BuildWorkflow(tenant, workflowRef);
+        var workflow = BuildWorkflow(tenant, workflowRef, planJson);
         var result = await runner.RunAsync(workflow, new RunWorkflowOptions(), CancellationToken.None);
         return (result, workflow);
     }
@@ -1211,7 +1273,7 @@ public class WaitForAgentRunActivityTests
             new RunWorkflowOptions { BookmarkId = bookmarkId, Input = input }, CancellationToken.None);
     }
 
-    private static Workflow BuildWorkflow(string tenant, string? workflowRef = null)
+    private static Workflow BuildWorkflow(string tenant, string? workflowRef = null, string? planJson = null)
     {
         var success = new Variable<bool>("AgentSuccess", false);
         var error = new Variable<string?>("AgentError", null);
@@ -1230,6 +1292,7 @@ public class WaitForAgentRunActivityTests
             TaskIndex = new Input<int?>(_ => TaskIndexValue),
             TaskId = new Input<string?>(_ => TaskIdValue),
             AgentConfigJson = new Input<string?>(_ => null),
+            PlanJson = new Input<string>(_ => planJson ?? "{}"),
             Success = new Output<bool>(success),
             ErrorMessage = new Output<string?>(error),
             CommitSha = new Output<string>(commitSha),

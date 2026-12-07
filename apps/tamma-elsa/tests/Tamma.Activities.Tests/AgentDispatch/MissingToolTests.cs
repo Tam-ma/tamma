@@ -47,6 +47,24 @@ public class MissingToolTests
         why.Should().Be("no network");
     }
 
+    [TestCase("missing-tool: wrangler – no network")]
+    [TestCase("missing-tool: wrangler -- no network")]
+    public void AnEnDashOrDoubleHyphen_AlsoSeparatesTheReason(string message)
+    {
+        MissingTool.TryRead(message, out var program, out var why).Should().BeTrue();
+        program.Should().Be("wrangler");
+        why.Should().Be("no network");
+    }
+
+    [Test]
+    public void TheCap_NeverSplitsACharacter()
+    {
+        var capped = MissingTool.OneLine(new string('a', MissingTool.MaxWhyChars - 2) + "😀😀", MissingTool.MaxWhyChars);
+        capped.Length.Should().BeLessThanOrEqualTo(MissingTool.MaxWhyChars);
+        char.IsHighSurrogate(capped[^2]).Should().BeFalse("a cut emoji is not text");
+        capped.Should().EndWith("…");
+    }
+
     [Test]
     public void AStopWithNoReason_StillNamesTheProgram()
     {

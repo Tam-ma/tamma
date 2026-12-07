@@ -83,6 +83,16 @@ public class AgentRunRerunApiTests
     }
 
     [Test]
+    public async Task A_note_over_the_limit_is_400_and_nothing_is_forwarded()
+    {
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(answer: "alternative", note: new string('x', 4001)), _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.c"), NullLoggerFactory.Instance);
+
+        StatusOf(result).Should().Be(StatusCodes.Status400BadRequest);
+        _elsa.VerifyNoOtherCalls();
+    }
+
+    [Test]
     public async Task A_run_that_is_not_held_in_the_callers_tenant_is_404()
     {
         var tenant = Guid.NewGuid();

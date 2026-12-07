@@ -655,6 +655,20 @@ public class RunnerContractTests
     }
 
     [Test]
+    public void FailureKinds_AreTheSame_InTheSchema_TheCollector_AndTheEngine()
+    {
+        var kinds = typeof(AgentFailureKinds).GetFields(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Static)
+            .Where(f => f.IsLiteral).Select(f => (string)f.GetRawConstantValue()!).ToList();
+        using var schema = JsonDocument.Parse(ReadRunnerFile("result.schema.json"));
+        schema.RootElement.GetProperty("properties").GetProperty("failure_kind").GetProperty("enum").EnumerateArray()
+            .Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString())
+            .Should().BeEquivalentTo(kinds, "a kind the schema lacks is not a valid result");
+        var allowed = Regex.Match(ReadRunnerFile("scripts", "collect-results.sh"),
+            @"\((quota_exhausted[a-z_|]*)\) : ;;").Groups[1].Value.Split('|');
+        allowed.Should().BeEquivalentTo(kinds, "the collector turns any other word into null");
+    }
+
+    [Test]
     public void GoldenFixture_HasNoFailureKind()
         => AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.FailureKind.Should().BeNull();
 

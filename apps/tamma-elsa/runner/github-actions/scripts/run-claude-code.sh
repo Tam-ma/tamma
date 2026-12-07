@@ -194,7 +194,8 @@ test_plan() {
     printf '%s\t%s\n' "$fmt" "$cmd"
     return 0
   fi
-  if ! pkg="$(git show "${1}:package.json" 2>/dev/null)"; then
+  # "./": this folder's package.json in the commit, not the repository root's.
+  if ! pkg="$(git show "${1}:./package.json" 2>/dev/null)"; then
     pkg="$(cat package.json 2>/dev/null || true)"
   fi
   # A "test" script that is node's own runner (port of tamma-desktop #508):
@@ -1425,9 +1426,13 @@ stop_if_turn_failed() {
 # person once. The answer comes back in plan.json (missingTool) and is put in
 # the instructions below. A review only reads, so it gets neither.
 
-# One line of at most $1 bytes: control characters removed, runs of spaces one.
+# One line of at most $1 characters: control characters become spaces, runs of
+# spaces one. jq reads all its input (no early close under pipefail) and cuts
+# by character, never inside one.
 one_line() {
-  tr -d '\000-\010\013-\037\177' | tr '\n\t' '  ' | tr -s ' ' | sed 's/^ //; s/ $//' | head -c "$1"
+  jq -Rrs --argjson n "$1" \
+    'explode | map(if . < 32 or . == 127 then 32 else . end) | implode
+     | gsub(" +"; " ") | ltrimstr(" ") | rtrimstr(" ") | .[0:$n]'
 }
 
 missing_tool_instructions() {
@@ -1466,13 +1471,17 @@ if [ "$IS_REVIEW" != true ]; then
   missing_tool_instructions >> "${TAMMA_DIR}/INSTRUCTIONS.md"
 fi
 
-# The reply's last line names a program the agent could not install: stop.
+# The reply's last line (a closing code fence aside) names a program the agent
+# could not install: stop. A review only reads, so its reply never stops it.
 stop_if_missing_tool() {
   local last text
+  [ "$IS_REVIEW" != true ] || return 0
   [ -s "$OUTPUT_JSON" ] || return 0
-  last="$(jq -r '.result // "" | strings' "$OUTPUT_JSON" 2>/dev/null | tr -d '\r' | awk 'NF { l = $0 } END { print l }' || true)"
+  last="$(jq -r '.result // "" | strings' "$OUTPUT_JSON" 2>/dev/null | tr -d '\r' \
+    | awk 'NF && !/^[[:space:]]*(```|~~~)[[:space:]]*$/ { l = $0 } END { print l }' || true)"
   [[ "$last" =~ ^[[:space:]\`*]*MISSING_TOOL:[[:space:]]*(.*)$ ]] || return 0
-  text="$(printf '%s' "${BASH_REMATCH[1]}" | one_line 500 | sed 's/[`* ]*$//')"
+  text="$(printf '%s' "${BASH_REMATCH[1]}" | one_line 500 || true)"
+  while [[ "$text" == *[\`*\ ] ]]; do text="${text%?}"; done
   [ -n "$text" ] || return 0
   printf 'missing_tool\n' > "${TAMMA_DIR}/failure-kind"
   fail 70 "missing-tool: ${text}"
