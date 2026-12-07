@@ -362,11 +362,12 @@ child (registered in `ChildWorkflows`), a coding root starts it directly instead
 ## Seat erase (account deletion)
 
 `POST /internal/brain/v1/seats/erase` (body `{"caller": {...}}`, signed like every other route)
-deletes every root run whose tenant, seat and pool properties match the caller, in any status,
-with its fan-out children. It works in every pool. Each run is deleted under the same
+deletes every workflow instance whose tenant, seat and pool properties match the caller, of any
+definition and status, grouped into runs (a root and its fan-out children; a child whose root is
+already gone is deleted too). It works in every pool and pages through instances in batches of 100. Each run is deleted under the same
 per-instance locks and through the same `BulkDeleteAsync` as retention, so bookmarks, activity
 records and execution logs go too. The reply is `{"erased": true, "deleted": <instances>}`. If a
-run's lock stays busy for 30 seconds, the other runs are still deleted and the reply is
+run's lock stays busy for 2 seconds, the other runs are still deleted and the reply is
 `503 {"error": "seat_busy"}`; the gateway retries. A repeat call is safe and returns
 `deleted: 0`.
 

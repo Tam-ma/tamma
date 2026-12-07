@@ -19,6 +19,7 @@ namespace Tamma.Activities.Tests.BrainCell;
 
 /// <summary><c>POST /seats/erase</c>: account deletion removes the seat's runs from the cell.</summary>
 [TestFixture]
+[Category(ElsaRuntimeHarness.Category)]
 public class BrainCellSeatEraserTests
 {
     private ServiceProvider _provider = null!;
@@ -80,6 +81,8 @@ public class BrainCellSeatEraserTests
         foreach (var id in children.Select(c => c.ElsaInstanceId).Append(mine.ElsaInstanceId).Append(second.ElsaInstanceId))
             (await InstanceExistsAsync(id)).Should().BeFalse();
         (await BookmarkCountAsync(mine.ElsaInstanceId)).Should().Be(0);
+        foreach (var child in children)
+            (await BookmarkCountAsync(child.ElsaInstanceId)).Should().Be(0);
 
         (await InstanceExistsAsync(otherSeat.ElsaInstanceId)).Should().BeTrue("another seat of the same tenant is kept");
         (await InstanceExistsAsync(otherTenant.ElsaInstanceId)).Should().BeTrue("the same seat id in another tenant is kept");
@@ -119,18 +122,84 @@ public class BrainCellSeatEraserTests
             ? await distributed.AcquireLockAsync(key)
             : new Sync(await _provider.GetRequiredService<BrainCellInstanceLocks>().AcquireAsync(key, default));
 
-        var busy = await Eraser(TimeSpan.FromMilliseconds(200)).EraseAsync(Caller(), default);
-        busy.Ok.Should().BeFalse();
-        busy.StatusCode.Should().Be(503);
-        busy.Error.Should().Be(BrainCellSeatEraser.BusyError);
-        (await InstanceExistsAsync(free.ElsaInstanceId)).Should().BeFalse("other runs are deleted while one is busy");
-        (await InstanceExistsAsync(locked.ElsaInstanceId)).Should().BeTrue();
-
-        await handle.DisposeAsync();
+        try
+        {
+            var busy = await Eraser(TimeSpan.FromMilliseconds(200)).EraseAsync(Caller(), default);
+            busy.Ok.Should().BeFalse();
+            busy.StatusCode.Should().Be(503);
+            busy.Error.Should().Be(BrainCellSeatEraser.BusyError);
+            (await InstanceExistsAsync(free.ElsaInstanceId)).Should().BeFalse("other runs are deleted while one is busy");
+            (await InstanceExistsAsync(locked.ElsaInstanceId)).Should().BeTrue();
+        }
+        finally
+        {
+            await handle.DisposeAsync();
+        }
         var retry = await Eraser().EraseAsync(Caller(), default);
         retry.Ok.Should().BeTrue();
         retry.Value!.Deleted.Should().Be(1);
         (await InstanceExistsAsync(locked.ElsaInstanceId)).Should().BeFalse();
+    }
+
+    [Test]
+    public async Task Erase_WhenAChildIsLocked_KeepsTheWholeRun_AndAnswersBusy()
+    {
+        var root = await StartAsync("Fan-out", labels: new() { "fanout:2" });
+        var spawn = await Bridge(b => b.NextStepAsync(Next(root, "plan"), default));
+        var children = spawn.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Subject.Body.Children;
+
+        var handle = await HoldLockAsync(children[1].ElsaInstanceId);
+        try
+        {
+            var busy = await Eraser(TimeSpan.FromMilliseconds(200)).EraseAsync(Caller(), default);
+            busy.StatusCode.Should().Be(503);
+            (await InstanceExistsAsync(root.ElsaInstanceId)).Should().BeTrue("a run is deleted all or nothing");
+            (await InstanceExistsAsync(children[0].ElsaInstanceId)).Should().BeTrue();
+        }
+        finally
+        {
+            await handle.DisposeAsync();
+        }
+
+        (await Eraser().EraseAsync(Caller(), default)).Value!.Deleted.Should().Be(3);
+    }
+
+    [Test]
+    public async Task Erase_DeletesChildrenWhoseRootIsAlreadyGone()
+    {
+        var root = await StartAsync("Orphans", labels: new() { "fanout:2" });
+        var spawn = await Bridge(b => b.NextStepAsync(Next(root, "plan"), default));
+        var children = spawn.Value!.Decision.Should().BeOfType<InternalCellDecision.SpawnSubWorkflows>()
+            .Subject.Body.Children;
+        using (var scope = _provider.CreateScope())
+            await scope.ServiceProvider.GetRequiredService<IWorkflowInstanceManager>()
+                .BulkDeleteAsync(new WorkflowInstanceFilter { Id = root.ElsaInstanceId });
+
+        var result = await Eraser().EraseAsync(Caller(), default);
+
+        result.Value!.Deleted.Should().Be(2);
+        foreach (var child in children)
+            (await InstanceExistsAsync(child.ElsaInstanceId)).Should().BeFalse();
+    }
+
+    [Test]
+    public void Wire_RequestAndResponse_UseTheProtocolNames()
+    {
+        var request = BrainCellWire.Deserialize<InternalCellEraseSeatRequest>(System.Text.Encoding.UTF8.GetBytes(
+            """{"caller":{"tenant_id":"tenant-a","seat_id":"seat-1","seat_tier":"pro","pool":"desktop"}}"""));
+        request.Caller.SeatId.Should().Be("seat-1");
+        BrainCellWire.Serialize(new EraseSeatResponse { Deleted = 3 })
+            .Should().Contain("\"erased\":true").And.Contain("\"deleted\":3");
+    }
+
+    private async Task<IAsyncDisposable> HoldLockAsync(string instanceId)
+    {
+        var key = WorkflowInstanceLock.KeyForInstance(instanceId);
+        var distributed = _provider.GetService<IDistributedLockProvider>();
+        return distributed is not null
+            ? await distributed.AcquireLockAsync(key)
+            : new Sync(await _provider.GetRequiredService<BrainCellInstanceLocks>().AcquireAsync(key, default));
     }
 
     [Test]
