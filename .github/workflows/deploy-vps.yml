@@ -501,7 +501,8 @@ jobs:
             -p ${{ secrets.VPS_SSH_PORT || 22 }} \
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
               # Probes each public *.tamma.dev surface from inside the VPS
-              # against the local nginx-proxy (Host header sets routing).
+              # against the local nginx-proxy. --resolve sends the right SNI;
+              # nginx refuses TLS for an unknown SNI (no bare-IP serving).
               # Allows 2xx and 3xx — auth-gated paths legitimately 302 to
               # the OAuth start endpoint, that still proves the upstream
               # is reachable. 5xx / connection failure fail the deploy.
@@ -510,7 +511,7 @@ jobs:
                 local path=\$2
                 local label=\$3
                 for i in \$(seq 1 15); do
-                  CODE=\$(curl -sk -H \"Host: \$host\" -o /dev/null -w '%{http_code}' \"https://localhost\$path\" 2>/dev/null || echo '000')
+                  CODE=\$(curl -sk --resolve \"\$host:443:127.0.0.1\" -o /dev/null -w '%{http_code}' \"https://\$host\$path\" 2>/dev/null || echo '000')
                   case \"\$CODE\" in
                     2*|3*) echo \" \$label OK (\$CODE)\"; return 0 ;;
                   esac
@@ -543,8 +544,8 @@ jobs:
             -p ${{ secrets.VPS_SSH_PORT || 22 }} \
             ${{ secrets.VPS_USER }}@${{ secrets.VPS_HOST }} "
               for i in \$(seq 1 10); do
-                CODE=\$(curl -sk -H 'Host: admin.tamma.dev' -o /tmp/oauth-probe.body -w '%{http_code}' 'https://localhost/oauth2/start?rd=%2F' 2>/dev/null || echo '000')
-                LOC=\$(curl -sk -H 'Host: admin.tamma.dev' -D - -o /dev/null 'https://localhost/oauth2/start?rd=%2F' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower(\$1)==\"location\"{print \$2; exit}')
+                CODE=\$(curl -sk --resolve 'admin.tamma.dev:443:127.0.0.1' -o /tmp/oauth-probe.body -w '%{http_code}' 'https://admin.tamma.dev/oauth2/start?rd=%2F' 2>/dev/null || echo '000')
+                LOC=\$(curl -sk --resolve 'admin.tamma.dev:443:127.0.0.1' -D - -o /dev/null 'https://admin.tamma.dev/oauth2/start?rd=%2F' 2>/dev/null | tr -d '\r' | awk -F': ' 'tolower(\$1)==\"location\"{print \$2; exit}')
                 if [ \"\$CODE\" = '302' ] && echo \"\$LOC\" | grep -q 'github.com/login/oauth/authorize'; then
                   echo ' /oauth2/start OK (302 → github.com/login/oauth/authorize)'
                   exit 0
