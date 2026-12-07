@@ -592,6 +592,8 @@ builder.Services.AddTenantProvisioning(builder.Configuration);
 builder.Services.AddSingleton<Tamma.Api.Services.Secrets.Postgres.IKekProvider>(startup.CabinetKeys);
 var secretStoreConnection = ConnectionStringResolver.ResolveSecretStore(builder.Configuration);
 builder.Services.AddTammaPostgresSecrets(builder.Configuration, secretStoreConnection);
+// GDPR audit B8: every secret read/write/reveal/rotation is written to the event store.
+builder.Services.AddTammaSecretAccessAudit();
 
 // Story 29-9 / 29-10: runtime resolver + stopgap migrator. The
 // resolver is the read-path abstraction over the cabinet + the
