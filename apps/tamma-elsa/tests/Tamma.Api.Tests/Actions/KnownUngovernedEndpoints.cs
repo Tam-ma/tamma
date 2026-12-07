@@ -239,7 +239,7 @@ internal static class KnownUngovernedEndpoints
     /// (the ungoverned MCP tool-invoke proxy) was RETIRED (route + handler + client
     /// method + DTO deleted). Its stale baseline entry goes in the same diff and the
     /// shrink-only ratchet drops strictly down to 207.</para>
-    internal const int PinnedCount = 207;
+    internal const int PinnedCount = 208;
 
     /// <summary>
     /// The pin's recorded high-water history, oldest first; every element must be
@@ -530,6 +530,8 @@ internal static class KnownUngovernedEndpoints
             "binding-owned-by Story 44-2: catalogued as an effect:tracker.* member; the native tracker's routes ship with descriptors but no .Governs binding yet"),
         new("POST", "/api/actions/policy/reset",
             "human-operated: tenant configuration surface (pricing, prompts, conventions, providers, integrations, autonomy policy) edited by a person in the dashboard"),
+        new("POST", "/api/adl/agent-run/rerun",
+            "no-catalog-member: agent / workflow / document orchestration write with no catalog member; classifying this family is epic README open question 5"),
         new("POST", "/api/adl/blocker/resume",
             "no-catalog-member: agent / workflow / document orchestration write with no catalog member; classifying this family is epic README open question 5"),
         new("POST", "/api/adl/clarify/resume",

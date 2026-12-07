@@ -859,6 +859,12 @@ app.MapPost("/elsa/api/adl/pr-merged/resume",
 app.MapPost("/elsa/api/agent-runs/resume",
     Tamma.ElsaServer.Endpoints.AgentRunResumeEndpoint.Resume)
     .RequireAuthorization();
+// A person's re-run of an agent run held after a model_unavailable stop. Tamma.Api's
+// RBAC-gated, tenant-scoped POST /api/adl/agent-run/rerun forwards here with the caller's
+// tenant folded into the recomputed bookmark name. Same auth model as the resume seam above.
+app.MapPost("/elsa/api/agent-runs/rerun",
+    Tamma.ElsaServer.Endpoints.AgentRunRerunEndpoint.Rerun)
+    .RequireAuthorization();
 app.MapGet("/elsa/api/agent-runs/reconciliation-inventory",
     Tamma.ElsaServer.Endpoints.AgentRunReconciliationEndpoint.GetInventory)
     .RequireAuthorization();

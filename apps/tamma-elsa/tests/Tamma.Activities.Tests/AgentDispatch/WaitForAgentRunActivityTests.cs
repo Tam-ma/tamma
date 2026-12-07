@@ -481,6 +481,8 @@ public class WaitForAgentRunActivityTests
         var afterCopy = await ResumeAsync(sp, wf, redispatched.WorkflowState, ResultBookmarkId(redispatched), Completion(351, "failure"));
 
         afterCopy.WorkflowState.Status.Should().Be(WorkflowStatus.Running, "run 351 was already handled");
+        afterCopy.WorkflowState.Bookmarks.Should().ContainSingle(b => b.Name == ExpectedBookmark,
+            "the late copy must not take the next run's result bookmark with it");
         PostedEvents(ProviderLimitEventTypes.Waiting).Should().ContainSingle();
     }
 
@@ -517,19 +519,78 @@ public class WaitForAgentRunActivityTests
             .Should().Equal(300, 600);
     }
 
+    private static readonly string RerunBookmark = LifecycleBookmarks.ForAgentRunRerun(Tenant, Repo, Branch, Session);
+
+    private static string RerunBookmarkId(RunWorkflowResult result)
+        => result.WorkflowState.Bookmarks.Single(b => b.Name == RerunBookmark).Id;
+
     [Test]
-    public async Task ModelUnavailable_WithNoOtherProvider_GoesToAPerson()
+    public async Task ModelUnavailable_WithNoOtherProvider_IsHeldForAPersonsRerun()
     {
         CollectFailureKindOnFailure(AgentFailureKinds.ModelUnavailable);
         await using var sp = BuildProvider("github_actions");
         var (suspended, wf) = await RunAsync(sp);
 
-        var result = await ResumeAsync(sp, wf, suspended.WorkflowState, ResultBookmarkId(suspended), Completion(321, "failure"));
+        var held = await ResumeAsync(sp, wf, suspended.WorkflowState, ResultBookmarkId(suspended), Completion(321, "failure"));
 
-        Terminal(result).Should().Be("Received");
-        Output(result, "success").Should().Be("False");
-        PostedEvents(ProviderLimitEventTypes.Escalated).Should().ContainSingle()
-            .Which.GetProperty("status").GetString().Should().Be("error");
+        held.WorkflowState.Status.Should().Be(WorkflowStatus.Running, "the task is held, not ended");
+        Terminal(held).Should().BeNull();
+        held.WorkflowState.Bookmarks.Select(b => b.CallbackMethodName)
+            .Should().BeEquivalentTo(new[] { "OnRerunAsync", "OnRerunDeadlineAsync" },
+                "only the re-run and its deadline remain; the stopped run's bookmarks are gone");
+        held.WorkflowState.Bookmarks.Should().ContainSingle(b => b.Name == RerunBookmark);
+        var escalated = PostedEvents(ProviderLimitEventTypes.Escalated).Should().ContainSingle().Subject;
+        escalated.GetProperty("status").GetString().Should().Be("error");
+        escalated.GetProperty("data").GetProperty("heldForRerun").GetBoolean().Should().BeTrue();
+        escalated.GetProperty("data").GetProperty("rerunBookmark").GetString().Should().Be(RerunBookmark);
+        escalated.GetProperty("data").GetProperty("holdUntil").GetString().Should().NotBeNullOrEmpty();
+        escalated.GetProperty("error").GetString().Should().Contain("ask for a re-run");
+        escalated.GetProperty("tags").GetProperty("tenantId").GetString().Should().Be(Tenant);
+        _dispatch.Verify(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Test]
+    public async Task APersonsRerun_DispatchesTheTaskAgain_FromThePushedWork_AndFinishesOnTheNextRun()
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.ModelUnavailable);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(322, "failure"));
+
+        var rerun = await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held),
+            new Dictionary<string, object> { ["requestedBy"] = "user-7" });
+
+        _dispatch.Verify(d => d.DispatchAsync(
+            It.Is<AgentExecutionRequest>(r => r.AgentProvider == "claude-code" && r.BranchName == Branch && r.SessionId == Session),
+            It.IsAny<CancellationToken>()), Times.Exactly(2));
+        var redispatched = PostedEvents(ProviderLimitEventTypes.Redispatched).Should().ContainSingle().Subject;
+        redispatched.GetProperty("data").GetProperty("step").GetString().Should().Be("rerun");
+        redispatched.GetProperty("data").GetProperty("requestedBy").GetString().Should().Be("user-7");
+        CallbackOf(rerun, "OnRerunDeadlineAsync").Should().BeNull("the hold is over");
+        CallbackOf(rerun, "OnTimeoutAsync").Should().NotBeNull("the new run has its own deadline");
+
+        var lateCopy = await ResumeAsync(sp, wf, rerun.WorkflowState, ResultBookmarkId(rerun), Completion(322, "failure"));
+        lateCopy.WorkflowState.Status.Should().Be(WorkflowStatus.Running, "run 322 was already handled");
+
+        var done = await ResumeAsync(sp, wf, lateCopy.WorkflowState, ResultBookmarkId(lateCopy), Completion(323, "success"));
+        Terminal(done).Should().Be("Received");
+        Output(done, "success").Should().Be("True");
+    }
+
+    [Test]
+    public async Task AHeldTask_WithNoRerunBeforeTheDeadline_EndsAsFailed()
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.ModelUnavailable);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(324, "failure"));
+
+        var ended = await ResumeAsync(sp, wf, held.WorkflowState, CallbackOf(held, "OnRerunDeadlineAsync")!.Id,
+            new Dictionary<string, object>());
+
+        Terminal(ended).Should().Be("Received");
+        Output(ended, "success").Should().Be("False");
+        ended.WorkflowState.Bookmarks.Should().BeEmpty();
         _dispatch.Verify(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 
