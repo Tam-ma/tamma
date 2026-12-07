@@ -24,6 +24,24 @@ public class ReviewerProviderTests
     }
 
     [Test]
+    public void TheTenantsOtherProviders_AreAddedBeforeTheAuthors_AndOnlyAdd()
+    {
+        var allow = new Tamma.Activities.Security.ProviderAllowlist();
+        LlmProviderChainHelper.PreferOtherThan(new[] { "anthropic" }, new[] { "anthropic", "gemini", "openai" }, "anthropic", allow)
+            .Should().Equal("gemini", "openai", "anthropic");
+        LlmProviderChainHelper.PreferOtherThan(new[] { "anthropic", "openrouter" }, new[] { "openai" }, "anthropic", allow)
+            .Should().Equal("openrouter", "openai", "anthropic"); // a chain provider missing from the list is kept
+        LlmProviderChainHelper.PreferOtherThan(new[] { "anthropic" }, null, "anthropic", allow)
+            .Should().Equal("anthropic");
+        LlmProviderChainHelper.AsNames(System.Text.Json.JsonDocument.Parse("[\"openai\"]").RootElement)
+            .Should().Equal("openai");
+        LlmProviderChainHelper.PreferOtherThan(new[] { "anthropic" }, new[] { "not-a-provider" }, "anthropic", allow)
+            .Should().Equal("anthropic"); // a provider outside the allowlist is never added
+        LlmProviderChainHelper.PreferOtherThan(new[] { "anthropic" }, new[] { "openai" }, "", allow)
+            .Should().Equal("anthropic"); // only a reviewer's chain grows
+    }
+
+    [Test]
     public void AReviewOnAnotherProvider_IsRecordedAsIndependent()
     {
         var evt = RecordReviewerProviderActivity.Build("anthropic", "openai", new[] { "openai", "anthropic" },
