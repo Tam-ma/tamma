@@ -195,17 +195,6 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
             "Proxy bridge: user resolved id={UserId} resolution={Resolution} tenantId={TenantId}",
             user.Id, match.Resolution, user.TenantId);
 
-        // GDPR audit: a GitHub sign-up accepts the Terms/Privacy shown next to
-        // the "Sign up with GitHub" button; record the versions and time.
-        if (match.Resolution == ResolutionAccountCreated)
-        {
-            var publisher = context.RequestServices?.GetService<IPlatformEventPublisher>();
-            if (publisher is not null)
-                await publisher.AppendAndPublishAsync(
-                    LegalAcceptance.BuildEvent(user.Id, LegalAcceptance.MethodGitHub, _config, DateTime.UtcNow),
-                    CancellationToken.None);
-        }
-
         var memberships = await _membershipRepo.GetUserTenantsAsync(user.Id);
         var selected = Tamma.Api.Endpoints.AuthEndpoints.ReadActiveTenantId(user);
         var active = memberships.FirstOrDefault(m => m.TenantId == selected);
@@ -378,7 +367,10 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
 
         // 5. Email/password account, email never verified: whoever set the
         //    password did not prove they own the address. Hand it over.
-        var revoked = await _userRepo.ReclaimUnverifiedAccountForGitHubAsync(byEmail.Id, github.Id, login);
+        // The new owner accepts the Terms/Privacy shown next to "Sign up with GitHub";
+        // recorded in the same transaction as the reclaim.
+        var revoked = await _userRepo.ReclaimUnverifiedAccountForGitHubAsync(byEmail.Id, github.Id, login,
+            LegalAcceptance.BuildEvent(byEmail.Id, LegalAcceptance.MethodGitHub, _config, DateTime.UtcNow));
         var reclaimed = await _userRepo.GetByIdAsync(byEmail.Id);
         if (revoked is null || reclaimed is null || !reclaimed.IsActive
             || reclaimed.GitHubId != github.Id || reclaimed.PasswordHash is not null)
@@ -404,7 +396,10 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
             EmailVerified = true,
             Role = "member",
             PlatformRole = "user",
-        });
+        },
+        // GDPR audit: a GitHub sign-up accepts the Terms/Privacy shown next to the
+        // "Sign up with GitHub" button; saved in the same transaction as the account.
+        id => LegalAcceptance.BuildEvent(id, LegalAcceptance.MethodGitHub, _config, DateTime.UtcNow));
 
         // PF-S9 — first-user-via-bridge races for the bootstrap sentinel
         // the same way the email Register and (deleted) GitHub callback

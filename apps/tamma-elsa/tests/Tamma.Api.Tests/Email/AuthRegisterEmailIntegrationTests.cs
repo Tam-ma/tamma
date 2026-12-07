@@ -64,6 +64,9 @@ public class AuthRegisterEmailIntegrationTests
         response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
         (await response.Content.ReadAsStringAsync()).Should().Contain("terms_not_accepted");
         _inbox.SentMessages.Should().BeEmpty("no account is created without acceptance");
+        using var scope = ApiTestFixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<Tamma.Data.ControlPlaneDbContext>();
+        db.Users.Any(u => u.Email == "no-terms@example.com").Should().BeFalse();
     }
 
     [Test]

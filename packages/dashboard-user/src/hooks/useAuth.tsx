@@ -31,7 +31,12 @@ export interface AuthContextValue {
   loading: boolean;
   error: string | null;
   login: (email: string, password: string) => Promise<void>;
-  register: (email: string, password: string, displayName: string) => Promise<void>;
+  register: (
+    email: string,
+    password: string,
+    displayName: string,
+    acceptTerms: boolean,
+  ) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
 }
@@ -82,13 +87,12 @@ export function AuthProvider({ children }: { children: ReactNode }): JSX.Element
   );
 
   const register = useCallback(
-    async (email: string, password: string, displayName: string) => {
+    async (email: string, password: string, displayName: string, acceptTerms: boolean) => {
       await apiClient.post('/api/v1/auth/register', {
         email,
         password,
         displayName,
-        // The form only submits once the Terms/Privacy box is ticked.
-        acceptTerms: true,
+        acceptTerms,
       });
       // Registration usually requires email verification before /auth/me
       // returns a user, so we refresh but don't force authenticated state.

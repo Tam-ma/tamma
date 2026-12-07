@@ -33,6 +33,7 @@ public static class LegalAcceptance
     public static PlatformEvent BuildEvent(Guid userId, string method, IConfiguration config, DateTime acceptedAtUtc)
         => new()
         {
+            Id = Guid.NewGuid(),
             Type = EventType,
             UserId = userId,
             Tags = JsonSerializer.Serialize(new Dictionary<string, string?>

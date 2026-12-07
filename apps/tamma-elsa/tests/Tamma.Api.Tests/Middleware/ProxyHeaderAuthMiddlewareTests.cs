@@ -93,9 +93,10 @@ public class ProxyHeaderAuthMiddlewareTests
     public async Task FirstProxyLogin_MintsTenantlessSessionWithoutAddingMembership()
     {
         var id = Guid.NewGuid();
-        _userRepo.Setup(r => r.CreateAsync(It.IsAny<User>())).ReturnsAsync((User user) =>
+        _userRepo.Setup(r => r.CreateAsync(It.IsAny<User>(), It.IsAny<Func<Guid, PlatformEvent>>())).ReturnsAsync((User user, Func<Guid, PlatformEvent> first) =>
         {
             user.Id = id;
+            _platformEvents.Add(first(id));
             return user;
         });
         _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
@@ -275,7 +276,8 @@ public class ProxyHeaderAuthMiddlewareTests
             EmailVerified = false,
         };
         _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(squatted);
-        _userRepo.Setup(r => r.ReclaimUnverifiedAccountForGitHubAsync(squatted.Id, AliceGitHubId, "alice"))
+        _userRepo.Setup(r => r.ReclaimUnverifiedAccountForGitHubAsync(squatted.Id, AliceGitHubId, "alice", It.IsAny<PlatformEvent>()))
+            .Callback((Guid _, long _, string _, PlatformEvent e) => _platformEvents.Add(e))
             .ReturnsAsync(2);
         _userRepo.Setup(r => r.GetByIdAsync(squatted.Id)).ReturnsAsync(new User
         {
@@ -292,7 +294,9 @@ public class ProxyHeaderAuthMiddlewareTests
 
         await BuildMiddleware().InvokeAsync(ctx, _ => Task.CompletedTask);
 
-        _userRepo.Verify(r => r.ReclaimUnverifiedAccountForGitHubAsync(squatted.Id, AliceGitHubId, "alice"), Times.Once);
+        _userRepo.Verify(r => r.ReclaimUnverifiedAccountForGitHubAsync(squatted.Id, AliceGitHubId, "alice", It.IsAny<PlatformEvent>()), Times.Once);
+        _platformEvents.Should().ContainSingle(e => e.Type == "USER.TERMS_ACCEPTED.SUCCESS" && e.UserId == squatted.Id,
+            "the new owner's acceptance is recorded with the reclaim");
         _jwt.Verify(j => j.GenerateAccessToken(
             It.Is<User>(u => u.PasswordHash == null && u.EmailVerified && u.AuthMethod == "github"),
             It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<IEnumerable<TenantClaim>?>(), It.IsAny<Guid?>()),
@@ -333,7 +337,7 @@ public class ProxyHeaderAuthMiddlewareTests
         _userRepo.Verify(r => r.SetGitHubIdAsync(verified.Id, AliceGitHubId, "alice"), Times.Once);
         _userRepo.Verify(r => r.UpdateAuthMethodAsync(verified.Id, "both"), Times.Once);
         _userRepo.Verify(r => r.ReclaimUnverifiedAccountForGitHubAsync(
-            It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<string>()), Times.Never);
+            It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<string>(), It.IsAny<PlatformEvent>()), Times.Never);
         _emitter.Single(SensitiveActionCatalog.GitHubIdentityLinked).ActorUserId.Should().Be(verified.Id);
         _emitter.Single(SensitiveActionCatalog.LoginSuccess).Tags["resolution"]
             .Should().Be("linked_verified_account");
@@ -437,7 +441,7 @@ public class ProxyHeaderAuthMiddlewareTests
             """[{"email":"old@example.com","primary":false,"verified":true},{"email":"Alice@Example.com","primary":true,"verified":true}]""";
         _handler.GitHubUserBody = $$"""{"id":{{AliceGitHubId}},"login":"alice"}""";
         _handler.AccessToken = FakeAccessToken;
-        _userRepo.Setup(r => r.CreateAsync(It.IsAny<User>())).ReturnsAsync((User u) => { u.Id = Guid.NewGuid(); return u; });
+        _userRepo.Setup(r => r.CreateAsync(It.IsAny<User>(), It.IsAny<Func<Guid, PlatformEvent>>())).ReturnsAsync((User u, Func<Guid, PlatformEvent> first) => { u.Id = Guid.NewGuid(); _platformEvents.Add(first(u.Id)); return u; });
         SetupJwt();
         var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
 
@@ -445,7 +449,7 @@ public class ProxyHeaderAuthMiddlewareTests
 
         _userRepo.Verify(r => r.CreateAsync(It.Is<User>(u =>
             u.Email == "alice@example.com" && u.GitHubId == AliceGitHubId && u.GitHubLogin == "alice"
-            && u.AuthMethod == "github" && u.EmailVerified && u.PasswordHash == null)), Times.Once);
+            && u.AuthMethod == "github" && u.EmailVerified && u.PasswordHash == null), It.IsAny<Func<Guid, PlatformEvent>>()), Times.Once);
         _emitter.Single(SensitiveActionCatalog.LoginSuccess).Tags["resolution"].Should().Be("account_created");
 
         // GitHub sign-up records the accepted Terms/Privacy versions and time.
@@ -533,7 +537,7 @@ public class ProxyHeaderAuthMiddlewareTests
     public async Task AccessTokenGoesOnlyToGitHub_AsBearer()
     {
         _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
-        _userRepo.Setup(r => r.CreateAsync(It.IsAny<User>())).ReturnsAsync((User u) => { u.Id = Guid.NewGuid(); return u; });
+        _userRepo.Setup(r => r.CreateAsync(It.IsAny<User>(), It.IsAny<Func<Guid, PlatformEvent>>())).ReturnsAsync((User u, Func<Guid, PlatformEvent> first) => { u.Id = Guid.NewGuid(); _platformEvents.Add(first(u.Id)); return u; });
         SetupJwt();
         var log = new CapturingLogger();
         var ctx = BuildContext(authenticated: false, proxyCookie: ValidProxyCookieValue);
@@ -559,7 +563,7 @@ public class ProxyHeaderAuthMiddlewareTests
             EmailVerified = false,
         };
         _userRepo.Setup(r => r.GetByEmailAsync("alice@example.com")).ReturnsAsync(squatted);
-        _userRepo.Setup(r => r.ReclaimUnverifiedAccountForGitHubAsync(squatted.Id, AliceGitHubId, "alice"))
+        _userRepo.Setup(r => r.ReclaimUnverifiedAccountForGitHubAsync(squatted.Id, AliceGitHubId, "alice", It.IsAny<PlatformEvent>()))
             .ReturnsAsync((int?)null);
         _userRepo.Setup(r => r.GetByIdAsync(squatted.Id)).ReturnsAsync(squatted);
         _handler.SignedInAs(AliceGitHubId, "alice", "alice@example.com");
@@ -662,10 +666,10 @@ public class ProxyHeaderAuthMiddlewareTests
         ctx.User.Identity?.IsAuthenticated.Should().BeFalse();
         ctx.Response.Headers.SetCookie.ToString().Should().NotContain("tamma_session=");
         _jwt.VerifyNoOtherCalls();
-        _userRepo.Verify(r => r.CreateAsync(It.IsAny<User>()), Times.Never);
+        _userRepo.Verify(r => r.CreateAsync(It.IsAny<User>(), It.IsAny<Func<Guid, PlatformEvent>>()), Times.Never);
         _userRepo.Verify(r => r.SetGitHubIdAsync(It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<string>()), Times.Never);
         _userRepo.Verify(r => r.ReclaimUnverifiedAccountForGitHubAsync(
-            It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<string>()), Times.Never);
+            It.IsAny<Guid>(), It.IsAny<long>(), It.IsAny<string>(), It.IsAny<PlatformEvent>()), Times.Never);
         _emitter.Single(SensitiveActionCatalog.LoginFailure).Tags["reason"].Should().Be(reason);
         _emitter.Actions.Should().NotContain(a => a.Type == SensitiveActionCatalog.LoginSuccess);
         _emitter.ShouldCarryNoSecrets(FakeAccessToken, ValidProxyCookieValue);
@@ -737,14 +741,7 @@ public class ProxyHeaderAuthMiddlewareTests
     private DefaultHttpContext BuildContext(bool authenticated, string? proxyCookie, IMemoryCache? cache = null)
     {
         var ctx = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
-        var publisher = new Mock<Tamma.Data.Abstractions.IPlatformEventPublisher>();
-        publisher
-            .Setup(p => p.AppendAndPublishAsync(It.IsAny<PlatformEvent>(), It.IsAny<CancellationToken>()))
-            .Callback((PlatformEvent e, CancellationToken _) => _platformEvents.Add(e))
-            .ReturnsAsync((PlatformEvent e, CancellationToken _) => e);
-        var services = new ServiceCollection()
-            .AddSingleton<ISensitiveActionEmitter>(_emitter)
-            .AddSingleton(publisher.Object);
+        var services = new ServiceCollection().AddSingleton<ISensitiveActionEmitter>(_emitter);
         if (cache is not null) services.AddSingleton(cache);
         ctx.RequestServices = services.BuildServiceProvider();
         if (proxyCookie is not null)

@@ -22,10 +22,11 @@ export function RegisterPage(): JSX.Element {
 
   async function handleSubmit(e: FormEvent): Promise<void> {
     e.preventDefault();
+    if (!acceptedTerms) return;
     setError(null);
     setSubmitting(true);
     try {
-      await register(email, password, displayName);
+      await register(email, password, displayName, acceptedTerms);
       navigate('/verify-email', { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
@@ -95,17 +96,18 @@ export function RegisterPage(): JSX.Element {
             />
           </div>
 
-          <label htmlFor="accept-terms" className="flex items-start gap-2 text-sm text-gray-600">
+          <div className="flex items-start gap-2 text-sm text-gray-600">
             <input
               id="accept-terms"
               type="checkbox"
               required
               checked={acceptedTerms}
               onChange={(e) => setAcceptedTerms(e.target.checked)}
+              aria-describedby="terms-hint"
               className="mt-0.5"
             />
             <span>
-              I agree to the{' '}
+              <label htmlFor="accept-terms">I agree to the</label>{' '}
               <a href={TERMS_URL} target="_blank" rel="noreferrer" className="text-gray-900 underline">
                 Terms of Service
               </a>{' '}
@@ -115,7 +117,7 @@ export function RegisterPage(): JSX.Element {
               </a>
               .
             </span>
-          </label>
+          </div>
 
           <button
             type="submit"
@@ -143,11 +145,16 @@ export function RegisterPage(): JSX.Element {
           <button
             type="button"
             disabled
-            title="Agree to the Terms of Service and Privacy Policy first"
-            className="inline-flex items-center justify-center gap-2 w-full px-4 py-2.5 text-sm font-medium text-white bg-gray-400 rounded-md"
+            aria-describedby="terms-hint"
+            className="inline-flex items-center justify-center gap-2 w-full px-4 py-2.5 text-sm font-medium text-white bg-gray-400 rounded-md cursor-not-allowed"
           >
             Sign up with GitHub
           </button>
+        )}
+        {!acceptedTerms && (
+          <p id="terms-hint" className="mt-2 text-xs text-center text-gray-500">
+            Tick the box above to sign up with email or GitHub.
+          </p>
         )}
 
         <p className="mt-6 text-sm text-center text-gray-500">

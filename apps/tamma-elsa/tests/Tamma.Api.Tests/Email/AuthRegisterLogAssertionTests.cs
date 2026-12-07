@@ -49,8 +49,8 @@ public class AuthRegisterLogAssertionTests
             .ReturnsAsync((User?)null);
 
         var createdUserId = Guid.NewGuid();
-        userRepo.Setup(r => r.CreateAsync(It.IsAny<User>()))
-            .ReturnsAsync((User u) =>
+        userRepo.Setup(r => r.CreateAsync(It.IsAny<User>(), It.IsAny<Func<Guid, PlatformEvent>>()))
+            .ReturnsAsync((User u, Func<Guid, PlatformEvent> _) =>
             {
                 u.Id = createdUserId;
                 return u;
@@ -89,8 +89,7 @@ public class AuthRegisterLogAssertionTests
         await AuthEndpoints.Register(
             req, userRepo.Object, passwordSvc.Object,
             emailSvc.Object, config, _loggerFactory,
-            new Microsoft.AspNetCore.Http.DefaultHttpContext(),
-            new Moq.Mock<Tamma.Data.Abstractions.IPlatformEventPublisher>().Object);
+            new Microsoft.AspNetCore.Http.DefaultHttpContext());
 
         // The first-user platform-admin claim belongs to VerifyEmail now.
         bootstrapRepo.Verify(

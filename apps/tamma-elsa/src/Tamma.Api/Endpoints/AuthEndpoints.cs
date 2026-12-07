@@ -233,8 +233,7 @@ public static class AuthEndpoints
         [FromServices] IEmailService emailService,
         [FromServices] IConfiguration config,
         [FromServices] ILoggerFactory loggerFactory,
-        HttpContext httpContext,
-        [FromServices] IPlatformEventPublisher publisher)
+        HttpContext httpContext)
     {
         if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
             return Results.BadRequest(new { error = "Email and password are required" });
@@ -275,7 +274,10 @@ public static class AuthEndpoints
                 AuthMethod = "email",
                 EmailVerificationTokenHash = tokenHash,
                 EmailVerificationExpiresAt = DateTime.UtcNow.Add(VerificationLifetime),
-            });
+            },
+            // GDPR audit: the Terms/Privacy versions accepted and when, saved in the
+            // same transaction as the account.
+            id => LegalAcceptance.BuildEvent(id, LegalAcceptance.MethodCheckbox, config, DateTime.UtcNow));
         }
         catch (Microsoft.EntityFrameworkCore.DbUpdateException)
         {
@@ -283,11 +285,6 @@ public static class AuthEndpoints
             // (Phase-1 hardening migration ix_users_email_lower) caught it.
             return Results.Conflict(new { error = "Email already registered" });
         }
-
-        // GDPR audit: record which Terms/Privacy versions were accepted, and when.
-        await publisher.AppendAndPublishAsync(
-                LegalAcceptance.BuildEvent(user.Id, LegalAcceptance.MethodCheckbox, config, DateTime.UtcNow),
-                CancellationToken.None);
 
         // Remember, in this browser only, that it set this account's
         // password. VerifyEmail keeps the password only when the link is
