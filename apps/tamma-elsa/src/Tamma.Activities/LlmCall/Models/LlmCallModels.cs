@@ -212,6 +212,11 @@ public static class DiagnosticFailureCodes
     /// (<c>QUOTA_EXHAUSTED</c>). Counts as a provider failure for the breaker.</summary>
     public const string Quota = "quota";
 
+    /// <summary>Port of Desktop #540: Tamma refused the model before any provider call
+    /// (<c>WEAKER_MODEL_ONLY</c>, <c>CONTEXT_TOO_SMALL</c>). The provider was never called, so
+    /// like a content-validation failure it is not a provider failure for the breaker.</summary>
+    public const string ModelRefused = "model_refused";
+
     /// <summary>
     /// Story 39-9 (AC5, D6) — the SHARED pure predicate both diagnostic recorders use
     /// to decide whether a diagnostic counts as a PROVIDER failure for the circuit
@@ -221,7 +226,7 @@ public static class DiagnosticFailureCodes
     /// did not succeed is a real provider failure.
     /// </summary>
     public static bool CountsAsProviderFailure(ProviderAttemptDiagnostic d) =>
-        !d.Succeeded && d.FailureCode != ContentValidation;
+        !d.Succeeded && d.FailureCode != ContentValidation && d.FailureCode != ModelRefused;
 }
 
 // ============================================================

@@ -426,6 +426,9 @@ public class CallLlmInlineActivity : CodeActivity
             return DiagnosticFailureCodes.Budget;
         if (string.Equals(wireFailureCode, "QUOTA_EXHAUSTED", StringComparison.Ordinal))
             return DiagnosticFailureCodes.Quota;
+        if (string.Equals(wireFailureCode, Tamma.Core.Providers.ModelStanding.WeakerModelOnly, StringComparison.Ordinal)
+            || string.Equals(wireFailureCode, Tamma.Core.Providers.ModelStanding.ContextTooSmall, StringComparison.Ordinal))
+            return DiagnosticFailureCodes.ModelRefused;
         if (httpStatus == 429)
             return DiagnosticFailureCodes.RateLimit;
         if (httpStatus == 0 || (httpStatus >= 500 && httpStatus <= 599))
