@@ -51,13 +51,24 @@ done
 
 # Features the compose files leave off when a variable is empty (`${VAR:-}`) but
 # production must run with: a fix that is off in production is not released.
-# Each must be written by the render script with this exact value.
+# Each must be written by the render script with this exact value, exactly once,
+# and still be read by a compose file.
 ON_IN_PRODUCTION=(
   "TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev" # the runner channel (tool approvals over it)
 )
+fixed=$(bash "$RENDER" --fixed)
 for kv in "${ON_IN_PRODUCTION[@]}"; do
-  if ! grep -qxF "  \"$kv\"" "$RENDER"; then
+  k="${kv%%=*}"
+  if ! grep -qxF "$kv" <<<"$fixed"; then
     echo "::error::$RENDER must write $kv (production runs with it on)"
+    fail=1
+  fi
+  if [ "$(grep -c "^${k}=" <<<"$fixed")" -ne 1 ] || grep -qx "$k" <<<"$inputs"; then
+    echo "::error::$RENDER must write $k exactly once, as a fixed value"
+    fail=1
+  fi
+  if ! grep -qE "\\\$\{${k}[:}?-]" "${COMPOSE_FILES[@]}"; then
+    echo "::error::no compose file reads $k, so production would not get it"
     fail=1
   fi
 done

@@ -15,9 +15,10 @@ on:
         required: true
         default: 'production'
         type: choice
+        # Production is the only environment with deploy secrets, and the rendered
+        # .env holds production's hosts.
         options:
           - production
-          - staging
       image_tag:
         description: 'Image tag to deploy (e.g. sha-abc1234, pr-172, main)'
         required: true

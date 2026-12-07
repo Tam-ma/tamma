@@ -14,6 +14,7 @@
 #   render-prod-env.sh <output-file>   # validate + write
 #   render-prod-env.sh --keys          # print every key it writes (for CI)
 #   render-prod-env.sh --inputs        # print the env vars it reads (for CI)
+#   render-prod-env.sh --fixed         # print the fixed KEY=value lines it writes (for CI)
 set -euo pipefail
 
 # Must be non-empty.
@@ -65,8 +66,12 @@ case "${1:-}" in
     printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}"
     exit 0
     ;;
+  --fixed)
+    printf '%s\n' "${FIXED[@]}"
+    exit 0
+    ;;
   ''|-*)
-    echo "usage: $0 <output-file> | --keys | --inputs" >&2
+    echo "usage: $0 <output-file> | --keys | --inputs | --fixed" >&2
     exit 2
     ;;
 esac
