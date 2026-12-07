@@ -93,7 +93,11 @@ public interface IShellCommandReader
 {
     bool IsConfigured { get; }
 
-    Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default);
+    /// <summary>
+    /// The reading of <paramref name="command"/>. <paramref name="dial"/> is the tenant's dial: the
+    /// reader gives the routing kind of an ask at it (Desktop reads it at 100 when none is sent).
+    /// </summary>
+    Task<ShellReading> ReadAsync(string command, ShellReadContext context, int? dial = null, CancellationToken ct = default);
 
     /// <summary>#587: the judge's prompt for an unclear command at <paramref name="dial"/>, or why a person decides instead.</summary>
     Task<ShellJudgePrompt> JudgePromptAsync(string command, ShellReadContext context, int dial, CancellationToken ct = default) =>
@@ -143,6 +147,6 @@ public sealed class NoShellCommandReader : IShellCommandReader
 
     public bool IsConfigured => false;
 
-    public Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default) =>
+    public Task<ShellReading> ReadAsync(string command, ShellReadContext context, int? dial = null, CancellationToken ct = default) =>
         Task.FromResult(ShellReading.Failed("not_configured"));
 }

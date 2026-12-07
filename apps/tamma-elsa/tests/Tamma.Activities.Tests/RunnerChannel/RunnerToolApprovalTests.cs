@@ -295,11 +295,11 @@ public class RunnerToolApprovalTests
     {
         public bool IsConfigured { get; set; } = true;
         public ShellReading Next { get; set; } = new("fs.read", 5, Array.Empty<ShellReadPart>(), null, null);
-        public List<(string Command, ShellReadContext Context)> Seen { get; } = new();
+        public List<(string Command, ShellReadContext Context, int? Dial)> Seen { get; } = new();
 
-        public Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default)
+        public Task<ShellReading> ReadAsync(string command, ShellReadContext context, int? dial = null, CancellationToken ct = default)
         {
-            Seen.Add((command, context));
+            Seen.Add((command, context, dial));
             return Task.FromResult(Next);
         }
 
@@ -503,7 +503,7 @@ public class RunnerToolApprovalTests
         var (data, _) = await DecideAsync(ShellAsk("npm test", new JsonObject { ["cwd"] = "/w/app", ["run_root"] = "/w/app" }));
 
         data["decision"]!.GetValue<string>().Should().Be("allow", "a reading below the shell's level changes nothing");
-        _reader.Seen.Should().Equal(("npm test", new ShellReadContext("/w/app", "/w/app", null, null)));
+        _reader.Seen.Should().ContainSingle().Which.Should().Be(("npm test", new ShellReadContext("/w/app", "/w/app", null, null), (int?)70), "the reader reads the ask at the tenant's dial");
     }
 
     [Test]

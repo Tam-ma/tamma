@@ -100,6 +100,19 @@ public sealed class ProcessShellCommandReaderTests
     }
 
     [Test]
+    public async Task TheTenantsDial_GoesWithTheRead_SoTheAskIsKindedAtIt()
+    {
+        using var reader = Reader(Script(Answering));
+
+        (await reader.ReadAsync("ls", Run, dial: 75)).IsFailed.Should().BeFalse();
+        (await reader.ReadAsync("ls", Run)).IsFailed.Should().BeFalse();
+
+        var sent = File.ReadAllLines(_log).Where(l => l.StartsWith('{')).Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
+        sent[0]["dial"]!.GetValue<int>().Should().Be(75);
+        sent[1].ContainsKey("dial").Should().BeFalse("with no dial the reader reads at its own 100");
+    }
+
+    [Test]
     public async Task TheJudgesPrompt_AndTheEnginesVerdict_ComeFromTheReader()
     {
         using var reader = Reader(Script(Answering));
@@ -366,7 +379,7 @@ public sealed class ProcessShellCommandReaderTests
             done
             """));
         using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
-            await FluentActions.Awaiting(() => reader.ReadAsync("ls", ShellReadContext.None, cts.Token))
+            await FluentActions.Awaiting(() => reader.ReadAsync("ls", ShellReadContext.None, ct: cts.Token))
                 .Should().ThrowAsync<OperationCanceledException>();
 
         var next = await reader.ReadAsync("ls", ShellReadContext.None);

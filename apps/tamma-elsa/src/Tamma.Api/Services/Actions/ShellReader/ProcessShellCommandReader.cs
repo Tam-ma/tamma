@@ -74,7 +74,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     /// <summary>The version the running reader gave in its ready line (null when none runs).</summary>
     public string? RunningVersion { get; private set; }
 
-    public Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default)
+    public Task<ShellReading> ReadAsync(string command, ShellReadContext context, int? dial = null, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(command);
         context ??= ShellReadContext.None;
@@ -88,6 +88,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             ["command"] = command,
             ["context"] = ContextJson(context),
         };
+        if (dial is { } d) request["dial"] = Math.Clamp(d, 0, 100);
         return ExchangeAsync(request, _options.BudgetMs,
             (line, id) => (ParseAnswer(line, id, out var e), e), Fail, ct);
     }

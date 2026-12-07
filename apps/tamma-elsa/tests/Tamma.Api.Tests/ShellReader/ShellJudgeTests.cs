@@ -28,7 +28,7 @@ public sealed class ShellJudgeTests
         public ShellJudgeVerdict Verdict { get; set; } = new("allowed", "fs.read", 30, new[] { new ShellJudgedAction(1, "fs.read", 30) });
         public bool IsConfigured => true;
 
-        public Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default) =>
+        public Task<ShellReading> ReadAsync(string command, ShellReadContext context, int? dial = null, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
         public Task<ShellJudgePrompt> JudgePromptAsync(string command, ShellReadContext context, int dial, CancellationToken ct = default) =>
