@@ -134,7 +134,7 @@ public class ActionVocabularyCountTests
         // 118 → 119 (+ effect:runner.channel.open, the runner channel's session and socket routes — machinery).
         // 119 → 125 (runner 1.21.0: + web.fetch, web.search, agent.delegate, agent.analyze, agent.mode.switch, shell.opaque).
         // 125 → 127: + fs.write.agent-permissions, agent.ask.person.
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(131); // 127 → 131: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(132); // 131 → 132: account.self.erase (self-service account deletion). 127 → 131: the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside
     }
 
     [Test]
@@ -269,7 +269,8 @@ public class ActionVocabularyCountTests
         // 312 → 318 (+ the runner agent's six Claude Code tool actions, runner 1.21.0).
         // 318 → 320 (+ fs.write.agent-permissions, graded from a file write by its path; + agent.ask.person, the runner agent's question).
         // 320 → 324 (+ the shell reader's shell.run, shell.invalid, shell.oversize, fs.read.outside).
-        ActionCatalog.All.Should().HaveCount(324);
-        ActionCatalog.ByKey.Should().HaveCount(324);
+        // 324 → 325 (+ effect:account.self.erase, self-service account deletion).
+        ActionCatalog.All.Should().HaveCount(325);
+        ActionCatalog.ByKey.Should().HaveCount(325);
     }
 }

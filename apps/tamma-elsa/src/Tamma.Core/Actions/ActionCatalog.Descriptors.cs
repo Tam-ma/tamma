@@ -880,6 +880,11 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.RunnerChannelOpen, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Open runner channel", "Open the live channel between a run's runner and the tenant's Orchestrator.",
             "POST /api/runner/channel/session — RunnerChannelEndpoints.OpenSession", machinery: true),
 
+        // GDPR audit B3 — a signed-in person erases their own account. Machinery: a person's
+        // own data-subject right, never dial-governed.
+        Effect(ExternalEffect.AccountSelfErase, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Delete own account", "Erase the caller's own account and personal data (GDPR right to erasure).",
+            "DELETE /api/auth/me — AccountEndpoints.DeleteMe", reversible: false, machinery: true),
+
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),
         Effect(ExternalEffect.BillingWebhookReplay, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Replay billing event", "Replay a stored billing event as a platform operator.",

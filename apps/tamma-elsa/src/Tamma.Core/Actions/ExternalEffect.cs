@@ -635,6 +635,10 @@ public enum ExternalEffect
     /// <summary><c>POST /api/runner/channel/session</c> and the <c>/api/runner/channel</c> socket — <c>RunnerChannelEndpoints</c>.</summary>
     [Wire("runner.channel.open")] RunnerChannelOpen,
 
+    // ── account erasure — a person deletes their own account (machinery) ──
+    /// <summary><c>DELETE /api/auth/me</c> — <c>AccountEndpoints.DeleteMe</c>.</summary>
+    [Wire("account.self.erase")] AccountSelfErase,
+
     [Wire("billing.webhook.receive")] BillingWebhookReceive,
     [Wire("billing.webhook.replay")] BillingWebhookReplay,
     [Wire("billing.subscription.checkout")] BillingSubscriptionCheckout,
