@@ -93,16 +93,10 @@ public class AlertEndpointsIntegrationTests
     }
 
     [Test]
-    public async Task CreateChannel_UnknownSecretId_WithoutSecretsSchema_SucceedsAsDegradedMode()
+    public async Task CreateChannel_UnknownSecretId_ReturnsNotFound()
     {
-        // Secret-existence check tolerates a missing secrets schema
-        // (42P01) in environments that don't run AddTammaPostgresSecrets
-        // — the endpoint falls through to creating the channel and the
-        // dispatcher will fail-loud on first delivery attempt when it
-        // can't resolve the plaintext. The test fixture does NOT
-        // migrate SecretsDbContext, so this path is what we exercise
-        // here; a full end-to-end 404 contract test lives alongside
-        // the secrets store tests in a follow-up wave.
+        // API startup applies the secret-store migrations, so the
+        // existence check runs and an unknown id is a 404.
         using var client = ApiTestFixture.CreateClient();
 
         var response = await client.PostAsJsonAsync(
@@ -114,10 +108,7 @@ public class AlertEndpointsIntegrationTests
                 Config: "{}",
                 CredentialsSecretId: Guid.NewGuid()));
 
-        // Created because the 42P01 catch turned the existence check
-        // into a no-op. In production (secrets schema present) this
-        // returns 404.
-        response.StatusCode.Should().Be(HttpStatusCode.Created);
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
     }
 
     [Test]
