@@ -228,6 +228,28 @@ FIRST50="$(cd "${WORK}/p" && for f in $(grep -rlF -- "$STRING" src tests | LC_AL
 run_review "$(with_previous proven "$FIRST50")"
 check "many holders" '.[0].reused == false and .[0].files == [] and (.[0].runs | length) > 0'
 
+# 15. A wall clock that steps back between two reads (as CI machines' clocks
+#     do) never gives a negative duration: a reused verdict runs no test, so it
+#     takes less time than the step.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
+run_review "$(plan_for "$STRING")" || fail "the review before the clock step should pass"
+HOLDERS="$(jq -c '.exact_check[0].files' "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+cat > "${WORK}/bin/date" <<'EOF'
+#!/usr/bin/env bash
+# Each read in milliseconds is half a second before the one before it.
+if [ "${1:-}" = "+%s%3N" ]; then
+  n="$(cat "${0%/*}/date.count" 2>/dev/null || echo 0)"
+  echo $(( n + 1 )) > "${0%/*}/date.count"
+  echo $(( 2000000000000 - n * 500 ))
+  exit 0
+fi
+exec /bin/date "$@"
+EOF
+chmod +x "${WORK}/bin/date"
+run_review "$(with_previous not_proven "$HOLDERS")"
+check "a clock that steps back" '.[0].reused == true'
+mv "${WORK}/bin/date" "${WORK}/date.off"
+
 if [ "$failures" -ne 0 ]; then
   echo "${failures} exact-string check(s) failed"
   exit 1
