@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.17.0
+# tamma-runner-version: 1.18.0
 #
 # Tamma runner — security scan (task=security-scan).
 #

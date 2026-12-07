@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.17.0
+# tamma-runner-version: 1.18.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -148,7 +148,7 @@ runs_red_then_green() {
 # ── Measured tests (port of tamma-desktop #553/#574) ───────────────────────
 # After red and after green the runner runs the project's tests itself and reads
 # which tests ran, passed, failed and were skipped from the test runner's own
-# machine-readable report (jest/vitest JSON, pytest JUnit XML, dotnet TRX,
+# machine-readable report (jest/vitest JSON, pytest and node --test JUnit XML, dotnet TRX,
 # `go test -json`, libtest JSON from cargo-nextest). No reader of test sources.
 # Reading the plain output is a recorded fallback (source "lines") for a
 # runner with no report. Each phase is one JSON line in TESTS_FILE, which
@@ -179,9 +179,11 @@ record_tests() {
 # $1 = the commit whose .tamma/config.json is read (the run's start, so the
 # agent cannot change it): "testCommand" plus "testReport" (jest-json,
 # junit-xml, trx, go-json, libtest-json or lines; "lines" when absent or
-# unknown). Otherwise the project type is detected.
+# unknown). Otherwise the project type is detected; package.json is read from
+# that commit too, so the agent cannot change which command measures it (a
+# package.json the commit does not have is read from the working tree).
 test_plan() {
-  local config cmd fmt
+  local config cmd fmt pkg node_args
   config="$(git show "${1}:${TAMMA_DIR}/config.json" 2>/dev/null || true)"
   cmd="$(printf '%s' "$config" | jq -r '.testCommand // empty | strings' 2>/dev/null || true)"
   if [ -n "$cmd" ]; then
@@ -191,13 +193,31 @@ test_plan() {
     printf '%s\t%s\n' "$fmt" "$cmd"
     return 0
   fi
+  if ! pkg="$(git show "${1}:package.json" 2>/dev/null)"; then
+    pkg="$(cat package.json 2>/dev/null || true)"
+  fi
+  # A "test" script that is node's own runner (port of tamma-desktop #508):
+  # "node --test" and its paths or flags, with nothing the shell would read.
+  node_args="$(printf '%s' "$pkg" | jq -r '.scripts.test // empty | strings' 2>/dev/null || true)"
+  case "$node_args" in
+    "node --test"|"node --test "*) node_args="${node_args#node --test}" ;;
+    *) node_args="-" ;;
+  esac
+  # Paths and flags only: letters, digits, spaces and "_./:@,=*?+-". A script
+  # with its own reporter (the reporters must pair with destinations) or watch
+  # mode (never ends) is not guessed at either; set testCommand instead.
+  case "$node_args" in *[!A-Za-z0-9_./:@,=*?+\ -]*|*--test-reporter*|*--watch*) node_args="-" ;; esac
   # shellcheck disable=SC2016  # $TAMMA_TEST_REPORT expands when the command runs
   # A package.json without vitest or jest (tooling only) does not stop the
   # other checks.
-  if [ -f package.json ] && jq -e '(.devDependencies.vitest // .dependencies.vitest) != null' package.json >/dev/null 2>&1; then
+  if printf '%s' "$pkg" | jq -e '(.devDependencies.vitest // .dependencies.vitest) != null' >/dev/null 2>&1; then
     printf 'jest-json\t%s\n' 'npx --no-install vitest run --reporter=json --outputFile="$TAMMA_TEST_REPORT"'
-  elif [ -f package.json ] && jq -e '(.devDependencies.jest // .dependencies.jest) != null' package.json >/dev/null 2>&1; then
+  elif printf '%s' "$pkg" | jq -e '(.devDependencies.jest // .dependencies.jest) != null' >/dev/null 2>&1; then
     printf 'jest-json\t%s\n' 'npx --no-install jest --ci --json --outputFile="$TAMMA_TEST_REPORT"'
+  elif [ "$node_args" != "-" ]; then
+    # The JUnit report names each test as run, so a title built in a loop is
+    # read with what the loop gave it; spec keeps the output readable.
+    printf 'junit-xml\t%s%s\n' 'node --test --test-reporter=junit --test-reporter-destination="$TAMMA_TEST_REPORT" --test-reporter=spec --test-reporter-destination=stdout' "$node_args"
   elif [ -f go.mod ]; then
     printf 'go-json\t%s\n' 'go test -json ./... > "$TAMMA_TEST_REPORT"'
   elif [ -f Cargo.toml ]; then
@@ -273,14 +293,37 @@ def jest(path):
             add("failed", file)
 
 def junit(path):
-    for case in ET.parse(path).getroot().iter():
-        if local(case.tag) != "testcase":
-            continue
-        name = "::".join(x for x in (case.get("classname"), case.get("name")) if x)
-        kids = {local(k.tag) for k in case}
-        if kids & {"failure", "error"}: add("failed", name)
-        elif "skipped" in kids: add("skipped", name)
-        else: add("passed", name)
+    # node --test puts each describe() or parent test around its cases as a
+    # <testsuite> and marks its cases with classname "test": the name is
+    # "<file> > <suite> > ... > <title>", like Jest. Node 22 does not name the
+    # file, so there it is "<suite> > ... > <title>". Any other case (pytest,
+    # jest-junit) keeps "<classname>::<name>". A name the report holds twice
+    # keeps its worse result, so a collision never hides a failing test.
+    rank = {"passed": 0, "skipped": 1, "failed": 2}
+    seen = {}
+    def walk(el, suites):
+        tag = local(el.tag)
+        if tag == "testcase":
+            cls = el.get("classname") or ""
+            if el.get("file") and cls in ("", "test"):
+                name = " > ".join([rel(el.get("file"))] + suites + [el.get("name") or ""])
+            elif cls == "test":
+                name = " > ".join(suites + [el.get("name") or ""])
+            else:
+                name = "::".join(x for x in (cls, el.get("name")) if x)
+            kids = {local(k.tag) for k in el}
+            kind = "failed" if kids & {"failure", "error"} else "skipped" if "skipped" in kids else "passed"
+            key = " ".join(name.split())
+            if key in seen and rank[seen[key]] >= rank[kind]:
+                return
+            seen[key] = kind
+            add(kind, name)
+            return
+        inner = suites + [el.get("name")] if tag == "testsuite" and el.get("name") else suites
+        for child in el:
+            walk(child, inner)
+
+    walk(ET.parse(path).getroot(), [])
 
 TRX_FAILED = ("failed", "error", "timeout", "aborted", "notrunnable", "passedbutrunaborted", "disconnected")
 
@@ -624,10 +667,26 @@ EXACT_SAVED=""
 EXACT_TEXT_SHA=""
 EXACT_HOLDERS='[]'
 
+# Milliseconds for timing a step: the time since boot when the system gives it
+# (Linux /proc/uptime does not move when the wall clock is set back), else the
+# wall clock.
 now_ms() {
-  local d
+  local d up
+  if IFS=' ' read -r up _ < /proc/uptime 2>/dev/null; then
+    case "$up" in
+      (*.[0-9][0-9]) printf '%s' "$(( 10#${up%.*} * 1000 + 10#${up#*.} * 10 ))"; return 0 ;;
+    esac
+  fi
   d="$(date +%s%3N)"
   case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac
+  printf '%s' "$d"
+}
+
+# Milliseconds since $1 (a now_ms value), never negative: a wall clock set back
+# between the two reads gives 0, not a negative time.
+ms_since() {
+  local d=$(( $(now_ms) - $1 ))
+  [ "$d" -ge 0 ] || d=0
   printf '%s' "$d"
 }
 
@@ -899,7 +958,7 @@ exact_check() {
         fi
         exact_put_back || { echo "Exact strings: the runner could not put ${file} back." >> "$LOG"; return 1; }
         caught="$(jq -cn --slurpfile b "${AGENT_HOME}/tests-exact-base.full.json" --slurpfile r "${AGENT_HOME}/tests-exact-run.full.json" \
-          --argjson place "$(( p + 1 ))" --arg point "$point" --argjson ms "$(( $(now_ms) - start ))" --argjson cap "$MAX_EXACT_NAMES" '
+          --argjson place "$(( p + 1 ))" --arg point "$point" --argjson ms "$(ms_since "$start")" --argjson cap "$MAX_EXACT_NAMES" '
           (($b[0].passed // []) | map({(.): true}) | add // {}) as $passed
           | ($r[0] // {}) as $run
           | [($run.failed // [])[] | select($passed[.] == true)] as $failing
@@ -919,7 +978,7 @@ exact_check() {
     echo "Exact strings: ${id} ${outcome}." >> "$LOG"
     exact_entry "$id" "$outcome" "$tried" "$cap" "$runs"
   done
-  jq -cs --argjson ms "$(( $(now_ms) - began ))" '{ms: $ms, exact_check: .}' "${AGENT_HOME}/exact-entries" > "$EXACT_CHECK_FILE"
+  jq -cs --argjson ms "$(ms_since "$began")" '{ms: $ms, exact_check: .}' "${AGENT_HOME}/exact-entries" > "$EXACT_CHECK_FILE"
 }
 
 # Run by tamma-agent.yml "Check exact strings", after a review's result is
