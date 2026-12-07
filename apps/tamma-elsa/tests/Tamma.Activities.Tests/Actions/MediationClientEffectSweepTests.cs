@@ -758,15 +758,26 @@ public class MediationClientEffectSweepTests
             + "read to an ExternalEffect would be circular in the GetClarificationAnswersAsync direction: "
             + "gating the scan on the bootstrap's governance would require clearing the bootstrap gate to "
             + "learn whether anything needs writing."),
+
+        new("GetUsableProvidersAsync", "2026-12-06", "Desktop #503 port (PR #664)",
+            "read-only: a document reviewer's CHECK STEP (GET /api/engine/llm/usable-providers). It ASKS "
+            + "which model providers the tenant can call (names only, from secret metadata, never a key) "
+            + "so the reviewer's llm-call can pick one that did not write the document, BEFORE that call "
+            + "runs, and it changes nothing outside Tamma; the call it informs is the reviewer's own "
+            + "llm-call, which is metered and governed on its own path. Mapping the read to an "
+            + "ExternalEffect would be circular in the GetGitPlatformCapabilitiesAsync direction: gating "
+            + "the list on the reviewer call's governance would require clearing that call's gate to learn "
+            + "which provider the gated call may go to, so a denial would stop the review before it could "
+            + "fall back to the role's own chain."),
     ];
 
     /// <summary>The exception set's own count pin — RE-SEEDED 2026-11-26 (Story 35-6)
     /// at 3 when GetTokenQuotaAsync was admitted, and 2026-12-01 (PR #591) at 4 when
     /// GetClarificationAnswersAsync was admitted, and 2026-12-02 (branch-cleanup) at 5 when
-    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6, GetReleaseChangesAsync (release) at 7, and ScanProjectSetupAsync (project-setup) at 8; a re-seed is a two-file edit (this
+    /// ScanBranchesForCleanupAsync was admitted; GetReviewThreadsAsync was then admitted at 6, GetReleaseChangesAsync (release) at 7, and ScanProjectSetupAsync (project-setup) at 8, and GetUsableProvidersAsync (PR #664) at 9; a re-seed is a two-file edit (this
     /// seed + the RatchetDisciplineTests registry) made deliberately visible in the
     /// diff, per the D17 admission rule.</summary>
-    internal static readonly int[] NonEffectExceptionPinHistory = [8];
+    internal static readonly int[] NonEffectExceptionPinHistory = [9];
 
     /// <summary>
     /// The value <see cref="NonEffectExceptionPinHistory"/> was SEEDED at, and the
@@ -775,7 +786,7 @@ public class MediationClientEffectSweepTests
     /// named seed rather than an invisible edit to the array's first element
     /// (review F3).
     /// </summary>
-    internal const int NonEffectExceptionPinSeed = 8;
+    internal const int NonEffectExceptionPinSeed = 9;
 
     /// <summary>See <see cref="NonEffectExceptionPinSeed"/>.</summary>
     internal const int NonEffectPinSeed = 19;
@@ -994,9 +1005,11 @@ public class MediationClientEffectSweepTests
         // step's read. Accounted for by a seventh D17 reviewed exception.
         // 52 → 54 (project-setup, 2026-12-03): + BootstrapProjectSetupAsync (governed effect
         // git.project-setup.bootstrap) and ScanProjectSetupAsync (an eighth D17 reviewed exception).
-        discovered.Should().HaveCount(54,
+        // 54 → 55 (PR #664, 2026-12-06): + GetUsableProvidersAsync, a reviewer's provider check
+        // step. Accounted for by a ninth D17 reviewed exception.
+        discovered.Should().HaveCount(55,
             "the mediation surface is pinned exactly: 27 effect-performing + 19 baselined "
-            + "non-effect + 8 reviewed-exception methods. A change here is a new (or removed) "
+            + "non-effect + 9 reviewed-exception methods. A change here is a new (or removed) "
             + "mediation method — decide whether it is a governed effect, then move this number "
             + "in the same commit.");
     }
@@ -1185,12 +1198,12 @@ public class MediationClientEffectSweepTests
         // the MEMBERSHIP makes admitting a method a sentence a reviewer reads.
         ReviewedNonEffectExceptions.Select(e => e.Method)
             .Should().BeEquivalentTo(
-                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync", "GetReleaseChangesAsync", "ScanProjectSetupAsync" },
+                new[] { "EvaluateGovernanceAsync", "GetGitPlatformCapabilitiesAsync", "GetTokenQuotaAsync", "GetClarificationAnswersAsync", "ScanBranchesForCleanupAsync", "GetReviewThreadsAsync", "GetReleaseChangesAsync", "ScanProjectSetupAsync", "GetUsableProvidersAsync" },
                 "these methods, and only these methods, are D17 reviewed exceptions "
                 + "(EvaluateGovernanceAsync: Story 43-9; GetGitPlatformCapabilitiesAsync: Epic 31 "
                 + "P2's §4 capability probe; GetTokenQuotaAsync: Story 35-6's pre-flight plan "
                 + "token-quota probe; GetClarificationAnswersAsync: PR #591's clarification re-entry "
-                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step; GetReleaseChangesAsync: the release flow's check step; ScanProjectSetupAsync: project-setup's scan). Admitting another is a governance decision: name it "
+                + "check step; ScanBranchesForCleanupAsync: the branch-cleanup check step; GetReviewThreadsAsync: pr-review-feedback's review-thread check step; GetReleaseChangesAsync: the release flow's check step; ScanProjectSetupAsync: project-setup's scan; GetUsableProvidersAsync: a document reviewer's provider check step). Admitting another is a governance decision: name it "
                 + "here, argue the circularity in its justification, and do NOT pay for it by "
                 + "dropping the baseline pin.");
     }
