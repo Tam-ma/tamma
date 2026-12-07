@@ -6,7 +6,7 @@ Tamma reads each shell command the runner's agent wants to run, so that `ls` and
 
 `apps/tamma-elsa/shell-reader.lock` holds the pinned version and, for each platform, the release asset's URL, its SHA-256, and the SHA-256 of the `tamma-shell-reader` binary inside it.
 
-**Pinned now: tamma-desktop v0.1.55**, linux-x64 only (`tamma-shell-reader-0.1.55-linux-x64.tar.gz`). Both SHA-256s in the lock are the release's own `.sha256` files. To bump the pin:
+**Pinned now: tamma-desktop v0.1.56**, linux-x64 only (`tamma-shell-reader-0.1.56-linux-x64.tar.gz`). Both SHA-256s in the lock are the release's own `.sha256` files. To bump the pin:
 
 1. Check both hashes against the new release's `.sha256` files.
 2. Update the lock's four lines.
