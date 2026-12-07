@@ -36,6 +36,13 @@ public class ToolNameAliasesTests
     [TestCase("Bash", ToolAction.ShellExecute)]
     [TestCase("Grep", ToolAction.SearchCode)]
     [TestCase("Glob", ToolAction.SearchCode)]
+    [TestCase("MultiEdit", ToolAction.FileWrite)]
+    [TestCase("NotebookEdit", ToolAction.FileWrite)]
+    [TestCase("LS", ToolAction.FileRead)]
+    [TestCase("NotebookRead", ToolAction.FileRead)]
+    [TestCase("BashOutput", ToolAction.ShellExecute)]
+    [TestCase("KillShell", ToolAction.ShellExecute)]
+    [TestCase("KillBash", ToolAction.ShellExecute)]
     public void The_claude_code_names_resolve_to_the_four_expected_members(string name, ToolAction expected)
     {
         ToolNameAliases.TryResolve(name, out var key).Should().BeTrue();

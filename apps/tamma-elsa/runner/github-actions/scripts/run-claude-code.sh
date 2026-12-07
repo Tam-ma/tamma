@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.19.0
+# tamma-runner-version: 1.20.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -1453,7 +1453,8 @@ read -r -a EXTRA_ARGS <<< "${TAMMA_CLAUDE_EXTRA_ARGS:-}"
 for arg in ${EXTRA_ARGS[@]+"${EXTRA_ARGS[@]}"}; do
   case "$arg" in
     --permission-mode|--permission-mode=*|--dangerously-skip-permissions|--allow-dangerously-skip-permissions \
-    |--permission-prompt-tool|--permission-prompt-tool=*|--settings|--settings=*)
+    |--permission-prompt-tool|--permission-prompt-tool=*|--settings|--settings=* \
+    |--setting-sources|--setting-sources=*)
       fail 64 "TAMMA_CLAUDE_EXTRA_ARGS sets permissions or settings ('${arg}'). Tamma runs need the agent to run the app and its tests unattended; remove it from the repo variable." ;;
   esac
 done
@@ -1508,6 +1509,73 @@ if [ "$IS_REVIEW" = true ]; then
   REQUESTED_MODEL="$(review_model_from_plan "${TAMMA_DIR}/plan.json")" \
     || fail 64 "The review plan names a model that is not a model id."
   [ -z "$REQUESTED_MODEL" ] || CLAUDE_ARGS+=(--model "$REQUESTED_MODEL")
+fi
+
+# Tool approvals go to the tenant's Orchestrator (runner 1.20.0+). When Tamma sent
+# this run a channel, the agent runs in the default permission mode with a
+# PreToolUse hook (tamma-channel.sh hook) instead of bypassPermissions: every tool
+# call is asked over the channel and runs only on Tamma's allow. Tamma answers by
+# its rules, a grant for the run or a remembered answer, and otherwise asks a
+# person. No answer, or no channel, is a deny (fail closed). A channel that is not
+# connected stops the run here rather than run tools unasked. Without a channel
+# (the server has none set) the run keeps the mode above.
+CHANNEL_SCRIPT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/tamma-channel.sh"
+CHANNEL_STATE="${TAMMA_CHANNEL_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-channel}/state"
+if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-config.json" >/dev/null 2>&1; then
+  channel_state="$(cat "$CHANNEL_STATE" 2>/dev/null || true)"
+  case "$channel_state" in
+    connected|reconnecting) ;;
+    *) fail 70 "Tamma answers this run's tool approvals over its live channel, and the channel is not connected (${channel_state:-not started}). The run stops rather than run tools unasked." ;;
+  esac
+  # The wait for an answer, the same clamp the hook applies (empty, zero or not a
+  # number is 30000 ms). Claude Code kills a hook at its timeout and then lets the
+  # call through, so the hook's timeout is well past the hook's own deny.
+  ask_ms="${TAMMA_ASK_TIMEOUT_MS:-}"
+  case "$ask_ms" in ''|*[!0-9]*) ask_ms=30000 ;; esac
+  ask_ms=$((10#${ask_ms:0:7}))
+  [ "$ask_ms" -gt 0 ] || ask_ms=30000
+  [ "$ask_ms" -ge 100 ] || ask_ms=100
+  [ "$ask_ms" -le 600000 ] || ask_ms=600000
+  export TAMMA_ASK_TIMEOUT_MS="$ask_ms"
+  ask_seconds=$(( ask_ms / 1000 + 30 ))
+  # Claude Code runs the hook with /bin/sh: plain single quotes, through bash (the
+  # downloaded script need not be executable), and any failure (a missing script,
+  # an error) exits 2, which blocks the call.
+  quoted_script="'$(printf '%s' "$CHANNEL_SCRIPT" | sed "s/'/'\\\\''/g")'"
+  hook_cmd="bash ${quoted_script} hook || { echo 'Tool call refused: the Tamma hook failed (fail closed).' >&2; exit 2; }"
+  HOOKS_JSON="$(jq -cn --arg cmd "$hook_cmd" --argjson t "$ask_seconds" \
+    '{PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $cmd, timeout: $t}]}]}')"
+  # Tools with no Tamma action are turned off rather than asked about on every
+  # call: subagents, the to-do and task lists, plan mode, questions to a person
+  # (they go through Tamma), skills, tool search and web reads (every command
+  # maps to an action; these have none yet). Any other tool still goes to the hook.
+  NO_ACTION_TOOLS='["Agent","Task","TodoWrite","TaskCreate","TaskUpdate","TaskList","TaskGet","TaskOutput","TaskStop","EnterPlanMode","ExitPlanMode","AskUserQuestion","Skill","SlashCommand","ToolSearch","WebFetch","WebSearch"]'
+  # disableAllHooks: false here outranks the repository's own .claude settings, so
+  # a checked-in (or agent-written) settings file cannot switch the hook off.
+  with_hooks() { jq -c --argjson h "$HOOKS_JSON" --argjson off "$NO_ACTION_TOOLS" \
+    '. + {hooks: $h, disableAllHooks: false} | .permissions = ((.permissions // {}) | .deny = (((.deny // []) + $off) | unique))'; }
+  hooked=()
+  has_settings=false
+  i=0
+  while [ "$i" -lt "${#CLAUDE_ARGS[@]}" ]; do
+    arg="${CLAUDE_ARGS[$i]}"
+    if [ "$arg" = "--permission-mode" ]; then
+      hooked+=(--permission-mode default)
+      i=$((i + 2))
+      continue
+    fi
+    if [ "$arg" = "--settings" ]; then
+      hooked+=(--settings "$(with_hooks <<< "${CLAUDE_ARGS[$((i + 1))]}")")
+      has_settings=true
+      i=$((i + 2))
+      continue
+    fi
+    hooked+=("$arg")
+    i=$((i + 1))
+  done
+  [ "$has_settings" = true ] || hooked+=(--settings "$(with_hooks <<< '{}')")
+  CLAUDE_ARGS=("${hooked[@]}")
+  echo "Tool approvals: asked of Tamma over the run's channel." >> "$LOG"
 fi
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"

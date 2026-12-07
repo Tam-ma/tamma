@@ -2,7 +2,7 @@
 
 The live connection between a run in a tenant's GitHub Actions and the tenant's Orchestrator on Tamma's server (runner 1.19.0+). The agent runs as a process in the customer's Actions job; the Orchestrator runs on the server. They talk over one WebSocket per run, opened from the job (outbound only).
 
-This page covers the channel itself. What travels over it comes in later changes: the agent's tool and command approvals, its questions, and the Orchestrator's answers. Today the runner reports `run.progress` (`started`, `finished`).
+This page covers the channel and what travels over it: the runner's `run.progress` (`started`, `finished`) and, from runner 1.20.0, the agent's tool approvals. The agent's questions and the command reader come in later changes.
 
 ## Turning it on
 
@@ -32,6 +32,23 @@ Settings (`RunnerChannel:*`): `PublicUrl`, `Audience` (default `tamma-runner-cha
 
 `tamma-channel.sh` (Node 22, embedded): `open`, `start`, `stop`, and `request TYPE JSON [TIMEOUT_MS]`, which prints one typed result: `ok` with the reply (exit 0), `unreachable` (exit 3: never reached the server, or the channel is off) or `timeout` (exit 4: sent, no answer). A caller that needs an answer fails closed on 3 and 4. The channel reconnects 1 s to 30 s apart and resends what is unanswered; a socket with no `welcome` within 15 s is dropped and tried again. Its folder (`$RUNNER_TEMP/tamma-channel`, mode 700) holds the local socket and a log of message types and ids only.
 
+## Tool approvals (runner 1.20.0+)
+
+The agent in the job asks the tenant's Orchestrator before every tool call, as a server-side agent's tool loop does.
+
+- **Runner.** When the run has a channel, `run-claude-code.sh` runs Claude Code with `--permission-mode default` and a `PreToolUse` hook on every tool (`tamma-channel.sh hook`) in place of `bypassPermissions`. The hook sends `tool.approval` `{tool, input}`, where `input` holds only the fields Tamma reads (`command`, `subcommand`, `file_path`, `path`, `notebook_path`): file contents never leave the runner, and a field over 64 KB is refused on the runner (the channel also refuses to send any message over 200 KB, so the server never closes the socket over one). It waits up to `TAMMA_ASK_TIMEOUT_MS` (default 30 s). Only `allow` lets the call run. A `deny`, no answer, an unreachable or closed channel, an unreadable call or any failure of the hook (it exits 2, which blocks the call) refuses it with the reason; the agent goes on without it. Nothing falls back to `bypassPermissions`. The hook's timeout is 30 s past the wait, so Claude Code never kills it first and lets the call through; the run's settings set `disableAllHooks: false`, which outranks the repository's own `.claude` settings, and `TAMMA_CLAUDE_EXTRA_ARGS` cannot pass `--setting-sources`. Claude Code's tools map to Tamma actions (`Read`/`LS`/`NotebookRead` → `tool:file_read`; `Write`/`Edit`/`MultiEdit`/`NotebookEdit` → `tool:file_write`; `Bash`/`BashOutput`/`KillShell` → `tool:shell_execute`; `Grep`/`Glob` → `tool:search_code`); the ones no action covers yet (`Agent`/`Task`, `TodoWrite` and the `Task*` list tools, `EnterPlanMode`/`ExitPlanMode`, `AskUserQuestion`, `Skill`, `SlashCommand`, `ToolSearch`, `WebFetch`, `WebSearch`) are turned off for the run (my call), and any other tool is an unknown tool: refused, with no ask, since nothing a person allows could let it run. A channel that is not connected when the agent starts stops the run before the agent runs. A run without a channel keeps `bypassPermissions` (my call, so a server without `RunnerChannel:PublicUrl` behaves as before).
+- **Orchestrator** (`RunnerToolApprovalHandler`), in the run's tenant:
+  1. the tenant's own dial (its base acceptance rules, read for each ask) against the action's level from the policy snapshot, by rule: no model call and no database write before the answer (`decidedBy: rules`, or `break_glass` when the policy could not be read). The tool-loop gate decides at the shipped dial (70) whatever the tenant set; the runner's asks now pass the tenant's dial (the SaaS side of Tamma Desktop #595; the server's own tool loop follows in its own change). A dial that cannot be read decides nothing automatically (`failed`);
+  2. above the dial: a grant that covers this run (the Tamma session is the correlation id, so one "this run may use the shell" covers every later call) (`grant`);
+  3. a person's remembered answer for the same request shape, per tenant (`memory`);
+  4. otherwise the call is refused and one pending approval is minted for the run, however many calls join it (`asked`). It reaches a person through the Orchestrator's approval flow; once they allow it, the same call goes through. Only the Orchestrator involves a person.
+
+  An unknown tool is refused with nothing to grant or remember. A failure refuses (`failed`).
+- **Answer:** `decision {decision: allow|deny, decidedBy, reason?, authorizationId?}`.
+- **Recorded:** the tool, the action, the decision, who decided, the dial and how long it took (`decisionMs`). Never the tool's input, which can hold secrets. The gate's own events (`APPROVAL_REQUESTED`, `ANSWERED_FROM_MEMORY`, `BREAK_GLASS_BYPASS`) carry `seam: runner-channel` and the tenant.
+
+Judging an unclear action with the Orchestrator's model comes with the port of Desktop #587; until then an unclear action is asked of a person.
+
 ## Events
 
 Every message is a DCB event in the tenant's stream, tagged `tenantId`, `sessionId`, `runId`, `repository` and `messageType`. Events record a message's id, type and size, and what its handler chose to record; never the raw message or a token.
@@ -50,4 +67,4 @@ Every message is a DCB event in the tenant's stream, tagged `tenantId`, `session
 - Someone reading the job log live could spend the ticket in the moment before the channel does. The run's channel is then refused and its asks are refused (fail closed).
 - Re-running only the agent's job reuses the first attempt's spent ticket, so it has no channel; re-run all jobs instead.
 
-Source: `apps/tamma-elsa/src/Tamma.Api/Services/RunnerChannel/`, `Endpoints/RunnerChannelEndpoints.cs`, `runner/github-actions/scripts/tamma-channel.sh`. Tests: `tests/Tamma.Activities.Tests/RunnerChannel/`, `runner/github-actions/tests/channel.test.sh`. See also [Agent Dispatch](Agent-Dispatch) and the runner README, "The live channel to Tamma".
+Source: `apps/tamma-elsa/src/Tamma.Api/Services/RunnerChannel/`, `Endpoints/RunnerChannelEndpoints.cs`, `runner/github-actions/scripts/tamma-channel.sh`. Tests: `tests/Tamma.Activities.Tests/RunnerChannel/`, `runner/github-actions/tests/channel.test.sh`, `runner/github-actions/tests/approvals.test.sh`. See also [Agent Dispatch](Agent-Dispatch) and the runner README, "The live channel to Tamma".

@@ -37,6 +37,13 @@ public interface IToolLoopAutonomyGate
     /// <param name="argumentsJson">The (sanitized) call arguments — consulted for
     /// the <c>git_operations</c> read/write subcommand split only.</param>
     ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson);
+
+    /// <summary>
+    /// The same decision under a given <paramref name="dial"/>: the principal's own setting,
+    /// read by an async caller through <see cref="IToolLoopDialSource"/> (port of Tamma
+    /// Desktop #595: a tool call is decided under the dial that was set, never a fixed one).
+    /// </summary>
+    ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson, int dial);
 }
 
 /// <summary>Gate outcome for one tool call. See <see cref="IToolLoopAutonomyGate"/>.</summary>
