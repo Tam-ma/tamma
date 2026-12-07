@@ -286,8 +286,9 @@ jobs:
   dotnet-tests-slice:
     name: .NET Tests (${{ matrix.slice }})
     runs-on: ubuntu-latest
-    # Hang guard, not the target: a healthy slice finishes in ~5 min.
-    timeout-minutes: 12
+    # Hang guard, not the target: a healthy slice finishes in ~5 min. cycle-reentry is
+    # one fixture that cannot be split (~6 min of tests, ~8 with coverage), so it gets more.
+    timeout-minutes: ${{ matrix.slice == 'cycle-reentry' && 20 || 12 }}
     permissions:
       contents: read
     strategy:
