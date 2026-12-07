@@ -499,7 +499,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
-    internal const string ShippedRunnerVersion = "1.17.0";
+    internal const string ShippedRunnerVersion = "1.18.0";
 
     /// <summary>The first runner version with the db flow tasks (db-*, write-migration, review-migration).</summary>
     internal const string DbFlowRunnerVersion = "1.9.0";

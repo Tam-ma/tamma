@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.17.0
+# tamma-runner-version: 1.18.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -148,7 +148,7 @@ runs_red_then_green() {
 # ── Measured tests (port of tamma-desktop #553/#574) ───────────────────────
 # After red and after green the runner runs the project's tests itself and reads
 # which tests ran, passed, failed and were skipped from the test runner's own
-# machine-readable report (jest/vitest JSON, pytest JUnit XML, dotnet TRX,
+# machine-readable report (jest/vitest JSON, pytest and node --test JUnit XML, dotnet TRX,
 # `go test -json`, libtest JSON from cargo-nextest). No reader of test sources.
 # Reading the plain output is a recorded fallback (source "lines") for a
 # runner with no report. Each phase is one JSON line in TESTS_FILE, which
@@ -179,9 +179,10 @@ record_tests() {
 # $1 = the commit whose .tamma/config.json is read (the run's start, so the
 # agent cannot change it): "testCommand" plus "testReport" (jest-json,
 # junit-xml, trx, go-json, libtest-json or lines; "lines" when absent or
-# unknown). Otherwise the project type is detected.
+# unknown). Otherwise the project type is detected; package.json is read from
+# that commit too, so the agent cannot change which command measures it.
 test_plan() {
-  local config cmd fmt
+  local config cmd fmt pkg node_args
   config="$(git show "${1}:${TAMMA_DIR}/config.json" 2>/dev/null || true)"
   cmd="$(printf '%s' "$config" | jq -r '.testCommand // empty | strings' 2>/dev/null || true)"
   if [ -n "$cmd" ]; then
@@ -191,13 +192,26 @@ test_plan() {
     printf '%s\t%s\n' "$fmt" "$cmd"
     return 0
   fi
+  pkg="$(git show "${1}:package.json" 2>/dev/null || true)"
+  # A "test" script that is node's own runner (port of tamma-desktop #508):
+  # "node --test" and its paths or flags, with nothing the shell would read.
+  node_args="$(printf '%s' "$pkg" | jq -r '.scripts.test // empty | strings' 2>/dev/null || true)"
+  case "$node_args" in
+    "node --test"|"node --test "*) node_args="${node_args#node --test}" ;;
+    *) node_args="-" ;;
+  esac
+  case "$node_args" in *[\;\&\|\<\>\`\$\(\)\'\"\\]*|*$'\n'*|*$'\t'*) node_args="-" ;; esac
   # shellcheck disable=SC2016  # $TAMMA_TEST_REPORT expands when the command runs
   # A package.json without vitest or jest (tooling only) does not stop the
   # other checks.
-  if [ -f package.json ] && jq -e '(.devDependencies.vitest // .dependencies.vitest) != null' package.json >/dev/null 2>&1; then
+  if printf '%s' "$pkg" | jq -e '(.devDependencies.vitest // .dependencies.vitest) != null' >/dev/null 2>&1; then
     printf 'jest-json\t%s\n' 'npx --no-install vitest run --reporter=json --outputFile="$TAMMA_TEST_REPORT"'
-  elif [ -f package.json ] && jq -e '(.devDependencies.jest // .dependencies.jest) != null' package.json >/dev/null 2>&1; then
+  elif printf '%s' "$pkg" | jq -e '(.devDependencies.jest // .dependencies.jest) != null' >/dev/null 2>&1; then
     printf 'jest-json\t%s\n' 'npx --no-install jest --ci --json --outputFile="$TAMMA_TEST_REPORT"'
+  elif [ "$node_args" != "-" ]; then
+    # The JUnit report names each test as run, so a title built in a loop is
+    # read with what the loop gave it; spec keeps the output readable.
+    printf 'junit-xml\t%s%s\n' 'node --test --test-reporter=junit --test-reporter-destination="$TAMMA_TEST_REPORT" --test-reporter=spec --test-reporter-destination=stdout' "$node_args"
   elif [ -f go.mod ]; then
     printf 'go-json\t%s\n' 'go test -json ./... > "$TAMMA_TEST_REPORT"'
   elif [ -f Cargo.toml ]; then
@@ -276,7 +290,11 @@ def junit(path):
     for case in ET.parse(path).getroot().iter():
         if local(case.tag) != "testcase":
             continue
-        name = "::".join(x for x in (case.get("classname"), case.get("name")) if x)
+        # node --test names the file on each case: "<file> > <title>", like Jest.
+        if case.get("file"):
+            name = "%s > %s" % (rel(case.get("file")), case.get("name") or "")
+        else:
+            name = "::".join(x for x in (case.get("classname"), case.get("name")) if x)
         kids = {local(k.tag) for k in case}
         if kids & {"failure", "error"}: add("failed", name)
         elif "skipped" in kids: add("skipped", name)

@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.17.0 to enable code review and security scan" with the upgrade
+runner to 1.18.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -471,6 +471,7 @@ never reads test sources.
 |---|---|---|
 | `package.json` with vitest | `npx --no-install vitest run --reporter=json` | `jest-json` |
 | `package.json` with jest | `npx --no-install jest --ci --json` | `jest-json` |
+| `package.json` whose `test` script is `node --test` (runner 1.18.0+) | `node --test --test-reporter=junit` plus the script's own paths and flags | `junit-xml` |
 | `go.mod` | `go test -json ./...` | `go-json` |
 | `Cargo.toml` | `cargo nextest run --message-format libtest-json` when nextest is installed, else `cargo test` | `libtest-json` / `lines` |
 | `pytest.ini`, `conftest.py`, or pytest in `pyproject.toml` / `setup.cfg` / `tox.ini` | `python3 -B -m pytest --junitxml` | `junit-xml` |
@@ -498,8 +499,12 @@ variable `TAMMA_TEST_TIMEOUT_SECONDS` (default 900); a run that ignores the
 stop signal is killed 10 seconds later. Measuring never fails a run.
 
 Results are counted by each test's full name, and a retried test counts once,
-by its last result. A `package.json` without vitest or jest does not stop the
-other checks. A TRX data-driven test counts its rows, and a test that could
+by its last result. A `package.json` without vitest, jest or a `node --test`
+script does not stop the other checks. `package.json` is read from the commit
+the run started from, like the config. A `node --test` script with anything the
+shell would read (`&&`, `;`, `|`, quotes, `$`, redirects) is not guessed at; set
+`testCommand` instead. node's JUnit report names each test `<file> > <title>`,
+with a title built in a loop read as it ran (port of tamma-desktop #508). A TRX data-driven test counts its rows, and a test that could
 not run counts as failed.
 
 Each phase becomes one entry of `result.json` `tests`: `phase`, `source`,
