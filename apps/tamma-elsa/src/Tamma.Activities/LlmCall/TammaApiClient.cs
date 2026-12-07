@@ -271,8 +271,17 @@ public class TammaApiClient
         CancellationToken ct = default)
     {
         var url = $"{_baseUrl}/api/v1/llm/call";
-        return PostAsync<LlmCallApiResponse>(url, request, tenantId, ct);
+        return PostAsync<LlmCallApiResponse>(url, WithRunStep(request, Tamma.Activities.Core.RunStage.Current), tenantId, ct);
     }
+
+    /// <summary>Run timing — fill the turn's stage, step and workflow from the ambient where the caller left them unset.</summary>
+    public static LlmCallApiRequest WithRunStep(LlmCallApiRequest request, Tamma.Activities.Core.RunStep? step)
+        => step is null ? request : request with
+        {
+            StageId = request.StageId ?? step.StageId,
+            StepId = request.StepId ?? step.StepId,
+            Workflow = request.Workflow ?? step.Workflow,
+        };
 
     // ----- Git mediation (Story 38-1 — the git step-mediation endpoints) --
 
