@@ -71,12 +71,20 @@ export function SecurityAuditPage(): JSX.Element {
   const { preset, range, setPreset } = useTimeRange('24h');
   const { state, loading, lastUpdated, load } = useRateLimitViolations();
 
+  // Preset ranges slide to "now" on every load (refresh / auto-refresh), so
+  // new violations show up; a custom range is used as given.
   const loadRef = useRef<() => void>(() => {});
   useEffect(() => {
     loadRef.current = () => {
-      void load({ start: range.start, end: range.end });
+      if (preset === 'custom') {
+        void load({ start: range.start, end: range.end });
+        return;
+      }
+      const end = new Date();
+      const span = range.end.getTime() - range.start.getTime();
+      void load({ start: new Date(end.getTime() - span), end });
     };
-  }, [load, range]);
+  }, [load, range, preset]);
   const trigger = useCallback(() => loadRef.current(), []);
 
   const autoRefresh = useAutoRefresh(trigger, {
@@ -84,9 +92,10 @@ export function SecurityAuditPage(): JSX.Element {
     defaultInterval: null,
   });
 
+  const rangeKey = `${range.start.getTime()}-${range.end.getTime()}`;
   useEffect(() => {
     trigger();
-  }, [trigger, preset]);
+  }, [trigger, preset, rangeKey]);
 
   const data = state.kind === 'ok' ? state.data : null;
 

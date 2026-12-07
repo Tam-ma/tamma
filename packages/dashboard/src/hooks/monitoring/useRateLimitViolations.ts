@@ -7,7 +7,7 @@
  * never cross-tenant).
  */
 
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 export interface KeyViolationCount {
   apiKeyId: string;
@@ -60,12 +60,23 @@ export function useRateLimitViolations(): UseRateLimitViolationsResult {
   const [state, setState] = useState<RateLimitViolationsState>({ kind: 'idle' });
   const [loading, setLoading] = useState(false);
   const [lastUpdated, setLastUpdated] = useState<Date | null>(null);
+  // Only the newest load may update state, so a slow older response never
+  // overwrites a newer one.
+  const latest = useRef(0);
 
   const load = useCallback(async (range: { start: Date; end: Date }): Promise<void> => {
+    const seq = ++latest.current;
+    const isCurrent = (): boolean => seq === latest.current;
     setLoading(true);
     try {
       const me = await getJson(`${API_BASE}/api/auth/me`);
-      const tenantId = me.status === 200 ? ((me.body as MeResponse)?.user?.tenantId ?? null) : null;
+      if (!isCurrent()) return;
+      if (me.status !== 200) {
+        const message = (me.body as { error?: string } | null)?.error ?? `HTTP ${me.status}`;
+        setState({ kind: 'error', message });
+        return;
+      }
+      const tenantId = (me.body as MeResponse | null)?.user?.tenantId ?? null;
       if (tenantId === null || tenantId === '') {
         setState({ kind: 'no-tenant' });
         return;
@@ -77,6 +88,7 @@ export function useRateLimitViolations(): UseRateLimitViolationsResult {
       const res = await getJson(
         `${API_BASE}/api/v1/orgs/${encodeURIComponent(tenantId)}/audit/rate-limit-violations?${params.toString()}`
       );
+      if (!isCurrent()) return;
       if (res.status === 403) {
         setState({ kind: 'forbidden' });
       } else if (res.status !== 200) {
@@ -95,9 +107,11 @@ export function useRateLimitViolations(): UseRateLimitViolationsResult {
       }
       setLastUpdated(new Date());
     } catch (err) {
-      setState({ kind: 'error', message: err instanceof Error ? err.message : 'Request failed' });
+      if (isCurrent()) {
+        setState({ kind: 'error', message: err instanceof Error ? err.message : 'Request failed' });
+      }
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, []);
 

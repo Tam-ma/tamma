@@ -1,5 +1,6 @@
 // @vitest-environment jsdom
 import { render, screen, waitFor } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import { SecurityAuditPage } from '../SecurityAuditPage.js';
 
@@ -105,6 +106,41 @@ describe('SecurityAuditPage', () => {
     expect(await screen.findByText('No active organization')).toBeInTheDocument();
     const urls = fetchMock.mock.calls.map((c) => String(c[0]));
     expect(urls.some((u) => u.includes('rate-limit-violations'))).toBe(false);
+  });
+
+  it('shows an error, not "no organization", when /api/auth/me fails', async () => {
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve(
+        String(url).includes('/api/auth/me')
+          ? errResponse(401, 'Session expired')
+          : okResponse(violations)
+      )
+    );
+    renderPage();
+    expect(await screen.findByText(/Session expired/)).toBeInTheDocument();
+    expect(screen.queryByText('No active organization')).not.toBeInTheDocument();
+  });
+
+  it('moves the window to now on refresh', async () => {
+    routeFetch();
+    renderPage();
+    await screen.findByText('tamma_sk_u_a');
+    const firstCall = fetchMock.mock.calls
+      .map((c) => String(c[0]))
+      .find((u) => u.includes('rate-limit-violations'))!;
+    const firstTo = new URL(firstCall, 'http://x').searchParams.get('to')!;
+
+    await new Promise((r) => setTimeout(r, 5));
+    await userEvent.click(screen.getByRole('button', { name: /refresh/i }));
+
+    await waitFor(() => {
+      const calls = fetchMock.mock.calls
+        .map((c) => String(c[0]))
+        .filter((u) => u.includes('rate-limit-violations'));
+      expect(calls.length).toBeGreaterThan(1);
+      const lastTo = new URL(calls[calls.length - 1]!, 'http://x').searchParams.get('to')!;
+      expect(new Date(lastTo).getTime()).toBeGreaterThan(new Date(firstTo).getTime());
+    });
   });
 
   it('shows the server error on other failures', async () => {

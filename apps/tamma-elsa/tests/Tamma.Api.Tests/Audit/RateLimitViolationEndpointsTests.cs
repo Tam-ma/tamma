@@ -111,19 +111,58 @@ public class RateLimitViolationEndpointsTests
             .Which.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
     }
 
-    private void Add(string type, Guid tenant, Guid key, DateTime at) =>
+    [Test]
+    public async Task SumsBlockedCount_AndGroupsMissingKeyIdAsUnknown()
+    {
+        var tenant = Guid.NewGuid();
+        var key = Guid.NewGuid();
+        Add(SensitiveActionCatalog.ApiKeyRateLimited, tenant, key, Now.AddHours(-1), blockedCount: "40");
+        Add(SensitiveActionCatalog.ApiKeyRateLimited, tenant, key, Now.AddHours(-2), blockedCount: "2");
+        _db.PlatformEvents.Add(new PlatformEvent
+        {
+            Id = Guid.NewGuid(),
+            Type = SensitiveActionCatalog.ApiKeyRateLimited,
+            TenantId = tenant,
+            Tags = "{}",
+            CreatedAt = Now.AddHours(-1),
+        });
+        await _db.SaveChangesAsync();
+
+        var body = ((Ok<RateLimitViolationEndpoints.RateLimitViolationsResponse>)
+            await Invoke(tenant, TenantRoleHierarchy.Admin)).Value!;
+
+        body.Total.Should().Be(43);
+        body.Keys[0].ApiKeyId.Should().Be(key.ToString("D"));
+        body.Keys[0].Count.Should().Be(42);
+        body.Keys[1].ApiKeyId.Should().Be("unknown");
+        body.Keys[1].Count.Should().Be(1);
+    }
+
+    [Test]
+    public async Task ToNearMinValue_Gets400()
+    {
+        (await Invoke(Guid.NewGuid(), TenantRoleHierarchy.Admin, to: DateTime.MinValue))
+            .Should().BeAssignableTo<IStatusCodeHttpResult>()
+            .Which.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+    }
+
+    private void Add(string type, Guid tenant, Guid key, DateTime at, string? blockedCount = null)
+    {
+        var tags = new Dictionary<string, string>
+        {
+            ["apiKeyId"] = key.ToString("D"),
+            ["apiKeyPrefix"] = "tamma_sk_u_a",
+        };
+        if (blockedCount is not null) tags["blockedCount"] = blockedCount;
         _db.PlatformEvents.Add(new PlatformEvent
         {
             Id = Guid.NewGuid(),
             Type = type,
             TenantId = tenant,
-            Tags = JsonSerializer.Serialize(new Dictionary<string, string>
-            {
-                ["apiKeyId"] = key.ToString("D"),
-                ["apiKeyPrefix"] = "tamma_sk_u_a",
-            }),
+            Tags = JsonSerializer.Serialize(tags),
             CreatedAt = at,
         });
+    }
 
     private Task<IResult> Invoke(Guid tenant, string? role, DateTime? from = null, DateTime? to = null)
     {

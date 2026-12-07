@@ -860,8 +860,9 @@ public class ApiKeyAuthHandler(
 
     /// <summary>
     /// Issue #439 — emit <c>AUTH.APIKEY.RATE_LIMITED</c> for a request refused
-    /// by the per-key RPM limiter. Platform-edge event carrying the key's tenant
-    /// when it has one. Key id + short display prefix only, never the key.
+    /// by the per-key RPM limiter, coalesced to at most one event per key per
+    /// minute with a <c>blockedCount</c>. Platform-edge event carrying the key's
+    /// tenant when it has one. Key id + short display prefix only, never the key.
     /// Bounded by a 2s timeout and never throws: the refusal stands either way.
     /// </summary>
     private async Task EmitApiKeyRateLimitedAsync(
@@ -873,6 +874,14 @@ public class ApiKeyAuthHandler(
                 .GetService<Tamma.Api.Services.Audit.ISensitiveActionEmitter>();
             if (emitter is null) return;
 
+            // Coalesce: count every refusal, write at most one event per key per
+            // minute carrying the count, so a flood of refused requests does not
+            // become a flood of DB writes on the auth path.
+            var coalescer = scope.ServiceProvider
+                .GetService<Tamma.Api.Services.Audit.IApiKeyRateLimitEventCoalescer>();
+            var blockedCount = coalescer is null ? 1 : coalescer.RecordRefusal(apiKey.Id);
+            if (blockedCount is null) return;
+
             var safePrefix = apiKey.KeyPrefix.Length > 12
                 ? apiKey.KeyPrefix[..12]
                 : apiKey.KeyPrefix;
@@ -883,12 +892,16 @@ public class ApiKeyAuthHandler(
                 ["apiKeyPrefix"] = safePrefix,
                 ["scope"] = apiKey.Scope,
                 ["source"] = "api-key",
+                ["outcome"] = "denied",
+                ["blockedCount"] = blockedCount.Value.ToString(System.Globalization.CultureInfo.InvariantCulture),
             };
             var data = new Dictionary<string, object?>
             {
                 ["apiKeyId"] = apiKey.Id.ToString("D"),
                 ["apiKeyPrefix"] = safePrefix,
                 ["scope"] = apiKey.Scope,
+                ["outcome"] = "denied",
+                ["blockedCount"] = blockedCount.Value,
                 ["rateLimitRpm"] = rateLimitRpm,
                 ["path"] = LogSanitizer.Clean(Request.Path.Value),
             };

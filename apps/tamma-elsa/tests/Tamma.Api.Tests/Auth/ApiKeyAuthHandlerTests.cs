@@ -776,10 +776,45 @@ public class ApiKeyAuthHandlerTests
         evt.TenantId.Should().Be(tenantId);
         evt.Tags["apiKeyId"].Should().Be(apiKey.Id.ToString("D"));
         evt.Tags["apiKeyPrefix"].Should().Be("tamma_sk_u_a");
+        evt.Tags["outcome"].Should().Be("denied");
+        evt.Tags["blockedCount"].Should().Be("1");
         var everything = string.Join("|", evt.Tags.Values) + "|" + string.Join("|", evt.Data.Values);
         everything.Should().NotContain(rawKey, "the raw key must never be in the event");
         everything.Should().NotContain(apiKey.KeyHash, "the key hash must never be in the event");
         limiter.Verify(l => l.Record(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Test]
+    public async Task RateLimitedKey_IgnoresUncheckedTenantHeader_AndCoalesces()
+    {
+        var rawKey = ApiKeyPrefixGenerator.GenerateUserKey();
+        var apiKey = BuildKey(scope: "user", tenantId: null);
+        SeedKeyLookup(rawKey, apiKey);
+        var limiter = new Mock<Tamma.Api.Services.RateLimit.IApiKeyRateLimiter>();
+        limiter.Setup(l => l.IsLimited(apiKey.Id, It.IsAny<int?>())).Returns(true);
+        var emitted = new List<Tamma.Api.Services.Audit.SensitiveAction>();
+        var emitter = new Mock<Tamma.Api.Services.Audit.ISensitiveActionEmitter>();
+        emitter.Setup(e => e.EmitAsync(It.IsAny<Tamma.Api.Services.Audit.SensitiveAction>(), It.IsAny<CancellationToken>()))
+            .Callback<Tamma.Api.Services.Audit.SensitiveAction, CancellationToken>((a, _) => emitted.Add(a))
+            .Returns(Task.CompletedTask);
+        var coalescer = new Tamma.Api.Services.Audit.ApiKeyRateLimitEventCoalescer(TimeProvider.System);
+        _configureServices = s =>
+        {
+            s.AddSingleton(limiter.Object);
+            s.AddSingleton(emitter.Object);
+            s.AddSingleton<Tamma.Api.Services.Audit.IApiKeyRateLimitEventCoalescer>(coalescer);
+        };
+
+        var victimTenant = Guid.NewGuid();
+        for (var i = 0; i < 3; i++)
+        {
+            var (result, _) = await RunWithHeadersAsync($"Bearer {rawKey}",
+                new Dictionary<string, string> { ["X-Tenant-Id"] = victimTenant.ToString() });
+            result.Failure!.Message.Should().Be("API key rate limit exceeded");
+        }
+
+        var evt = emitted.Should().ContainSingle("refusals within a minute are coalesced").Subject;
+        evt.TenantId.Should().BeNull("the X-Tenant-Id header is not membership-checked before the limit");
     }
 
     [Test]
@@ -818,6 +853,7 @@ public class ApiKeyAuthHandlerTests
         services.AddSingleton(_instRepo.Object);
         services.AddSingleton(_tenantRepo.Object);
         services.AddSingleton(_resolver.Object);
+        _configureServices?.Invoke(services);
         var sp = services.BuildServiceProvider();
 
         var config = new ConfigurationBuilder()

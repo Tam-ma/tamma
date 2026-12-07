@@ -143,8 +143,9 @@ public static class SensitiveActionCatalog
     public const string ApiKeyUsed = "AUTH.APIKEY.USED";
 
     /// <summary>A request was refused because its API key was over its per-key
-    /// RPM limit (<c>ApiKeyAuthHandler</c>). One event per refused request. Tags
-    /// carry the key id and short display prefix only — never the key.</summary>
+    /// RPM limit (<c>ApiKeyAuthHandler</c>). Coalesced to at most one event per
+    /// key per minute; the <c>blockedCount</c> tag holds the refusals it covers.
+    /// Tags carry the key id and short display prefix only — never the key.</summary>
     public const string ApiKeyRateLimited = "AUTH.APIKEY.RATE_LIMITED";
 
     /// <summary>A GitHub identity was attached to an existing account whose email
