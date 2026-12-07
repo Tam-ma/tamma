@@ -30,27 +30,52 @@ public class PurgeTenantDataActivitiesTests
         };
 
     [Test]
-    public void BelongsToTenant_MatchesCorrelationInputAndProperties_InEitherGuidFormat()
+    public void BelongsToTenant_MatchesStructuredTenantKeys_AndCorrelationSegments()
     {
         PurgeTenantElsaHistoryActivity.BelongsToTenant(
             Instance(correlationId: $"project-setup:{Tenant:D}:owner/repo"), Tenant).Should().BeTrue();
         PurgeTenantElsaHistoryActivity.BelongsToTenant(
             Instance(input: new() { ["tenantId"] = Tenant.ToString("D") }), Tenant).Should().BeTrue();
         PurgeTenantElsaHistoryActivity.BelongsToTenant(
-            Instance(input: new() { ["tenantId"] = Tenant }), Tenant).Should().BeTrue();
+            Instance(input: new() { ["TenantId"] = Tenant }), Tenant).Should().BeTrue();
         PurgeTenantElsaHistoryActivity.BelongsToTenant(
-            Instance(properties: new() { ["tid"] = JsonSerializer.SerializeToElement(Tenant.ToString("N")) }), Tenant)
+            Instance(properties: new() { ["Tamma:BrainCell:TenantId"] = JsonSerializer.SerializeToElement(Tenant.ToString("N")) }), Tenant)
             .Should().BeTrue();
     }
 
     [Test]
-    public void BelongsToTenant_IgnoresOtherTenants()
+    public void BelongsToTenant_IgnoresFreeTextMentions()
+    {
+        // Another tenant's issue body or diff that mentions this tenant id
+        // must never make the instance this tenant's.
+        var other = Guid.NewGuid();
+        PurgeTenantElsaHistoryActivity.BelongsToTenant(
+            Instance(input: new()
+            {
+                ["tenantId"] = other.ToString(),
+                ["issueJson"] = $"{{\"body\":\"see tenant {Tenant}\"}}",
+            }), Tenant).Should().BeFalse();
+        PurgeTenantElsaHistoryActivity.BelongsToTenant(
+            Instance(properties: new() { ["notes"] = $"mentions {Tenant:N}" }), Tenant).Should().BeFalse();
+        PurgeTenantElsaHistoryActivity.BelongsToTenant(
+            Instance(correlationId: $"issue-{Tenant}"), Tenant).Should().BeFalse();
+    }
+
+    [Test]
+    public void BelongsToTenant_TenantKeyWinsOverCorrelation()
     {
         var other = Guid.NewGuid();
         PurgeTenantElsaHistoryActivity.BelongsToTenant(
-            Instance(correlationId: other.ToString(), input: new() { ["tenantId"] = other.ToString() }), Tenant)
+            Instance(correlationId: Tenant.ToString(), input: new() { ["tenantId"] = other.ToString() }), Tenant)
             .Should().BeFalse();
         PurgeTenantElsaHistoryActivity.BelongsToTenant(new WorkflowInstance { Id = "x" }, Tenant).Should().BeFalse();
+    }
+
+    [Test]
+    public void LifecycleWorkflowsAreKept()
+    {
+        PurgeTenantElsaHistoryActivity.KeptDefinitions.Should()
+            .Contain(new[] { "delete-tenant", "create-tenant", "clean-up-failed-tenant" });
     }
 
     [Test]

@@ -946,17 +946,30 @@ public static class OrgEndpoints
         {
             try
             {
+                // Only an active (or failed) org can be deleted here; a second
+                // request while one is pending gets 409, not a new event.
+                var row = await db.Tenants.IgnoreQueryFilters().FirstAsync(t => t.Id == tenantId);
+                var current = (string?)db.Entry(row).Property("Status").CurrentValue;
+                if (!(string.IsNullOrWhiteSpace(current)
+                      || string.Equals(current, TenantStatusEvaluator.StatusActive, StringComparison.OrdinalIgnoreCase)
+                      || string.Equals(current, TenantStatusEvaluator.StatusFailed, StringComparison.OrdinalIgnoreCase)))
+                {
+                    await tx.RollbackAsync();
+                    return Results.Json(
+                        new { error = "tenant_not_deletable", message = $"Organization status '{current}' does not allow deletion" },
+                        statusCode: StatusCodes.Status409Conflict);
+                }
+
+                // Memberships and invites stay until DeleteTenantWorkflow's
+                // relationship cleanup, so an operator cancel during the
+                // cooling-off leaves a working org. 'deleting' already blocks
+                // every request to it; members are moved off it as active org.
                 var allMembers = await membershipRepo.ListAllByTenantAsync(tenantId);
                 foreach (var m in allMembers)
-                {
-                    await membershipRepo.RemoveAsync(tenantId, m.UserId);
                     await userRepo.SwitchActiveTenantAwayFromAsync(m.UserId, tenantId);
-                }
-                await inviteRepo.DeleteAllByTenantAsync(tenantId);
 
                 // Same transition as the admin delete: the delete trigger picks
                 // up 'deleting' tenants after the cooling-off window.
-                var row = await db.Tenants.IgnoreQueryFilters().FirstAsync(t => t.Id == tenantId);
                 db.Entry(row).Property("Status").CurrentValue = "deleting";
                 db.Entry(row).Property("DeleteRequestedAt").CurrentValue = (DateTime?)now;
                 row.UpdatedAt = now;

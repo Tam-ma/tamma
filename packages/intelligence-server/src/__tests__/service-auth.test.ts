@@ -109,4 +109,20 @@ describe('DELETE /kb/vector-db/collections/:name (tenant purge)', () => {
     expect(noAuth.statusCode).toBe(401);
     await app.close();
   });
+
+  it('answers 503 for a collection delete when the configured store failed to start', async () => {
+    const app = await buildServer({
+      logger: false,
+      services: {},
+      serviceToken: TOKEN,
+      vectorStoreExpected: true,
+    });
+    const res = await app.inject({
+      method: 'DELETE',
+      url: '/kb/vector-db/collections/tenant_abc',
+      headers: { authorization: `Bearer ${TOKEN}` },
+    });
+    expect(res.statusCode).toBe(503);
+    await app.close();
+  });
 });

@@ -23,7 +23,9 @@ namespace Tamma.Activities.TenantLifecycle;
 // outside that schema and are purged here, before the terminal event:
 //   1. Elsa workflow history (instances, bookmarks, execution logs) — issue
 //      text, comments, LLM output live in instance state.
-//   2. Control-plane domain_events rows carrying the tenant id.
+//   2. Control-plane platform_events rows for the tenant (auth events carry
+//      emails and IPs). TENANT.* lifecycle events stay: they hold ids only
+//      and are the record of the deletion.
 //   3. The tenant's vector collection in the intelligence sidecar.
 // Each step is continue-on-error (CleanupStepActivity) and skips when the
 // delete was cancelled. TENANT.PURGED.SUCCESS is only emitted by the
@@ -33,16 +35,25 @@ namespace Tamma.Activities.TenantLifecycle;
 public static class PurgeSteps
 {
     public const string ElsaHistory = "purge-elsa-history";
-    public const string ControlPlaneEvents = "purge-cp-domain-events";
+    public const string ControlPlaneEvents = "purge-cp-platform-events";
     public const string VectorCollection = "delete-vector-collection";
 }
 
 /// <summary>
-/// Deletes every Elsa workflow instance that belongs to the tenant: its
-/// correlation id, input or properties carry the tenant id. Deletion goes
-/// through <see cref="IWorkflowInstanceManager.BulkDeleteAsync"/>, which also
-/// removes bookmarks, activity execution records and execution logs. The
-/// running delete workflow itself is kept (it holds only the tenant id).
+/// Deletes the tenant's Elsa workflow instances and their children. An
+/// instance belongs to the tenant only through a structured tenant key (the
+/// brain-cell tenant property, or a <c>tenantId</c>/<c>TenantId</c>/<c>AccountId</c>
+/// input or property) or a correlation id whose <c>:</c>-separated segment is
+/// the tenant id. Free text (issue bodies, diffs) never counts, and an
+/// instance whose tenant key names another tenant is never matched.
+///
+/// <para>The scan only collects ids; deletion happens after it, through
+/// <see cref="IWorkflowInstanceManager.BulkDeleteAsync"/> (which also removes
+/// bookmarks, activity execution records and execution logs). The scan then
+/// repeats until it finds nothing, so rows shifted by concurrent deletes are
+/// not missed. A page that cannot be read fails the step, so the terminal
+/// never reports the purge done. Tenant lifecycle workflows (this one
+/// included) are kept: they hold only the tenant id.</para>
 /// </summary>
 [Activity(
     "Tamma.TenantLifecycle",
@@ -51,7 +62,17 @@ public static class PurgeSteps
     Kind = ActivityKind.Task)]
 public sealed class PurgeTenantElsaHistoryActivity : CleanupStepActivity
 {
-    public const int PageSize = 200;
+    public const int PageSize = 50;
+    public const int MaxPasses = 5;
+
+    /// <summary>Lifecycle workflows that are kept (they hold the tenant id only).</summary>
+    public static readonly IReadOnlySet<string> KeptDefinitions = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+    {
+        "delete-tenant", "create-tenant", "clean-up-failed-tenant",
+    };
+
+    private static readonly string[] TenantKeys = ["tenantId", "TenantId", "tenant_id", "AccountId", "accountId"];
+    private const string CellTenantProperty = "Tamma:BrainCell:TenantId";
 
     public override string StepName => PurgeSteps.ElsaHistory;
 
@@ -62,71 +83,119 @@ public sealed class PurgeTenantElsaHistoryActivity : CleanupStepActivity
         var self = context.WorkflowExecutionContext.Id;
         var ct = context.CancellationToken;
 
-        var ids = new List<string>();
+        var deleted = 0L;
+        for (var pass = 1; pass <= MaxPasses; pass++)
+        {
+            var ids = await CollectAsync(store, tenantId, self, ct).ConfigureAwait(false);
+            if (ids.Count == 0)
+            {
+                Logger?.LogInformation(
+                    "tenant.delete.purge_elsa_history tenantId={TenantId} deleted={Deleted} passes={Passes}",
+                    tenantId, deleted, pass);
+                return;
+            }
+            foreach (var batch in ids.Chunk(100))
+                deleted += await manager.BulkDeleteAsync(
+                    new WorkflowInstanceFilter { Ids = batch.ToList() }, ct).ConfigureAwait(false);
+        }
+        throw new InvalidOperationException(
+            $"Tenant workflow instances still found after {MaxPasses} purge passes.");
+    }
+
+    private static async Task<List<string>> CollectAsync(
+        IWorkflowInstanceStore store, Guid tenantId, string self, CancellationToken ct)
+    {
+        var owned = new HashSet<string>(StringComparer.Ordinal);
+        var parents = new List<(string Id, string Parent)>();
         for (var offset = 0; ; offset += PageSize)
         {
-            var page = await store.FindManyAsync(
-                new WorkflowInstanceFilter(),
-                PageArgs.FromRange(offset, PageSize),
-                new WorkflowInstanceOrder<DateTimeOffset>(x => x.CreatedAt, OrderDirection.Ascending),
-                ct).ConfigureAwait(false);
-            ids.AddRange(page.Items
-                .Where(i => i.Id != self && BelongsToTenant(i, tenantId))
-                .Select(i => i.Id));
+            Page<WorkflowInstance> page;
+            try
+            {
+                page = await store.FindManyAsync(
+                    new WorkflowInstanceFilter(),
+                    PageArgs.FromRange(offset, PageSize),
+                    new WorkflowInstanceOrder<DateTimeOffset>(x => x.CreatedAt, OrderDirection.Ascending),
+                    ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                throw new InvalidOperationException(
+                    $"Could not read workflow instances at offset {offset}; purge not complete.", ex);
+            }
+            foreach (var i in page.Items)
+            {
+                if (i.Id == self || KeptDefinitions.Contains(i.DefinitionId)) continue;
+                if (BelongsToTenant(i, tenantId)) owned.Add(i.Id);
+                else if (!string.IsNullOrEmpty(i.ParentWorkflowInstanceId) && OwnerOf(i) is null)
+                    parents.Add((i.Id, i.ParentWorkflowInstanceId));
+            }
             if (page.Items.Count < PageSize) break;
         }
 
-        var deleted = 0L;
-        foreach (var batch in ids.Chunk(100))
+        // Children that carry no tenant key of their own go with their parent.
+        bool added;
+        do
         {
-            deleted += await manager.BulkDeleteAsync(
-                new WorkflowInstanceFilter { Ids = batch.ToList() }, ct).ConfigureAwait(false);
-        }
-
-        Logger?.LogInformation(
-            "tenant.delete.purge_elsa_history tenantId={TenantId} matched={Matched} deleted={Deleted}",
-            tenantId, ids.Count, deleted);
+            added = false;
+            foreach (var (id, parent) in parents)
+                if (owned.Contains(parent) && owned.Add(id)) added = true;
+        } while (added);
+        return owned.ToList();
     }
 
-    /// <summary>Whether the instance's correlation id, input or properties name the tenant.</summary>
+    /// <summary>Whether the instance's tenant key (or correlation id segment) is this tenant.</summary>
     public static bool BelongsToTenant(WorkflowInstance instance, Guid tenantId)
     {
-        var d = tenantId.ToString("D");
-        var n = tenantId.ToString("N");
-        bool Names(object? value)
-        {
-            var text = value switch
-            {
-                null => null,
-                string s => s,
-                JsonElement e => e.ToString(),
-                _ => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture),
-            };
-            return text is not null
-                && (text.Contains(d, StringComparison.OrdinalIgnoreCase)
-                    || text.Contains(n, StringComparison.OrdinalIgnoreCase));
-        }
+        var owner = OwnerOf(instance);
+        if (owner is not null) return owner.Value == tenantId;
+        return CorrelationNames(instance.CorrelationId, tenantId);
+    }
 
-        if (Names(instance.CorrelationId)) return true;
+    /// <summary>The tenant named by the instance's structured tenant keys, if any.</summary>
+    public static Guid? OwnerOf(WorkflowInstance instance)
+    {
         var state = instance.WorkflowState;
-        if (state is null) return false;
-        if (state.Input?.Values.Any(Names) == true) return true;
-        if (state.Properties?.Values.Any(Names) == true) return true;
+        if (state is null) return null;
+        if (state.Properties is { } props && props.TryGetValue(CellTenantProperty, out var cell) && AsGuid(cell) is { } c)
+            return c;
+        foreach (var bag in new[] { state.Input, state.Properties })
+        {
+            if (bag is null) continue;
+            foreach (var key in TenantKeys)
+                if (bag.TryGetValue(key, out var raw) && AsGuid(raw) is { } g) return g;
+        }
+        return null;
+    }
+
+    private static bool CorrelationNames(string? correlationId, Guid tenantId)
+    {
+        if (string.IsNullOrWhiteSpace(correlationId)) return false;
+        foreach (var part in correlationId.Split(':', '/', '|'))
+            if (Guid.TryParse(part, out var g) && g == tenantId) return true;
         return false;
     }
+
+    private static Guid? AsGuid(object? raw) => raw switch
+    {
+        Guid g => g,
+        string s when Guid.TryParse(s, out var g) => g,
+        JsonElement { ValueKind: JsonValueKind.String } e when Guid.TryParse(e.GetString(), out var g) => g,
+        _ => null,
+    };
 }
 
 /// <summary>
-/// Deletes the tenant's rows from the control-plane <c>domain_events</c>
-/// table (events written there before the per-tenant split, or by paths that
-/// still append centrally). The tenant schema's own events go with the
-/// schema drop; <c>platform_events</c> and <c>audit_records</c> are kept as
-/// the operator's record of the deletion.
+/// Deletes the tenant's control-plane <c>platform_events</c> rows (auth and
+/// admin events that can carry emails and IPs). <c>TENANT.*</c> lifecycle
+/// events stay as the record of the deletion; they hold ids only.
+/// <c>audit_records</c> are append-only and are handled by per-tenant
+/// encryption keys.
 /// </summary>
 [Activity(
     "Tamma.TenantLifecycle",
     "Purge Tenant Control-Plane Events",
-    "Delete the tenant's rows from control-plane domain_events. Continue-on-error.",
+    "Delete the tenant's non-lifecycle rows from control-plane platform_events. Continue-on-error.",
     Kind = ActivityKind.Task)]
 public sealed class PurgeTenantControlPlaneEventsActivity : CleanupStepActivity
 {
@@ -142,8 +211,8 @@ public sealed class PurgeTenantControlPlaneEventsActivity : CleanupStepActivity
     }
 
     public static Task<int> PurgeAsync(ControlPlaneDbContext db, Guid tenantId, CancellationToken ct)
-        => db.DomainEvents.IgnoreQueryFilters()
-            .Where(e => e.TenantId == tenantId)
+        => db.PlatformEvents
+            .Where(e => e.TenantId == tenantId && !e.Type.StartsWith("TENANT."))
             .ExecuteDeleteAsync(ct);
 }
 

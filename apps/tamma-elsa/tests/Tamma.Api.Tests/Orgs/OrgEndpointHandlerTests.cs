@@ -465,7 +465,7 @@ public class OrgEndpointHandlerTests
     [Test]
     public async Task DeleteOrg_Phase2_StartsThePurge_AndDoesNotClaimItIsDone()
     {
-        var (tenantId, ownerId, memberId) = await SeedTenantWithOwnerAndMember();
+        var (tenantId, ownerId, _) = await SeedTenantWithOwnerAndMember();
         var second = await _tenantRepo.CreateAsync(new Tenant { Name = "Other", Slug = "other-co2", Type = "org" });
         await _membershipRepo.AddAsync(second.Id, ownerId, "owner");
 
@@ -476,8 +476,9 @@ public class OrgEndpointHandlerTests
             _confirmation, _publisher, _statusCache, _resolver, _bus, Principal(ownerId), ctx, confirm: token.Token);
         (await ExecuteAndGetStatus(phase2)).Should().Be(StatusCodes.Status202Accepted);
 
-        // Nobody can reach the org any more.
-        (await _db.TenantMemberships.AsNoTracking().CountAsync(m => m.TenantId == tenantId)).Should().Be(0);
+        // Memberships stay until the workflow's relationship cleanup, so an
+        // operator cancel during the cooling-off leaves a working org.
+        (await _db.TenantMemberships.AsNoTracking().CountAsync(m => m.TenantId == tenantId)).Should().Be(2);
 
         // Queued for DeleteTenantWorkflow: 'deleting' + DeleteRequestedAt, not soft-deleted
         // (the delete trigger skips soft-deleted rows; the workflow's terminal soft-deletes).
@@ -497,6 +498,15 @@ public class OrgEndpointHandlerTests
             .Where(e => e.TenantId == tenantId).Select(e => e.Type).ToListAsync();
         events.Should().Contain("TENANT.DELETE.REQUESTED");
         events.Should().NotContain("TENANT.PURGED.SUCCESS", "the purge has not happened yet");
+
+        // A second confirmed request while the first is pending is refused.
+        var again = await OrgEndpoints.DeleteOrg(
+            tenantId, _db, _tenantRepo, _membershipRepo, _inviteRepo, _userRepo,
+            _confirmation, _publisher, _statusCache, _resolver, _bus, Principal(ownerId), ctx,
+            confirm: _confirmation.Generate(tenantId, ownerId).Token);
+        (await ExecuteAndGetStatus(again)).Should().Be(StatusCodes.Status409Conflict);
+        (await _db.PlatformEvents.CountAsync(e => e.TenantId == tenantId && e.Type == "TENANT.DELETE.REQUESTED"))
+            .Should().Be(1);
     }
 
     [Test]

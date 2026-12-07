@@ -19,7 +19,7 @@ import { RagManagementService } from './services/RagManagementService.js';
 import { McpManagementService } from './services/McpManagementService.js';
 import { ContextTestingService } from './services/ContextTestingService.js';
 import { AnalyticsService } from './services/AnalyticsService.js';
-import { buildIntelligenceBundleFromEnv } from './env-composition.js';
+import { buildIntelligenceBundleFromEnv, hasVectorStoreEnv } from './env-composition.js';
 import type { IntelligenceServicesBundle } from './types.js';
 
 export interface BuildServerOptions {
@@ -35,6 +35,12 @@ export interface BuildServerOptions {
    * `startServer` always sets it and refuses to boot without one.
    */
   serviceToken?: string;
+  /**
+   * True when a vector store is configured in env. Then a collection delete
+   * with no live store answers 503 (the store failed to start), so a tenant
+   * purge fails instead of reporting success while the data stays.
+   */
+  vectorStoreExpected?: boolean;
 }
 
 /** Minimum length of INTELLIGENCE_SERVICE_TOKEN; shorter values refuse to boot. */
@@ -98,7 +104,11 @@ function buildServices(bundle?: IntelligenceServicesBundle): RegisteredServices 
  * Register the 30 KB HTTP routes on a Fastify instance.
  * Exported so tests can build a server with custom mocks.
  */
-export function registerKbRoutes(app: FastifyInstance, services: RegisteredServices): void {
+export function registerKbRoutes(
+  app: FastifyInstance,
+  services: RegisteredServices,
+  opts: { vectorStoreExpected?: boolean } = {},
+): void {
   // ── Health ──
   app.get('/health', async () => ({ status: 'ok' }));
 
@@ -147,8 +157,11 @@ export function registerKbRoutes(app: FastifyInstance, services: RegisteredServi
     return services.vectorDb.delete(body);
   });
   app.get('/kb/vector-db/collections', async () => services.vectorDb.listCollections());
-  app.delete('/kb/vector-db/collections/:name', async (req) => {
+  app.delete('/kb/vector-db/collections/:name', async (req, reply) => {
     const { name } = req.params as { name: string };
+    if (opts.vectorStoreExpected && !services.vectorDb.hasStore()) {
+      return reply.status(503).send({ error: 'vector_store_unavailable' });
+    }
     return services.vectorDb.deleteCollection(name);
   });
   app.get('/kb/vector-db/stats', async () => services.vectorDb.getStats());
@@ -242,7 +255,7 @@ export async function buildServer(opts: BuildServerOptions = {}): Promise<Fastif
   if (opts.serviceToken !== undefined) {
     registerServiceAuth(app, opts.serviceToken);
   }
-  registerKbRoutes(app, services);
+  registerKbRoutes(app, services, { vectorStoreExpected: opts.vectorStoreExpected ?? false });
   return app;
 }
 
@@ -271,7 +284,7 @@ export async function startServer(opts: {
       services = {};
     }
   }
-  const app = await buildServer({ services, serviceToken });
+  const app = await buildServer({ services, serviceToken, vectorStoreExpected: hasVectorStoreEnv() });
   const port = opts.port ?? Number.parseInt(process.env['INTELLIGENCE_PORT'] ?? '4100', 10);
   const host = opts.host ?? process.env['INTELLIGENCE_HOST'] ?? '0.0.0.0';
   await app.listen({ port, host });

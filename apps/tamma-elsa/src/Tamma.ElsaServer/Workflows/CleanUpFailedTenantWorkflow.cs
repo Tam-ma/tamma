@@ -173,6 +173,34 @@ public class CleanUpFailedTenantWorkflow : WorkflowBase
             TenantId = new Input<Guid>(ctx => tenantId.Get(ctx)),
         };
 
+        // ── Steps 3a–3d (GDPR audit B5): same purge as DeleteTenantWorkflow ──
+        // A quarantined delete recovered from here must not skip the data
+        // outside the schema.
+        var purgeElsaHistory = new PurgeTenantElsaHistoryActivity
+        {
+            Id = "PurgeTenantElsaHistoryForCleanup",
+            Name = "Purge Tenant Elsa History",
+            TenantId = new Input<Guid>(ctx => tenantId.Get(ctx)),
+        };
+        var purgeCpEvents = new PurgeTenantControlPlaneEventsActivity
+        {
+            Id = "PurgeTenantControlPlaneEventsForCleanup",
+            Name = "Purge Tenant Control-Plane Events",
+            TenantId = new Input<Guid>(ctx => tenantId.Get(ctx)),
+        };
+        var deleteVectors = new DeleteTenantVectorCollectionActivity
+        {
+            Id = "DeleteTenantVectorCollectionForCleanup",
+            Name = "Delete Tenant Vector Collection",
+            TenantId = new Input<Guid>(ctx => tenantId.Get(ctx)),
+        };
+        var cleanupRelationships = new CleanupTenantRelationshipsActivity
+        {
+            Id = "CleanupTenantRelationshipsForCleanup",
+            Name = "Cleanup Tenant Relationships",
+            TenantId = new Input<Guid>(ctx => tenantId.Get(ctx)),
+        };
+
         // ── Step 4: soft-delete the CP row ───────────────────────────
         var softDelete = new SoftDeleteTenantRowActivity
         {
@@ -200,6 +228,10 @@ public class CleanUpFailedTenantWorkflow : WorkflowBase
                 evictPool,
                 dropSchema,
                 dropRole,
+                purgeElsaHistory,
+                purgeCpEvents,
+                deleteVectors,
+                cleanupRelationships,
                 softDelete,
                 terminal,
             },
