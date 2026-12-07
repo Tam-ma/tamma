@@ -47,8 +47,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// </summary>
     public const string RunnerHttpClientName = "llm-provider";
 
-    /// <summary>The dial used when the tenant's dial cannot be read: below every level.</summary>
-    internal const int DialUnavailable = 0;
+    /// <summary>
+    /// The tool result for a call refused because the tenant's dial could not be read
+    /// (port of Tamma Desktop #595). Nothing about the call itself was judged.
+    /// </summary>
+    internal static string ComposeDialUnavailableMessage(string toolName) =>
+        $"Tool call refused: Tamma could not read this team's autonomy level just now, so '{toolName}' "
+        + "does not run on its own (fail closed). Continue without it.";
 
     private readonly IHttpClientFactory? _httpClientFactory;
     private readonly IConfiguration? _configuration;
@@ -432,13 +437,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         var activeRegistry = registryOverride ?? _toolRegistry;
 
         // Port of Tamma Desktop #595: this loop's tool calls are decided under the tenant's
-        // own dial, read once here (the gate is sync and never reads a database). A dial that
-        // cannot be read is below every level, so nothing runs automatically (fail closed).
+        // own dial, read once, at the loop's first tool call (the gate is sync and never
+        // reads a database; a loop with no tool call reads nothing). A dial that cannot be
+        // read refuses every call of the loop: no grant, no remembered answer and no ask
+        // (fail closed, as the runner channel does).
         int? loopDial = null;
-        if (_dialSource is not null)
-        {
-            loopDial = await _dialSource.ResolveAsync(cancellationToken).ConfigureAwait(false) ?? DialUnavailable;
-        }
+        var dialRead = false;
+        var dialUnavailable = false;
 
         var httpClient = _httpClientFactory?.CreateClient(RunnerHttpClientName)
                        ?? new HttpClient();
@@ -645,6 +650,34 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                 }
 
                 var gateWatch = System.Diagnostics.Stopwatch.StartNew();
+                if (_dialSource is not null && !dialRead)
+                {
+                    dialRead = true;
+                    try
+                    {
+                        loopDial = await _dialSource.ResolveAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger?.LogError(ex,
+                            "The tenant's autonomy dial could not be read: WorkflowInstanceId={WorkflowInstanceId}; this loop's tool calls are refused",
+                            workflowInstanceId);
+                    }
+                    dialUnavailable = loopDial is null;
+                }
+                if (dialUnavailable)
+                {
+                    rejectedToolCalls[tc.Id] = ComposeDialUnavailableMessage(tc.ToolName);
+                    Timed(tc, "failed", gateWatch);
+                    _logger?.LogWarning(
+                        "Tool call refused: the tenant's dial could not be read: WorkflowInstanceId={WorkflowInstanceId}, TurnNumber={TurnNumber}, ToolCallId={ToolCallId}, ToolName={ToolName}",
+                        workflowInstanceId, step, tc.Id, tc.ToolName);
+                    continue;
+                }
                 var gateDecision = loopDial is int dial
                     ? _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson, dial)
                     : _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson);

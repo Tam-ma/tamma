@@ -49,7 +49,7 @@ Levels are assigned in **zones** at 5-point steps, so related actions cluster. R
 
 At the shipped dial of **70**, everything at or below 70 is automated and everything above needs a person. That is why a production deploy (90) stops for approval while opening a PR (35) does not.
 
-The dial is the tenant's own setting (its base acceptance rules); 70 is the shipped value until a tenant changes it. An agent's tool calls are decided under that setting too: the server's tool loop reads the tenant's dial once per loop, and the runner's asks over the [live channel](Runner-Channel) read it for each ask (port of Tamma Desktop #595, where some turns ran under a dial nobody set). Before this, tool calls were always decided at 70, whatever the tenant had set. If the tenant's dial cannot be read, no tool call runs on its own: the loop decides at 0, below every level, and the runner's ask fails closed.
+The dial is the tenant's own setting (its base acceptance rules); 70 is the shipped value until a tenant changes it. An agent's tool calls are decided under that setting too: the server's tool loop reads the tenant's dial once per loop, at its first tool call, and the runner's asks over the [live channel](Runner-Channel) read it for each ask (port of Tamma Desktop #595, where some turns ran under a dial nobody set). Before this, tool calls were always decided at 70, whatever the tenant had set. If the tenant's dial cannot be read, no tool call runs: each is refused with that reason, and no grant, remembered answer or ask stands in for the dial (`decidedBy: failed` in the turn's decision timings).
 
 ### A consequence worth knowing
 

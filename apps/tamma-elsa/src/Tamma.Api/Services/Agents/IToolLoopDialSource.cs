@@ -13,8 +13,9 @@ public interface IToolLoopDialSource
 {
     /// <summary>
     /// The ambient tenant's dial, the shipped dial when there is no tenant (nothing to read,
-    /// as <c>AutonomyGateService</c> does), or <c>null</c> when the read failed. A caller
-    /// treats <c>null</c> as "decide nothing automatically" (fail closed).
+    /// as <c>AutonomyGateService</c> does), or <c>null</c> when the read failed (a database
+    /// timeout included). A caller treats <c>null</c> as "decide nothing automatically" (fail
+    /// closed): no grant, no remembered answer, no ask.
     /// </summary>
     Task<int?> ResolveAsync(CancellationToken ct);
 }
@@ -33,7 +34,7 @@ public sealed class TenantToolLoopDialSource(
             var resolved = await rules.ResolveBaseForTenantAsync(tenantId, ct).ConfigureAwait(false);
             return resolved.Rules.AutonomyLevel;
         }
-        catch (OperationCanceledException) { throw; }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex)
         {
             logger.LogError(ex,
