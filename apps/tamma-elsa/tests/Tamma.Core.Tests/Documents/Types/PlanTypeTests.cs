@@ -58,7 +58,20 @@ public class PlanTypeTests
         var r = Validate(PlanOf(60, new string('x', 1000)));
 
         var v = r.Violations.Should().ContainSingle(x => x.Code == PlanDocumentType.PlanTooLarge).Subject;
-        v.Message.Should().Contain("48 KiB").And.Contain("bytes");
+        using var doc = JsonDocument.Parse(PlanOf(60, new string('x', 1000)));
+        var size = DocumentSizeBound.CompactBytes(doc.RootElement).ToString("N0", System.Globalization.CultureInfo.InvariantCulture);
+        v.Message.Should().Contain("48 KiB").And.Contain("49,152 bytes").And.Contain(size);
+    }
+
+    [Test]
+    public void The_bound_is_exactly_48_KiB()
+    {
+        // {"a":"…"} is 8 bytes around the string.
+        using var at = JsonDocument.Parse($$"""{"a":"{{new string('x', 49_144)}}"}""");
+        using var over = JsonDocument.Parse($$"""{"a":"{{new string('x', 49_145)}}"}""");
+        DocumentSizeBound.CompactBytes(at.RootElement).Should().Be(49_152);
+        DocumentSizeBound.Check(at.RootElement, "X", "plan").Should().BeNull();
+        DocumentSizeBound.Check(over.RootElement, "X", "plan").Should().NotBeNull();
     }
 
     [Test]
@@ -66,7 +79,8 @@ public class PlanTypeTests
     {
         // About 40 KiB compact; indented it is well over 48 KiB.
         var compact = PlanOf(40, new string('x', 900));
-        var pretty = JsonSerializer.Serialize(JsonDocument.Parse(compact).RootElement,
+        using var parsed = JsonDocument.Parse(compact);
+        var pretty = JsonSerializer.Serialize(parsed.RootElement,
             new JsonSerializerOptions { WriteIndented = true }).Replace("\n", "\n" + new string(' ', 200));
         System.Text.Encoding.UTF8.GetByteCount(pretty).Should().BeGreaterThan(DocumentSizeBound.MaxPromptDocumentBytes);
 
@@ -74,13 +88,22 @@ public class PlanTypeTests
     }
 
     [Test]
-    public void The_bound_counts_bytes_not_characters()
+    public void The_bound_measures_the_plan_as_later_steps_get_it()
     {
-        // 30 tasks × 600 three-byte characters: about 19k characters, about 55 KiB.
-        var json = PlanOf(30, new string('€', 600));
-        json.Length.Should().BeLessThan(DocumentSizeBound.MaxPromptDocumentBytes);
+        // Review of #677: the stored and forwarded plan is written with DocumentJson.Options,
+        // which escapes non-ASCII and HTML-sensitive characters as \uXXXX (6 bytes each).
+        // 10,000 '€' is about 30 KiB of UTF-8 but about 60 KiB as later steps get it.
+        var euros = PlanOf(1, new string('€', 10_000));
+        System.Text.Encoding.UTF8.GetByteCount(euros).Should().BeLessThan(DocumentSizeBound.MaxPromptDocumentBytes);
+        Codes(Validate(euros)).Should().Contain(PlanDocumentType.PlanTooLarge);
 
-        Codes(Validate(json)).Should().Contain(PlanDocumentType.PlanTooLarge);
+        // The same holds for ASCII the encoder escapes: 10,000 '<' is about 60 KiB.
+        Codes(Validate(PlanOf(1, new string('<', 10_000)))).Should().Contain(PlanDocumentType.PlanTooLarge);
+
+        // And the size matches what the store writes.
+        using var doc = JsonDocument.Parse(euros);
+        DocumentSizeBound.CompactBytes(doc.RootElement)
+            .Should().Be(System.Text.Encoding.UTF8.GetByteCount(JsonSerializer.Serialize(doc.RootElement, Tamma.Core.Documents.DocumentJson.Options)));
     }
 
     [Test]
