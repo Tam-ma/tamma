@@ -3662,8 +3662,9 @@ app.MapPost("/api/webhooks/{platform}", WebhookEndpoints.Receive)
 app.MapPost("/api/runner/channel/session", RunnerChannelEndpoints.OpenSession)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.RunnerChannelOpen.ToWire()))
     .RequireRateLimiting("GitHubWebhook");
-app.Map("/api/runner/channel", RunnerChannelEndpoints.Connect)
-    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.RunnerChannelOpen.ToWire()));
+// A WebSocket upgrade is a GET, so the socket is mapped as one: the governed step is the session
+// POST above, and the socket only accepts a run token that POST issued.
+app.MapGet("/api/runner/channel", RunnerChannelEndpoints.Connect);
 
 // ── Story 35-5 — Stripe billing webhook (signature-gated, no JWT) ──
 // The webhook route is anonymous at the app-auth layer (Stripe calls it) and gated
