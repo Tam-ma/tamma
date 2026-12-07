@@ -95,6 +95,8 @@ services:
         limits:
           cpus: "1.0"
           memory: 768M
+    environment:
+      IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}
     # No exposed ports — reachable via nginx-proxy only
 
   tamma-engine:
@@ -192,3 +194,5 @@ services:
 
   intelligence-server:
     logging: *journald-logging
+    environment:
+      INTELLIGENCE_SERVICE_TOKEN: ${INTELLIGENCE_SERVICE_TOKEN:?INTELLIGENCE_SERVICE_TOKEN is required (render-prod-env.sh derives it)}

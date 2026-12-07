@@ -36,6 +36,7 @@ describe('startServer — degrades to not_configured when a configured store is 
     // A configured store (so buildIntelligenceBundleFromEnv attempts init) with
     // no embedder key (default openai → undefined embedder, irrelevant here).
     vi.stubEnv('CHROMADB_URL', 'http://black-hole.invalid:8000');
+    vi.stubEnv('INTELLIGENCE_SERVICE_TOKEN', 'startup-test-token-0123456789');
     warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
   });
 
@@ -51,7 +52,11 @@ describe('startServer — degrades to not_configured when a configured store is 
       const health = await app.inject({ method: 'GET', url: '/health' });
       expect(health.json()).toEqual({ status: 'ok' });
 
-      const status = await app.inject({ method: 'GET', url: '/kb/vector-db/status' });
+      const status = await app.inject({
+        method: 'GET',
+        url: '/kb/vector-db/status',
+        headers: { authorization: 'Bearer startup-test-token-0123456789' },
+      });
       expect(status.json().status).toBe('not_configured');
 
       // The degrade path logged its warning rather than crashing.

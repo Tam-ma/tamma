@@ -2,6 +2,7 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Tamma.Api.Dtos.KnowledgeBase;
 using Tamma.Api.Services.KnowledgeBase;
+using Tamma.Data;
 
 namespace Tamma.Api.Endpoints;
 
@@ -15,6 +16,14 @@ namespace Tamma.Api.Endpoints;
 /// verbatim to the caller. This keeps Program.cs wiring unchanged — the only
 /// edit needed on the parent side is calling <c>AddKnowledgeBaseServices()</c>
 /// (see the extension class of the same name).
+/// </para>
+///
+/// <para>
+/// Tenant isolation: the vector search/upsert/delete handlers replace the
+/// caller's collection with <see cref="KbTenantCollection.For"/> of the
+/// verified tenant. Every other route reads or changes the sidecar's shared
+/// state (one index, one RAG pipeline, one MCP pool, cross-collection
+/// stats), so Program.cs limits them to platform admins.
 /// </para>
 /// </summary>
 public static class KbEndpoints
@@ -62,21 +71,42 @@ public static class KbEndpoints
 
     public static async Task<IResult> SearchVectors(
         [FromServices] IIntelligenceHttpClient client,
+        [FromServices] ITenantContext tenant,
         [FromBody] VectorSearchRequest body,
         CancellationToken ct)
-        => Results.Ok(await client.SearchVectorsAsync(body, ct));
+    {
+        if (tenant.TenantId is not Guid tenantId || tenantId == Guid.Empty) return NoTenant();
+        return Results.Ok(await client.SearchVectorsAsync(
+            body with { Collection = KbTenantCollection.For(tenantId) }, ct));
+    }
 
     public static async Task<IResult> UpsertVectors(
         [FromServices] IIntelligenceHttpClient client,
+        [FromServices] ITenantContext tenant,
         [FromBody] VectorUpsertRequest body,
         CancellationToken ct)
-        => Results.Ok(await client.UpsertVectorsAsync(body, ct));
+    {
+        if (tenant.TenantId is not Guid tenantId || tenantId == Guid.Empty) return NoTenant();
+        return Results.Ok(await client.UpsertVectorsAsync(
+            body with { Collection = KbTenantCollection.For(tenantId) }, ct));
+    }
 
     public static async Task<IResult> DeleteVectors(
         [FromServices] IIntelligenceHttpClient client,
+        [FromServices] ITenantContext tenant,
         [FromBody] VectorDeleteRequest body,
         CancellationToken ct)
-        => Results.Ok(await client.DeleteVectorsAsync(body, ct));
+    {
+        if (tenant.TenantId is not Guid tenantId || tenantId == Guid.Empty) return NoTenant();
+        return Results.Ok(await client.DeleteVectorsAsync(
+            body with { Collection = KbTenantCollection.For(tenantId) }, ct));
+    }
+
+    private static IResult NoTenant()
+        => Results.Problem(
+            title: "No active organization",
+            detail: "Knowledge-base vectors are scoped to an organization; sign in to one first.",
+            statusCode: StatusCodes.Status403Forbidden);
 
     public static async Task<IResult> GetVectorCollections(
         [FromServices] IIntelligenceHttpClient client,

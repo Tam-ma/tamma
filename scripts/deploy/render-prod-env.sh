@@ -56,9 +56,16 @@ FIXED=(
   "TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev"
 )
 
+# Derived from the secrets above, so no extra GitHub secret is needed.
+#   INTELLIGENCE_SERVICE_TOKEN: the shared secret the API sends to the
+#   intelligence sidecar (HMAC-SHA256 of a fixed label under JWT_SECRET).
+DERIVED=(
+  INTELLIGENCE_SERVICE_TOKEN
+)
+
 case "${1:-}" in
   --keys)
-    printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}"
+    printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}" "${DERIVED[@]}"
     for kv in "${FIXED[@]}"; do printf '%s\n' "${kv%%=*}"; done
     exit 0
     ;;
@@ -126,9 +133,16 @@ if [ "${#errors[@]}" -gt 0 ]; then
   exit 1
 fi
 
+INTELLIGENCE_SERVICE_TOKEN=$(printf '%s' 'tamma-intelligence-server-v1' \
+  | openssl dgst -sha256 -hmac "$JWT_SECRET" -r | cut -d' ' -f1)
+if ! [[ "$INTELLIGENCE_SERVICE_TOKEN" =~ ^[0-9a-f]{64}$ ]]; then
+  echo "::error::could not derive INTELLIGENCE_SERVICE_TOKEN" >&2
+  exit 1
+fi
+
 umask 077
 {
-  for k in "${REQUIRED[@]}" "${OPTIONAL[@]}"; do
+  for k in "${REQUIRED[@]}" "${OPTIONAL[@]}" "${DERIVED[@]}"; do
     printf '%s=%s\n' "$k" "${!k:-}"
   done
   printf '%s\n' "${FIXED[@]}"

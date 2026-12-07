@@ -9,6 +9,10 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
+using Microsoft.AspNetCore.Http.HttpResults;
+using Microsoft.AspNetCore.Http;
+using Tamma.Api.Dtos.KnowledgeBase;
+using Tamma.Api.Endpoints;
 using Tamma.Api.Extensions;
 using Tamma.Api.Services.KnowledgeBase;
 
@@ -30,6 +34,9 @@ public class KbEndpointsIntegrationTests
     private WebApplicationFactory<Program> _factory = null!;
     private HttpClient _client = null!;
     private SharedSidecarHandler _handler = null!;
+    private HttpClient _memberClient = null!;
+    private Guid _tenantId;
+    private const string ServiceToken = "kb-test-service-token-0123456789";
 
     [SetUp]
     public async Task SetUp()
@@ -47,6 +54,7 @@ public class KbEndpointsIntegrationTests
                     .AddInMemoryCollection(new Dictionary<string, string?>
                     {
                         ["IntelligenceServer:Url"] = "http://intelligence-server:4100",
+                        ["IntelligenceServer:ServiceToken"] = ServiceToken,
                     })
                     .Build();
                 s.AddKnowledgeBaseServices(config);
@@ -59,13 +67,22 @@ public class KbEndpointsIntegrationTests
                     .ConfigurePrimaryHttpMessageHandler(() => _handler);
             }));
 
+        _tenantId = Guid.NewGuid();
+        // Shared sidecar routes are platform-admin only; the platform admin
+        // still works inside an organization it belongs to.
         _client = _factory.CreateClient();
-        _client.DefaultRequestHeaders.Authorization = new("Bearer", await TenantTestSession.TokenAsync(_factory.Services, Guid.NewGuid()));
+        _client.DefaultRequestHeaders.Authorization = new("Bearer",
+            await TenantTestSession.TokenAsync(_factory.Services, _tenantId, platformRole: "platform_admin"));
+        // An organization owner who is not a platform admin.
+        _memberClient = _factory.CreateClient();
+        _memberClient.DefaultRequestHeaders.Authorization = new("Bearer",
+            await TenantTestSession.TokenAsync(_factory.Services, _tenantId));
     }
 
     [TearDown]
     public void TearDown()
     {
+        _memberClient.Dispose();
         _client.Dispose();
         _factory.Dispose();
         _handler.Dispose();
@@ -190,6 +207,101 @@ public class KbEndpointsIntegrationTests
         _handler.LastUri!.Query.Should().Contain("end=");
     }
 
+    // ── Tenant isolation (GDPR audit B7) ─────────────────────────────────
+
+    [Test]
+    public async Task VectorRoutes_IgnoreCallerCollection_AndUseTheTenantCollection()
+    {
+        var expected = $"\"collection\":\"tenant_{_tenantId:N}\"";
+
+        (await _memberClient.PostAsJsonAsync("/api/kb/vector-db/search",
+            new { collection = "tenant_someoneelse", query = "q" })).StatusCode.Should().Be(HttpStatusCode.OK);
+        _handler.LastBody.Should().Contain(expected).And.NotContain("someoneelse");
+
+        (await _memberClient.PostAsJsonAsync("/api/kb/vector-db/upsert",
+            new { collection = "tenant_someoneelse", documents = Array.Empty<object>() })).StatusCode.Should().Be(HttpStatusCode.OK);
+        _handler.LastBody.Should().Contain(expected).And.NotContain("someoneelse");
+
+        using var del = new HttpRequestMessage(HttpMethod.Delete, "/api/kb/vector-db/delete")
+        {
+            Content = JsonBody(new { collection = "tenant_someoneelse", ids = new[] { "a" } }),
+        };
+        (await _memberClient.SendAsync(del)).StatusCode.Should().Be(HttpStatusCode.OK);
+        _handler.LastBody.Should().Contain(expected).And.NotContain("someoneelse");
+    }
+
+    [Test]
+    public async Task SidecarCalls_CarryTheServiceToken()
+    {
+        await _memberClient.PostAsJsonAsync("/api/kb/vector-db/search", new { collection = "c", query = "q" });
+
+        _handler.LastAuthorization.Should().Be($"Bearer {ServiceToken}");
+    }
+
+    private static readonly (string Verb, string Path)[] SharedRoutes =
+    {
+        ("GET", "/api/kb/index/status"), ("POST", "/api/kb/index/trigger"), ("GET", "/api/kb/index/config"),
+        ("PUT", "/api/kb/index/config"), ("GET", "/api/kb/index/stats"), ("DELETE", "/api/kb/index"),
+        ("GET", "/api/kb/vector-db/status"), ("GET", "/api/kb/vector-db/collections"), ("GET", "/api/kb/vector-db/stats"),
+        ("GET", "/api/kb/rag/config"), ("PUT", "/api/kb/rag/config"), ("POST", "/api/kb/rag/query"), ("GET", "/api/kb/rag/metrics"),
+        ("GET", "/api/kb/mcp/servers"), ("GET", "/api/kb/mcp/servers/github"), ("POST", "/api/kb/mcp/servers/github/start"),
+        ("POST", "/api/kb/mcp/servers/github/stop"), ("GET", "/api/kb/mcp/config"), ("PUT", "/api/kb/mcp/config"),
+        ("GET", "/api/kb/context/history"), ("POST", "/api/kb/context/feedback"), ("GET", "/api/kb/context/config"),
+        ("GET", "/api/kb/analytics"), ("GET", "/api/kb/analytics/usage"), ("GET", "/api/kb/analytics/costs"),
+    };
+
+    [Test]
+    public async Task EverySharedSidecarRoute_IsForbidden_ToOrganizationMembers()
+    {
+        SharedRoutes.Should().HaveCount(25, "28 KB routes minus the 3 tenant-scoped vector routes");
+        foreach (var (verb, path) in SharedRoutes)
+        {
+            _handler.Reset();
+            using var req = new HttpRequestMessage(new HttpMethod(verb), path);
+            if (verb is "POST" or "PUT") req.Content = JsonBody(new { query = "q", requestId = "r", helpful = true });
+
+            var resp = await _memberClient.SendAsync(req);
+
+            resp.StatusCode.Should().Be(HttpStatusCode.Forbidden, because: $"{verb} {path} is platform-admin only");
+            _handler.LastPath.Should().BeNull($"a forbidden {verb} {path} must never reach the sidecar");
+        }
+    }
+
+    [Test]
+    public async Task VectorRoutes_WithoutATenant_Return403_AndNeverReachTheSidecar()
+    {
+        var noTenant = new NoTenantContext();
+        var calls = new Moq.Mock<IIntelligenceHttpClient>(Moq.MockBehavior.Strict);
+
+        var search = await KbEndpoints.SearchVectors(calls.Object, noTenant, new("c", "q", null), CancellationToken.None);
+        var upsert = await KbEndpoints.UpsertVectors(calls.Object, noTenant, new("c", Array.Empty<VectorDocument>()), CancellationToken.None);
+        var delete = await KbEndpoints.DeleteVectors(calls.Object, noTenant, new("c", Array.Empty<string>()), CancellationToken.None);
+
+        foreach (var r in new[] { search, upsert, delete })
+            r.Should().BeAssignableTo<IStatusCodeHttpResult>().Which.StatusCode.Should().Be(403);
+        calls.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task SidecarRejectingTheToken_IsReturnedAsDegraded_NotPassedThrough()
+    {
+        _handler.Respond("/kb/vector-db/search", HttpStatusCode.Unauthorized, new { error = "unauthorized" });
+
+        var resp = await _memberClient.PostAsJsonAsync("/api/kb/vector-db/search", new { collection = "c", query = "q" });
+
+        resp.StatusCode.Should().Be(HttpStatusCode.OK);
+        var body = await resp.Content.ReadAsStringAsync();
+        body.Should().Contain("\"degraded\":true").And.NotContain("unauthorized");
+    }
+
+    private sealed class NoTenantContext : Tamma.Data.ITenantContext
+    {
+        public Guid? TenantId => null;
+        public void SetTenantId(Guid tenantId) { }
+        public void ClearTenantId() { }
+    }
+
+
     // ── Fault-tolerance: sidecar outage ──────────────────────────────────
 
     [Test]
@@ -297,6 +409,7 @@ public class KbEndpointsIntegrationTests
         public Uri? LastUri { get; private set; }
         public string? LastPath { get; private set; }
         public string? LastBody { get; private set; }
+        public string? LastAuthorization { get; private set; }
 
         public void Respond(string path, HttpStatusCode status, object payload)
         {
@@ -315,6 +428,7 @@ public class KbEndpointsIntegrationTests
             LastUri = null;
             LastPath = null;
             LastBody = null;
+            LastAuthorization = null;
         }
 
         protected override async Task<HttpResponseMessage> SendAsync(
@@ -323,6 +437,7 @@ public class KbEndpointsIntegrationTests
         {
             LastUri = request.RequestUri;
             LastPath = request.RequestUri!.AbsolutePath;
+            LastAuthorization = request.Headers.Authorization?.ToString();
             LastBody = request.Content is null
                 ? null
                 : await request.Content.ReadAsStringAsync(cancellationToken);
