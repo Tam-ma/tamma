@@ -498,7 +498,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             && TryAskAboutMissingTool(context, request, result, readable ? monitorResult.WorkflowRunId : null))
             return true;
         if (!result.Success && result.FailureKind == AgentFailureKinds.WaitingOnPerson
-            && TryParkOnAgentQuestion(context, request, result, readable ? monitorResult.WorkflowRunId : null))
+            && await TryParkOnAgentQuestionAsync(context, request, result, readable ? monitorResult.WorkflowRunId : null))
             return true;
 
         SetResult(context, result);
@@ -799,7 +799,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     /// and the reply in <c>note</c>, or stop). Every question is asked. Returns false when the
     /// stop holds no question (the usual <c>Received</c> failure path).
     /// </summary>
-    private bool TryParkOnAgentQuestion(
+    private async ValueTask<bool> TryParkOnAgentQuestionAsync(
         ActivityExecutionContext context, AgentExecutionRequest request, AgentExecutionResult result, long? runId)
     {
         if (!AgentQuestion.TryRead(result.ErrorMessage, out var question)) return false;
@@ -825,8 +825,35 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["choices"] = new[] { AgentQuestion.Reply, AgentQuestion.Stop },
             ["rerunBookmark"] = rerunBookmark,
             ["agentProvider"] = request.AgentProvider,
+            // The chat leaves out a question whose workflow has ended (cancelled, failed).
+            ["workflowInstanceId"] = context.WorkflowExecutionContext.Id,
         });
+        // Saved before the person can see the question: the chat finds it on the stream.
+        await EventPersistenceMiddleware.DrainAsync(context);
+        await SendQuestionToOrchestratorAsync(context, question);
         return true;
+    }
+
+    /// <summary>
+    /// The question goes to the tenant's Orchestrator (<see cref="AgentQuestionAsked"/>), which
+    /// routes it to a person in the main chat. Best effort: the publisher never throws, and the
+    /// wait and its Asked event stand either way (the person can still answer through
+    /// <c>POST /api/adl/agent-run/rerun</c>).
+    /// </summary>
+    private async ValueTask SendQuestionToOrchestratorAsync(ActivityExecutionContext context, string question)
+    {
+        var publisher = context.GetService<IEngineChannelPublisher>();
+        if (publisher is null || DocumentEvents.ParseTenantId(TenantId.GetOrDefault(context)) is not Guid tenant || tenant == Guid.Empty)
+        {
+            _logger?.LogWarning("The agent's question for session {SessionId} was not sent to the Orchestrator: no channel publisher or tenant",
+                SessionId.Get(context));
+            return;
+        }
+        var message = new Tamma.Core.Documents.Channels.AgentQuestionAsked(
+            Repository.Get(context), BranchName.Get(context), SessionId.Get(context), IssueNumber.Get(context), question);
+        await publisher.PublishAsync(new Tamma.Core.Documents.Channels.ChannelEnvelope(
+            Tamma.Core.Documents.UuidV7.NewGuid(), tenant, Tamma.Core.Documents.Channels.ChannelAudience.Orchestrator, null, message, DateTimeOffset.UtcNow),
+            context.CancellationToken);
     }
 
     /// <summary>The wait for the person's answer: the re-run bookmark, with no deadline.</summary>
