@@ -2645,6 +2645,9 @@ orgs.MapPost("/{tenantId:guid}/invites/{inviteId:guid}/resend", OrgEndpoints.Res
 // Story 18-7: tenant-scoped audit log read for tenant admins.
 orgs.MapGet("/{tenantId:guid}/audit", OrgEndpoints.ListTenantAudit)
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
+// Issue #439: API-key rate-limit violation counts per key (tenant_admin+).
+orgs.MapGet("/{tenantId:guid}/audit/rate-limit-violations", RateLimitViolationEndpoints.GetTenantViolations)
+    .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
 // Story 37-2 (AC8): tenant-scoped audit hash-chain verification (tenant_admin+).
 orgs.MapGet("/{tenantId:guid}/audit/verify", OrgEndpoints.VerifyTenantAudit)
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();

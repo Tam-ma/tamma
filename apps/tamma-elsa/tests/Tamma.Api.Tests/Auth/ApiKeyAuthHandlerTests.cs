@@ -31,6 +31,7 @@ public class ApiKeyAuthHandlerTests
     private Mock<IInstallationRepository> _instRepo = null!;
     private Mock<ITenantRepository> _tenantRepo = null!;
     private Mock<ITenantConnectionResolver> _resolver = null!;
+    private Action<IServiceCollection>? _configureServices;
 
     [SetUp]
     public void SetUp()
@@ -45,6 +46,7 @@ public class ApiKeyAuthHandlerTests
         _instRepo = new Mock<IInstallationRepository>(MockBehavior.Loose);
         _tenantRepo = new Mock<ITenantRepository>(MockBehavior.Loose);
         _resolver = new Mock<ITenantConnectionResolver>(MockBehavior.Loose);
+        _configureServices = null;
     }
 
     // ── Test infrastructure ──────────────────────────────────────────
@@ -60,6 +62,7 @@ public class ApiKeyAuthHandlerTests
         services.AddSingleton(_instRepo.Object);
         services.AddSingleton(_tenantRepo.Object);
         services.AddSingleton(_resolver.Object);
+        _configureServices?.Invoke(services);
 
         var sp = services.BuildServiceProvider();
 
@@ -738,6 +741,68 @@ public class ApiKeyAuthHandlerTests
 
         result.Succeeded.Should().BeFalse();
         result.Failure!.Message.Should().Be("Invalid X-Tenant-Id");
+    }
+
+    // ── Issue #439: rate-limit violation event ───────────────────────
+
+    [Test]
+    public async Task RateLimitedKey_EmitsRateLimitedEvent_WithKeyIdOnly()
+    {
+        var rawKey = ApiKeyPrefixGenerator.GenerateUserKey();
+        var tenantId = Guid.NewGuid();
+        var apiKey = BuildKey(scope: "user", tenantId: tenantId, keyPrefix: "tamma_sk_u_abcdefgh");
+        SeedKeyLookup(rawKey, apiKey);
+
+        var limiter = new Mock<Tamma.Api.Services.RateLimit.IApiKeyRateLimiter>();
+        limiter.Setup(l => l.IsLimited(apiKey.Id, It.IsAny<int?>())).Returns(true);
+        var emitted = new List<Tamma.Api.Services.Audit.SensitiveAction>();
+        var emitter = new Mock<Tamma.Api.Services.Audit.ISensitiveActionEmitter>();
+        emitter.Setup(e => e.EmitAsync(It.IsAny<Tamma.Api.Services.Audit.SensitiveAction>(), It.IsAny<CancellationToken>()))
+            .Callback<Tamma.Api.Services.Audit.SensitiveAction, CancellationToken>((a, _) => emitted.Add(a))
+            .Returns(Task.CompletedTask);
+        _configureServices = s =>
+        {
+            s.AddSingleton(limiter.Object);
+            s.AddSingleton(emitter.Object);
+        };
+
+        var (result, _) = await RunAsync($"Bearer {rawKey}");
+
+        result.Succeeded.Should().BeFalse();
+        result.Failure!.Message.Should().Be("API key rate limit exceeded");
+        var evt = emitted.Should().ContainSingle().Subject;
+        evt.Type.Should().Be(Tamma.Core.Audit.SensitiveActionCatalog.ApiKeyRateLimited);
+        evt.Type.Should().Be("AUTH.APIKEY.RATE_LIMITED");
+        evt.TenantId.Should().Be(tenantId);
+        evt.Tags["apiKeyId"].Should().Be(apiKey.Id.ToString("D"));
+        evt.Tags["apiKeyPrefix"].Should().Be("tamma_sk_u_a");
+        var everything = string.Join("|", evt.Tags.Values) + "|" + string.Join("|", evt.Data.Values);
+        everything.Should().NotContain(rawKey, "the raw key must never be in the event");
+        everything.Should().NotContain(apiKey.KeyHash, "the key hash must never be in the event");
+        limiter.Verify(l => l.Record(It.IsAny<Guid>()), Times.Never);
+    }
+
+    [Test]
+    public async Task RateLimitedKey_EmitterThrows_RefusalStands()
+    {
+        var rawKey = ApiKeyPrefixGenerator.GenerateUserKey();
+        var apiKey = BuildKey(scope: "user");
+        SeedKeyLookup(rawKey, apiKey);
+        var limiter = new Mock<Tamma.Api.Services.RateLimit.IApiKeyRateLimiter>();
+        limiter.Setup(l => l.IsLimited(apiKey.Id, It.IsAny<int?>())).Returns(true);
+        var emitter = new Mock<Tamma.Api.Services.Audit.ISensitiveActionEmitter>();
+        emitter.Setup(e => e.EmitAsync(It.IsAny<Tamma.Api.Services.Audit.SensitiveAction>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("sink down"));
+        _configureServices = s =>
+        {
+            s.AddSingleton(limiter.Object);
+            s.AddSingleton(emitter.Object);
+        };
+
+        var (result, _) = await RunAsync($"Bearer {rawKey}");
+
+        result.Succeeded.Should().BeFalse();
+        result.Failure!.Message.Should().Be("API key rate limit exceeded");
     }
 
     // ── Helper that mirrors RunAsync but allows extra headers ────────

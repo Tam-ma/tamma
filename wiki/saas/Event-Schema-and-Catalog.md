@@ -1,6 +1,6 @@
 # Event Schema & Catalog (Epic 4 — Story 4-1)
 
-_Last updated: 2026-07-24._
+_Last updated: 2026-12-07._
 
 This page is the maintainable reference for Tamma's **DCB (Dynamic Consistency Boundary)** event schema and the catalog of event **types** the running system emits. It is the shipped answer to [Story 4-1: Event Schema Design](https://github.com/meywd/tamma/blob/main/docs/stories/epic-4/story-4-1/4-1-event-schema-design.md) — re-based on the **current C# stack**. The original brief sketched a TypeScript `BaseEvent`/`Emmett` design; production landed on a custom EF Core implementation. Where the two differ, this page describes what the code actually does and maps it back to the story's acceptance criteria in [§9](#9-acceptance-criteria--shipped-schema).
 
@@ -326,7 +326,7 @@ The generic document lifecycle (`produce → validate → review → revise → 
 
 | Catalog | Event types |
 |---|---|
-| `SensitiveActionCatalog` (compliance audit) | `AUTH.LOGIN.SUCCESS/FAILURE`, `AUTH.TOKEN.REFRESHED`, `AUTH.REFRESH_REUSE_DETECTED`, `AUTH.PASSWORD_RESET.SUCCESS`, `AUTH.APIKEY.USED`, `USER.LOGOUT_ALL.SUCCESS`, `USER.ORG_SWITCHED.SUCCESS`, `USER.ROLE_CHANGED.SUCCESS`, `IMPERSONATION.STARTED/ENDED`, `GDPR.DSAR.REQUESTED`, `DATA.EXPORTED.SUCCESS`, `TENANT.MEMBER_INVITED/MEMBER_JOINED/MEMBER_REMOVED/MEMBER_ROLE_CHANGED.SUCCESS`, `TENANT.OWNERSHIP_TRANSFERRED.SUCCESS`, `TENANT.CONNECTION_STRING_ROTATED.SUCCESS`, `TENANT.PURGED.SUCCESS`, `TENANT.MOVE.REQUESTED` |
+| `SensitiveActionCatalog` (compliance audit) | `AUTH.LOGIN.SUCCESS/FAILURE`, `AUTH.TOKEN.REFRESHED`, `AUTH.REFRESH_REUSE_DETECTED`, `AUTH.PASSWORD_RESET.SUCCESS`, `AUTH.APIKEY.USED`, `AUTH.APIKEY.RATE_LIMITED` (one per request refused by the per-key RPM limit; tags `apiKeyId`, `apiKeyPrefix`, `scope` — never the key; counted per key by `GET /api/v1/orgs/{tenantId}/audit/rate-limit-violations`), `USER.LOGOUT_ALL.SUCCESS`, `USER.ORG_SWITCHED.SUCCESS`, `USER.ROLE_CHANGED.SUCCESS`, `IMPERSONATION.STARTED/ENDED`, `GDPR.DSAR.REQUESTED`, `DATA.EXPORTED.SUCCESS`, `TENANT.MEMBER_INVITED/MEMBER_JOINED/MEMBER_REMOVED/MEMBER_ROLE_CHANGED.SUCCESS`, `TENANT.OWNERSHIP_TRANSFERRED.SUCCESS`, `TENANT.CONNECTION_STRING_ROTATED.SUCCESS`, `TENANT.PURGED.SUCCESS`, `TENANT.MOVE.REQUESTED` |
 | `AuditChainEventTypes` | `AUDIT.CHAIN.VERIFIED`, `AUDIT.CHAIN.TAMPER_DETECTED`, `AUDIT.CHAIN.CHECKPOINTED` |
 | `AuditQueryEventTypes` | `AUDIT.QUERIED` |
 | Secret access/rotation (inline) | `SECRET.READ/WRITE/REVEAL`, `SECRET.ROTATE.STARTED/SUCCESS/FAILED`, `SECRET.MIGRATED.SUCCESS/SKIPPED/FAILED`, `SECRET.VERSION.RETIRED/REVOKED`, and the `SECRET.ROTATION.*` saga family (`REQUESTED`, `STAGED`, `SWITCHED`, `ACTIVATED`, `RETIRE_SCHEDULED`, `RETIRED`, `COMPLETED`, `FAILED`, `REJECTED`, `PROBE.SUCCESS/FAILED`, `PUSH.SUCCESS/FAILED`, `POOL.DRAINED`, `COMPENSATION.STARTED/SUCCESS/FAILED`, `ROLLBACK.ROLE_DISABLED`, `CRANL.ENV_PUSHED/RELOAD_TRIGGERED/RATE_LIMIT_HIT`) |

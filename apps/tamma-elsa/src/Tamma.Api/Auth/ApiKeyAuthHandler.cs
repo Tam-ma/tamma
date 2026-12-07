@@ -551,6 +551,10 @@ public class ApiKeyAuthHandler(
             Logger.LogWarning(
                 "Auth failure: api-key rate limit exceeded keyId={KeyId} rpm={Rpm}",
                 apiKey.Id, rateLimitRpm);
+            // Tenant from the key only (prefix or row) — the X-Tenant-Id header
+            // is not yet membership-checked here, so it is not trusted.
+            await EmitApiKeyRateLimitedAsync(
+                apiKey, prefixedTenantId ?? apiKey.TenantId, rateLimitRpm, scope);
             return AuthenticateResult.Fail("API key rate limit exceeded");
         }
         rpmLimiter?.Record(apiKey.Id);
@@ -850,6 +854,57 @@ public class ApiKeyAuthHandler(
             // Best-effort — an audit emit failure must never fail authentication.
             Logger.LogWarning(ex,
                 "AUTH.APIKEY.USED emission failed keyId={KeyId}; auth is unaffected.",
+                apiKey.Id);
+        }
+    }
+
+    /// <summary>
+    /// Issue #439 — emit <c>AUTH.APIKEY.RATE_LIMITED</c> for a request refused
+    /// by the per-key RPM limiter. Platform-edge event carrying the key's tenant
+    /// when it has one. Key id + short display prefix only, never the key.
+    /// Bounded by a 2s timeout and never throws: the refusal stands either way.
+    /// </summary>
+    private async Task EmitApiKeyRateLimitedAsync(
+        ApiKey apiKey, Guid? tenantId, int? rateLimitRpm, IServiceScope scope)
+    {
+        try
+        {
+            var emitter = scope.ServiceProvider
+                .GetService<Tamma.Api.Services.Audit.ISensitiveActionEmitter>();
+            if (emitter is null) return;
+
+            var safePrefix = apiKey.KeyPrefix.Length > 12
+                ? apiKey.KeyPrefix[..12]
+                : apiKey.KeyPrefix;
+
+            var tags = new Dictionary<string, string?>
+            {
+                ["apiKeyId"] = apiKey.Id.ToString("D"),
+                ["apiKeyPrefix"] = safePrefix,
+                ["scope"] = apiKey.Scope,
+                ["source"] = "api-key",
+            };
+            var data = new Dictionary<string, object?>
+            {
+                ["apiKeyId"] = apiKey.Id.ToString("D"),
+                ["apiKeyPrefix"] = safePrefix,
+                ["scope"] = apiKey.Scope,
+                ["rateLimitRpm"] = rateLimitRpm,
+                ["path"] = LogSanitizer.Clean(Request.Path.Value),
+            };
+
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(Context.RequestAborted);
+            cts.CancelAfter(TimeSpan.FromSeconds(2));
+            await emitter.EmitAsync(
+                Tamma.Api.Services.Audit.SensitiveAction.ForPlatform(
+                    Tamma.Core.Audit.SensitiveActionCatalog.ApiKeyRateLimited,
+                    tenantId, actorUserId: null, tags, data),
+                cts.Token);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex,
+                "AUTH.APIKEY.RATE_LIMITED emission failed keyId={KeyId}; the refusal stands.",
                 apiKey.Id);
         }
     }

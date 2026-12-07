@@ -142,6 +142,11 @@ public static class SensitiveActionCatalog
     /// (<c>ApiKeyAuthHandler</c>), throttled to a heartbeat (never per-request).</summary>
     public const string ApiKeyUsed = "AUTH.APIKEY.USED";
 
+    /// <summary>A request was refused because its API key was over its per-key
+    /// RPM limit (<c>ApiKeyAuthHandler</c>). One event per refused request. Tags
+    /// carry the key id and short display prefix only — never the key.</summary>
+    public const string ApiKeyRateLimited = "AUTH.APIKEY.RATE_LIMITED";
+
     /// <summary>A GitHub identity was attached to an existing account whose email
     /// was already verified (<c>ProxyHeaderAuthMiddleware</c>).</summary>
     public const string GitHubIdentityLinked = "AUTH.GITHUB_IDENTITY_LINKED.SUCCESS";
@@ -292,6 +297,7 @@ public static class SensitiveActionCatalog
         Add(LoginFailure, AuditCategory.Auth, AuditSeverity.Notice, "CC6.1", "user", true);
         Add(TokenRefreshed, AuditCategory.Auth, AuditSeverity.Info, "CC6.1", "user", true);
         Add(ApiKeyUsed, AuditCategory.Auth, AuditSeverity.Info, "CC6.1", "api_key", true);
+        Add(ApiKeyRateLimited, AuditCategory.Auth, AuditSeverity.Notice, "CC6.1", "api_key", true);
         Add(GitHubIdentityLinked, AuditCategory.Auth, AuditSeverity.Notice, "CC6.1", "user", true);
         Add(AccountReclaimed, AuditCategory.Auth, AuditSeverity.Warning, "CC6.1", "user", true);
         Add(PasswordReset, AuditCategory.Auth, AuditSeverity.Warning, "CC6.1", "user", true);
