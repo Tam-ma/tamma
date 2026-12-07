@@ -8,6 +8,12 @@
 
 set -uo pipefail
 
+# collect-results.sh reads RUNNER_TEMP and TAMMA_* from the environment. The test
+# starts from none of them, so each case sees only what it sets, and a run inside
+# a live runner job never writes to that job's $RUNNER_TEMP.
+unset RUNNER_TEMP GH_TOKEN
+for v in $(env | sed -n 's/^\(TAMMA_[A-Za-z0-9_]*\)=.*/\1/p'); do unset "$v"; done
+
 HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 COLLECT="$(cd -- "${HERE}/../scripts" && pwd)/collect-results.sh"
 WORK="$(mktemp -d)"
@@ -21,6 +27,7 @@ if [ -z "$REAL_JQ" ]; then
   echo "jq is required"
   exit 1
 fi
+REAL_DATE="$(command -v date)"
 
 mkdir -p "${WORK}/bin" "${WORK}/run/.tamma"
 ARGV_LOG="${WORK}/jq-argv.log"
@@ -122,36 +129,33 @@ rm -f "${TAMMA_DIR}/failure-kind"
 # phases: each step's start mark becomes a duration; collect is added and lasts
 # until the result is written. No marks file -> null; a bad line -> null.
 # The script reads the clock twice: its collect mark, then the end. The test
-# fixes the clock with a date shim, so the durations are exact and a runner
-# clock that steps back cannot fail it.
+# fixes the clock with a date shim: the first millisecond reading is CLOCK_S
+# seconds, every later one is CLOCK_S seconds plus <step> ms. The durations are
+# then exact, and a runner clock that steps back cannot fail the test.
 PHASES="${WORK}/tamma-phases"
 CLOCK_S=1700000100
-mkdir -p "${WORK}/bin-clock" "${WORK}/bin-clock-back"
-cat > "${WORK}/bin-clock/date" <<CLOCK
+clock_shim() { # <dir> <step ms>
+  mkdir -p "$1"
+  cat > "$1/date" <<CLOCK
 #!/usr/bin/env bash
 case "\$1" in
-  +%s%3N) echo ${CLOCK_S}000 ;;
+  +%s%3N) if [ -f '${WORK}/clock-read' ]; then echo \$((${CLOCK_S}000 + $2)); else : > '${WORK}/clock-read'; echo ${CLOCK_S}000; fi ;;
   +%s) echo ${CLOCK_S} ;;
-  *) PATH="${PATH}" exec date "\$@" ;;
+  *) exec '${REAL_DATE}' "\$@" ;;
 esac
 CLOCK
-# A clock stepped back 1 ms between the two readings.
-cat > "${WORK}/bin-clock-back/date" <<CLOCK
-#!/usr/bin/env bash
-case "\$1" in
-  +%s%3N) if [ -f '${WORK}/clock-read' ]; then echo $((CLOCK_S * 1000 - 1)); else : > '${WORK}/clock-read'; echo ${CLOCK_S}000; fi ;;
-  +%s) echo ${CLOCK_S} ;;
-  *) PATH="${PATH}" exec date "\$@" ;;
-esac
-CLOCK
-chmod +x "${WORK}/bin-clock/date" "${WORK}/bin-clock-back/date"
+  chmod +x "$1/date"
+}
+clock_shim "${WORK}/bin-clock" 250
+clock_shim "${WORK}/bin-clock-back" -1 # stepped back 1 ms between the two readings
+rm -f "${WORK}/clock-read"
 printf 'setup %s000\nprepare %s000\nagent %s000\npush %s000\n' \
   "$((CLOCK_S - 100))" "$((CLOCK_S - 90))" "$((CLOCK_S - 60))" "$((CLOCK_S - 5))" > "$PHASES"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin-clock:${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (phases)"
 [ "$("$REAL_JQ" -c '[.phases[].phase]' "$RESULT")" = '["setup","prepare","agent","push","collect"]' ] \
   || fail "phases did not list setup, prepare, agent, push, collect: $("$REAL_JQ" -c '.phases' "$RESULT")"
-[ "$("$REAL_JQ" -c '[.phases[].ms]' "$RESULT")" = '[10000,30000,55000,5000,0]' ] \
+[ "$("$REAL_JQ" -c '[.phases[].ms]' "$RESULT")" = '[10000,30000,55000,5000,250]' ] \
   || fail "phase durations are wrong: $("$REAL_JQ" -c '.phases' "$RESULT")"
 # The clock stepped back between the collect mark and the end: phases null, the result complete.
 printf 'setup %s000\npush %s000\n' "$((CLOCK_S - 100))" "$((CLOCK_S - 5))" > "$PHASES"
