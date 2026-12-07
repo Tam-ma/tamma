@@ -29,6 +29,14 @@ namespace Tamma.Activities.Tests.Endpoints;
 [TestFixture]
 public class DesignResumeEndpointTests
 {
+    // Unit tests: a missing gate is answered at once (the endpoint's short wait for a gate
+    // about to be stored is covered by the lifecycle execution tests).
+    [SetUp]
+    public void NoGateWait() => DocumentDecisionResumeEndpoint.GateWait = TimeSpan.Zero;
+
+    [TearDown]
+    public void RestoreGateWait() => DocumentDecisionResumeEndpoint.GateWait = TimeSpan.FromSeconds(5);
+
     private Mock<IBookmarkStore> _bookmarks = null!;
     private Mock<IWorkflowRuntime> _runtime = null!;
     private Mock<IWorkflowClient> _client = null!;
