@@ -1050,6 +1050,7 @@ public class ManagedAgentTests
         // Review of #675: the workflow moved to ollama, which has no default; the role's Claude
         // model is not ollama's, so ollama counts as having no model and is refused.
         SetupResolve(Guid.NewGuid(), provider: "anthropic", model: "claude-sonnet-4-20250514");
+        _runner.Setup(r => r.GetDefaultModel("ollama", It.IsAny<Guid?>())).Returns("");
 
         var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer") with { Provider = "ollama" });
 
