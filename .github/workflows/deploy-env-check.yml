@@ -30,3 +30,12 @@ jobs:
         run: |
           bash ci/test-shell-reader-lock.sh
           sh apps/tamma-elsa/scripts/fetch-shell-reader.sh apps/tamma-elsa/shell-reader.lock "$RUNNER_TEMP/shell-reader" linux-x64
+
+  # The production nginx config must serve nothing to the bare IP or an
+  # unknown host (no plain-HTTP dashboard or /api/), while named hosts work.
+  nginx-bare-ip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bare IP and unknown hosts get no app content
+        run: bash docker/tests/nginx-bare-ip-test.sh
