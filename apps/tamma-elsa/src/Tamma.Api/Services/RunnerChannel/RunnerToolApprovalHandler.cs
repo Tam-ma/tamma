@@ -27,7 +27,10 @@ namespace Tamma.Api.Services.RunnerChannel;
 /// (<see cref="IShellCommandReader"/>, port of Desktop #584): a reading above the shell's own
 /// level grades the call as the reading's action (<see cref="ShellReadingGate"/>), and a reader
 /// that fails makes it <c>shell.opaque</c>, a person's at every dial. The received event records
-/// the reading by names only (actions, levels, programs, causes), never the command.
+/// the reading by names only (actions, levels, programs, causes), never the command. A call the
+/// reader marks <c>unclear</c>, raised only by its reading, goes to <see cref="ShellJudge"/>
+/// (port of Desktop #587): the Orchestrator's model names its actions and the reader's engine
+/// decides by their levels; an allow is <c>llm_judged</c> and is never remembered.
 /// A tool with no catalog action is refused with no ask: nothing a person allows could let it
 /// run. A dial that cannot be read decides nothing automatically (the answer is <c>failed</c>).
 /// The answer is <c>{decision: allow|deny, decidedBy, reason?, authorizationId?}</c>. A
@@ -102,6 +105,7 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
             {
                 tool, actionKey = answer.ActionKey, decision = answer.Decision, decidedBy = answer.DecidedBy, dial = answer.Dial, decisionMs = ms,
                 reading = RecordOf(answer.Reading),
+                judge = RecordOf(answer.Judgement),
             })
         {
             // Not kept: the runner's resend of this ask is decided again.
@@ -127,14 +131,30 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
 
         // Desktop's shell reader (when pinned) reads the command; a reading only raises the call.
         ShellReading? reading = null;
+        ShellJudgement? judgement = null;
         var reader = services.GetService<IShellCommandReader>();
         if (reader is { IsConfigured: true } && ShellCommandOf(tool, input) is { } command)
         {
+            var shell = decision;
             reading = await reader.ReadAsync(command, context, ct).ConfigureAwait(false);
-            decision = ShellReadingGate.Apply(gate, decision, reading, dial);
+            decision = ShellReadingGate.Apply(gate, shell, reading, dial);
+
+            // #587: a call the reader could not read clearly (routing kind "unclear") that the
+            // reading alone raised goes to the Orchestrator's model, which names its actions; the
+            // engine decides by their levels. An allow restores the shell's own decision, never more.
+            if (reading.RoutingKind == UnclearKind && decision.IsDenied && !shell.IsDenied
+                && services.GetService<ShellJudge>() is { } judge && services.GetService<IShellJudgeModel>() is { } model)
+            {
+                judgement = await judge.JudgeAsync(session.TenantId, command, context, dial, reader, model, ct).ConfigureAwait(false);
+                if (judgement.Allowed)
+                    return new Answer("allow", "llm_judged", shell.ActionKey?.ToWire(), null, null, dial) { Reading = reading, Judgement = judgement };
+            }
         }
-        return await AnswerAsync(session, tool, input, role, turn, decision, dial, services, ct).ConfigureAwait(false) with { Reading = reading };
+        return await AnswerAsync(session, tool, input, role, turn, decision, dial, services, ct).ConfigureAwait(false)
+            with { Reading = reading, Judgement = judgement };
     }
+
+    private const string UnclearKind = "unclear";
 
     private async Task<Answer> AnswerAsync(
         RunnerChannelSession session, string tool, string input, string? role, int turn,
@@ -213,6 +233,8 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
     private sealed record Answer(string Decision, string DecidedBy, string? ActionKey, string? Reason, Guid? AuthorizationId, int? Dial)
     {
         public ShellReading? Reading { get; init; }
+
+        public ShellJudgement? Judgement { get; init; }
     }
 
     /// <summary>
@@ -235,6 +257,18 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         }
         catch (JsonException) { return null; }
     }
+
+    /// <summary>The judgement as recorded: outcome, model, named actions and levels; never the command, prompt or reply.</summary>
+    private static object? RecordOf(ShellJudgement? j) => j is null ? null : new
+    {
+        outcome = j.Outcome,
+        modelCalled = j.ModelCalled,
+        model = j.Model,
+        actionId = j.ActionId,
+        level = j.Level,
+        delayMs = j.DelayMs,
+        actions = j.Actions.Select(a => new { part = a.Part, action = a.ActionId, level = a.Level }),
+    };
 
     /// <summary>The reading as recorded: names, levels and codes only, never the command.</summary>
     private static object? RecordOf(ShellReading? r) => r is null ? null : new

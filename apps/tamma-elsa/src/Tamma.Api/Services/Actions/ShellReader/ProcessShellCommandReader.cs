@@ -31,6 +31,15 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     public const int MaxParts = 256;
 
     private const int MaxAnswerChars = 1024 * 1024;
+
+    /// <summary>The longest model reply sent to the reader; a longer one is <c>unreadable</c>.</summary>
+    public const int MaxReplyBytes = 64 * 1024;
+
+    /// <summary>The longest judge prompt taken from the reader.</summary>
+    public const int MaxPromptChars = 128 * 1024;
+
+    /// <summary>The most actions one judged reply may name.</summary>
+    public const int MaxJudgedActions = 1024;
     private const int MaxStderrLines = 50;
 
     internal static readonly TimeSpan RestartBackoff = TimeSpan.FromSeconds(30);
@@ -60,25 +69,91 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     /// <summary>The version the running reader gave in its ready line (null when none runs).</summary>
     public string? RunningVersion { get; private set; }
 
-    public async Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default)
+    public Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(command);
         context ??= ShellReadContext.None;
-        if (!IsConfigured) return ShellReading.Failed("not_configured");
+        if (!IsConfigured) return Task.FromResult(ShellReading.Failed("not_configured"));
         if (Encoding.UTF8.GetByteCount(command) > MaxCommandBytes)
-            return new ShellReading("shell.oversize", ShellReading.AlwaysAsk, Array.Empty<ShellReadPart>(), "always_ask", null);
+            return Task.FromResult(new ShellReading("shell.oversize", ShellReading.AlwaysAsk, Array.Empty<ShellReadPart>(), "always_ask", null));
+        var request = new JsonObject
+        {
+            ["op"] = "read",
+            ["tool"] = "Bash",
+            ["command"] = command,
+            ["context"] = ContextJson(context),
+        };
+        return ExchangeAsync(request, _options.BudgetMs,
+            (line, id) => (ParseAnswer(line, id, out var e), e), Fail, ct);
+    }
 
+    /// <summary>
+    /// #587: the prompt Desktop's judge gives the Orchestrator's model for an unclear command at
+    /// this dial, or the reason the call goes to a person with no model call (an unseeable value,
+    /// an input too large, a secret in it, …).
+    /// </summary>
+    public Task<ShellJudgePrompt> JudgePromptAsync(string command, ShellReadContext context, int dial, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        if (!IsConfigured) return Task.FromResult(ShellJudgePrompt.ToAPerson("not_configured"));
+        if (Encoding.UTF8.GetByteCount(command) > MaxCommandBytes) return Task.FromResult(ShellJudgePrompt.ToAPerson("too_large"));
+        var request = new JsonObject
+        {
+            ["op"] = "judge_prompt",
+            ["tool"] = "Bash",
+            ["command"] = command,
+            ["context"] = ContextJson(context ?? ShellReadContext.None),
+            ["dial"] = dial,
+        };
+        return ExchangeAsync(request, _options.JudgeBudgetMs,
+            (line, id) => (ParseJudgePrompt(line, id, out var e), e), code => ShellJudgePrompt.ToAPerson("reader_" + code), ct);
+    }
+
+    /// <summary>
+    /// #587: the engine's decision on the model's reply. Desktop's code checks the reply's
+    /// action list against the command and grades each named action, path and host by its level.
+    /// </summary>
+    public Task<ShellJudgeVerdict> JudgeReplyAsync(string command, ShellReadContext context, int dial, string reply, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(reply);
+        if (!IsConfigured) return Task.FromResult(ShellJudgeVerdict.NotJudged("not_configured"));
+        if (Encoding.UTF8.GetByteCount(command) > MaxCommandBytes) return Task.FromResult(ShellJudgeVerdict.NotJudged("too_large"));
+        if (Encoding.UTF8.GetByteCount(reply) > MaxReplyBytes) return Task.FromResult(ShellJudgeVerdict.NotJudged("unreadable"));
+        var request = new JsonObject
+        {
+            ["op"] = "judge_reply",
+            ["tool"] = "Bash",
+            ["command"] = command,
+            ["context"] = ContextJson(context ?? ShellReadContext.None),
+            ["dial"] = dial,
+            ["reply"] = reply,
+        };
+        return ExchangeAsync(request, _options.JudgeBudgetMs,
+            (line, id) => (ParseJudgeReply(line, id, out var e), e), code => ShellJudgeVerdict.NotJudged("reader_" + code), ct);
+    }
+
+    /// <summary>
+    /// One request and its answer, under the turn lock, within <paramref name="budgetMs"/>
+    /// (queueing included; a start has its own budget). Every failure is <paramref name="fail"/>'s
+    /// answer for its code. A slow or malformed answer stops the process, since its late answer
+    /// would answer the next request.
+    /// </summary>
+    private async Task<T> ExchangeAsync<T>(
+        JsonObject request, int budgetMs, Func<string, string, (T? Value, string? ReaderError)> parse, Func<string, T> fail, CancellationToken ct)
+        where T : class
+    {
         var watch = Stopwatch.StartNew();
         using (var queue = CancellationTokenSource.CreateLinkedTokenSource(ct))
         {
-            queue.CancelAfter(_options.BudgetMs);
+            queue.CancelAfter(budgetMs);
             try
             {
                 await _turn.WaitAsync(queue.Token).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
-                return Fail("busy");
+                return fail(LogFailure("busy"));
             }
         }
 
@@ -87,23 +162,16 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             if (_process is null)
             {
                 var startFailure = await StartAsync(ct).ConfigureAwait(false);
-                if (startFailure is not null) return Fail(startFailure);
-                watch.Restart(); // a start has its own budget; the reading then gets a whole one
+                if (startFailure is not null) return fail(LogFailure(startFailure));
+                watch.Restart(); // a start has its own budget; the request then gets a whole one
             }
 
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            budget.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, _options.BudgetMs - watch.Elapsed.TotalMilliseconds)));
+            budget.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, budgetMs - watch.Elapsed.TotalMilliseconds)));
 
             var process = _process!;
             var id = Interlocked.Increment(ref _nextId).ToString(CultureInfo.InvariantCulture);
-            var request = new JsonObject
-            {
-                ["op"] = "read",
-                ["id"] = id,
-                ["tool"] = "Bash",
-                ["command"] = command,
-                ["context"] = ContextJson(context),
-            };
+            request["id"] = id;
 
             string? line;
             try
@@ -115,7 +183,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 Stop();
-                return Fail("timeout");
+                return fail(LogFailure("timeout"));
             }
             catch (OperationCanceledException)
             {
@@ -125,24 +193,24 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             catch (IOException)
             {
                 Stop();
-                return Fail("exited");
+                return fail(LogFailure("exited"));
             }
 
             if (line is null)
             {
                 Stop();
-                return Fail("exited");
+                return fail(LogFailure("exited"));
             }
 
-            var answer = ParseAnswer(line, id, out var readerError);
+            var (answer, readerError) = parse(line, id);
             if (answer is not null) return answer;
             if (readerError is not null)
             {
-                _logger.LogError("The shell reader refused a command ({Code}); the call goes to a person.", readerError);
-                return ShellReading.Failed("reader_error");
+                _logger.LogError("The shell reader refused a request ({Code}); the call goes to a person.", readerError);
+                return fail("reader_error");
             }
             Stop();
-            return Fail("bad_answer");
+            return fail(LogFailure("bad_answer"));
         }
         finally
         {
@@ -150,11 +218,13 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
         }
     }
 
-    private ShellReading Fail(string code)
+    private string LogFailure(string code)
     {
-        _logger.LogError("The shell reader gave no reading ({Code}); the call goes to a person.", code);
-        return ShellReading.Failed(code);
+        _logger.LogError("The shell reader gave no answer ({Code}); the call goes to a person.", code);
+        return code;
     }
+
+    private static ShellReading Fail(string code) => ShellReading.Failed(code);
 
     private static JsonObject ContextJson(ShellReadContext c)
     {
@@ -294,22 +364,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     /// </summary>
     internal static ShellReading? ParseAnswer(string line, string id, out string? readerError)
     {
-        readerError = null;
-        if (line.Length > MaxAnswerChars) return null;
-        JsonObject o;
-        try
-        {
-            if (JsonNode.Parse(line) is not JsonObject parsed) return null;
-            o = parsed;
-        }
-        catch (JsonException) { return null; }
-
-        if (o["id"] is not JsonValue idv || !idv.TryGetValue<string>(out var gotId) || gotId != id) return null;
-        if (o["error"] is JsonValue ev)
-        {
-            readerError = ev.TryGetValue<string>(out var code) && ShellReading.IsName(code, 64) ? code : "unnamed";
-            return null;
-        }
+        if (ParseObject(line, id, out readerError) is not { } o) return null;
 
         if (!TryName(o["action_id"], out var actionId) || !TryLevel(o["level"], out var level)) return null;
 
@@ -349,6 +404,69 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
         else if (o["parts"] is not null) return null;
 
         return new ShellReading(actionId, level, parts, routing, null);
+    }
+
+    /// <summary>A <c>judge_prompt</c> answer: <c>{id, prompt}</c> or <c>{id, to_person: code}</c>.</summary>
+    internal static ShellJudgePrompt? ParseJudgePrompt(string line, string id, out string? readerError)
+    {
+        if (ParseObject(line, id, out readerError) is not { } o) return null;
+        if (o["to_person"] is not null)
+            return TryName(o["to_person"], out var why) && o["prompt"] is null ? ShellJudgePrompt.ToAPerson(why) : null;
+        return o["prompt"] is JsonValue pv && pv.TryGetValue<string>(out var prompt) && prompt.Length is > 0 and <= MaxPromptChars
+            ? new ShellJudgePrompt(prompt, null)
+            : null;
+    }
+
+    /// <summary>A <c>judge_reply</c> answer: <c>{id, outcome, action_id?, level, actions: [{part, action_id, level}]}</c>.</summary>
+    internal static ShellJudgeVerdict? ParseJudgeReply(string line, string id, out string? readerError)
+    {
+        if (ParseObject(line, id, out readerError) is not { } o) return null;
+        if (o["outcome"] is not JsonValue ov || !ov.TryGetValue<string>(out var outcome) || !ShellJudgeVerdict.Outcomes.Contains(outcome)) return null;
+        if (!TryLevel(o["level"], out var level)) return null;
+        string? actionId = null;
+        if (o["action_id"] is not null)
+        {
+            if (!TryName(o["action_id"], out var a)) return null;
+            actionId = a;
+        }
+        var actions = new List<ShellJudgedAction>();
+        if (o["actions"] is JsonArray array)
+        {
+            if (array.Count > MaxJudgedActions) return null;
+            foreach (var item in array)
+            {
+                if (item is not JsonObject x
+                    || x["part"] is not JsonValue pv || !pv.TryGetValue<int>(out var part) || part < 1
+                    || !TryName(x["action_id"], out var action) || !TryLevel(x["level"], out var actionLevel))
+                    return null;
+                actions.Add(new ShellJudgedAction(part, action, actionLevel));
+            }
+        }
+        else if (o["actions"] is not null) return null;
+        // "allowed" must name what it allowed.
+        if (outcome == ShellJudgeVerdict.Allowed && (actions.Count == 0 || actions.Any(x => x.Level > level))) return null;
+        return new ShellJudgeVerdict(outcome, actionId, level, actions);
+    }
+
+    /// <summary>The answer object for <paramref name="id"/>, or null (with <paramref name="readerError"/> for an error answer).</summary>
+    private static JsonObject? ParseObject(string line, string id, out string? readerError)
+    {
+        readerError = null;
+        if (line.Length > MaxAnswerChars) return null;
+        JsonObject o;
+        try
+        {
+            if (JsonNode.Parse(line) is not JsonObject parsed) return null;
+            o = parsed;
+        }
+        catch (JsonException) { return null; }
+        if (o["id"] is not JsonValue idv || !idv.TryGetValue<string>(out var gotId) || gotId != id) return null;
+        if (o["error"] is JsonValue ev)
+        {
+            readerError = ev.TryGetValue<string>(out var code) && ShellReading.IsName(code, 64) ? code : "unnamed";
+            return null;
+        }
+        return o;
     }
 
     private static bool TryName(JsonNode? node, out string name)

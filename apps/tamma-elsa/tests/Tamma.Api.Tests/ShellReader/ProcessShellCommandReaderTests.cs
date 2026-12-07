@@ -31,6 +31,10 @@ public sealed class ProcessShellCommandReaderTests
           printf '%s\n' "$line" >> "{{_log}}"
           id=$(printf '%s' "$line" | sed -E 's/.*"id":"([0-9]+)".*/\1/')
           case "$line" in
+            *'"op":"judge_prompt"'*'"command":"unseeable"'*) echo "{\"id\":\"$id\",\"to_person\":\"unseeable_value\"}"; continue ;;
+            *'"op":"judge_prompt"'*) echo "{\"id\":\"$id\",\"prompt\":\"Map the tool call.\"}"; continue ;;
+            *'"op":"judge_reply"'*'"reply":"bad"'*) echo "{\"id\":\"$id\",\"outcome\":\"allowed\",\"level\":30,\"actions\":[]}"; continue ;;
+            *'"op":"judge_reply"'*) echo "{\"id\":\"$id\",\"outcome\":\"allowed\",\"action_id\":\"fs.read\",\"level\":30,\"actions\":[{\"part\":1,\"action_id\":\"fs.read\",\"level\":30}]}"; continue ;;
             *'"command":"slow"'*) sleep 5 ;;
             *'"command":"refuse"'*) echo "{\"id\":\"$id\",\"error\":\"bad_request\"}"; continue ;;
             *'"command":"garbage"'*) echo "not json"; continue ;;
@@ -92,6 +96,70 @@ public sealed class ProcessShellCommandReaderTests
         sent["command"]!.GetValue<string>().Should().Be("cat ~/.netrc");
         sent["context"]!.ToJsonString().Should().Be("""{"cwd":"/home/runner/work/app/app/src","run_root":"/home/runner/work/app/app","scratch_root":"/home/runner/work/_temp","home_dir":"/home/runner"}""");
         reader.RunningVersion.Should().Be("1.0.0");
+    }
+
+    [Test]
+    public async Task TheJudgesPrompt_AndTheEnginesVerdict_ComeFromTheReader()
+    {
+        using var reader = Reader(Script(Answering));
+
+        var prompt = await reader.JudgePromptAsync("eval \"cat a\"", Run, 70);
+        var verdict = await reader.JudgeReplyAsync("eval \"cat a\"", Run, 70, """{"parts":[{"part":1,"actions":[{"action":"fs.read","paths":["a"]}]}]}""");
+
+        prompt.Should().Be(new ShellJudgePrompt("Map the tool call.", null));
+        verdict.Outcome.Should().Be("allowed");
+        verdict.Actions.Should().Equal(new ShellJudgedAction(1, "fs.read", 30));
+        var sent = File.ReadAllLines(_log).Where(l => l.StartsWith('{')).Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
+        sent.Select(o => o["op"]!.GetValue<string>()).Should().Equal("judge_prompt", "judge_reply");
+        sent.Should().OnlyContain(o => o["dial"]!.GetValue<int>() == 70 && o["command"]!.GetValue<string>() == "eval \"cat a\"");
+        sent[1]["reply"]!.GetValue<string>().Should().Contain("\"paths\":[\"a\"]");
+        Starts().Should().Be(1, "one process answers reads and judge requests");
+    }
+
+    [Test]
+    public async Task TheReaderCanSendTheCallToAPerson_WithNoModelCall()
+    {
+        using var reader = Reader(Script(Answering));
+
+        (await reader.JudgePromptAsync("unseeable", Run, 70)).Should().Be(ShellJudgePrompt.ToAPerson("unseeable_value"));
+    }
+
+    [Test]
+    public async Task AnAllowThatNamesNothing_IsNotTheContract_AndStopsTheReader()
+    {
+        using var reader = Reader(Script(Answering));
+
+        var verdict = await reader.JudgeReplyAsync("eval x", Run, 70, "bad");
+
+        verdict.Outcome.Should().Be("reader_bad_answer");
+        verdict.Level.Should().Be(ShellReading.AlwaysAsk);
+        (await reader.ReadAsync("ls", Run)).IsFailed.Should().BeFalse();
+        Starts().Should().Be(2, "a malformed answer stops the process; the next request starts a new one");
+    }
+
+    [TestCase("""{"id":"1","outcome":"verdict_allow","level":30,"actions":[]}""")]
+    [TestCase("""{"id":"1","outcome":"allowed","level":30,"actions":[{"part":1,"action_id":"fs.write","level":80}]}""")]
+    [TestCase("""{"id":"1","outcome":"allowed","level":30,"actions":[{"part":0,"action_id":"fs.read","level":30}]}""")]
+    [TestCase("""{"id":"1","outcome":"escalated","level":102,"actions":[]}""")]
+    [TestCase("""{"id":"2","outcome":"escalated","level":90,"actions":[]}""")]
+    public void AJudgeReplyAnswerOutsideTheContract_IsRefused(string line) =>
+        ProcessShellCommandReader.ParseJudgeReply(line, "1", out _).Should().BeNull();
+
+    [TestCase("""{"id":"1","prompt":""}""")]
+    [TestCase("""{"id":"1","prompt":"p","to_person":"withheld"}""")]
+    [TestCase("""{"id":"1","to_person":"has a space"}""")]
+    [TestCase("""{"id":"1"}""")]
+    public void AJudgePromptAnswerOutsideTheContract_IsRefused(string line) =>
+        ProcessShellCommandReader.ParseJudgePrompt(line, "1", out _).Should().BeNull();
+
+    [Test]
+    public async Task WithNothingPinned_TheJudgeSendsTheCallToAPerson()
+    {
+        using var reader = new ProcessShellCommandReader(ShellReaderLock.Unpinned, Options.Create(new ShellReaderOptions()),
+            NullLogger<ProcessShellCommandReader>.Instance);
+
+        (await reader.JudgePromptAsync("eval x", Run, 70)).ToPerson.Should().Be("not_configured");
+        (await reader.JudgeReplyAsync("eval x", Run, 70, "r")).Outcome.Should().Be("not_configured");
     }
 
     [Test]

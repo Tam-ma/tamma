@@ -22,7 +22,11 @@ The API runs `tamma-shell-reader serve` as one long-lived process. The first she
 - **Environment.** It gets only `PATH` and `LANG`, so no secret of the API reaches it.
 - **Read request.** `{"op":"read","id","tool":"Bash","command","context":{cwd,run_root,scratch_root,home_dir}}`.
 - **Read answer.** `{"id","action_id","level":0-101,"parts":[…],"routing_kind"}`. `parts` holds Desktop's part decisions: program, subcommand, action, level, reason, what raised it, and the opaque cause (`unmodeled_shape`, `dynamic_evaluation` or `unknown_value_picks`). They are names only.
+- **Judge prompt request** (#587). `{"op":"judge_prompt","id","tool":"Bash","command","context","dial"}`. The answer is `{"id","prompt"}`, or `{"id","to_person":"<code>"}` when a person decides with no model call (for example `unseeable_value`, `too_large`, `withheld`, or `not_unclear` at this dial).
+- **Judge reply request** (#587). `{"op":"judge_reply","id","tool":"Bash","command","context","dial","reply"}`, where `reply` is the model's text (at most 64 KB). The answer is `{"id","outcome","action_id","level","actions":[{"part","action_id","level"}]}`. The outcome is `allowed`, `escalated`, `unmapped`, `unseeable_value`, `cannot_map` or `unreadable`. An `allowed` answer must name at least one action, each at or below its level.
 - **Error answer.** `{"id","error":"<code>"}`.
+
+Judge requests have 1 s each (`ShellReader:JudgeBudgetMs`).
 
 The `context` comes from the runner (1.23.0+). With each tool approval the hook sends the call's working folder, the workspace, the runner's temp folder and `HOME`, absolute folders only. The reader runs on the server and never sees the runner's disk. Any fact it can't establish takes Desktop's strictest value.
 
@@ -57,12 +61,22 @@ Once a reader is pinned, every failure makes the call `shell.opaque` at 101, a p
 
 After a timeout or a bad answer the process is stopped, because its late answer would answer the next request. The next reading starts a fresh process. After a failed start, no new start is tried for 30 s, so a broken binary fails each call at once instead of slowly. A command over 256 KB is `shell.oversize` without being sent.
 
+## The judge (Desktop #587)
+
+A shell call whose reading has routing kind `unclear` (`shell.opaque`, `unknown`, a write-then-run, an unread structural shape) goes to the Orchestrator's model. That happens only when the reading alone raised the call. If the shell itself is above the dial, a person decides as before. Known always-ask actions (`always_ask`) and values nobody can see (`unseeable_value`) never reach the model.
+
+1. The reader writes the prompt (`judge_prompt`), so both products ask the model the same thing.
+2. The tenant's Orchestrator model answers on a turn of its own: correlation `orc-judge-<id>`, no tools, one step, with the tenant's provider, credentials and budget. It never joins the Orchestrator's chat.
+3. The reader checks the reply (`judge_reply`) and grades each named action, path and host by its level. The model's word grants nothing.
+4. The API checks the level against the tenant's dial again. On `allowed` within the dial, the call is allowed as the shell's own decision, `decidedBy: llm_judged`. Anything else goes to a person as the reading's action.
+
+At most 4 judges run at once; past that the call is a person's (`busy`). Each has 20 s (`timeout`). A judged allow is never remembered: the same call is judged again.
+
 ## Recorded
 
-The runner channel's received event for each tool approval carries `reading`: the action, the level, the routing kind, the failure, and for each part the program, subcommand, action, level, what raised it and the opaque cause. It never carries the command.
+The runner channel's received event for each tool approval carries `reading`: the action, the level, the routing kind, the failure, and for each part the program, subcommand, action, level, what raised it and the opaque cause. It never carries the command. A judged call also carries `judge`: the outcome, whether the model was called, which model, the deciding action and level, each named action with its part and level, and the time taken. It never carries the prompt, the reply, or any path or host.
 
 ## What comes next
 
 - The list of commands Tamma can't read (#581's list, the reader's `shell.opaque`, `shell.invalid` and `shell.oversize`).
-- The Orchestrator's model mapping an unclear reading to named actions (Desktop #587). The reader's `judge_prompt` and `judge_reply` operations keep the judging in Desktop's code.
 - The server's own tool loop (`shell_execute` in the engine) still grades a shell call as one action: the reader runs in the API image only.

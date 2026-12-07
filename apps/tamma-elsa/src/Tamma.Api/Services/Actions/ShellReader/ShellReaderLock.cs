@@ -55,7 +55,7 @@ public sealed record ShellReaderLock(int Protocol, string? Version, string? Bina
 /// <c>ShellReader</c> configuration. <see cref="Path"/> is where the image puts the pinned
 /// binary; <see cref="BudgetMs"/> is the most one reading may take, queueing included (Desktop's
 /// 100 ms for an automated answer); <see cref="StartBudgetMs"/> is the most a start, with its
-/// ready line, may take.
+/// ready line, may take; <see cref="JudgeBudgetMs"/> is the most a judge request may take.
 /// </summary>
 public sealed class ShellReaderOptions
 {
@@ -66,4 +66,7 @@ public sealed class ShellReaderOptions
     public int BudgetMs { get; set; } = 100;
 
     public int StartBudgetMs { get; set; } = 3000;
+
+    /// <summary>The most one judge request to the reader (#587's prompt or reply check) may take.</summary>
+    public int JudgeBudgetMs { get; set; } = 1000;
 }

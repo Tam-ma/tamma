@@ -36,6 +36,7 @@ public class RunnerToolApprovalTests
     private bool _appendFails;
     private RunnerToolApprovalHandler _handler = null!;
     private FakeReader _reader = null!;
+    private FakeModel _model = null!;
 
     [SetUp]
     public void SetUp()
@@ -47,6 +48,7 @@ public class RunnerToolApprovalTests
         _gateEvents = new List<DomainEvent>();
         _appendFails = false;
         _reader = new FakeReader();
+        _model = new FakeModel();
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
             .ReturnsAsync((DomainEvent e) =>
@@ -59,6 +61,8 @@ public class RunnerToolApprovalTests
             .AddScoped<ITenantContext>(_ => _tenant)
             .AddScoped<IToolLoopAutonomyGate>(_ => _gate)
             .AddSingleton<IShellCommandReader>(_ => _reader)
+            .AddSingleton(new ShellJudge(NullLogger<ShellJudge>.Instance))
+            .AddScoped<IShellJudgeModel>(_ => _model)
             .AddScoped<IToolLoopDialSource>(_ => new FixedDial(70))
             .AddScoped<IGovernancePrincipalResolver>(sp => new GovernancePrincipalResolver(sp.GetRequiredService<ITenantContext>()))
             .AddScoped(sp => new ToolLoopAuthorizationBroker(_ledger.Object, sp.GetRequiredService<IGovernancePrincipalResolver>(), null, _memory.Object))
@@ -298,6 +302,127 @@ public class RunnerToolApprovalTests
             Seen.Add((command, context));
             return Task.FromResult(Next);
         }
+
+        public ShellJudgePrompt Prompt { get; set; } = new("JUDGE-PROMPT-TEXT", null);
+        public ShellJudgeVerdict Verdict { get; set; } = new("allowed", "fs.read", 30, new[] { new ShellJudgedAction(1, "fs.read", 30) });
+        public List<int> PromptDials { get; } = new();
+        public List<string> Replies { get; } = new();
+
+        public Task<ShellJudgePrompt> JudgePromptAsync(string command, ShellReadContext context, int dial, CancellationToken ct = default)
+        {
+            PromptDials.Add(dial);
+            return Task.FromResult(Prompt);
+        }
+
+        public Task<ShellJudgeVerdict> JudgeReplyAsync(string command, ShellReadContext context, int dial, string reply, CancellationToken ct = default)
+        {
+            Replies.Add(reply);
+            return Task.FromResult(Verdict);
+        }
+    }
+
+    private sealed class FakeModel : IShellJudgeModel
+    {
+        public List<(Guid Tenant, string Prompt)> Asked { get; } = new();
+        public string? Reply { get; set; } = "MODEL-REPLY-TEXT";
+
+        public Task<ShellJudgeModelAnswer> AskAsync(Guid tenantId, string prompt, CancellationToken ct)
+        {
+            Asked.Add((tenantId, prompt));
+            return Task.FromResult(new ShellJudgeModelAnswer(Reply, "anthropic/judge-model", Reply is null ? "PROVIDER_ERROR" : null));
+        }
+    }
+
+    private static ShellReading Unclear => new("shell.opaque", 101,
+        new[] { new ShellReadPart("eval", null, "shell.opaque", 101, null, null, "dynamic_evaluation") }, "unclear", null);
+
+    private void AnAskCanBeMinted() =>
+        _ledger.Setup(l => l.RequestAsync(Tenant, null, "sess-1", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+                It.IsAny<int?>(), It.IsAny<TimeSpan?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant });
+
+    [Test]
+    public async Task AnUnclearCall_TheModelNamesItsActions_AndTheEngineAllows_AsLlmJudged()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _reader.Next = Unclear;
+
+        var (data, record) = await DecideAsync(ShellAsk("eval \"cat src/a.txt\""));
+
+        data["decision"]!.GetValue<string>().Should().Be("allow");
+        data["decidedBy"]!.GetValue<string>().Should().Be("llm_judged");
+        _model.Asked.Should().Equal((Tenant, "JUDGE-PROMPT-TEXT"));
+        _reader.PromptDials.Should().Equal(70);
+        _reader.Replies.Should().Equal("MODEL-REPLY-TEXT");
+        record.Should().Contain("\"actionKey\":\"tool:shell_execute\"", "an allow restores the shell's own decision")
+            .And.Contain("\"judge\":{\"outcome\":\"allowed\",\"modelCalled\":true,\"model\":\"anthropic/judge-model\"")
+            .And.Contain("\"actions\":[{\"part\":1,\"action\":\"fs.read\",\"level\":30}]")
+            .And.NotContain("JUDGE-PROMPT-TEXT").And.NotContain("MODEL-REPLY-TEXT").And.NotContain("src/a.txt");
+        _ledger.VerifyNoOtherCalls();
+        _memory.VerifyNoOtherCalls();
+    }
+
+    [TestCase("escalated", 90)]
+    [TestCase("unmapped", 101)]
+    [TestCase("allowed", 80)] // the reader said allowed, but above this tenant's dial
+    public async Task AJudgementThatDoesNotAllow_GoesToAPerson(string outcome, int level)
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _reader.Next = Unclear;
+        _reader.Verdict = new ShellJudgeVerdict(outcome, "fs.write", level, new[] { new ShellJudgedAction(1, "fs.write", level) });
+        AnAskCanBeMinted();
+
+        var (data, record) = await DecideAsync(ShellAsk("eval x"));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        record.Should().Contain("\"actionKey\":\"effect:shell.opaque\"").And.Contain("\"judge\":{\"outcome\":\"" + (outcome == "allowed" ? "escalated" : outcome) + "\"");
+    }
+
+    [TestCase("always_ask")]
+    [TestCase("unseeable_value")]
+    [TestCase(null)]
+    public async Task OnlyAnUnclearReading_ReachesTheModel(string? kind)
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _reader.Next = Unclear with { RoutingKind = kind };
+        AnAskCanBeMinted();
+
+        var (data, record) = await DecideAsync(ShellAsk("ssh host ls"));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        _model.Asked.Should().BeEmpty();
+        _reader.PromptDials.Should().BeEmpty();
+        record.Should().Contain("\"judge\":null");
+    }
+
+    [Test]
+    public async Task AShellAboveTheDialOnItsOwn_IsNeverJudged()
+    {
+        // The judge can only restore the shell's own decision; here that is already a person's.
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, 80, 70, AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+        _reader.Next = Unclear;
+        AnAskCanBeMinted();
+
+        var (data, _) = await DecideAsync(ShellAsk("eval x"));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        _model.Asked.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task WhenTheReaderSendsItToAPerson_TheModelIsNotAsked()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);
+        _reader.Next = Unclear;
+        _reader.Prompt = ShellJudgePrompt.ToAPerson("unseeable_value");
+        AnAskCanBeMinted();
+
+        var (data, record) = await DecideAsync(ShellAsk("bash -c \"$X\""));
+
+        data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        _model.Asked.Should().BeEmpty();
+        record.Should().Contain("\"judge\":{\"outcome\":\"unseeable_value\",\"modelCalled\":false");
     }
 
     private static RunnerMessage ShellAsk(string command, JsonObject? context = null) => new("m1", RunnerToolApprovalHandler.MessageType, null, new JsonObject
