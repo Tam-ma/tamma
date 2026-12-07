@@ -73,6 +73,8 @@ server {
     listen 443 ssl default_server;
     server_name _;
     ssl_reject_handshake on;
+    # A known SNI with an unknown Host header still lands here: close it.
+    return 444;
 }
 
 # TLS settings (shared)

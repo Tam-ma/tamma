@@ -28,8 +28,8 @@ docker run -d --name "$name" -p 127.0.0.1::80 -p 127.0.0.1::443 \
   -v "$work/origin-key.pem:/etc/nginx/certs/origin-key.pem:ro" \
   nginx:1.27-alpine >/dev/null
 
-http_port=$(docker port "$name" 80/tcp | head -1 | sed 's/.*://')
-https_port=$(docker port "$name" 443/tcp | head -1 | sed 's/.*://')
+http_port=$(docker port "$name" 80/tcp | sed -n '1s/.*://p')
+https_port=$(docker port "$name" 443/tcp | sed -n '1s/.*://p')
 
 for _ in $(seq 1 30); do
   if curl -s -o /dev/null --max-time 2 -H 'Host: api.tamma.dev' "http://127.0.0.1:$http_port/" ; then break; fi
@@ -54,7 +54,7 @@ if [ "$rc" -ne 52 ]; then echo "FAIL: unknown-Host HTTP got a response (curl exi
 else echo "ok: unknown-Host HTTP gets no reply"; fi
 
 # 3. Named host over HTTP: redirected to HTTPS.
-code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: api.tamma.dev' "http://127.0.0.1:$http_port/api/health")
+code=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 -H 'Host: api.tamma.dev' "http://127.0.0.1:$http_port/api/health" || true)
 if [ "$code" != "301" ]; then echo "FAIL: api.tamma.dev over HTTP returned $code, want 301"; fail=1
 else echo "ok: named host over HTTP redirects to HTTPS"; fi
 
@@ -65,10 +65,25 @@ set -e
 if [ "$rc" -ne 35 ]; then echo "FAIL: bare-IP HTTPS was not refused (curl exit $rc)"; fail=1
 else echo "ok: bare-IP HTTPS handshake refused"; fi
 
-# 5. Named SNI over HTTPS still reaches its block (upstream is down -> 5xx/4xx, but a response).
+# 5. Unknown SNI over HTTPS: handshake refused.
+set +e
+curl -sk -o /dev/null --max-time 5 --resolve "evil.example:$https_port:127.0.0.1" "https://evil.example:$https_port/"; rc=$?
+set -e
+if [ "$rc" -ne 35 ]; then echo "FAIL: unknown-SNI HTTPS was not refused (curl exit $rc)"; fail=1
+else echo "ok: unknown-SNI HTTPS handshake refused"; fi
+
+# 6. Known SNI but unknown Host header: connection closed (444).
+set +e
+curl -sk -o /dev/null --max-time 5 --resolve "api.tamma.dev:$https_port:127.0.0.1" \
+  -H 'Host: evil.example' "https://api.tamma.dev:$https_port/"; rc=$?
+set -e
+if [ "$rc" -ne 52 ]; then echo "FAIL: known SNI + unknown Host got a response (curl exit $rc)"; fail=1
+else echo "ok: known SNI + unknown Host gets no reply"; fi
+
+# 7. Named SNI over HTTPS still reaches its block (upstream is down, so a 5xx, but a real response).
 code=$(curl -sk -o /dev/null -w '%{http_code}' --max-time 5 \
-  --resolve "api.tamma.dev:$https_port:127.0.0.1" "https://api.tamma.dev:$https_port/api/health" || echo 000)
-if [ "$code" = "000" ]; then echo "FAIL: api.tamma.dev over HTTPS got no response"; fail=1
+  --resolve "api.tamma.dev:$https_port:127.0.0.1" "https://api.tamma.dev:$https_port/api/health" || true)
+if ! [[ "$code" =~ ^[1-5][0-9]{2}$ ]]; then echo "FAIL: api.tamma.dev over HTTPS got no response (code=$code)"; fail=1
 else echo "ok: api.tamma.dev over HTTPS answers ($code)"; fi
 
 exit "$fail"
