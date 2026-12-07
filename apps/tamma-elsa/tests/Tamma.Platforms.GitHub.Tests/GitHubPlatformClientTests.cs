@@ -752,6 +752,36 @@ public sealed class GitHubPlatformClientTests
     }
 
     [Test]
+    public async Task GetIssue_maps_title_body_labels()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/issues/3",
+            HttpStatusCode.OK,
+            """{ "number": 3, "title": "t", "body": "b", "state": "open", "html_url": "u", "labels": [ { "name": "bug" } ] }""");
+
+        var result = await client.GetIssueAsync("o", "r", "3");
+
+        var issue = result.Should().BeOfType<PlatformResult<Issue>.Ok>().Subject.Value;
+        issue.Title.Should().Be("t");
+        issue.Body.Should().Be("b");
+        issue.Labels.Should().BeEquivalentTo("bug");
+    }
+
+    [Test]
+    public async Task GetIssue_on_a_pull_request_number_is_not_found()
+    {
+        var (client, handler) = Build();
+        handler.EnqueueJson(HttpMethod.Get, $"{Api}/repos/o/r/issues/4",
+            HttpStatusCode.OK,
+            """{ "number": 4, "title": "pr", "state": "open", "html_url": "u", "labels": [], "pull_request": { "url": "x" } }""");
+
+        var result = await client.GetIssueAsync("o", "r", "4");
+
+        result.Should().BeOfType<PlatformResult<Issue>.Failed>()
+            .Which.Error.Should().BeOfType<PlatformError.NotFound>();
+    }
+
+    [Test]
     public async Task AddIssueLabels_returns_full_label_set()
     {
         var (client, handler) = Build();

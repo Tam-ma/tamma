@@ -43,6 +43,11 @@ public interface IEngineGitCallbackService
         Guid? tenantId, string owner, string repo, string state, string? labels, int perPage, int page,
         CancellationToken ct = default);
 
+    /// <summary>Read one issue by number (the single-issue run that starts with only a
+    /// number). A missing issue fails with the <c>404: not found</c> reason.</summary>
+    Task<GitHubCallbackResult<JsonElement>> GetIssueAsync(
+        Guid? tenantId, string owner, string repo, int issueNumber, CancellationToken ct = default);
+
     Task<GitHubCallbackResult<SecurityAlertResult>> ListSecurityAlertsAsync(
         Guid? tenantId, string owner, string repo, string alertType, CancellationToken ct = default);
 
@@ -196,6 +201,21 @@ public sealed class PlatformEngineCallbackService : IEngineGitCallbackService
 
         var projected = ok.Value.Select(IssueToJson).ToList();
         return GitHubCallbackResult<IssueListResult>.Ok(new IssueListResult(projected, projected.Count));
+    }
+
+    // ─── One issue (single-issue run started with only a number) ────────────
+
+    public async Task<GitHubCallbackResult<JsonElement>> GetIssueAsync(
+        Guid? tenantId, string owner, string repo, int issueNumber, CancellationToken ct = default)
+    {
+        var client = await ResolveClientAsync(tenantId, owner, repo, ct).ConfigureAwait(false);
+        if (client is null) return GitHubCallbackResult<JsonElement>.NotConfigured();
+
+        var res = await client.GetIssueAsync(
+            owner, repo, issueNumber.ToString(System.Globalization.CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
+        if (res is not PlatformResult<PModels.Issue>.Ok ok)
+            return Fail<JsonElement>(res);
+        return GitHubCallbackResult<JsonElement>.Ok(IssueToJson(ok.Value));
     }
 
     // ─── Security alerts (capability-degrading read) ────────────────────────

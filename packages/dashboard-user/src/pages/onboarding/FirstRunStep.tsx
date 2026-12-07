@@ -22,13 +22,24 @@ export interface FirstRunStepProps {
   client?: ApiClient;
 }
 
-type LoadState = { kind: 'loading' } | { kind: 'error' } | { kind: 'ready'; repos: string[] };
+type LoadState =
+  | { kind: 'loading' }
+  | { kind: 'error' }
+  | { kind: 'ready'; repos: string[]; hasFirstRun: boolean };
 
 function startErrorMessage(err: unknown): string {
   if (err instanceof ApiError && err.status === 403) {
     return 'You do not have permission to start runs on this repository. Ask an organization owner or admin.';
   }
   return 'The run could not be started. Check the issue number and try again.';
+}
+
+/** A positive whole number written as plain digits; anything else (1e2, 1.5, -3, 0x10) is null. */
+export function parseIssueNumber(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!/^[1-9][0-9]*$/.test(trimmed)) return null;
+  const n = Number(trimmed);
+  return Number.isSafeInteger(n) && n <= 2147483647 ? n : null;
 }
 
 export function FirstRunStep({ client }: FirstRunStepProps = {}): JSX.Element {
@@ -46,7 +57,7 @@ export function FirstRunStep({ client }: FirstRunStepProps = {}): JSX.Element {
         const status = await getOnboardingStatus(client);
         if (cancelled) return;
         const repos = activeRepos(status);
-        setLoad({ kind: 'ready', repos });
+        setLoad({ kind: 'ready', repos, hasFirstRun: status.hasFirstRun === true });
         setRepository(repos[0] ?? '');
       } catch {
         if (!cancelled) setLoad({ kind: 'error' });
@@ -57,13 +68,12 @@ export function FirstRunStep({ client }: FirstRunStepProps = {}): JSX.Element {
     };
   }, [client]);
 
-  const issueNumber = Number.parseInt(issue, 10);
-  const canStart =
-    repository !== '' && Number.isInteger(issueNumber) && issueNumber > 0 && !starting;
+  const issueNumber = parseIssueNumber(issue);
+  const canStart = repository !== '' && issueNumber !== null && !starting;
 
   async function onSubmit(e: FormEvent): Promise<void> {
     e.preventDefault();
-    if (!canStart) return;
+    if (!canStart || issueNumber === null) return;
     setStarting(true);
     setError(null);
     try {
@@ -112,49 +122,60 @@ export function FirstRunStep({ client }: FirstRunStepProps = {}): JSX.Element {
           back.
         </p>
       )}
+      {load.kind === 'ready' && load.hasFirstRun && (
+        <p className="mt-1 text-sm text-gray-500">
+          You already started a first run.{' '}
+          <Link to="/tasks" className="font-medium text-gray-900 underline">
+            Follow it in Tasks
+          </Link>
+          , or start another below.
+        </p>
+      )}
       {load.kind === 'ready' && load.repos.length > 0 && (
-        <form className="mt-2 space-y-2" onSubmit={(e) => void onSubmit(e)}>
-          <p className="text-sm text-gray-500">
-            Pick a repository and an open issue. Tamma will work on it the same way it handles any
-            issue.
-          </p>
-          <label className="block text-sm text-gray-700">
-            Repository
-            <select
-              className="mt-1 block w-full border border-gray-300 rounded-md px-2 py-1"
-              value={repository}
-              onChange={(e) => setRepository(e.target.value)}
-            >
-              {load.repos.map((r) => (
-                <option key={r} value={r}>
-                  {r}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block text-sm text-gray-700">
-            Issue number
-            <input
-              className="mt-1 block w-full border border-gray-300 rounded-md px-2 py-1"
-              type="number"
-              min={1}
-              inputMode="numeric"
-              value={issue}
-              onChange={(e) => setIssue(e.target.value)}
-            />
-          </label>
-          {error !== null && (
-            <p className="text-sm text-red-600" role="alert">
-              {error}
+        <form className="mt-2" onSubmit={(e) => void onSubmit(e)}>
+          <fieldset className="space-y-2" disabled={starting}>
+            <p className="text-sm text-gray-500">
+              Pick a repository and an open issue. Tamma will work on it the same way it handles any
+              issue.
             </p>
-          )}
-          <button
-            type="submit"
-            disabled={!canStart}
-            className="px-4 py-2 text-sm font-medium text-white bg-gray-900 rounded-md disabled:opacity-50"
-          >
-            {starting ? 'Starting…' : 'Start first run'}
-          </button>
+            <label className="block text-sm text-gray-700">
+              Repository
+              <select
+                className="mt-1 block w-full border border-gray-300 rounded-md px-2 py-1"
+                value={repository}
+                onChange={(e) => setRepository(e.target.value)}
+              >
+                {load.repos.map((r) => (
+                  <option key={r} value={r}>
+                    {r}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="block text-sm text-gray-700">
+              Issue number
+              <input
+                className="mt-1 block w-full border border-gray-300 rounded-md px-2 py-1"
+                type="text"
+                inputMode="numeric"
+                pattern="[1-9][0-9]*"
+                value={issue}
+                onChange={(e) => setIssue(e.target.value)}
+              />
+            </label>
+            {error !== null && (
+              <p className="text-sm text-red-600" role="alert">
+                {error}
+              </p>
+            )}
+            <button
+              type="submit"
+              disabled={!canStart}
+              className="px-4 py-2 text-sm font-medium text-white bg-gray-900 rounded-md disabled:opacity-50"
+            >
+              {starting ? 'Starting…' : 'Start first run'}
+            </button>
+          </fieldset>
         </form>
       )}
     </section>

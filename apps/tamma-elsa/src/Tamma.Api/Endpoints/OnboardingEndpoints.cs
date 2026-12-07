@@ -52,7 +52,8 @@ public static class OnboardingEndpoints
         ClaimsPrincipal principal,
         IUserRepository userRepo,
         ITenantMembershipRepository membershipRepo,
-        IInstallationRepository installations)
+        IInstallationRepository installations,
+        IEventRepository events)
     {
         var userId = ResolveUserId(principal);
         if (userId is null) return Results.Unauthorized();
@@ -108,13 +109,20 @@ public static class OnboardingEndpoints
         }
         var hasInstallation = installationDtos.Any(d => !d.Suspended);
 
+        // ── 4. First run ──────────────────────────────────────────────────
+        // The guided first run records ONBOARDING.COMPLETED.SUCCESS once a run
+        // starts; that event is the "first run done" record (no column).
+        var hasFirstRun = activeTenantId is { } tid
+            && await events.GetLastByTypeAsync(tid, OnboardingCompletedEventType) is not null;
+
         return Results.Ok(new OnboardingStatusResponse(
             EmailVerified: emailVerified,
             HasOrg: hasOrg,
             TenantId: activeTenantId,
             HasInstallation: hasInstallation,
             InstallationCount: installationDtos.Count,
-            Installations: installationDtos));
+            Installations: installationDtos,
+            HasFirstRun: hasFirstRun));
     }
 
     /// <summary>
@@ -485,7 +493,8 @@ public sealed record OnboardingStatusResponse(
     Guid? TenantId,
     bool HasInstallation,
     int InstallationCount,
-    IReadOnlyList<OnboardingInstallationDto> Installations);
+    IReadOnlyList<OnboardingInstallationDto> Installations,
+    bool HasFirstRun);
 
 public sealed record OnboardingInstallationDto(
     long InstallationId,

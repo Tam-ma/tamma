@@ -3480,6 +3480,8 @@ engine.MapGet("/context/{issueNumber}", EngineEndpoints.GetContext);
 engine.MapPost("/query-context", EngineEndpoints.QueryContext);
 engine.MapGet("/repo-config", EngineEndpoints.GetRepoConfig);
 engine.MapGet("/issues", EngineEndpoints.GetIssues);
+// One issue by number — a single-issue run started with only a number (onboarding first run).
+engine.MapGet("/issues/{issueNumber:int}", EngineEndpoints.GetIssue);
 engine.MapGet("/security-alerts", EngineEndpoints.GetSecurityAlerts);
 // Story 31-13 — the four formerly-ungoverned issue callbacks gain catalog keys
 // + enforcement (D9, D15). Auth is UNCHANGED (WorkflowsManage) — governance keys

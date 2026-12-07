@@ -8,7 +8,7 @@ import { render, screen, cleanup, fireEvent, waitFor } from '@testing-library/re
 import { MemoryRouter } from 'react-router-dom';
 import { ApiClient, ApiError } from '../../api/client';
 import type { OnboardingStatus } from '../../api/onboarding';
-import { FirstRunStep } from './FirstRunStep';
+import { FirstRunStep, parseIssueNumber } from './FirstRunStep';
 
 const STATUS: OnboardingStatus = {
   emailVerified: true,
@@ -16,6 +16,7 @@ const STATUS: OnboardingStatus = {
   tenantId: 't-1',
   hasInstallation: true,
   installationCount: 2,
+  hasFirstRun: false,
   installations: [
     {
       installationId: 1,
@@ -73,7 +74,7 @@ describe('FirstRunStep', () => {
     fireEvent.change(screen.getByRole('combobox', { name: /repository/i }), {
       target: { value: 'acme/web' },
     });
-    fireEvent.change(screen.getByRole('spinbutton', { name: /issue number/i }), {
+    fireEvent.change(screen.getByRole('textbox', { name: /issue number/i }), {
       target: { value: '42' },
     });
     fireEvent.click(screen.getByRole('button', { name: /start first run/i }));
@@ -95,13 +96,62 @@ describe('FirstRunStep', () => {
     post.mockRejectedValue(new ApiError(403, 'Forbidden', { error: 'repository_not_authorized' }));
 
     await screen.findByRole('combobox', { name: /repository/i });
-    fireEvent.change(screen.getByRole('spinbutton', { name: /issue number/i }), {
+    fireEvent.change(screen.getByRole('textbox', { name: /issue number/i }), {
       target: { value: '7' },
     });
     fireEvent.click(screen.getByRole('button', { name: /start first run/i }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(/permission/i);
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('accepts only plain positive whole numbers as the issue number', () => {
+    expect(parseIssueNumber('42')).toBe(42);
+    expect(parseIssueNumber(' 7 ')).toBe(7);
+    for (const bad of ['1e2', '1.5', '-3', '0', '0x10', '', '07', '99999999999']) {
+      expect(parseIssueNumber(bad)).toBeNull();
+    }
+  });
+
+  it('keeps the start button disabled for 1e2', async () => {
+    setup();
+    await screen.findByRole('combobox', { name: /repository/i });
+    fireEvent.change(screen.getByRole('textbox', { name: /issue number/i }), {
+      target: { value: '1e2' },
+    });
+    expect(screen.getByRole('button', { name: /start first run/i })).toBeDisabled();
+  });
+
+  it('disables the fields while the run is starting', async () => {
+    const { post } = setup();
+    let resolveStart: (v: unknown) => void = () => undefined;
+    post.mockImplementationOnce(async () => {
+      return await new Promise((resolve) => {
+        resolveStart = resolve;
+      });
+    });
+    post.mockResolvedValueOnce({ completed: true });
+
+    await screen.findByRole('combobox', { name: /repository/i });
+    fireEvent.change(screen.getByRole('textbox', { name: /issue number/i }), {
+      target: { value: '9' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /start first run/i }));
+
+    await waitFor(() =>
+      expect(screen.getByRole('textbox', { name: /issue number/i })).toBeDisabled()
+    );
+    expect(screen.getByRole('combobox', { name: /repository/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /starting/i })).toBeDisabled();
+
+    resolveStart({ instanceId: 'wf-9' });
+    expect(await screen.findByText(/first run started/i)).toBeInTheDocument();
+  });
+
+  it('says when a first run was already started', async () => {
+    setup({ ...STATUS, hasFirstRun: true });
+    expect(await screen.findByText(/already started a first run/i)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /start first run/i })).toBeInTheDocument();
   });
 
   it('tells the user to activate a repo when none are active', async () => {

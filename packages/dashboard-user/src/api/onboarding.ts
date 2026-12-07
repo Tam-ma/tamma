@@ -29,6 +29,8 @@ export interface OnboardingStatus {
   hasInstallation: boolean;
   installationCount: number;
   installations: OnboardingInstallation[];
+  /** True once a first run has started (ONBOARDING.COMPLETED.SUCCESS recorded). */
+  hasFirstRun: boolean;
 }
 
 export interface StartRunResponse {
