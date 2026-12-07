@@ -163,6 +163,9 @@ public sealed class TenantStatusInvalidationListener : BackgroundService
     /// </summary>
     public int InFlightEvictionCount => _inFlightEvictions.Count;
 
+    /// <summary>Whether an eviction for <paramref name="tenantId"/> is in the in-flight tracker.</summary>
+    internal bool IsTrackingEviction(Guid tenantId) => _inFlightEvictions.ContainsKey(tenantId);
+
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         // PF-C1 — capture the host's stopping token so OnNotification
@@ -266,27 +269,30 @@ public sealed class TenantStatusInvalidationListener : BackgroundService
     }
 
     private void OnNotification(object sender, NpgsqlNotificationEventArgs e)
+        => ApplyNotification(e.Channel, e.Payload);
+
+    /// <summary>The body of <see cref="OnNotification"/>, callable by tests without a NOTIFY.</summary>
+    internal void ApplyNotification(string channel, string? payload)
     {
         _received.Add(1);
 
         if (!string.Equals(
-                e.Channel,
+                channel,
                 PostgresTenantStatusInvalidationBus.ChannelName,
                 StringComparison.Ordinal))
         {
             // Different channel — should never happen since we only
             // LISTEN on one. Defensive log + skip.
             _logger.LogDebug(
-                "Ignoring notification on unexpected channel {Channel}", e.Channel);
+                "Ignoring notification on unexpected channel {Channel}", channel);
             return;
         }
 
-        var payload = e.Payload;
         if (string.IsNullOrEmpty(payload))
         {
             _logger.LogWarning(
                 "Received tenant-status invalidation NOTIFY with empty payload on {Channel}",
-                e.Channel);
+                channel);
             return;
         }
 
@@ -294,7 +300,7 @@ public sealed class TenantStatusInvalidationListener : BackgroundService
         {
             _logger.LogWarning(
                 "Received tenant-status invalidation NOTIFY with malformed payload {Payload} on {Channel}",
-                payload, e.Channel);
+                payload, channel);
             return;
         }
 
@@ -330,9 +336,14 @@ public sealed class TenantStatusInvalidationListener : BackgroundService
         // already-started evictions a bounded budget to complete after
         // cancellation propagates.
         var evictionToken = _stoppingToken;
-        var evictionTask = Task.Run(
-            () => RunEvictionAsync(tenantId, evictionToken),
-            evictionToken);
+
+        // The eviction is tracked BEFORE it starts, so neither StopAsync's drain nor the
+        // in-flight gauge can miss one that is already running (Task.Run used to start it
+        // first and track it after, a window the drain could fall into). It is created
+        // cold, tracked, then started; a shutdown already signalled still reaches
+        // RunEvictionAsync through its token, which handles cancellation itself.
+        var cold = new Task<Task>(() => RunEvictionAsync(tenantId, evictionToken));
+        var evictionTask = cold.Unwrap();
 
         // Stash the task in the in-flight tracker. Concurrent NOTIFYs
         // for the same tenant collapse into one slot — the prior task
@@ -353,6 +364,8 @@ public sealed class TenantStatusInvalidationListener : BackgroundService
             CancellationToken.None,
             TaskContinuationOptions.ExecuteSynchronously,
             TaskScheduler.Default);
+
+        cold.Start(TaskScheduler.Default);
 
         _applied.Add(1);
 
