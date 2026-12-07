@@ -298,6 +298,81 @@ public class DesktopCodingPolicyTests
         P.Advance(plain, W.OutcomeSucceeded, RedOk(written: 0)).Stage.Should().Be(P.Red);
     }
 
+    // Port of tamma-desktop #627: gridcalc-sort v0.1.54. The done check sent the work back for a
+    // test of a string the code already showed. The repair's new tests passed from the start, as
+    // they must, and red refused them as "already pass" until the run stopped.
+    [Test]
+    public void A_revisions_new_tests_may_already_pass()
+    {
+        var revision = Walk(Start(labels: new[] { P.RevisionLabel }), (Design, Ok(Design)));
+        revision = P.Advance(revision, W.OutcomeSucceeded, RedOk(written: 6, failed: 0));
+        revision.Stage.Should().Be(P.Green);
+        revision.RedTestsSha256.Should().Be(RedSha);
+        revision.TestsWritten.Should().Be(6);
+        revision.RedTestsFailed.Should().Be(0);
+        revision.RedRewrites.Should().Be(0);
+
+        // A first run is still sent back.
+        var first = Walk(Start(), (Design, Ok(Design)));
+        first = P.Advance(first, W.OutcomeSucceeded, RedOk(written: 6, failed: 0));
+        first.Stage.Should().Be(P.Red);
+        first.RedRewrites.Should().Be(1);
+    }
+
+    // Review of tamma-desktop #627, finding 6: a revision that adds no tests moves on only when
+    // red's run is otherwise accepted. A run with an old test that broke, or no run at all, is
+    // sent back as on a first run.
+    [TestCase(P.FailTestError)]
+    [TestCase(P.FailEnvironment)]
+    public void A_revision_without_tests_is_not_let_past_a_run_that_failed_for_the_wrong_reason(string reason)
+    {
+        var s = Walk(Start(labels: new[] { P.RevisionLabel }), (Design, Ok(Design)));
+        P.Advance(s, W.OutcomeSucceeded, RedOk(written: 0, reason: reason)).Stage.Should().Be(P.Red);
+    }
+
+    // Review of the #627 port: as in Desktop's red_verdict, the reason is judged before the
+    // counts, so a run that failed for the wrong reason is sent back as that, on any run.
+    [TestCase(0, 0, P.FailTestError, true)]
+    [TestCase(6, 0, P.FailTestError, true)]
+    [TestCase(6, 0, P.FailEnvironment, false)]
+    [TestCase(6, 6, P.FailTestError, false)]
+    public void A_wrong_reason_is_judged_before_the_counts(int written, int failed, string reason, bool revision)
+    {
+        var s = Walk(Start(labels: revision ? new[] { P.RevisionLabel } : Array.Empty<string>()), (Design, Ok(Design)));
+        var receipt = BrainCellWire.Deserialize<StepReceipt>(RedOk(written: written, failed: failed, reason: reason));
+        P.JudgeRed(receipt).Should().Be(P.RedVerdict.WrongReason);
+        s = P.Advance(s, W.OutcomeSucceeded, RedOk(written: written, failed: failed, reason: reason));
+        s.Stage.Should().Be(P.Red);
+        s.RedRewrites.Should().Be(1);
+    }
+
+    [Test]
+    public void A_receipt_without_documents_is_no_run()
+    {
+        var receipt = new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = null!,
+            Coding = new CodingReceipt { TestsWritten = 0, TestsFailed = 0, FailReason = P.FailAssertion, RedTestsSha256 = new string('a', 64) },
+        };
+        P.RevisionMovesOn(receipt).Should().BeNull();
+        P.JudgeRed(receipt).Should().Be(P.RedVerdict.NoRunEvidence);
+    }
+
+    [Test]
+    public void A_revision_without_tests_needs_a_run_and_a_hash_of_the_tests_it_keeps()
+    {
+        var s = Walk(Start(labels: new[] { P.RevisionLabel }), (Design, Ok(Design)));
+        P.Advance(s, W.OutcomeSucceeded, RedOk(written: 0, report: false)).Stage.Should().Be(P.Red);
+        var noHash = P.ReceiptJsonFor(P.Red, new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = new() { new DocumentSummary { Kind = DocumentKind.TestReport, Sha256 = new string('d', 64), ByteLen = 10 } },
+            Coding = new CodingReceipt { Checks = AllDone(P.Red), TestsWritten = 0, TestsFailed = 0, FailReason = P.FailAssertion },
+        })!;
+        P.Advance(s, W.OutcomeSucceeded, noHash).Stage.Should().Be(P.Red);
+    }
+
     [Test]
     public void The_third_green_failure_hands_off_even_when_mixed_with_verify_failures()
     {

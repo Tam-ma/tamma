@@ -91,7 +91,6 @@ public static class ExactStrings
             var (start, end) = at[k];
             var sentenceStart = SentenceStart(m, start);
             var sentenceEnd = SentenceEnd(m, end);
-            var sentence = m[sentenceStart..sentenceEnd];
             var before = m[sentenceStart..start];
             var turns = ClauseTurn.Matches(before).Cast<Match>().ToList();
             var clause = turns.Count == 0 ? before : before[(turns[^1].Index + turns[^1].Length)..];
@@ -101,9 +100,21 @@ public static class ExactStrings
 
             var verb = OutputVerb.Matches(clause).Cast<Match>().LastOrDefault()
                 ?? MaybeOutputVerb.Matches(clause).Cast<Match>().LastOrDefault();
+            // "exactly" marks the string only before it in its own sentence (a ";" ends one) or
+            // right after it: "Undo puts it back exactly as it was; … `npm run calc` agrees"
+            // marks nothing about `npm run calc` (port of tamma-desktop #627).
+            var semi = before.LastIndexOf(';');
+            var markedBefore = Exactly.IsMatch(semi < 0 ? before : before[(semi + 1)..]);
+            // "\"Saved\", exactly." and "\"OK\" (verbatim)": punctuation may come between.
+            var semiAfter = after.IndexOf(';');
+            var markedAfter = Exactly.Match((semiAfter < 0 ? after : after[..semiAfter]).TrimStart(AfterQuote)) is { Success: true, Index: 0 };
+            // An output word after the string asks for it, unless the string is what shows
+            // something else: "`npm run calc` must keep showing the same value".
+            var afterWords = Words(afterClause);
             var gated = verb is not null && !Negated(clause, verb.Index)
                 || PassiveAfter.IsMatch(afterClause) && !Negated(afterClause, afterClause.Length)
-                || Exactly.IsMatch(sentence) && !Negated(clause, clause.Length);
+                || AsksOutputAfter(afterWords) && !ShowsAnother(afterWords)
+                || (markedBefore || markedAfter) && !Negated(clause, clause.Length);
             if (gated)
             {
                 var q = quotes[k];
@@ -313,6 +324,79 @@ public static class ExactStrings
             outcomes.Clear();
         }
         return outcomes;
+    }
+
+    // A quoted string after the output word stays a word (its placeholder), so "`npm run calc`
+    // prints \"42\"" sees that the command prints something else.
+    private static readonly Regex Word = new(@"[\p{L}\p{N}']+|\u0001", RegexOptions.CultureInvariant);
+
+    private static readonly char[] AfterQuote = { ' ', '\t', ',', '(', '[', ':', '-', '\u2013', '\u2014' };
+
+    private static IReadOnlyList<string> Words(string text)
+        => Word.Matches(text).Select(w => w.Value.ToLowerInvariant()).ToList();
+
+    private static readonly string[] OutputStems =
+    {
+        "show", "display", "print", "say", "read", "output", "render", "format", "label",
+        "message", "title", "reply", "respond", "error", "return", "produce", "emit",
+    };
+
+    private static readonly HashSet<string> OutputEndings = new(StringComparer.Ordinal)
+        { "", "s", "es", "ing", "ed", "d", "n", "ted", "ting", "led", "ling" };
+
+    // Desktop's output_word: an output stem with a verb ending.
+    private static bool OutputWord(string w)
+        => w is "replies" or "replied" or "producing"
+            || OutputStems.Any(v => w.StartsWith(v, StringComparison.Ordinal) && OutputEndings.Contains(w[v.Length..]));
+
+    // An output word in the string's clause after it, with no negation in the three words before it.
+    private static bool AsksOutputAfter(IReadOnlyList<string> after)
+        => after.Select((w, i) => (w, i)).Any(x => OutputWord(x.w)
+            && !after.Skip(Math.Max(0, x.i - 3)).Take(x.i - Math.Max(0, x.i - 3)).Any(n => Negations.Contains(n) || n is "isn't" or "aren't" or "doesnt"));
+
+    private static readonly HashSet<string> Be = new(StringComparer.Ordinal)
+        { "is", "are", "be", "been", "being", "was", "were", "get", "gets", "got", "gotten" };
+
+    private static readonly HashSet<string> Object = new(StringComparer.Ordinal)
+    {
+        "the", "a", "an", "another", "yet", "same", "its", "their", "his", "her", "our", "your", "this", "that",
+        "these", "those", "every", "each", "all", "some", "any", "no", "both", "different", "other", "one", "two",
+        "what", "whatever",
+    };
+
+    // Right after the string, a bare output word is a noun the string names ("the `Saved` message").
+    private static readonly HashSet<string> Nouns = new(StringComparer.Ordinal)
+        { "message", "title", "label", "error", "output", "reply", "format", "read", "print" };
+
+    private static readonly HashSet<string> Every = new(StringComparer.Ordinal) { "every", "each", "all", "any" };
+
+    private static readonly HashSet<string> Time = new(StringComparer.Ordinal)
+        { "time", "times", "moment", "instant", "while", "day", "week" };
+
+    /// <summary>
+    /// Whether the words after a quoted string (in its clause) make the string the one that shows
+    /// something else (port of tamma-desktop #627): their first output word is active (not
+    /// "shown", "displayed", nor after "is", "be" or "gets") and has an object of its own right
+    /// after it. "`npm run calc` must keep showing the same value" names a command that shows a
+    /// value; "`Saved` is shown", "`Saved` shows when it ends" and "`Saved` should show under the
+    /// button" still ask for <c>Saved</c>.
+    /// </summary>
+    private static bool ShowsAnother(IReadOnlyList<string> after)
+    {
+        var at = -1;
+        for (var i = 0; i < after.Count; i++)
+            if (OutputWord(after[i]) && !(i == 0 && Nouns.Contains(after[i]))) { at = i; break; }
+        if (at < 0) return false;
+        var verb = after[at];
+        var participle = verb.EndsWith("ed", StringComparison.Ordinal) || verb.EndsWith("wn", StringComparison.Ordinal) || verb == "read";
+        // "is shown" is passive; "is showing the wrong number" is active.
+        var passive = participle
+            || !verb.EndsWith("ing", StringComparison.Ordinal) && after.Skip(Math.Max(0, at - 2)).Take(at - Math.Max(0, at - 2)).Any(Be.Contains);
+        // "shows every time the user saves": when, not what. "prints the run time" names what.
+        var when = at + 1 < after.Count && Every.Contains(after[at + 1])
+            && after.Skip(at + 2).Take(2).Any(Time.Contains);
+        return !passive && !when && at + 1 < after.Count
+            && (Object.Contains(after[at + 1]) || char.IsAsciiDigit(after[at + 1][0]) || after[at + 1] == "\u0001");
     }
 
     // A negation in the three words before the verb (or the clause's end) rules it out.
