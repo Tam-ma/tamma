@@ -6,7 +6,7 @@ This page covers the channel and what travels over it: the runner's `run.progres
 
 ## Turning it on
 
-The channel is on when the API has `RunnerChannel:PublicUrl` set (in Docker: `TAMMA_RUNNER_CHANNEL_URL`, e.g. `https://api.tamma.dev`). Tamma then adds `channel: {url, tenantId, audience}` to each dispatched run's `agent_config_json`. None of it is secret: public repositories show a run's inputs. Without the setting nothing changes: runs carry no channel and the runner skips it.
+The channel is on when the API has `RunnerChannel:PublicUrl` set (in Docker: `TAMMA_RUNNER_CHANNEL_URL`, e.g. `https://api.tamma.dev`). Production sets it: the deploy's `scripts/deploy/render-prod-env.sh` writes `TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev`, and `ci/check-deploy-env.sh` fails CI if it stops doing so (a fix that is off in production is not released). Tamma then adds `channel: {url, tenantId, audience}` to each dispatched run's `agent_config_json`. None of it is secret: public repositories show a run's inputs. Without the setting nothing changes: runs carry no channel and the runner skips it.
 
 Settings (`RunnerChannel:*`): `PublicUrl`, `Audience` (default `tamma-runner-channel`), `TokenLifetime` (default 6 h), `AuthTimeout` (10 s), `MaxMessageBytes` (256 KB), `TokenKey` (base64, 32 bytes; when unset the key is derived from `Cranl:EncryptionKey`; with neither, a random key that does not survive a restart).
 

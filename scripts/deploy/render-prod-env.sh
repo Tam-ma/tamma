@@ -49,6 +49,10 @@ FIXED=(
   "DASHBOARD_URL=https://admin.tamma.dev"
   "CUSTOMER_DASHBOARD_URL=https://dash.tamma.dev"
   "DASHBOARD_ADDITIONAL_ORIGINS=https://app.tamma.dev"
+  # The runner channel: each dispatched run's agent asks the tenant's Orchestrator
+  # over it before every tool call, instead of running with bypassPermissions.
+  # nginx routes /api/runner/channel on api.tamma.dev with the WebSocket upgrade.
+  "TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev"
 )
 
 case "${1:-}" in
