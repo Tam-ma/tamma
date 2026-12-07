@@ -659,6 +659,18 @@ restore_red_work() {
 # proven or not_proven verdict is kept ("reused": true, no test run) while the
 # files holding the string are the same files with the same hashes. More than 50
 # holders, or holders that could not be read, are never kept.
+# Later rounds (port of tamma-desktop #574, rounds 6 and 7, runner 1.18.0):
+#   - Reuse also needs the same change: change_sha256 is the SHA-256 of the
+#     test command and the whole diff from the merge base (outside the Tamma
+#     folder; the tree when the branch adds no commit of its own). A verdict
+#     without it is never kept.
+#   - A run caught the change only when the test command exited on its own with
+#     a failure (exit 1-125: not 0, not a timeout, not a kill), its output shows
+#     no build, parse or collection error, and a test that passed before failed.
+#   - The runner writes only a regular file (not a link) whose path is plain
+#     names inside the checkout, checked again before each write, so a test run
+#     that swaps the file for a link stops the check and nothing is written
+#     through the link.
 EXACT_CHECK_FILE="${TAMMA_EXACT_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-exact-check.json}}"
 MAX_EXACT_PLACES=3
 MAX_EXACT_NAMES=20
@@ -668,6 +680,7 @@ EXACT_FILE=""
 EXACT_SAVED=""
 EXACT_TEXT_SHA=""
 EXACT_HOLDERS='[]'
+EXACT_CHANGE_SHA=""
 
 # Milliseconds for timing a step: the time since boot when the system gives it
 # (Linux /proc/uptime does not move when the wall clock is set back), else the
@@ -694,7 +707,7 @@ ms_since() {
 
 exact_put_back() {
   [ -n "$EXACT_FILE" ] || return 0
-  cp -p -- "$EXACT_SAVED" "$EXACT_FILE" 2>/dev/null || return 1
+  exact_helper restore "$EXACT_FILE" "$EXACT_SAVED" 2>/dev/null || return 1
   EXACT_FILE=""
 }
 
@@ -704,7 +717,17 @@ exact_put_back() {
 #   counts every line. Links, other non-regular files, files over 1 MB and
 #   files that cannot be read are skipped.
 # exact_helper points <text-file>: "<name> <offset>" for each point.
-# exact_helper mutate <path> <line> <column>: change that one character.
+# exact_helper mutate <path> <line> <column> <saved>: save the file's bytes to
+#   <saved>, then change that one character.
+# exact_helper restore <path> <saved>: write the saved bytes back.
+# exact_helper broken <run-log> <base-log> <text-file>: exit 0 when the run's
+#   output shows the tests did not build, load or get collected: a sign
+#   (Desktop's compile_error and BROKEN_RUN) on more lines than at the baseline,
+#   colours removed. A sign the string itself holds does not count (its failing
+#   assertion prints it). An output that cannot be read counts as broken.
+# Every file it reads for places, holders, changes or restores must be a
+# regular file whose path is plain names inside the checkout, with no link on
+# the way; mutate and restore check it again right before reading and writing.
 # exact_helper holders <text-file> <paths-file>: the files (NUL-separated paths)
 #   that hold the text, as JSON [{path, sha256}] sorted by path (at most 50).
 exact_helper() {
@@ -715,14 +738,60 @@ def read(path):
     with open(path, encoding="utf-8", errors="surrogateescape", newline="") as f:
         return f.read()
 
+def in_checkout(path):
+    parts = path.split("/")
+    if os.path.isabs(path) or any(p in ("", ".", "..") for p in parts):
+        return False
+    try:
+        for i in range(1, len(parts)):
+            if stat.S_ISLNK(os.lstat("/".join(parts[:i])).st_mode):
+                return False
+        if not stat.S_ISREG(os.lstat(path).st_mode):
+            return False
+        root = os.path.realpath(".")
+        return os.path.realpath(path).startswith(root + os.sep)
+    except OSError:
+        return False
+
+NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+
+def write(path, data):
+    if not in_checkout(path):
+        sys.exit(3)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_TRUNC | NOFOLLOW)
+    except OSError:
+        sys.exit(3)
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+
+def read_checked(path):
+    if not in_checkout(path):
+        sys.exit(3)
+    try:
+        fd = os.open(path, os.O_RDONLY | NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        sys.exit(3)
+    with os.fdopen(fd, "rb") as f:
+        return f.read()
+
+BROKEN_SIGNS = ["error[E", "could not compile", "error TS", "SyntaxError", "Cannot find module",
+                "ModuleNotFoundError", "ImportError", "undefined: ", "[build failed]", "error CS",
+                "COMPILATION ERROR", "Transform failed", "ParseError", "IndentationError", "TabError",
+                "ERROR collecting", "Test suite failed to run", "syntax error"]
+
+def plain_lines(path):
+    with open(path, "rb") as f:
+        text = f.read().decode("utf-8", "surrogateescape")
+    return re.sub(r"\x1b\[[0-9;?]*[A-Za-z]", "", text).split("\n")
+
 mode = sys.argv[1]
 if mode == "places":
     base, text = sys.argv[2], read(sys.argv[3])
     found = []
     for path in [p for p in read(sys.argv[4]).split("\0") if p]:
         try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+            if not in_checkout(path) or os.lstat(path).st_size > 1048576:
                 continue
             lines = read(path).split("\n")
         except (OSError, ValueError):
@@ -757,8 +826,11 @@ elif mode == "points":
     for name, i in points:
         print(name, i)
 elif mode == "mutate":
-    path, n, col = sys.argv[2], int(sys.argv[3]), int(sys.argv[4])
-    lines = read(path).split("\n")
+    path, n, col, saved = sys.argv[2], int(sys.argv[3]), int(sys.argv[4]), sys.argv[5]
+    data = read_checked(path)
+    with open(saved, "wb") as f:
+        f.write(data)
+    lines = data.decode("utf-8", "surrogateescape").split("\n")
     line = lines[n - 1]
     c = line[col]
     if c in "0123456789":
@@ -770,16 +842,28 @@ elif mode == "mutate":
     else:
         r = "@" if c == "#" else "#"
     lines[n - 1] = line[:col] + r + line[col + 1:]
-    with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
-        f.write("\n".join(lines))
+    write(path, "\n".join(lines).encode("utf-8", "surrogateescape"))
+elif mode == "restore":
+    with open(sys.argv[3], "rb") as f:
+        write(sys.argv[2], f.read())
+elif mode == "broken":
+    try:
+        run, base, text = plain_lines(sys.argv[2]), plain_lines(sys.argv[3]), read(sys.argv[4])
+    except OSError:
+        sys.exit(0)
+    for sign in BROKEN_SIGNS:
+        if sign in text:
+            continue
+        if sum(sign in l for l in run) > sum(sign in l for l in base):
+            sys.exit(0)
+    sys.exit(1)
 elif mode == "holders":
     import hashlib
     text = read(sys.argv[2])
     held = []
     for path in sorted(p for p in read(sys.argv[3]).split("\0") if p):
         try:
-            st = os.lstat(path)
-            if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+            if not in_checkout(path) or os.lstat(path).st_size > 1048576:
                 continue
             with open(path, "rb") as f:
                 data = f.read()
@@ -825,18 +909,22 @@ exact_install() {
 exact_entry() {
   jq -cn --arg id "$1" --arg outcome "$2" --argjson places "$3" --argjson cap "$4" --slurpfile runs "$5" \
     --argjson reused "${6:-false}" --arg text_sha "$EXACT_TEXT_SHA" --argjson files "$EXACT_HOLDERS" \
+    --arg change "$EXACT_CHANGE_SHA" \
     '{id: $id, outcome: $outcome, places: $places, cap_hit: $cap, runs: $runs,
-      text_sha256: $text_sha, files: $files, reused: $reused}' >> "${AGENT_HOME}/exact-entries"
+      text_sha256: $text_sha, change_sha256: $change, files: $files, reused: $reused}' >> "${AGENT_HOME}/exact-entries"
 }
 
 # The previous verdict to keep, as "<outcome> <places> <cap_hit>", or nothing.
 # $1 = the string's index in plan.json. Kept only for a verdict about the code
-# (proven, not_proven, no_literal) whose files are EXACT_HOLDERS exactly.
+# (proven, not_proven) made on the same change (EXACT_CHANGE_SHA: the same test
+# command and the same whole diff) whose files are EXACT_HOLDERS exactly.
 exact_previous() {
-  jq -r --argjson i "$1" --argjson now "$EXACT_HOLDERS" '
+  [ -n "$EXACT_CHANGE_SHA" ] || return 0
+  jq -r --argjson i "$1" --argjson now "$EXACT_HOLDERS" --arg change "$EXACT_CHANGE_SHA" '
     .exactStrings[$i].previous
     | select(type == "object")
     | select(.outcome == "proven" or .outcome == "not_proven")
+    | select(.change_sha256 == $change)
     | select((.files | type) == "array" and (.files | length) > 0 and all(.files[]; type == "object")
         and ([.files[] | {path, sha256}] | sort_by(.path)) == ($now | sort_by(.path)))
     | "\(.outcome) \(if (.places | type) == "number" and .places >= 0 and .places <= 3 then (.places | floor) else 0 end) \(.cap_hit == true)"
@@ -854,9 +942,45 @@ exact_candidate() {
   ! is_test_path "$1"
 }
 
+# The change the strings are checked on: the SHA-256 of the test command (from
+# the base commit's config, as the runs use) and the whole diff from the merge
+# base $1, outside the Tamma folder. $2 = "tree" when the branch adds no commit
+# of its own: then the change is every tracked file as it is. Nothing when the
+# diff cannot be read.
+exact_change_sha() {
+  local plan out="${AGENT_HOME}/exact-change"
+  plan="$(test_plan "$1" 2>/dev/null)" || plan="none"
+  if [ "${2:-}" = tree ]; then
+    git -c core.quotepath=off ls-tree -r -z --full-tree HEAD > "$out" 2>/dev/null || return 0
+    # Records are "<mode> <type> <object>\t<path>", NUL-ended: drop the Tamma folder's.
+    python3 -I -B -c 'import sys
+d = sys.argv[2].encode() + b"/"
+recs = open(sys.argv[1], "rb").read().split(b"\0")
+keep = [r for r in recs if r and not r.split(b"\t", 1)[-1].startswith(d)]
+open(sys.argv[1], "wb").write(b"\0".join(keep))' "$out" "$TAMMA_DIR" 2>/dev/null || return 0
+  else
+    git diff --binary --full-index --no-renames --no-ext-diff --no-color "$1" HEAD -- . ":(exclude)${TAMMA_DIR}" > "$out" 2>/dev/null || return 0
+  fi
+  { printf 'tamma-exact-change-v1\0%s\0%s\0' "${2:-diff}" "$plan"; cat "$out"; } | sha256_stdin
+}
+
+# Whether the run with a changed character (its full result $1, its output $2,
+# the baseline's output $3, the string $4) shows the change was noticed by the
+# test command itself: it exited with a failure on its own (1-125: not passed,
+# not timed out or killed) and its output shows no new build, parse or
+# collection error (exact_helper broken). Which test failed is checked next.
+exact_run_counts() {
+  local code
+  code="$(jq -r '.exit_code // empty | numbers' "$1" 2>/dev/null)" || return 1
+  case "$code" in (''|*[!0-9]*) return 1 ;; esac
+  [ "$code" -ge 1 ] && [ "$code" -le 125 ] || return 1
+  [ "$(jq -r '.timed_out' "$1" 2>/dev/null)" != true ] || return 1
+  ! exact_helper broken "$2" "$3" "$4" 2>/dev/null
+}
+
 exact_check() {
   local plan="${TAMMA_DIR}/plan.json" count base_branch base="" since="" baseline="" i id places found tried cap
-  local p file line col point off start caught proven outcome runs textf pathsf allf f previous nruns began
+  local p file line col point off start caught proven outcome runs textf pathsf allf f previous nruns began mutated counts
   [ -n "$EXACT_CHECK_FILE" ] || return 0
   rm -f "$EXACT_CHECK_FILE"
   began="$(now_ms)"
@@ -891,6 +1015,12 @@ exact_check() {
       exact_candidate "$f" && printf '%s\0' "$f" >> "$pathsf"
     done < <(git ls-files -z 2>/dev/null)
   fi
+  EXACT_CHANGE_SHA=""
+  if [ -n "$since" ]; then
+    EXACT_CHANGE_SHA="$(exact_change_sha "$base")"
+  elif [ -n "$base" ]; then
+    EXACT_CHANGE_SHA="$(exact_change_sha "$base" tree)"
+  fi
   for ((i = 0; i < count; i++)); do
     : > "$runs"
     id="$(jq -r --argjson i "$i" '.exactStrings[$i].id // "" | tostring' "$plan")"
@@ -910,7 +1040,7 @@ exact_check() {
     fi
     if [ -n "$previous" ]; then
       read -r outcome tried cap <<< "$previous"
-      echo "Exact strings: ${id} ${outcome} (kept: the files holding it did not change)." >> "$LOG"
+      echo "Exact strings: ${id} ${outcome} (kept: the same change and test command)." >> "$LOG"
       exact_entry "$id" "$outcome" "$tried" "$cap" "$runs" true
       continue
     fi
@@ -951,21 +1081,38 @@ exact_check() {
       while read -r point off; do
         start="$(now_ms)"
         nruns=$((nruns + 1))
-        cp -p -- "$file" "$EXACT_SAVED" || { proven=false; break; }
+        rm -f "$EXACT_SAVED"
         EXACT_FILE="$file"
-        if exact_helper mutate "$file" "$line" "$(( col + off ))" 2>/dev/null; then
+        mutated=0
+        exact_helper mutate "$file" "$line" "$(( col + off ))" "$EXACT_SAVED" 2>/dev/null || mutated=$?
+        if [ "$mutated" -eq 3 ]; then
+          # Not a regular file inside the checkout any more (a test run swapped
+          # it or a folder on its path): nothing is read or written, and the
+          # check stops.
+          EXACT_FILE=""
+          echo "Exact strings: ${file} is no longer a regular file in the checkout; the check stopped." >> "$LOG"
+          return 1
+        fi
+        # Nothing saved means nothing was changed: nothing to put back.
+        [ -s "$EXACT_SAVED" ] || [ "$mutated" -eq 0 ] || EXACT_FILE=
+        if [ "$mutated" -eq 0 ]; then
           measure_tests exact-run "$base" exact-run > /dev/null
         else
           printf '{"source":"none"}' > "${AGENT_HOME}/tests-exact-run.full.json"
+          : > "${AGENT_HOME}/tests-exact-run.log"
         fi
-        exact_put_back || { echo "Exact strings: the runner could not put ${file} back." >> "$LOG"; return 1; }
+        exact_put_back || { echo "Exact strings: the runner could not put ${file} back (not a regular file in the checkout); the check stopped." >> "$LOG"; return 1; }
+        counts=false
+        ! exact_run_counts "${AGENT_HOME}/tests-exact-run.full.json" "${AGENT_HOME}/tests-exact-run.log" \
+          "${AGENT_HOME}/tests-exact-base.log" "$textf" || counts=true
         caught="$(jq -cn --slurpfile b "${AGENT_HOME}/tests-exact-base.full.json" --slurpfile r "${AGENT_HOME}/tests-exact-run.full.json" \
-          --argjson place "$(( p + 1 ))" --arg point "$point" --argjson ms "$(ms_since "$start")" --argjson cap "$MAX_EXACT_NAMES" '
+          --argjson place "$(( p + 1 ))" --arg point "$point" --argjson ms "$(ms_since "$start")" --argjson cap "$MAX_EXACT_NAMES" \
+          --argjson counts "$counts" '
           (($b[0].passed // []) | map({(.): true}) | add // {}) as $passed
           | ($r[0] // {}) as $run
           | [($run.failed // [])[] | select($passed[.] == true)] as $failing
           | {place: $place, point: $point,
-             caught: ($run.source != "none" and $run.timed_out != true and ($failing | length) > 0),
+             caught: ($counts and $run.source != "none" and $run.timed_out != true and ($failing | length) > 0),
              failing_count: ($failing | length), failing: [$failing[0:$cap][] | .[0:200]], ms: $ms}' 2>/dev/null)" \
           || caught='{"caught":false}'
         printf '%s\n' "$caught" >> "$runs"

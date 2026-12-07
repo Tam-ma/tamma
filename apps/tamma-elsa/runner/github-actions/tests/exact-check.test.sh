@@ -1,15 +1,19 @@
 #!/usr/bin/env bash
 # Tests for the exact-string check in scripts/run-claude-code.sh (port of
-# tamma-desktop #574, round 5): in final acceptance's verify run, a string the
-# request asks the program to show is proven only when changing its literal in
-# the added code makes a passing test fail, at each of three points.
+# tamma-desktop #574, rounds 5 to 7): in final acceptance's verify run, a string
+# the request asks the program to show is proven only when changing its literal
+# in the added code makes a passing test fail, at each of three points.
 #
 #   bash apps/tamma-elsa/runner/github-actions/tests/exact-check.test.sh
 #
 # The project's "test runner" (run-tests.sh) reads each tests/*.test.js line
 # "<name>|<text>": the test passes when src/app.js contains <text>. A test with
-# the whole string is exact; one with part of it is loose. The claude shim plays
-# the verifier: it approves and keeps the prompt.
+# the whole string is exact; one with part of it is loose. It exits 1 (or
+# EXIT_CODE) when a test failed, printing BROKEN_SIGN first when that is set.
+# ALWAYS_SAY is printed on every run.
+# SWAP_AT=<n> swaps src/app.js (SWAP_WHAT=file) or src (dir) for a link to a
+# copy in SWAP_OUT at the n-th run, counting runs in SWAP_COUNT. The claude
+# shim plays the verifier: it approves and keeps the prompt.
 
 set -uo pipefail
 
@@ -47,6 +51,18 @@ new_review() {
     echo 'export const one = 1;' > src/app.js
     echo 'keeps one|one' > tests/old.test.js
     cat > run-tests.sh <<'EOS'
+if [ -n "${SWAP_AT:-}" ]; then
+  n=$(( $(cat "$SWAP_COUNT" 2>/dev/null || echo 0) + 1 )); echo "$n" > "$SWAP_COUNT"
+  if [ "$n" = "$SWAP_AT" ]; then
+    mkdir -p "$SWAP_OUT"
+    case "$SWAP_WHAT" in
+      file) cp src/app.js "$SWAP_OUT/app.js" && rm src/app.js && ln -s "$SWAP_OUT/app.js" src/app.js ;;
+      dir) cp -R src "$SWAP_OUT/src" && rm -rf src && ln -s "$SWAP_OUT/src" src ;;
+      inside) mkdir -p other && cp -R src/. other/ && rm -rf src && ln -s other src ;;
+    esac
+  fi
+fi
+[ -z "${ALWAYS_SAY:-}" ] || echo "$ALWAYS_SAY"
 rows=""
 for f in tests/*.test.js; do
   while IFS='|' read -r name text; do
@@ -57,6 +73,9 @@ for f in tests/*.test.js; do
 done
 printf '%s' "$rows" | jq -R -s 'split("\n") | map(select(length > 0) | split("\t"))
   | group_by(.[0]) | {testResults: map({name: .[0][0], assertionResults: map({fullName: .[1], status: .[2]})})}' > "$TAMMA_TEST_REPORT"
+case "$rows" in
+  *"	failed"*) [ -z "${BROKEN_SIGN:-}" ] || echo "${BROKEN_SIGN}: the tests did not load" >&2; exit "${EXIT_CODE:-1}" ;;
+esac
 EOS
     printf '%s\n' "${3:-$DEFAULT_CONFIG}" > .tamma/config.json
     git add -A && git commit -qm base
@@ -187,10 +206,12 @@ TEXT_SHA="$(printf '%s' "$STRING" | sha256)"
   || fail "the check should list the changed files holding the string, code and tests: ${HOLDERS}"
 [ "$(printf '%s' "$FIRST" | jq -r '.exact_check[0].text_sha256')" = "$TEXT_SHA" ] || fail "the check should carry the string's hash"
 [ "$(printf '%s' "$FIRST" | jq -r '.exact_check[0].reused')" = false ] || fail "a measured check is not reused"
-with_previous() { # $1 = previous outcome, $2 = files
-  jq -cn --arg s "$STRING" --arg o "$1" --argjson f "$2" \
+CHANGE="$(printf '%s' "$FIRST" | jq -r '.exact_check[0].change_sha256')"
+case "$CHANGE" in ([0-9a-f]*) [ "${#CHANGE}" -eq 64 ] || fail "the check should carry the change's hash: ${CHANGE}" ;; (*) fail "the check should carry the change's hash: ${CHANGE}" ;; esac
+with_previous() { # $1 = previous outcome, $2 = files, $3 = the change's hash (default CHANGE; "none" leaves it out)
+  jq -cn --arg s "$STRING" --arg o "$1" --argjson f "$2" --arg c "${3:-$CHANGE}" \
     '{baseBranch: "main", exactStrings: [{id: "ASK-1.1", item: "ASK-1", text: $s,
-      previous: {outcome: $o, places: 1, cap_hit: false, files: $f}}]}'
+      previous: ({outcome: $o, places: 1, cap_hit: false, files: $f} + (if $c == "none" then {} else {change_sha256: $c} end))}]}'
 }
 run_review "$(with_previous proven "$HOLDERS")"
 check "reused" '.[0].outcome == "proven" and .[0].reused == true and .[0].runs == [] and .[0].places == 1'
@@ -234,6 +255,7 @@ check "many holders" '.[0].reused == false and .[0].files == [] and (.[0].runs |
 new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
 run_review "$(plan_for "$STRING")" || fail "the review before the clock step should pass"
 HOLDERS="$(jq -c '.exact_check[0].files' "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+CHANGE="$(jq -r '.exact_check[0].change_sha256' "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
 cat > "${WORK}/bin/date" <<'EOF'
 #!/usr/bin/env bash
 # Each read in milliseconds is half a second before the one before it.
@@ -249,6 +271,104 @@ chmod +x "${WORK}/bin/date"
 run_review "$(with_previous not_proven "$HOLDERS")"
 check "a clock that steps back" '.[0].reused == true'
 mv "${WORK}/bin/date" "${WORK}/date.off"
+
+# ── Later rounds (tamma-desktop #574 rounds 6 and 7) ──
+
+# 16. Reuse needs the same change: the test command and the whole diff from the
+#     merge base. An older verdict without the change's hash is never kept.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
+run_review "$(plan_for "$STRING")"
+HOLDERS="$(jq -c '.exact_check[0].files' "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+CHANGE="$(jq -r '.exact_check[0].change_sha256' "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+run_review "$(with_previous proven "$HOLDERS" none)"
+check "a verdict without the change is measured again" '.[0].reused == false and (.[0].runs | length) == 3'
+run_review "$(with_previous proven "$HOLDERS" "$(printf '0%.0s' $(seq 1 64))")"
+check "a verdict on another change is measured again" '.[0].reused == false and (.[0].runs | length) == 3'
+# main moves on (a file the change does not touch) and the branch takes it in:
+# the change is the same, so the verdict is kept.
+(cd "${WORK}/seed" && git checkout -q main && echo notes > notes.md && git add notes.md && git commit -qm notes && git push -q origin main)
+(cd "${WORK}/p" && git fetch -q origin && git -c user.name=Test -c user.email=test@example.invalid merge -q --no-edit origin/main >/dev/null \
+  && git push -q origin HEAD:tamma/1-test && git rev-parse HEAD > .tamma/base-sha)
+run_review "$(with_previous proven "$HOLDERS")"
+check "the same change after main moved is kept" '.[0].reused == true and .[0].change_sha256 == "'"$CHANGE"'"'
+# Another test command (from the base's config), with the same diff.
+(cd "${WORK}/seed" && printf '%s\n' '{"testCommand":"bash run-tests.sh --again","testReport":"jest-json"}' > .tamma/config.json \
+  && git add .tamma/config.json && git commit -qm config && git push -q origin main)
+(cd "${WORK}/p" && git fetch -q origin && git -c user.name=Test -c user.email=test@example.invalid merge -q --no-edit origin/main >/dev/null \
+  && git push -q origin HEAD:tamma/1-test && git rev-parse HEAD > .tamma/base-sha)
+run_review "$(with_previous proven "$HOLDERS")"
+check "another test command is measured again" '.[0].reused == false and (.[0].runs | length) == 3'
+# A repair to a file that does not hold the string changes the change.
+CHANGE="$(jq -r '.exact_check[0].change_sha256' "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+(cd "${WORK}/p" && echo 'export const other = 2;' > src/other.js && git add src/other.js \
+  && git -c user.name=Test -c user.email=test@example.invalid commit -qm repair >/dev/null && git push -q origin HEAD:tamma/1-test && git rev-parse HEAD > .tamma/base-sha)
+run_review "$(with_previous proven "$HOLDERS")"
+check "a repair elsewhere is measured again" '.[0].reused == false and (.[0].runs | length) == 3'
+# The branch adds no commit of its own: the change is the tree as it is.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
+run_review "$(plan_for "$STRING" tamma/1-test)"
+HOLDERS="$(jq -c '.exact_check[0].files' "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+CHANGE="$(jq -r '.exact_check[0].change_sha256' "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+run_review "$(with_previous proven "$HOLDERS" | jq -c '.baseBranch = "tamma/1-test"')"
+check "nothing added, the same tree, is kept" '.[0].reused == true'
+
+# 17. A run catches the change only when the test command exits with a failure
+#     on its own and its output shows no build, parse or collection error.
+for sign in SyntaxError 'Test suite failed to run' 'ERROR collecting' 'error TS'; do
+  new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" \
+    "$(jq -cn --arg s "$sign" '{testCommand: "BROKEN_SIGN=\u0027\($s)\u0027 bash run-tests.sh", testReport: "jest-json"}')"
+  run_review "$(plan_for "$STRING")"
+  check "a broken run (${sign}) is not caught" '.[0].outcome == "not_proven" and (.[0].runs | map(.caught)) == [false]'
+done
+# A sign the baseline printed too (a passing test's name, say) is not new; a
+# sign the string itself holds is its failing assertion; colours are removed.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" \
+  '{"testCommand":"ALWAYS_SAY=\u0027ok - throws SyntaxError on bad input\u0027 bash run-tests.sh","testReport":"jest-json"}'
+run_review "$(plan_for "$STRING")"
+check "a sign the baseline printed too" '.[0].outcome == "proven"'
+SIGNED='Fix the syntax error now'
+new_review "export const msg = \"${SIGNED}\";" "shows the fix|${SIGNED}" \
+  '{"testCommand":"BROKEN_SIGN=\u0027Expected: Fix the syntax error now\u0027 bash run-tests.sh","testReport":"jest-json"}'
+run_review "$(plan_for "$SIGNED")"
+check "a sign inside the string" '.[0].outcome == "proven"'
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" \
+  "$(jq -cn '{testCommand: "BROKEN_SIGN=$\u0027ERROR\\e[0m collecting\u0027 bash run-tests.sh", testReport: "jest-json"}')"
+run_review "$(plan_for "$STRING")"
+check "a coloured sign" '.[0].outcome == "not_proven" and (.[0].runs | map(.caught)) == [false]'
+for code in 0 130; do
+  new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" \
+    "{\"testCommand\":\"EXIT_CODE=${code} bash run-tests.sh\",\"testReport\":\"jest-json\"}"
+  run_review "$(plan_for "$STRING")"
+  check "a run exiting ${code} is not caught" '.[0].outcome == "not_proven" and (.[0].runs | map(.caught)) == [false]'
+done
+
+# 18. Writes stay in the checkout: a test run that swaps the file (or its
+#     folder) for a link stops the check, and nothing is written through it.
+swap_config() { # $1 = run, $2 = file|dir
+  jq -cn --arg at "$1" --arg what "$2" --arg c "${WORK}/swap-count" --arg o "${WORK}/outside" \
+    '{testCommand: "SWAP_AT=\($at) SWAP_WHAT=\($what) SWAP_COUNT=\($c) SWAP_OUT=\($o) bash run-tests.sh", testReport: "jest-json"}'
+}
+rm -rf "${WORK}/outside" "${WORK}/swap-count"
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" "$(swap_config 2 file)"
+run_review "$(plan_for "$STRING")"
+grep -qF -- "$STRING" "${WORK}/outside/app.js" && fail "the file swapped for a link must not be put back through the link"
+[ "$(cat "${WORK}/swap-count")" = 2 ] || fail "no run after the swap, got $(cat "${WORK}/swap-count")"
+[ ! -e "${WORK}/tmp/tamma-exact-check.json" ] || fail "a stopped check writes no verdict"
+grep -q 'the check stopped' "${WORK}/p/.tamma/agent.log" || fail "the log should say the check stopped"
+rm -rf "${WORK}/outside" "${WORK}/swap-count"
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" "$(swap_config 1 dir)"
+run_review "$(plan_for "$STRING")"
+[ "$(cat "${WORK}/swap-count")" = 1 ] || fail "a folder swapped for a link: nothing is changed through it, got $(cat "${WORK}/swap-count") runs"
+grep -q 'no longer a regular file in the checkout' "${WORK}/p/.tamma/agent.log" || fail "the log should say why the check stopped"
+[ ! -e "${WORK}/tmp/tamma-exact-check.json" ] || fail "a folder swapped for a link: no verdict"
+grep -qF -- "$STRING" "${WORK}/outside/src/app.js" || fail "the file behind the linked folder must not be changed"
+rm -rf "${WORK}/outside" "${WORK}/swap-count"
+# A folder swapped for a link to another folder inside the checkout: still a link on the way.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}" "$(swap_config 1 inside)"
+run_review "$(plan_for "$STRING")"
+[ "$(cat "${WORK}/swap-count")" = 1 ] || fail "a folder linked inside the checkout: nothing is changed through it, got $(cat "${WORK}/swap-count") runs"
+grep -qF -- "$STRING" "${WORK}/p/other/app.js" || fail "the file behind a folder linked inside the checkout must not be changed"
+rm -rf "${WORK}/outside" "${WORK}/swap-count"
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} exact-string check(s) failed"

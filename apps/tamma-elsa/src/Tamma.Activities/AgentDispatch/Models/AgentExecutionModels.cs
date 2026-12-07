@@ -335,8 +335,11 @@ public sealed record AgentExactCheck(
     [property: System.Text.Json.Serialization.JsonPropertyName("textSha256")] string? TextSha256 = null,
     // The changed files that hold the string, tests included, with their hashes (runner 1.17.0+).
     [property: System.Text.Json.Serialization.JsonPropertyName("files")] IReadOnlyList<AgentExactFile>? Files = null,
-    // The last verdict was kept without a test run: the files holding the string did not change.
-    [property: System.Text.Json.Serialization.JsonPropertyName("reused")] bool Reused = false)
+    // The last verdict was kept without a test run: the same change, and the files holding the string did not change.
+    [property: System.Text.Json.Serialization.JsonPropertyName("reused")] bool Reused = false,
+    // SHA-256 of the test command and the whole diff the string was checked on (runner 1.18.0+,
+    // tamma-desktop #574 round 6). A verdict is kept only for the same change.
+    [property: System.Text.Json.Serialization.JsonPropertyName("changeSha256")] string? ChangeSha256 = null)
 {
     public static readonly IReadOnlyList<string> Outcomes = new[] { "proven", "not_proven", "no_literal", "baseline_failing", "not_measured" };
 

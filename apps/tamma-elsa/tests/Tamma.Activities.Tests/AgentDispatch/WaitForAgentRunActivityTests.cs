@@ -373,7 +373,7 @@ public class WaitForAgentRunActivityTests
                 ExactCheck = new[]
                 {
                     new AgentExactCheck("ASK-2.1", "proven", 1, false, runs[..1], new string('a', 64),
-                        new[] { new AgentExactFile("src/app.js", new string('b', 64)) }, Reused: true),
+                        new[] { new AgentExactFile("src/app.js", new string('b', 64)) }, Reused: true, ChangeSha256: new string('c', 64)),
                     new AgentExactCheck("ASK-2.2", "not_proven", 1, false, runs),
                     new AgentExactCheck("AC-1.1", "not_measured", 0, false, Array.Empty<AgentExactRun>()),
                 },
@@ -397,6 +397,7 @@ public class WaitForAgentRunActivityTests
         proven.GetProperty("files")[0].GetProperty("path").GetString().Should().Be("src/app.js");
         proven.GetProperty("files")[0].GetProperty("sha256").GetString().Should().Be(new string('b', 64));
         proven.GetProperty("reused").GetBoolean().Should().BeTrue();
+        proven.GetProperty("changeSha256").GetString().Should().Be(new string('c', 64), "a verdict is kept only for the same change");
     }
 
     // ── Provider limit: wait, then re-dispatch from the pushed work ──────
