@@ -333,7 +333,10 @@ internal static class KnownUngovernedEndpoints
     // Agent-run re-run — 287 → 288: POST /api/adl/agent-run/rerun is a NEW in-scope mutating
     // endpoint, BORN .Governs-BOUND to machinery member effect:agent_run.rerun — PinnedCount
     // and PinHistory are unmodified.
-    internal const int PinnedInScopeCount = 288;
+    // Runner channel — 288 → 289: POST /api/runner/channel/session is a NEW in-scope mutating
+    // endpoint, BORN .Governs-BOUND to machinery member effect:runner.channel.open — PinnedCount
+    // and PinHistory are unmodified. The socket itself is a GET (a WebSocket upgrade), out of scope.
+    internal const int PinnedInScopeCount = 289;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set

@@ -139,6 +139,8 @@ public class ActionWirePinTests
             // project-setup: start setup, answer its conventions wait (machinery).
             "project.setup.start",
             "project.setup.conventions",
+            // runner channel: the runner opens its live channel (machinery).
+            "runner.channel.open",
             "billing.webhook.receive",
             "billing.webhook.replay",
             "billing.subscription.checkout",

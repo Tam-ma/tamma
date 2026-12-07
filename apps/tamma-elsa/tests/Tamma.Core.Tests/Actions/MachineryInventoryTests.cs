@@ -85,6 +85,8 @@ public class MachineryInventoryTests
         // project-setup: start setup, answer its conventions wait (machinery).
         "effect:project.setup.start",
         "effect:project.setup.conventions",
+        // runner channel: the runner opens its live channel (machinery).
+        "effect:runner.channel.open",
         "effect:billing.webhook.receive",
         "effect:billing.webhook.replay",
         "effect:billing.subscription.checkout",
@@ -194,7 +196,7 @@ public class MachineryInventoryTests
             .ToHashSet(StringComparer.Ordinal);
         var fixture = MachineryInventory.ToHashSet(StringComparer.Ordinal);
 
-        MachineryInventory.Should().HaveCount(86, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83, + the live connection guard (2026-12-04) = 84, + effect:governance.approval-memory.remove = 85, + effect:agent_run.rerun = 86");
+        MachineryInventory.Should().HaveCount(87, "76 after Story 47-8 removed the local-startup actor, + the Desktop-cell retention service (2026-12-01) = 77, + effect:release.run.start (release) = 78, + effect:db.approval.resume (db flow) = 79, + effect:access.request.decide (access flows) = 80, + effect:workflow.tenant.start = 81, + effect:project.setup.{start,conventions} (project-setup) = 83, + the live connection guard (2026-12-04) = 84, + effect:governance.approval-memory.remove = 85, + effect:agent_run.rerun = 86, + effect:runner.channel.open = 87");
         MachineryInventory.Should().OnlyHaveUniqueItems();
 
         flagged.Except(fixture).Should().BeEmpty(

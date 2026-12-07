@@ -160,6 +160,10 @@ A dispatch can name a role and an action (`WaitForAgentRunActivity` inputs `Role
 - The API rejects an invalid pair, an unresolved prompt, a possible credential in the role-bearing inputs, or an oversized dispatch. GitHub's 65,535-character limit applies to the full inputs payload. Tamma checks the serialized inputs before sending them.
 - Runs that omit both fields keep their existing runner instructions and version requirements.
 
+## The live channel to the Orchestrator
+
+From runner 1.19.0 a run keeps one WebSocket open to the tenant's Orchestrator while the agent works, opened from the job (outbound only). A small first job proves the run with its GitHub OIDC token and hands the agent's job a single-use ticket, which the socket trades for a run token; the agent's job never holds an OIDC token. It is on when the API has `RunnerChannel:PublicUrl` set. See [Runner channel](Runner-Channel).
+
 ## Security hardening (from code-review 2026-04-20)
 
 Two P1 findings were closed before merge; others are scheduled follow-ups.

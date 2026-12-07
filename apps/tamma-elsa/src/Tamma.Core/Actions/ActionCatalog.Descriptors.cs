@@ -874,6 +874,12 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.ProjectSetupConventions, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Pick project conventions", "Answer project setup's conventions wait: template, edited text and environments, or cancel.",
             "POST /api/project-setup/conventions — ProjectSetupEndpoints.AnswerConventions", machinery: true),
 
+        // The runner in a tenant's GitHub Actions job proves who it is with the job's GitHub OIDC
+        // token and opens its live channel to the tenant's Orchestrator. Machinery: the runner's own
+        // plumbing; what it asks over the channel is decided per action.
+        Effect(ExternalEffect.RunnerChannelOpen, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Open runner channel", "Open the live channel between a run's runner and the tenant's Orchestrator.",
+            "POST /api/runner/channel/session — RunnerChannelEndpoints.OpenSession", machinery: true),
+
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),
         Effect(ExternalEffect.BillingWebhookReplay, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Replay billing event", "Replay a stored billing event as a platform operator.",

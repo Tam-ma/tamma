@@ -103,6 +103,10 @@ jobs:
       - name: Test the runner missing-program stop
         run: bash apps/tamma-elsa/runner/github-actions/tests/missing-tool.test.sh
 
+      - name: Test the runner channel to Tamma
+        # A fake server (OIDC, session, WebSocket) in Node 22; no network.
+        run: bash apps/tamma-elsa/runner/github-actions/tests/channel.test.sh
+
       - name: Lint GitHub Actions workflows
         # actionlint also shellchecks the `run:` blocks embedded in the workflow
         # files, which plain shellcheck cannot see.

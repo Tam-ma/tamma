@@ -484,6 +484,32 @@ builder.Services.AddScoped<Tamma.Api.Services.Orchestrator.IOrchestratorConfigSe
 // IOrchestratorInbox (agent host/instance) and IOrchestratorInboxNotifier
 // (ChannelOutboxService write-time wake) resolve the SAME singleton instance.
 builder.Services.AddSingleton<Tamma.Api.Services.Channels.PersistedOrchestratorInbox>();
+// Runner channel — the live socket between the runner in a tenant's Actions job and the tenant's
+// Orchestrator. On when RunnerChannel:PublicUrl is set; a separate job of the run proves the run
+// with its GitHub OIDC token (RunnerChannelSessionService) and gets a single-use ticket; the agent's
+// job spends it on the socket's auth and gets a run token back over the socket for reconnecting.
+{
+    var runnerChannel = new Tamma.Api.Services.RunnerChannel.RunnerChannelOptions();
+    builder.Configuration.GetSection(Tamma.Api.Services.RunnerChannel.RunnerChannelOptions.SectionName).Bind(runnerChannel);
+    builder.Services.AddSingleton(runnerChannel);
+}
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerIdentityValidator,
+    Tamma.Api.Services.RunnerChannel.GitHubActionsOidcValidator>();
+builder.Services.AddSingleton(sp =>
+{
+    var key = Tamma.Api.Services.RunnerChannel.RunnerChannelSessions.KeyFrom(builder.Configuration);
+    if (key is null)
+        sp.GetRequiredService<ILogger<Tamma.Api.Services.RunnerChannel.RunnerChannelSessions>>().LogWarning(
+            "No runner channel key (RunnerChannel:TokenKey or Cranl:EncryptionKey): runner channel tokens do not survive a restart.");
+    return new Tamma.Api.Services.RunnerChannel.RunnerChannelSessions(TimeProvider.System, key);
+});
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerRunLiveness, Tamma.Api.Services.RunnerChannel.AgentRunWaitLiveness>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelRegistry>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelEvents>();
+builder.Services.AddScoped<Tamma.Api.Services.RunnerChannel.RunnerChannelSessionService>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerPingHandler>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerProgressHandler>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelSocketHost>();
 builder.Services.AddSingleton<Tamma.Api.Services.Orchestrator.IOrchestratorInbox>(sp =>
     sp.GetRequiredService<Tamma.Api.Services.Channels.PersistedOrchestratorInbox>());
 builder.Services.AddSingleton<Tamma.Api.Services.Channels.IOrchestratorInboxNotifier>(sp =>
@@ -1970,6 +1996,8 @@ app.UseAuthentication();
 app.UseMiddleware<Tamma.Api.Middleware.ProxyHeaderAuthMiddleware>();
 app.UseAuthorization();
 app.UseRateLimiter();
+// The runner channel's socket (/api/runner/channel). Keep-alive pings hold it open through proxies.
+app.UseWebSockets(new WebSocketOptions { KeepAliveInterval = TimeSpan.FromSeconds(20) });
 // Story 28-R2 follow-up B — verify the impersonation row backing any
 // `imp_id` JWT claim is still active. Runs AFTER auth (so HttpContext.User
 // is bound) and BEFORE TenantContextMiddleware (so a stale impersonation
@@ -3628,6 +3656,17 @@ github.MapPost("/webhooks", GitHubEndpoints.Webhooks)
 // idempotency, and dispatch via IWebhookEventDispatcher.
 app.MapPost("/api/webhooks/{platform}", WebhookEndpoints.Receive)
     .RequireRateLimiting("GitHubWebhook"); // reuse the 300/min budget
+
+// Runner channel — anonymous at the app-auth layer: the session route is gated by the job's
+// GitHub OIDC token, the socket by the ticket the session route returns (or the run token the
+// socket hands back). The socket is refused (503) while the channel is off.
+app.MapPost("/api/runner/channel/session", RunnerChannelEndpoints.OpenSession)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.RunnerChannelOpen.ToWire()))
+    .RequireRateLimiting("GitHubWebhook");
+// A WebSocket upgrade is a GET, so the socket is mapped as one: the governed step is the session
+// POST above, and the socket only accepts a ticket that POST issued or the run token it was traded for.
+app.MapGet("/api/runner/channel", RunnerChannelEndpoints.Connect)
+    .RequireRateLimiting("GitHubWebhook");
 
 // ── Story 35-5 — Stripe billing webhook (signature-gated, no JWT) ──
 // The webhook route is anonymous at the app-auth layer (Stripe calls it) and gated

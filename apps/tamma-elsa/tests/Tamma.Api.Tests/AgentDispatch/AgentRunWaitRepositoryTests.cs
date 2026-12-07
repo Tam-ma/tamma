@@ -340,6 +340,30 @@ public class AgentRunWaitRepositoryTests
         (await repo.TryMarkReceivedByTenantAsync(_tenantId, su.Id, 1)).Should().BeFalse("the tenant plane cannot reach a user row");
     }
 
+    // ── The runner channel: the pending tenant run for a session ──
+
+    [Test]
+    public async Task The_runner_channel_finds_only_the_tenants_pending_run_for_the_session()
+    {
+        var (repo, cp) = NewPod();
+        await using var _ = cp;
+        var userId = Guid.NewGuid();
+        var saas = await repo.UpsertPendingByTenantAsync(_tenantId, Reg(Plane.SaaS, session: "sess-chan"));
+        await repo.UpsertPendingByUserAsync(userId, Reg(Plane.SingleUser, session: "sess-user"));
+
+        var found = await repo.FindPendingBySessionByTenantAsync(_tenantId, "sess-chan");
+        found.Should().NotBeNull();
+        found!.Id.Should().Be(saas.Id);
+        found.Repository.Should().Be(Repo);
+        found.BranchName.Should().Be(Branch);
+
+        (await repo.FindPendingBySessionByTenantAsync(_tenantId, "sess-user")).Should().BeNull("a user-plane run is never a tenant's");
+        (await repo.FindPendingBySessionByTenantAsync(_tenantId, "no-such")).Should().BeNull();
+
+        (await repo.TryMarkReceivedByTenantAsync(_tenantId, saas.Id, 7)).Should().BeTrue();
+        (await repo.FindPendingBySessionByTenantAsync(_tenantId, "sess-chan")).Should().BeNull("a run whose result is in is not pending");
+    }
+
     [Test]
     public async Task Principal_xor_is_enforced_by_the_database()
     {

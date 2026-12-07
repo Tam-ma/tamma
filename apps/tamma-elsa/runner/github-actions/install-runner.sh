@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.18.0
+# tamma-runner-version: 1.19.0
 #
 # Tamma runner installer — the self-serve half of story 40-1 AC7.
 #
@@ -10,6 +10,7 @@
 #   .github/tamma/scripts/collect-results.sh
 #   .github/tamma/scripts/check-secret-paths.sh
 #   .github/tamma/scripts/secret-paths.v1.json  (data; no version marker)
+#   .github/tamma/scripts/tamma-channel.sh
 #
 # It reports the same four states the App-driven scaffold path reports, and it
 # NEVER clobbers a customized copy without being told to (D5):
@@ -67,7 +68,7 @@ DST_WORKFLOW="${TARGET_REPO}/.github/workflows/tamma-agent.yml"
 SHIPPED_VERSION="$(version_of "$SRC_WORKFLOW")"
 # Installed under .github/tamma/scripts/. The JSON is data with no version
 # marker, so an edited copy reads as "drifted".
-RUNNER_SCRIPTS="run-claude-code.sh run-security-scan.sh collect-results.sh check-secret-paths.sh secret-paths.v1.json"
+RUNNER_SCRIPTS="run-claude-code.sh run-security-scan.sh collect-results.sh check-secret-paths.sh secret-paths.v1.json tamma-channel.sh"
 
 # ── State ──────────────────────────────────────────────────────────────────
 # Evaluated across ALL runner files, not the workflow alone. Two bugs came from
@@ -177,6 +178,7 @@ Installed:
   .github/tamma/scripts/collect-results.sh
   .github/tamma/scripts/check-secret-paths.sh
   .github/tamma/scripts/secret-paths.v1.json
+  .github/tamma/scripts/tamma-channel.sh
 
 Next: commit these files, then add the ANTHROPIC_API_KEY secret under
 Settings → Secrets and variables → Actions. Tamma dispatches the workflow;

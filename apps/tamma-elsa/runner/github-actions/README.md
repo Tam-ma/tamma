@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.18.0 to enable code review and security scan" with the upgrade
+runner to 1.19.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -374,6 +374,11 @@ byte-identical to the files here. Changing one side alone fails Tamma's build.
 - Job permissions are `contents: write`, `pull-requests: write`, `issues: write` —
   nothing else. A review or scan job gets `contents: read` and
   `pull-requests: read` only.
+- Only the small `tamma-channel` job may request a GitHub OIDC token
+  (`id-token: write`). It runs no repository code (it fetches only the pinned
+  `tamma-channel.sh`) and hands the agent's job a single-use ticket that is good
+  only for this run's channel. The agent and the branch's code never hold an
+  OIDC token. See "The live channel to Tamma".
 
 ## A run stopped by a provider limit keeps its work (runner 1.10.0+)
 
@@ -665,6 +670,61 @@ holding the string, measures it again, and so does a string held by more than
 `not_measured` are always measured again. Tamma reads a reused proof only with
 its hash, its change hash and files, and never a new proof without a run that caught the
 change.
+
+## The live channel to Tamma (runner 1.19.0+)
+
+A run talks to the tenant's Orchestrator on Tamma's server over one WebSocket
+(`scripts/tamma-channel.sh`). The connection is outbound from the job only; the
+runner needs no open port.
+
+1. When the server has a public channel URL (`RunnerChannel:PublicUrl`), Tamma
+   adds `channel: {url, tenantId, audience}` to `agent_config_json`. None of it is
+   secret (public repositories show the inputs). Without it the channel is off:
+   the `tamma-channel` job is skipped and the run goes on as before.
+2. The `tamma-channel` job (`permissions: contents: read, id-token: write`) fetches
+   only `tamma-channel.sh` from the dispatched commit, checks its pinned hash, and
+   runs `tamma-channel.sh open`: it requests the job's GitHub OIDC token for the
+   channel's audience and sends it to `POST /api/runner/channel/session` with the
+   tenant and session ids. Tamma checks the token (GitHub's signature, issuer,
+   audience, expiry), that a run for that session is pending in that tenant, and
+   that the token's repository, workflow (the dispatched file on the dispatched
+   branch) and event (`workflow_dispatch`) match it. That dispatch binds to that
+   Actions run. Tamma answers with a ticket: the session signed by the server,
+   single use, good for 15 minutes. It goes to the job output. Tamma records the
+   run a moment after dispatching it, so `unknown_session` is retried for up to
+   two minutes.
+3. In the agent's job, `Open Tamma channel` starts the channel in the background
+   with that ticket (passed in a private file the channel reads and deletes),
+   and `Close Tamma channel` closes it after the result is uploaded and waits
+   until it has ended, before the exact-string check runs the branch's code.
+4. The socket's first message is `auth` with the ticket (never in the URL).
+   GitHub shows a step's inputs in the job log, so a ticket opens one socket
+   only. The `welcome` answer carries a run token (good while the run is
+   pending, at most 6 hours); the channel keeps it in memory to reconnect, and
+   it is never in a log.
+   Every message is `{"v":1,"id","type","replyTo","data"}`. A lost socket
+   reconnects (1 s to 30 s apart) and resends unanswered messages with the same
+   id; Tamma keeps its recent answers, so a resent message gets the same answer
+   (or waits for it, if it is still being decided) and is never decided twice.
+   A socket with no `welcome` within 15 s is dropped and tried again. Close code
+   4401 (a bad or spent ticket or token, or the run has ended) is retried three
+   times, then the channel stops; 4409 means a newer socket took over.
+5. `tamma-channel.sh request TYPE JSON [TIMEOUT_MS]` sends one message and prints
+   one typed result: `ok` with the reply (exit 0), `unreachable` (exit 3: never
+   reached the server, or the channel is off) or `timeout` (exit 4: sent, no
+   answer). A caller that needs an answer fails closed on 3 and 4.
+
+Today the runner reports `run.progress` (`started`, `finished`). The agent's
+approvals and questions move onto this channel next.
+
+The channel's folder (`$RUNNER_TEMP/tamma-channel`, mode 700) holds its local
+socket and a log of message types and ids: no token, no message content, no
+tenant id. Every message is a DCB event in the tenant's stream on Tamma's side
+(`RUNNER.MESSAGE.RECEIVED` / `SENT`, `RUNNER.CHANNEL.CONNECTED` /
+`DISCONNECTED`, `RUNNER.CHANNEL_SESSION.OPENED`), tagged with the tenant,
+session, run and repository; a refused session request is a platform-scope
+`RUNNER.CHANNEL_SESSION.REFUSED`. The channel needs Node.js 22 (the agent's job
+sets it up).
 
 ## History
 

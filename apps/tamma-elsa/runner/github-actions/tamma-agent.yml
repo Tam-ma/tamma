@@ -1,11 +1,11 @@
-# tamma-runner-version: 1.18.0
+# tamma-runner-version: 1.19.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
 #
 # INSTALL: copy this file to .github/workflows/tamma-agent.yml in YOUR repository,
 # together with .github/tamma/scripts/{run-claude-code.sh,run-security-scan.sh,collect-results.sh,
-# check-secret-paths.sh,secret-paths.v1.json}.
+# check-secret-paths.sh,secret-paths.v1.json,tamma-channel.sh}.
 # `apps/tamma-elsa/runner/github-actions/install-runner.sh` does that for you.
 # See apps/tamma-elsa/runner/github-actions/README.md for the required secrets.
 #
@@ -13,6 +13,10 @@
 #   SaaS (GitHub App):  this workflow runs in YOUR Actions, on YOUR runners, with
 #                       YOUR repo secrets. Tamma dispatches it and reads back only
 #                       the `tamma-result` artifact — it never sees your agent keys.
+#                       The run also opens a live channel to Tamma (runner 1.19.0+,
+#                       tamma-channel.sh): outbound only. The small tamma-channel job
+#                       proves the run with its GitHub OIDC token; the agent's job
+#                       never holds an OIDC token or sends Tamma your secrets.
 #
 # CONTRACT — do not rename inputs or result.json keys without changing Tamma:
 #   inputs        ← AgentDispatchService.BuildDispatchInputs (exactly these seven)
@@ -73,27 +77,88 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.18.0'
+  TAMMA_RUNNER_VERSION: '1.19.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: 'ea7f7d8cfcd89ee4325a44a39e7d41b906704b125aa0a2e801f90d7b2b1e2425'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '2092e7eb4c89e344e886bc9ec49ed9e65be4f8789cf18c5920881f725baad1bc'
-  TAMMA_SHA256_COLLECT_RESULTS: '442c8da2a83685092983f09dc44cbec63f214403f76092eb00493b86b40c209a'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: 'dc92bacc8509a9894c6aca4f5bc542665395979930528caef8faadeee96200a4'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '3679ba8118f8e6004de707980ebb9e4aec3b3be1b80bcf2dc9df9ad561a02db5'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '9ed39eb01717fb2ca17458b3ec1fe4f4d229b729508ccae13c86994472d0c2a5'
+  TAMMA_SHA256_COLLECT_RESULTS: '5b4ef10109b0a6e42bfa5f78bd5d7e3694c8a1e0d01719b252d6da4873f65884'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: 'ddec3d149b515b6f9f7699bae835ed73b7a9c83411829526e168ea7b1f6dcb2c'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
+  TAMMA_SHA256_TAMMA_CHANNEL: '09231eb043a9036471fb41c0b77430c21bad950ff3cf8fc635e33ac88eb9e0ea'
 
 jobs:
+  # ── The run's channel session (runner 1.19.0+). ──
+  # The only job that may request a GitHub OIDC token. It runs no repository code:
+  # it fetches only tamma-channel.sh from the dispatched commit, checks its pinned
+  # hash, and trades the OIDC token for a single-use ticket that only this run can
+  # use (written to the job output). GitHub shows the next job's step inputs in the
+  # log, so the ticket opens one socket and is worthless after; the run token for
+  # reconnecting comes back over that socket and is never in a log. The agent's job
+  # gets the ticket and nothing else, so neither the agent nor the branch's code can
+  # mint an OIDC token. Skipped when Tamma sent no channel. Never fails the run:
+  # without a ticket the run has no live channel.
+  tamma-channel:
+    if: ${{ inputs.task != 'security-scan' && contains(inputs.agent_config_json, '"channel"') }}
+    runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      ticket: ${{ steps.open.outputs.ticket }}
+    steps:
+      - name: Fetch the channel script
+        uses: actions/checkout@v4
+        with:
+          sparse-checkout: ${{ env.TAMMA_SCRIPTS_DIR }}/tamma-channel.sh
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+      - name: Open the channel session
+        id: open
+        env:
+          TAMMA_SESSION_ID: ${{ inputs.tamma_session_id }}
+        run: |
+          set -euo pipefail
+          script="${TAMMA_SCRIPTS_DIR}/tamma-channel.sh"
+          if [ ! -f "$script" ]; then
+            echo "::warning::Missing ${script} on the dispatched ref; this run has no live channel. Reinstall the Tamma runner."
+            exit 0
+          fi
+          if command -v sha256sum >/dev/null 2>&1; then
+            actual="$(sha256sum "$script" | cut -d' ' -f1)"
+          else
+            actual="$(shasum -a 256 "$script" | cut -d' ' -f1)"
+          fi
+          if [ "$actual" != "$TAMMA_SHA256_TAMMA_CHANNEL" ]; then
+            echo "::warning::${script} does not match this workflow (SHA-256 mismatch); this run has no live channel."
+            exit 0
+          fi
+          if ! command -v jq >/dev/null 2>&1 || ! command -v curl >/dev/null 2>&1; then
+            echo "::warning::The tamma-channel job needs jq and curl on the runner; this run has no live channel."
+            exit 0
+          fi
+          if ! jq -er '(.inputs.agent_config_json // "{}") | strings' "$GITHUB_EVENT_PATH" > "${RUNNER_TEMP}/tamma-agent-config.json" 2>/dev/null; then
+            echo "::warning::The run's agent_config_json could not be read; this run has no live channel."
+            exit 0
+          fi
+          TAMMA_AGENT_CONFIG="${RUNNER_TEMP}/tamma-agent-config.json" bash "$script" open || {
+            echo "::warning::The Tamma channel session could not be opened; this run has no live channel."
+          }
+
   # Two jobs, one set of steps (the YAML anchor below): GitHub sets token
   # permissions per job, and a review or a security scan must never hold write
   # access.
   tamma-agent:
     # Read-only tasks run in the tamma-review job below (read-only token). The db-*
-    # tasks change a database, never the repository.
-    if: ${{ !contains(fromJSON('["review","security-scan","investigate","review-migration","db-read","db-dry-run","db-write","db-apply"]'), inputs.task) }}
+    # tasks change a database, never the repository. Runs whether or not the
+    # channel job ran or opened a session.
+    needs: tamma-channel
+    if: ${{ !cancelled() && !contains(fromJSON('["review","security-scan","investigate","review-migration","db-read","db-dry-run","db-write","db-apply"]'), inputs.task) }}
     # Self-hosted runners: set the repo/org variable TAMMA_RUNNER_LABEL to your
     # label (e.g. `self-hosted`). Unset → GitHub-hosted ubuntu-latest.
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
@@ -139,7 +204,7 @@ jobs:
           set -euo pipefail
           echo "tamma-runner-version=${TAMMA_RUNNER_VERSION}"
           echo "tamma-runner-version \`${TAMMA_RUNNER_VERSION}\`" >> "$GITHUB_STEP_SUMMARY"
-          files=(run-claude-code.sh run-security-scan.sh collect-results.sh)
+          files=(run-claude-code.sh run-security-scan.sh collect-results.sh tamma-channel.sh)
           if [ "$TASK" = "review" ] || [ "$TASK" = "security-scan" ]; then
             # One exception: a review of the default branch itself (final acceptance,
             # a scheduled check). The judged code is then the trusted ref.
@@ -164,6 +229,7 @@ jobs:
               collect-results.sh) pinned="$TAMMA_SHA256_COLLECT_RESULTS" ;;
               check-secret-paths.sh) pinned="$TAMMA_SHA256_CHECK_SECRET_PATHS" ;;
               secret-paths.v1.json) pinned="$TAMMA_SHA256_SECRET_PATHS_SPEC" ;;
+              tamma-channel.sh) pinned="$TAMMA_SHA256_TAMMA_CHANNEL" ;;
             esac
             if command -v sha256sum >/dev/null 2>&1; then
               actual="$(sha256sum "$path" | cut -d' ' -f1)"
@@ -507,6 +573,21 @@ jobs:
             } >> "$TAMMA_DIR/INSTRUCTIONS.md"
           fi
 
+      # ── 4b. Open the live channel to Tamma (runner 1.19.0+). ──
+      # One WebSocket from this job to the tenant's Orchestrator on Tamma's server,
+      # outbound only, open in the background until the step "Close Tamma channel".
+      # It spends the tamma-channel job's single-use ticket on its first message and
+      # gets a run token back over the socket for reconnecting. Off when
+      # agent-config.json has no "channel". A channel that cannot open is a warning.
+      - name: Open Tamma channel
+        if: inputs.task != 'security-scan'
+        env:
+          TAMMA_CHANNEL_TICKET: ${{ needs.tamma-channel.outputs.ticket }}
+        run: |
+          set -euo pipefail
+          "${TAMMA_RUN_SCRIPTS_DIR}/tamma-channel.sh" start
+          "${TAMMA_RUN_SCRIPTS_DIR}/tamma-channel.sh" request run.progress '{"stage":"started"}' 10000 > /dev/null || true
+
       # ── 5. Run the coding agent. ──
       # `continue-on-error` + a step timeout smaller than the job's: an agent crash
       # or hang must NOT skip the collect/upload steps, or Tamma would see a run
@@ -829,6 +910,16 @@ jobs:
             exit 1
           fi
 
+      # ── Close the channel (runner 1.19.0+), before the exact-string check: that
+      # step runs the branch's code, which must not reach the channel. ──
+      - name: Close Tamma channel
+        if: always()
+        run: |
+          channel="${TAMMA_RUN_SCRIPTS_DIR:-}/tamma-channel.sh"
+          [ -n "${TAMMA_RUN_SCRIPTS_DIR:-}" ] && [ -x "$channel" ] || exit 0
+          "$channel" request run.progress '{"stage":"finished"}' 10000 > /dev/null || true
+          "$channel" stop || true
+
       # ── 11. task=review: show the request's exact strings at runtime. ──
       # Final acceptance's verify run names the quoted strings the request asks
       # the program to show (plan.json "exactStrings"). The runner changes each
@@ -866,7 +957,8 @@ jobs:
   # run-claude-code.sh and collect-results.sh also fail the run if HEAD, the
   # working tree or the remote branch moved.
   tamma-review:
-    if: ${{ contains(fromJSON('["review","security-scan","investigate","review-migration","db-read","db-dry-run","db-write","db-apply"]'), inputs.task) }}
+    needs: tamma-channel
+    if: ${{ !cancelled() && contains(fromJSON('["review","security-scan","investigate","review-migration","db-read","db-dry-run","db-write","db-apply"]'), inputs.task) }}
     runs-on: ${{ vars.TAMMA_RUNNER_LABEL || 'ubuntu-latest' }}
     timeout-minutes: ${{ fromJSON(vars.TAMMA_RUNNER_TIMEOUT_MINUTES || '30') }}
     permissions:
