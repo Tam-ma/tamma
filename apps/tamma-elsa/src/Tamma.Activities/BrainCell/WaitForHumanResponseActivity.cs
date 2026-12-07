@@ -39,6 +39,7 @@ public class WaitForHumanResponseActivity : Activity
 
     private const string ExpiresAtMsProperty = "Tamma:BrainCell:WaitExpiresAtMs";
     private const string WaitIdProperty = "Tamma:BrainCell:WaitId";
+    private const string WaitStartedAtMsProperty = "Tamma:BrainCell:WaitStartedAtMs";
     private const string ResolvedWaitIdProperty = "Tamma:BrainCell:ResolvedWaitId";
 
     private readonly ILogger<WaitForHumanResponseActivity>? _logger;
@@ -117,6 +118,7 @@ public class WaitForHumanResponseActivity : Activity
 
         context.SetProperty(ExpiresAtMsProperty, expiresAtMs);
         context.SetProperty(WaitIdProperty, waitId);
+        context.SetProperty(WaitStartedAtMsProperty, time.GetUtcNow().ToUnixTimeMilliseconds());
 
         var bookmark = context.CreateBookmark(new CreateBookmarkArgs
         {
@@ -194,7 +196,8 @@ public class WaitForHumanResponseActivity : Activity
             stageId: stage,
             waitId: waitId,
             choice: choice,
-            answeredBy: string.IsNullOrWhiteSpace(answeredBy) ? "user" : answeredBy);
+            answeredBy: string.IsNullOrWhiteSpace(answeredBy) ? "user" : answeredBy,
+            waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(WaitStartedAtMsProperty)));
 
         _logger?.LogInformation("Brain human wait {WaitId} at stage {Stage}: resumed with choice {Choice} (answered_by={AnsweredBy})",
             waitId, stage, choice, answeredBy ?? "user");
@@ -245,7 +248,8 @@ public class WaitForHumanResponseActivity : Activity
             DesktopRunEventKinds.HumanWaitExpired,
             stageId: stage,
             waitId: waitId,
-            reasonCode: "human_wait_expired");
+            reasonCode: "human_wait_expired",
+            waitedMs: DesktopEventLedger.WaitedMs(context, context.GetProperty<long>(WaitStartedAtMsProperty)));
 
         _logger?.LogInformation("Brain human wait {WaitId} at stage {Stage}: expired", waitId, stage);
         await context.CompleteActivityWithOutcomesAsync(OutcomeExpired);
