@@ -456,6 +456,15 @@ public class LlmCallEndpointsTests
         ApiTestFixture.Factory.Services.Should().NotBeNull();
         AssertRegistered<IManagedAgent>();
         AssertRegistered<Tamma.Api.Services.Agents.IInlineToolLoopRunner>();
+        // Port of Desktop #595: the runner's dial source is an optional constructor
+        // argument, so a missing registration would quietly put every tool loop back
+        // on the shipped dial. Pin it, and that it is the tenant's own dial.
+        AssertRegistered<Tamma.Api.Services.Agents.IToolLoopDialSource>();
+        using (var dialScope = ApiTestFixture.Factory.Services.CreateScope())
+        {
+            dialScope.ServiceProvider.GetRequiredService<Tamma.Api.Services.Agents.IToolLoopDialSource>()
+                .Should().BeOfType<Tamma.Api.Services.Agents.TenantToolLoopDialSource>();
+        }
     }
 
     /// <summary>Assert a service is REGISTERED (a descriptor exists) without

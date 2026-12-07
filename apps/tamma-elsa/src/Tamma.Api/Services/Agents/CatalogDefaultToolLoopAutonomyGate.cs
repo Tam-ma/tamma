@@ -79,10 +79,13 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
     /// 43-4 catalog-default behaviour, pinned by
     /// <c>ResolverBackedToolLoopGateTests</c>.
     ///
-    /// <para>The DIAL stays <see cref="AcceptanceDefaults.DefaultAutonomyLevel"/>
-    /// on this seam, exactly as 43-4 shipped it: the per-principal base-row dial
-    /// is an async tenant-DB read that has no place on a sync per-tool-call
-    /// path — it rides <c>IAutonomyGate</c> (43-9's seams). The legacy
+    /// <para>The two-argument <c>Evaluate</c> keeps the DIAL at
+    /// <see cref="AcceptanceDefaults.DefaultAutonomyLevel"/>: the per-principal
+    /// base-row dial is an async tenant-DB read that has no place on a sync
+    /// per-tool-call path. Async callers read it once through
+    /// <see cref="IToolLoopDialSource"/> and pass it to the three-argument
+    /// <c>Evaluate</c> (port of Tamma Desktop #595: <see cref="InlineToolLoopRunner"/>
+    /// once per loop, the runner channel once per ask). The legacy
     /// always-escalate floor is structurally irrelevant here (it exists only on
     /// the agent-action/document-type planes; this seam gates <c>tool:*</c>).</para>
     /// </summary>
