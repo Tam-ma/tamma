@@ -280,6 +280,13 @@ new_repo; echo '{"scripts":{"test":"node --test --test-concurrency=1 tests/*.tes
 new_repo; echo x > "${WORK}/p/README"; commit_all
 echo '{"devDependencies":{"jest":"^29"}}' > "${WORK}/p/package.json"
 case "$(plan_in "${WORK}/p")" in "jest-json"$'\t'*jest*) ;; *) fail "a package.json the commit lacks should be read from the working tree, got: $(plan_in "${WORK}/p")" ;; esac
+# The run's own folder is the project, even inside a larger repository: the
+# commit's package.json at the repository root is not this folder's (a run in a
+# subfolder found the root's vitest and measured the wrong project).
+new_repo; echo '{"devDependencies":{"vitest":"^3"}}' > "${WORK}/p/package.json"; mkdir -p "${WORK}/p/sub"; echo x > "${WORK}/p/sub/README"; commit_all
+plan_in "${WORK}/p/sub" >/dev/null && fail "a subfolder should not take the root's package.json, got: $(plan_in "${WORK}/p/sub")"
+echo '{"devDependencies":{"jest":"^29"}}' > "${WORK}/p/sub/package.json"; commit_all
+case "$(plan_in "${WORK}/p/sub")" in "jest-json"$'\t'*jest*) ;; *) fail "a subfolder's own package.json should give its plan, got: $(plan_in "${WORK}/p/sub")" ;; esac
 new_repo; echo '{"scripts":{"test":"node --testing"}}' > "${WORK}/p/package.json"; commit_all
 plan_in "${WORK}/p" >/dev/null && fail "node --testing is not node --test"
 new_repo; echo '{"scripts":{"test":"node --test"},"devDependencies":{"vitest":"^2"}}' > "${WORK}/p/package.json"; commit_all

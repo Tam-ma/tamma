@@ -100,6 +100,9 @@ jobs:
       - name: Test the runner exact-string check
         run: bash apps/tamma-elsa/runner/github-actions/tests/exact-check.test.sh
 
+      - name: Test the runner missing-program stop
+        run: bash apps/tamma-elsa/runner/github-actions/tests/missing-tool.test.sh
+
       - name: Lint GitHub Actions workflows
         # actionlint also shellchecks the `run:` blocks embedded in the workflow
         # files, which plain shellcheck cannot see.

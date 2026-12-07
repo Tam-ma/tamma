@@ -10,6 +10,7 @@
 #   .tamma/agent-version     agent CLI version string
 #   .tamma/agent-error.txt   one-line reason, ONLY when this script fails
 #   .tamma/failure-kind      why the agent stopped (closed code), ONLY when it failed
+#                            (missing_tool: it could not install a program it needs)
 # Committing, pushing and result.json assembly belong to the workflow and to
 # collect-results.sh — never to this script.
 #
@@ -193,7 +194,8 @@ test_plan() {
     printf '%s\t%s\n' "$fmt" "$cmd"
     return 0
   fi
-  if ! pkg="$(git show "${1}:package.json" 2>/dev/null)"; then
+  # "./": this folder's package.json in the commit, not the repository root's.
+  if ! pkg="$(git show "${1}:./package.json" 2>/dev/null)"; then
     pkg="$(cat package.json 2>/dev/null || true)"
   fi
   # A "test" script that is node's own runner (port of tamma-desktop #508):
@@ -1414,6 +1416,75 @@ stop_if_turn_failed() {
       agent_failed_stop "claude-code reported an error result."
     fi
   fi
+  stop_if_missing_tool
+}
+
+# ── A missing program (port of tamma-desktop #538) ─────────────────────────
+# The agent installs a program it needs into the checkout first. Only when it
+# cannot does it end its reply with "MISSING_TOOL: <program> — <why>": the run
+# stops with failure kind missing_tool (nothing is pushed), and Tamma asks the
+# person once. The answer comes back in plan.json (missingTool) and is put in
+# the instructions below. A review only reads, so it gets neither.
+
+# One line of at most $1 characters: control characters become spaces, runs of
+# spaces one. jq reads all its input (no early close under pipefail) and cuts
+# by character, never inside one.
+one_line() {
+  jq -Rrs --argjson n "$1" \
+    'explode | map(if . < 32 or . == 127 then 32 else . end) | implode
+     | gsub(" +"; " ") | ltrimstr(" ") | rtrimstr(" ") | .[0:$n]'
+}
+
+missing_tool_instructions() {
+  local program answer note
+  echo
+  echo "## When a program you need is missing"
+  echo
+  echo "If the work or its checks need a program this machine does not have, install it into this checkout first: for npm, \`npm install --no-save --ignore-scripts <package>\` (a registry package by name). Never install it for the whole machine (no \`-g\`, \`--global\`, \`sudo\`, \`brew\` or \`apt\`): the runner can be reused."
+  echo "Only if you cannot install it, stop, and make this the last line of your reply:"
+  echo
+  echo "MISSING_TOOL: <program> — <why it could not be installed>"
+  echo
+  echo "Tamma then asks the person once what to do."
+  program="$(jq -r '.missingTool.program // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 80 || true)"
+  answer="$(jq -r '.missingTool.answer // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 20 || true)"
+  note="$(jq -r '.missingTool.note // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 1000 || true)"
+  [ -n "$program" ] || return 0
+  echo
+  echo "## The person's answer about ${program}"
+  echo
+  case "$answer" in
+    skip)
+      echo "An earlier run could not install ${program}. The person chose to skip the checks that need ${program}. Report those checks as not applicable, and do not run, install or look for ${program} again." ;;
+    *)
+      echo "An earlier run could not install ${program}."
+      if [ -n "$note" ]; then
+        echo "The person's answer about ${program}: ${note}"
+      else
+        echo "The person asked to try again."
+      fi ;;
+  esac
+  echo "Tamma does not ask twice: if a program is still missing, the task ends."
+}
+
+if [ "$IS_REVIEW" != true ]; then
+  missing_tool_instructions >> "${TAMMA_DIR}/INSTRUCTIONS.md"
+fi
+
+# The reply's last line (a closing code fence aside) names a program the agent
+# could not install: stop. A review only reads, so its reply never stops it.
+stop_if_missing_tool() {
+  local last text
+  [ "$IS_REVIEW" != true ] || return 0
+  [ -s "$OUTPUT_JSON" ] || return 0
+  last="$(jq -r '.result // "" | strings' "$OUTPUT_JSON" 2>/dev/null | tr -d '\r' \
+    | awk 'NF && !/^[[:space:]]*(```|~~~)[[:space:]]*$/ { l = $0 } END { print l }' || true)"
+  [[ "$last" =~ ^[[:space:]\`*]*MISSING_TOOL:[[:space:]]*(.*)$ ]] || return 0
+  text="$(printf '%s' "${BASH_REMATCH[1]}" | one_line 500 || true)"
+  while [[ "$text" == *[\`*\ ] ]]; do text="${text%?}"; done
+  [ -n "$text" ] || return 0
+  printf 'missing_tool\n' > "${TAMMA_DIR}/failure-kind"
+  fail 70 "missing-tool: ${text}"
 }
 
 if runs_red_then_green; then
