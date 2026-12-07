@@ -165,4 +165,18 @@ public class UserApiKeysEndpointsTests
         ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
         _apiKeyRepo.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
     }
+
+    [Test]
+    public async Task DeleteUserApiKey_NonUserScopeKey_Returns404_AndDoesNotRevoke()
+    {
+        var userId = Guid.NewGuid();
+        var keyId = Guid.NewGuid();
+        _apiKeyRepo.Setup(r => r.GetByIdAsync(keyId))
+            .ReturnsAsync(new ApiKey { Id = keyId, Scope = "service", OwnerId = userId.ToString(), KeyHash = "h", KeyPrefix = "p" });
+
+        var result = await AdminEndpoints.DeleteUserApiKey(userId, keyId, _apiKeyRepo.Object);
+
+        ((IStatusCodeHttpResult)result).StatusCode.Should().Be(StatusCodes.Status404NotFound);
+        _apiKeyRepo.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
 }

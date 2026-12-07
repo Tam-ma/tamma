@@ -27,7 +27,7 @@ export interface ApiKeyEntry {
   id: string;
   keyPrefix: string;
   label: string | null;
-  ownerId: string;
+  userId: string;
   lastUsedAt: string | null;
   createdAt: string;
   revokedAt: string | null;

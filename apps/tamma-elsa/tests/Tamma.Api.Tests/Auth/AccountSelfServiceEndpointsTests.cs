@@ -232,4 +232,47 @@ public class AccountSelfServiceEndpointsTests
 
         Status(result).Should().Be(StatusCodes.Status404NotFound);
     }
+
+    [Test]
+    public async Task CreateMyApiKey_TooLongLabel_Returns400()
+    {
+        var label = new string('x', AccountEndpoints.MaxApiKeyLabelLength + 1);
+        var result = await AccountEndpoints.CreateMyApiKey(new CreateMyApiKeyRequest(label), Caller(), _tenant.Object, _apiKeys.Object);
+        Status(result).Should().Be(StatusCodes.Status400BadRequest);
+    }
+
+    [Test]
+    public async Task CreateMyApiKey_NoActiveTenant_Returns400()
+    {
+        _tenant.SetupGet(t => t.TenantId).Returns((Guid?)null);
+        var result = await AccountEndpoints.CreateMyApiKey(new CreateMyApiKeyRequest("ci"), Caller(), _tenant.Object, _apiKeys.Object);
+        Status(result).Should().Be(StatusCodes.Status400BadRequest);
+    }
+
+    [Test]
+    public async Task RevokeMyApiKey_Impersonating_Returns403()
+    {
+        var result = await AccountEndpoints.RevokeMyApiKey(Guid.NewGuid(), Caller(impersonating: true), _tenant.Object, _apiKeys.Object);
+        Status(result).Should().Be(StatusCodes.Status403Forbidden);
+    }
+
+    [Test]
+    public async Task RevokeMyApiKey_NoActiveTenant_Returns400()
+    {
+        _tenant.SetupGet(t => t.TenantId).Returns((Guid?)null);
+        var result = await AccountEndpoints.RevokeMyApiKey(Guid.NewGuid(), Caller(), _tenant.Object, _apiKeys.Object);
+        Status(result).Should().Be(StatusCodes.Status400BadRequest);
+    }
+
+    [Test]
+    public async Task RevokeMyApiKey_NonUserScopeKey_Returns404_AndDoesNotRevoke()
+    {
+        var key = Key(scope: "service");
+        _apiKeys.Setup(r => r.GetByIdAsync(key.Id)).ReturnsAsync(key);
+
+        var result = await AccountEndpoints.RevokeMyApiKey(key.Id, Caller(), _tenant.Object, _apiKeys.Object);
+
+        Status(result).Should().Be(StatusCodes.Status404NotFound);
+        _apiKeys.Verify(r => r.RevokeAsync(It.IsAny<Guid>()), Times.Never);
+    }
 }

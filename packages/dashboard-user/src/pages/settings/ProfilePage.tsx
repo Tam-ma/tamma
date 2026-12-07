@@ -12,7 +12,7 @@ import { errorMessage, updateProfile } from '../../api/account';
 const MAX_DISPLAY_NAME = 100;
 
 export function ProfilePage(): JSX.Element {
-  const { user, refresh } = useAuth();
+  const { user, updateUser } = useAuth();
   const [displayName, setDisplayName] = useState(user?.displayName ?? '');
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,8 +37,8 @@ export function ProfilePage(): JSX.Element {
     setError(null);
     setSaved(false);
     try {
-      await updateProfile(trimmed);
-      await refresh();
+      const res = await updateProfile(trimmed);
+      updateUser({ displayName: res.displayName });
       setSaved(true);
     } catch (err) {
       setError(errorMessage(err, 'Failed to save profile'));

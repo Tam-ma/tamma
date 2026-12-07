@@ -25,6 +25,8 @@ export function ApiKeysPage(): JSX.Element {
   const [label, setLabel] = useState('');
   const [creating, setCreating] = useState(false);
   const [createdKey, setCreatedKey] = useState<string | null>(null);
+  const [copyFailed, setCopyFailed] = useState(false);
+  const [revokingId, setRevokingId] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -50,6 +52,7 @@ export function ApiKeysPage(): JSX.Element {
     try {
       const created = await createMyApiKey(trimmed);
       setCreatedKey(created.key);
+      setCopyFailed(false);
       setLabel('');
       await load();
     } catch (err) {
@@ -61,11 +64,14 @@ export function ApiKeysPage(): JSX.Element {
 
   async function handleRevoke(key: ApiKeyEntry): Promise<void> {
     if (!globalThis.confirm(`Revoke "${key.label ?? key.keyPrefix}"? Requests using it will stop working.`)) return;
+    setRevokingId(key.id);
     try {
       await revokeMyApiKey(key.id);
       await load();
     } catch (err) {
       setError(errorMessage(err, 'Failed to revoke API key'));
+    } finally {
+      setRevokingId(null);
     }
   }
 
@@ -91,7 +97,17 @@ export function ApiKeysPage(): JSX.Element {
           <div className="mt-2 flex gap-3">
             <button
               type="button"
-              onClick={() => void globalThis.navigator.clipboard?.writeText(createdKey)}
+              onClick={() => {
+                const clip = globalThis.navigator.clipboard as Clipboard | undefined;
+                if (clip === undefined) {
+                  setCopyFailed(true);
+                  return;
+                }
+                clip.writeText(createdKey).then(
+                  () => setCopyFailed(false),
+                  () => setCopyFailed(true),
+                );
+              }}
               className="text-xs text-green-700 hover:underline"
             >
               Copy
@@ -104,6 +120,9 @@ export function ApiKeysPage(): JSX.Element {
               Dismiss
             </button>
           </div>
+          {copyFailed ? (
+            <div className="mt-1 text-xs text-red-700">Couldn't copy. Select the key and copy it by hand.</div>
+          ) : null}
         </div>
       ) : null}
 
@@ -167,7 +186,8 @@ export function ApiKeysPage(): JSX.Element {
                     <button
                       type="button"
                       onClick={() => void handleRevoke(k)}
-                      className="text-xs font-medium text-red-600 hover:text-red-800"
+                      disabled={revokingId !== null}
+                      className="text-xs font-medium text-red-600 hover:text-red-800 disabled:opacity-50"
                     >
                       Revoke
                     </button>

@@ -24,18 +24,15 @@ const ORG = {
   createdAt: '2026-01-02T00:00:00.000Z',
 };
 
-const refresh = vi.fn();
 
 function asRole(role: string, tenantId: string | null = 't1'): void {
   mockAuth.mockReturnValue({
     user: { id: 'u1', email: 'a@acme.dev', displayName: 'A', tenantId, role },
-    refresh,
   });
 }
 
 beforeEach(() => {
   vi.clearAllMocks();
-  refresh.mockResolvedValue(undefined);
   mockApi.getOrg.mockResolvedValue(ORG);
 });
 
@@ -56,7 +53,6 @@ describe('OrganizationPage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument());
     expect(mockApi.renameOrg).toHaveBeenCalledWith('t1', 'Acme Labs');
-    expect(refresh).toHaveBeenCalled();
   });
 
   it('shows a member a read-only view with no form', async () => {
@@ -74,6 +70,17 @@ describe('OrganizationPage', () => {
     fireEvent.change(await screen.findByLabelText('Name'), { target: { value: 'Other' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Requires admin role or higher');
+  });
+
+  it('clears a load error when the active organization changes', async () => {
+    asRole('owner', 't-bad');
+    mockApi.getOrg.mockRejectedValueOnce(new ApiError(404, 'nf', { error: 'Organization not found' }));
+    const { rerender } = render(<OrganizationPage />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Organization not found');
+    asRole('owner', 't1');
+    rerender(<OrganizationPage />);
+    expect(await screen.findByLabelText('Name')).toHaveValue('Acme');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 
   it('says so when the user has no organization', () => {

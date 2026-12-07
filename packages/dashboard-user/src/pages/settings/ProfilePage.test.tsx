@@ -14,14 +14,13 @@ vi.mock('../../api/account', async (importOriginal) => {
   return { ...actual, updateProfile: mockApi.updateProfile };
 });
 
-const refresh = vi.fn();
+const updateUser = vi.fn();
 
 beforeEach(() => {
   vi.clearAllMocks();
-  refresh.mockResolvedValue(undefined);
   mockAuth.mockReturnValue({
     user: { id: 'u1', email: 'm@acme.dev', displayName: 'Old Name', tenantId: 't1', role: 'member' },
-    refresh,
+    updateUser,
   });
 });
 
@@ -40,7 +39,9 @@ describe('ProfilePage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(screen.getByText('Saved.')).toBeInTheDocument());
     expect(mockApi.updateProfile).toHaveBeenCalledWith('New');
-    expect(refresh).toHaveBeenCalled();
+    // Updates the in-memory user in place — no /api/auth/me reload, which
+    // would flip `loading` and make AuthGuard unmount the page.
+    expect(updateUser).toHaveBeenCalledWith({ displayName: 'New' });
   });
 
   it('does not allow saving a blank name', () => {

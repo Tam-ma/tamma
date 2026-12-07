@@ -14,7 +14,7 @@ import { errorMessage, getOrg, renameOrg, type OrgInfo } from '../../api/account
 const ADMIN_OR_HIGHER = new Set(['admin', 'owner']);
 
 export function OrganizationPage(): JSX.Element {
-  const { user, refresh } = useAuth();
+  const { user } = useAuth();
   const tenantId = user?.tenantId ?? null;
   const canEdit = ADMIN_OR_HIGHER.has(user?.role ?? '');
 
@@ -27,10 +27,16 @@ export function OrganizationPage(): JSX.Element {
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
+    // Start clean for each organization (the active one can change while mounted).
+    setOrg(null);
+    setLoadError(null);
+    setSaveError(null);
+    setSaved(false);
     if (tenantId === null) {
       setLoading(false);
       return;
     }
+    setLoading(true);
     let cancelled = false;
     void (async () => {
       try {
@@ -83,7 +89,6 @@ export function OrganizationPage(): JSX.Element {
       setOrg(updated);
       setName(updated.name);
       setSaved(true);
-      await refresh();
     } catch (err) {
       setSaveError(errorMessage(err, 'Failed to save organization'));
     } finally {

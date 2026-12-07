@@ -16,7 +16,7 @@ const ACTIVE = {
   id: 'k1',
   keyPrefix: 'tamma_sk_us_aaaa',
   label: 'CI pipeline',
-  ownerId: 'u1',
+  userId: 'u1',
   lastUsedAt: null,
   createdAt: '2026-01-02T00:00:00.000Z',
   revokedAt: null,
