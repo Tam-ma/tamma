@@ -146,6 +146,7 @@ public class PlatformBootstrapRaceTests
     private static async Task<HttpResponseMessage> RegisterAsync(HttpClient client, string email)
         => await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email,
             password = "Sup3rSecure!",
             displayName = "Someone",

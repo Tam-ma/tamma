@@ -55,6 +55,7 @@ public class PasswordResetEmailIntegrationTests
 
         var register = await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "pwreset@example.com",
             password = "Sup3rSecure!",
         });
@@ -83,6 +84,7 @@ public class PasswordResetEmailIntegrationTests
 
         await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "pwpersist@example.com",
             password = "Sup3rSecure!",
         });
@@ -124,6 +126,7 @@ public class PasswordResetEmailIntegrationTests
 
         await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "pwunverified@example.com",
             password = "Sup3rSecure!",
         });

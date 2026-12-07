@@ -250,6 +250,9 @@ services:
       # engine accepts (the same value nginx injects as ELSA_ADMIN_API_KEY).
       Elsa__ApiKey: ${ELSA_ADMIN_API_KEY:?ELSA_ADMIN_API_KEY is required}
       TAMMA_SERVICE_API_KEY: ${TAMMA_SERVICE_API_KEY:-}
+      # Terms/Privacy version ids recorded when a user signs up. Empty = placeholders.
+      Legal__TermsVersion: ${LEGAL_TERMS_VERSION:-}
+      Legal__PrivacyVersion: ${LEGAL_PRIVACY_VERSION:-}
       ConnectionStrings__ControlPlane: ${TAMMA_CONTROL_PLANE_CONNECTION_STRING:?TAMMA_CONTROL_PLANE_CONNECTION_STRING is required}
       Jwt__Secret: ${JWT_SECRET:?JWT_SECRET is required}
       # Set to 1 to skip the startup wipe of Tamma tables (Program.cs) — needed

@@ -1,7 +1,6 @@
 using System.Net;
 using System.Net.Http.Json;
 using Tamma.Data.Abstractions;
-using Tamma.Api.Services.Secrets.Reveal;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
 using NUnit.Framework;
@@ -24,12 +23,7 @@ public class SaasHostTests
         using var factory = new SaasTestFactory();
         using var client = factory.CreateClient();
         using var scope = factory.Services.CreateScope();
-        await using var cabinet = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<SecretsDbContext>>()
-            .CreateDbContextAsync();
-        await cabinet.Database.MigrateAsync();
-        await using var reveal = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<SecretRevealDbContext>>()
-            .CreateDbContextAsync();
-        await reveal.Database.MigrateAsync();
+        // API startup applies the secret-store migrations (Program.cs).
         var tenants = new[] { Guid.NewGuid(), Guid.NewGuid() };
         var tokens = new List<string>();
         foreach (var tenant in tenants)

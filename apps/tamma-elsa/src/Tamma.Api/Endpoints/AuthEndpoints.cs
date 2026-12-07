@@ -10,6 +10,7 @@ using Tamma.Api.Dtos.Auth;
 using Tamma.Api.Services.Audit;
 using Tamma.Api.Services.Auth;
 using Tamma.Api.Services.Email;
+using Tamma.Api.Services.Legal;
 using Tamma.Api.Services.RateLimit;
 using Tamma.Core.Audit;
 using Tamma.Core.Identity;
@@ -236,6 +237,12 @@ public static class AuthEndpoints
     {
         if (string.IsNullOrWhiteSpace(req.Email) || string.IsNullOrWhiteSpace(req.Password))
             return Results.BadRequest(new { error = "Email and password are required" });
+        if (!req.AcceptTerms)
+            return Results.BadRequest(new
+            {
+                error = "terms_not_accepted",
+                message = "You must accept the Terms of Service and Privacy Policy to create an account",
+            });
         if (!EmailNormalizer.TryNormalize(req.Email, out var email))
             return Results.BadRequest(new { error = "A valid email address is required" });
 
@@ -267,7 +274,10 @@ public static class AuthEndpoints
                 AuthMethod = "email",
                 EmailVerificationTokenHash = tokenHash,
                 EmailVerificationExpiresAt = DateTime.UtcNow.Add(VerificationLifetime),
-            });
+            },
+            // GDPR audit: the Terms/Privacy versions accepted and when, saved in the
+            // same transaction as the account.
+            id => LegalAcceptance.BuildEvent(id, LegalAcceptance.MethodCheckbox, config, DateTime.UtcNow));
         }
         catch (Microsoft.EntityFrameworkCore.DbUpdateException)
         {

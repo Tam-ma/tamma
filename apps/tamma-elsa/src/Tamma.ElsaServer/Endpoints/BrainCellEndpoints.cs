@@ -100,6 +100,7 @@ public static class BrainCellEndpoints
         services.AddSingleton<BrainCellInstanceLocks>();
         services.AddScoped<BrainCellAuthFilter>();
         services.AddScoped<IBrainCellBridgeService, ElsaBrainCellBridgeService>();
+        services.AddScoped<BrainCellSeatEraser>();
         return options;
     }
 
@@ -142,6 +143,7 @@ public static class BrainCellEndpoints
         signed.MapPost("/workflows/events", Events);
         signed.MapPost("/workflows/active", Active);
         signed.MapPost("/workflows/cancel", Cancel);
+        signed.MapPost("/seats/erase", EraseSeat);
         signed.MapPost("/workflows/evaluate", Evaluate);
         signed.MapPost("/orc/decide", OrcDecide);
         return app;
@@ -170,6 +172,10 @@ public static class BrainCellEndpoints
     public static Task<IResult> Cancel(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellCancelRequest, InternalCellDirectiveResponse>(
             http, options, r => r.Caller, r => bridge.CancelAsync(r, ct));
+
+    public static Task<IResult> EraseSeat(HttpContext http, BrainCellSeatEraser eraser, BrainCellOptions options, CancellationToken ct)
+        => Handle<InternalCellEraseSeatRequest, EraseSeatResponse>(
+            http, options, r => r.Caller, r => eraser.EraseAsync(r.Caller, ct));
 
     public static Task<IResult> Evaluate(HttpContext http, IBrainCellBridgeService bridge, BrainCellOptions options, CancellationToken ct)
         => Handle<InternalCellEvaluateRequest, EvaluateResponse>(

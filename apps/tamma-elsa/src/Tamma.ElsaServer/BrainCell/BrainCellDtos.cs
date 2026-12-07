@@ -679,6 +679,23 @@ public sealed class ActiveRunsResponse
     [JsonPropertyName("runs")] public List<ActiveRunDto> Runs { get; init; } = new();
 }
 
+/// <summary>
+/// <c>POST /seats/erase</c>: the gateway erases a seat (account deletion). Deletes every run the
+/// caller's tenant + seat owns in this cell's pool, any status, roots and children.
+/// </summary>
+public sealed class InternalCellEraseSeatRequest
+{
+    [JsonPropertyName("caller")] public required InternalCaller Caller { get; init; }
+}
+
+/// <summary>Reply to <c>POST /seats/erase</c>: how many workflow instances were deleted.</summary>
+public sealed class EraseSeatResponse
+{
+    [JsonPropertyName("protocol_version")] public string ProtocolVersion { get; init; } = BrainCellWire.ProtocolVersion;
+    [JsonPropertyName("erased")] public bool Erased { get; init; } = true;
+    [JsonPropertyName("deleted")] public long Deleted { get; init; }
+}
+
 /// <summary><c>POST /workflows/cancel</c>: the owning seat ends a run, root or fan-out child.</summary>
 public sealed class InternalCellCancelRequest
 {
@@ -1231,6 +1248,7 @@ public static class BrainCellWire
     public const string PathEvaluate = "/internal/brain/v1/workflows/evaluate";
     public const string PathActive = "/internal/brain/v1/workflows/active";
     public const string PathCancel = "/internal/brain/v1/workflows/cancel";
+    public const string PathEraseSeat = "/internal/brain/v1/seats/erase";
     public const string PathOrcDecide = "/internal/brain/v1/orc/decide";
     public const string PathHealth = "/internal/brain/v1/health";
 

@@ -323,6 +323,19 @@ public static class AlertEndpoints
             });
         }
 
+        // Defensive validation — reject config blobs that include
+        // known-credential field names. The store-backed path is the
+        // only way to carry a secret.
+        if (ContainsPlaintextCredential(body.Config))
+        {
+            return Results.BadRequest(new
+            {
+                error = "config must not contain plaintext credentials " +
+                        "(webhookUrl/routingKey/password/apiKey/secret). " +
+                        "Use credentialsSecretId instead.",
+            });
+        }
+
         if (body.CredentialsSecretId is Guid sid && secretsFactory is not null)
         {
             // 404 if the secret doesn't exist — catches a common typo
@@ -358,19 +371,6 @@ public static class AlertEndpoints
                 // environments can still create email-only channels
                 // via the same endpoint.
             }
-        }
-
-        // Defensive validation — reject config blobs that include
-        // known-credential field names. The store-backed path is the
-        // only way to carry a secret.
-        if (ContainsPlaintextCredential(body.Config))
-        {
-            return Results.BadRequest(new
-            {
-                error = "config must not contain plaintext credentials " +
-                        "(webhookUrl/routingKey/password/apiKey/secret). " +
-                        "Use credentialsSecretId instead.",
-            });
         }
 
         var now = timeProvider.GetUtcNow().UtcDateTime;
