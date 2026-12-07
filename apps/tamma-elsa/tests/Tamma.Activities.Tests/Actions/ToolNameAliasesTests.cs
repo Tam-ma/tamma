@@ -69,6 +69,7 @@ public class ToolNameAliasesTests
     [TestCase("ExitPlanMode", "agent.mode.switch", 100)]
     [TestCase("Skill", "shell.opaque", 100)]
     [TestCase("SlashCommand", "shell.opaque", 100)]
+    [TestCase("AskUserQuestion", "agent.ask.person", 100)]
     public void The_runner_agents_other_tools_resolve_to_actions_graded_like_desktop(string name, string effect, int level)
     {
         ToolNameAliases.TryResolve(name, out var key).Should().BeTrue();
@@ -207,12 +208,13 @@ public class ToolNameAliasesTests
     {
         // Scoped to the EXACT-NAME map (`All`) — the mcp__ prefix family is
         // deliberately outside it and deliberately outside the tool plane. Claude Code's
-        // tools that are not a file, search or shell call (runner 1.21.0) map to the six
+        // tools that are not a file, search or shell call (runner 1.21.0) map to the seven
         // effects graded like Tamma Desktop's; every other alias stays in the tool plane.
         var runnerEffects = new[]
         {
             ExternalEffect.WebFetch, ExternalEffect.WebSearch, ExternalEffect.AgentDelegate,
             ExternalEffect.AgentAnalyze, ExternalEffect.AgentModeSwitch, ExternalEffect.ShellOpaque,
+            ExternalEffect.AgentAskPerson,
         }.Select(e => new ActionKey(ActionNamespace.Effect, e.ToWire())).ToHashSet();
         foreach (var (name, key) in ToolNameAliases.All)
         {

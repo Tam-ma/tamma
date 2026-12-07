@@ -67,7 +67,7 @@ server.on('upgrade', (req, sock) => {
       if (opcode !== 1) continue;
       const m = JSON.parse(Buffer.from(payload).toString());
       if (!authed) { authed = true; send({ type: 'welcome', replyTo: m.id, data: { token: 'run-token' } }); continue; }
-      record({ type: m.type, tool: m.data?.tool, input: m.data?.input });
+      record({ type: m.type, tool: m.data?.tool, input: m.data?.input, questions: m.data?.questions });
       if (m.type !== 'tool.approval') { send({ type: 'ack', replyTo: m.id }); continue; }
       if (m.data.tool === 'Read' || m.data.tool === 'Write') send({ type: 'decision', replyTo: m.id, data: { decision: 'allow', decidedBy: 'rules' } });
       else if (m.data.tool === 'Bash') send({ type: 'decision', replyTo: m.id, data: { decision: 'deny', decidedBy: 'asked', reason: 'A person has been asked.' } });
@@ -95,6 +95,17 @@ out="$(hook '{"tool_name":"Read","tool_input":{"file_path":"a"}}')"
 [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] \
   && pass "without a channel, the hook refuses (fail closed)" || fail "no channel: ${out}"
 
+# The agent's question (runner 1.22.0): with no channel it is still kept and the agent stops,
+# so the run ends waiting on the person and the question reaches Tamma in the result.
+QUESTION='{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"Redis or Postgres for the session cache?","header":"Cache","options":[{"label":"Redis","description":"fast"},{"label":"Postgres"}],"multiSelect":false}]}}'
+ask() { TAMMA_QUESTION_FILE="${WORK}/question.txt" hook "$1"; }
+rm -f "${WORK}/question.txt"
+out="$(ask "$QUESTION")"
+[ "$(jq -r '.continue' <<< "$out")" = false ] && [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] \
+  && pass "without a channel, a question stops the agent" || fail "question, no channel: ${out}"
+[ "$(cat "${WORK}/question.txt" 2>/dev/null)" = "[Cache] Redis or Postgres for the session cache? (Options: Redis; Postgres)" ] \
+  && pass "the question is kept as one line with its options" || fail "question file: $(cat "${WORK}/question.txt" 2>/dev/null)"
+
 # ── 2. With the channel: Tamma's answer decides ────────────────────────
 (cd "${WORK}/p" && TAMMA_DIR=.tamma TAMMA_CHANNEL_DIR="$CHANNEL_DIR" TAMMA_CHANNEL_TICKET=ticket bash "${SCRIPTS}/tamma-channel.sh" start) >/dev/null
 out="$(hook '{"tool_name":"Read","tool_input":{"file_path":"src/a.js"}}')"
@@ -113,6 +124,35 @@ out="$(hook '{"tool_name":"Slow","tool_input":{}}')"
   && [[ "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<< "$out")" == *"did not answer within 700 ms"* ]] \
   && pass "no answer in time refuses the call" || fail "timeout: ${out}"
 
+rm -f "${WORK}/question.txt"
+out="$(ask "$QUESTION")"
+[ "$(jq -r '.continue' <<< "$out")" = false ] && [ -s "${WORK}/question.txt" ] \
+  && pass "with the channel, a question stops the agent and is kept" || fail "question: ${out}"
+jq -se 'map(select(.type == "agent.question")) | length == 1
+    and .[0].questions == [{"question": "Redis or Postgres for the session cache?", "header": "Cache", "options": [{"label": "Redis"}, {"label": "Postgres"}], "multiSelect": false}]' "${WORK}/events.jsonl" >/dev/null \
+  && pass "the question goes to the Orchestrator over the channel" || fail "sent: $(grep agent.question "${WORK}/events.jsonl")"
+jq -se 'map(select(.tool == "AskUserQuestion")) | length == 0' "${WORK}/events.jsonl" >/dev/null \
+  && pass "a question is not a tool approval" || fail "sent as a tool approval"
+TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "${CHANNEL_DIR}/channel.mjs" hook <<< '{"tool_name":"ASKUSERQUESTION","tool_input":{}}' > "${WORK}/direct.json"
+[ "$(jq -r '.hookSpecificOutput.permissionDecision' "${WORK}/direct.json")" = deny ] \
+  && jq -se 'map(select((.tool // "") | ascii_downcase == "askuserquestion")) | length == 0' "${WORK}/events.jsonl" >/dev/null \
+  && pass "the approval path refuses a question in any case and never sends it" || fail "direct question: $(cat "${WORK}/direct.json")"
+rm -f "${WORK}/question.txt"
+out="$(ask '{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"header":"x"}]}}')"
+[ "$(jq -r '.continue' <<< "$out")" != false ] && [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] && [ ! -e "${WORK}/question.txt" ] \
+  && pass "a question with no text is refused and the agent goes on" || fail "empty question: ${out}"
+rm -f "${WORK}/question.txt"
+out="$(ask '{"tool_name":"AskUserQuestion","tool_input":{"questions":[{"question":"  \t "}]}}')"
+[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] && [ ! -e "${WORK}/question.txt" ] \
+  && pass "a question of only spaces is refused" || fail "blank question: ${out}"
+out="$(ask "$(jq -c '.tool_name = "askuserquestion"' <<< "$QUESTION")")"
+[ "$(jq -r '.continue' <<< "$out")" = false ] && [ -s "${WORK}/question.txt" ] \
+  && pass "the question is matched in any case" || fail "lower-case question: ${out}"
+out="$(ask '{"tool_name":"AskUserQuestion","tool_input":')"
+[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] \
+  && pass "a call the runner cannot read is refused, not let through" || fail "unreadable call: ${out}"
+out="$(TAMMA_QUESTION_FILE="${WORK}/no-such-dir/q.txt" hook "$QUESTION" 2>/dev/null)"; code=$?
+[ "$code" = 2 ] && pass "a question the runner cannot keep blocks the call" || fail "unkept question: ${code} ${out}"
 out="$(hook '{"tool_name":"WebFetch","tool_input":{"url":"https://example.com/docs","prompt":"summarize"}}')"
 jq -se 'map(select(.tool == "WebFetch")) | length == 1 and (.[0].input == {"url": "https://example.com/docs"})' "${WORK}/events.jsonl" >/dev/null \
   && pass "a web read sends its URL, so Tamma can show it; the prompt stays on the runner" || fail "web read sent: $(grep WebFetch "${WORK}/events.jsonl")"
@@ -179,10 +219,9 @@ settings="$(arg_after --settings)"
 [ "$(jq -r '.hooks.PreToolUse[0].matcher' <<< "$settings")" = '*' ] \
   && [[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' <<< "$settings")" == "bash '"*"/tamma-channel.sh' hook || "* ]] \
   && pass "every tool call goes through Tamma's hook" || fail "settings: ${settings}"
-# Every other Claude Code tool maps to a Tamma action and goes to the hook; only a question
-# to a person is turned off until it goes to the Orchestrator over the channel.
-[ "$(jq -c '.permissions.deny' <<< "$settings")" = '["AskUserQuestion"]' ] \
-  && pass "only AskUserQuestion is turned off; web reads, lists, plan mode, skills and subagents go to Tamma" || fail "deny: ${settings}"
+# Every Claude Code tool maps to a Tamma action and goes to the hook, the agent's question too.
+[ "$(jq -c '.permissions.deny' <<< "$settings")" = '[]' ] \
+  && pass "no tool is turned off; every one goes to Tamma" || fail "deny: ${settings}"
 [ "$(jq -r '.disableAllHooks' <<< "$settings")" = false ] \
   && pass "the repository's settings cannot switch the hook off" || fail "disableAllHooks: ${settings}"
 [ "$(jq -r '.hooks.PreToolUse[0].hooks[0].timeout' <<< "$settings")" = 60 ] \
@@ -209,7 +248,7 @@ settings="$(arg_after --settings)"
   && pass "a review keeps its read limits and gets the hook" || fail "review settings: ${settings}"
 # A review goes through the hook too, which allows some tools at the tenant's dial: every
 # tool that writes, runs, fetches, starts a subagent or switches mode stays off for it.
-for tool in Bash BashOutput KillShell TaskOutput TaskStop Edit Write MultiEdit NotebookEdit WebFetch WebSearch Task Agent Skill SlashCommand EnterPlanMode ExitPlanMode; do
+for tool in Bash BashOutput KillShell TaskOutput TaskStop Edit Write MultiEdit NotebookEdit WebFetch WebSearch Task Agent Skill SlashCommand EnterPlanMode ExitPlanMode AskUserQuestion; do
   [[ ",$(arg_after --disallowedTools)," == *",${tool},"* ]] || fail "a review should not get ${tool}: $(arg_after --disallowedTools)"
 done
 
@@ -223,6 +262,19 @@ echo '{}' > "${WORK}/p/.tamma/agent-config.json"
 run_agent investigate
 [ "$(arg_after --permission-mode)" = bypassPermissions ] && pass "without a channel, the mode is unchanged" \
   || fail "mode without a channel: $(arg_after --permission-mode)"
+
+settings="$(arg_after --settings)"
+[ "$(jq -c '[.hooks.PreToolUse[].matcher]' <<< "$settings")" = '["AskUserQuestion"]' ] \
+  && [ "$(jq -r '.disableAllHooks' <<< "$settings")" = false ] \
+  && pass "without a channel, only the agent's question goes through the hook" || fail "no-channel settings: ${settings}"
+cmd="$(jq -r '.hooks.PreToolUse[0].hooks[0].command' <<< "$settings")"
+rm -f "${WORK}/question.txt"
+out="$(TAMMA_CHANNEL_DIR="${WORK}/none" TAMMA_QUESTION_FILE="${WORK}/question.txt" sh -c "$cmd" <<< "$QUESTION")"
+[ "$(jq -r '.continue' <<< "$out")" = false ] && [ -s "${WORK}/question.txt" ] \
+  && pass "without a channel, the question stops the agent and is kept" || fail "no-channel question: ${out}"
+run_agent review
+[ "$(jq -r '.hooks // {} | length' <<< "$(arg_after --settings)")" = 0 ] \
+  && pass "without a channel, a review gets no hook (it never asks)" || fail "no-channel review: $(arg_after --settings)"
 
 if [ "$failures" -gt 0 ]; then
   echo "${failures} failure(s)"

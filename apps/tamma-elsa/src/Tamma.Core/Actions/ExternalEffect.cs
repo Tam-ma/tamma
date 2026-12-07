@@ -683,6 +683,13 @@ public enum ExternalEffect
     /// are never seen (<c>Skill</c>, <c>SlashCommand</c>). Level 100, as for a mode switch.</summary>
     [Wire("shell.opaque")] ShellOpaque,
 
+    /// <summary>The agent asks the person a question (<c>AskUserQuestion</c>). Level 100, as
+    /// Desktop's 101 (no shipped SaaS action is always a person, 43-11 M6). The dial never
+    /// answers it: an approval carries no answer, so the runner's hook sends the question to
+    /// the Orchestrator (RunnerAgentQuestionHandler), which routes it to a person by rule
+    /// (<c>agent_question</c>) and the task waits for the answer (Desktop #578).</summary>
+    [Wire("agent.ask.person")] AgentAskPerson,
+
     /// <summary>A file write to the files that decide what an agent runs unasked: hooks,
     /// permissions, subagents and skills (<c>.claude/</c> and the other agents' config
     /// folders), MCP server lists (<c>.mcp.json</c>) and Tamma's own config

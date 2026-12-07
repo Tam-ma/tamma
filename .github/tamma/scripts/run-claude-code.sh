@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.21.0
+# tamma-runner-version: 1.22.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -10,7 +10,8 @@
 #   .tamma/agent-version     agent CLI version string
 #   .tamma/agent-error.txt   one-line reason, ONLY when this script fails
 #   .tamma/failure-kind      why the agent stopped (closed code), ONLY when it failed
-#                            (missing_tool: it could not install a program it needs)
+#                            (missing_tool: it could not install a program it needs;
+#                            waiting_on_person: it asked the person a question)
 # Committing, pushing and result.json assembly belong to the workflow and to
 # collect-results.sh — never to this script.
 #
@@ -139,6 +140,20 @@ red_tests_edited() {
 # Which runs split into red and green: a coding run, task=implement with the
 # developer implement-feature action (the default). Infrastructure tasks, fixes,
 # reviews and the rest run once.
+# The commit red starts from: HEAD, or, when this run goes on from work an earlier
+# run pushed as partial (trailer Tamma-Partial: it stopped to ask the person, or at
+# a provider limit), the commit below those partial commits. Red's tests in them
+# are still red's, so green may not edit them.
+red_start_commit() {
+  local c parent
+  c="$(git rev-parse HEAD 2>/dev/null)" || return 1
+  while [ -n "$(git log -1 --format='%(trailers:key=Tamma-Partial,valueonly)' "$c" 2>/dev/null | tr -d '[:space:]')" ]; do
+    parent="$(git rev-parse -q --verify "${c}^" 2>/dev/null)" || break
+    c="$parent"
+  done
+  printf '%s\n' "$c"
+}
+
 runs_red_then_green() {
   [ "${TAMMA_TASK:-implement}" = "implement" ] || return 1
   local action
@@ -1263,7 +1278,8 @@ review_deny_rules() {
   local checkout="$1" home="$2" temp="$3" rules root
   # Every tool that writes, runs, fetches, starts a subagent or switches mode. A review
   # also goes through the hook, which would allow some of these at the tenant's dial.
-  rules="Bash,BashOutput,KillShell,TaskOutput,TaskStop,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task,Agent,Skill,SlashCommand,EnterPlanMode,ExitPlanMode"
+  # A review never asks the person either (AskUserQuestion would end it waiting).
+  rules="Bash,BashOutput,KillShell,TaskOutput,TaskStop,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task,Agent,Skill,SlashCommand,EnterPlanMode,ExitPlanMode,AskUserQuestion"
   for root in /proc /sys /dev /etc /run /var /tmp /root /mnt /opt /usr /private "$temp"; do
     case "$root" in (/*) : ;; (*) continue ;; esac
     case "${checkout}/" in ("${root%/}/"*) continue ;; esac
@@ -1409,6 +1425,9 @@ fi
 AGENT_HOME="$(mktemp -d "${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-agent-home.XXXXXX")" \
   || fail 70 "Could not create a private agent home under the runner temp directory."
 chmod 700 "$AGENT_HOME"
+# The agent's question (AskUserQuestion), as the hook keeps it: one line. Outside
+# the checkout, so the agent's own writes cannot fake one.
+export TAMMA_QUESTION_FILE="${AGENT_HOME}/question.txt"
 # AGENT_STDERR_UNLOGGED: the CLI's stderr file while it is not yet in the log,
 # so a run killed mid-agent (step timeout, cancel) still logs it.
 AGENT_STDERR_UNLOGGED=""
@@ -1524,6 +1543,14 @@ fi
 # (the server has none set) the run keeps the mode above.
 CHANNEL_SCRIPT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/tamma-channel.sh"
 CHANNEL_STATE="${TAMMA_CHANNEL_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-channel}/state"
+# Claude Code runs the hook with /bin/sh: plain single quotes, through bash (the
+# downloaded script need not be executable), and any failure (a missing script,
+# an error) exits 2, which blocks the call.
+quoted_script="'$(printf '%s' "$CHANNEL_SCRIPT" | sed "s/'/'\\\\''/g")'"
+HOOK_CMD="bash ${quoted_script} hook || { echo 'Tool call refused: the Tamma hook failed (fail closed).' >&2; exit 2; }"
+HOOKS_JSON=""
+HOOK_MODE=""
+NO_ACTION_TOOLS='[]'
 if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-config.json" >/dev/null 2>&1; then
   channel_state="$(cat "$CHANNEL_STATE" 2>/dev/null || true)"
   case "$channel_state" in
@@ -1541,18 +1568,24 @@ if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-confi
   [ "$ask_ms" -le 600000 ] || ask_ms=600000
   export TAMMA_ASK_TIMEOUT_MS="$ask_ms"
   ask_seconds=$(( ask_ms / 1000 + 30 ))
-  # Claude Code runs the hook with /bin/sh: plain single quotes, through bash (the
-  # downloaded script need not be executable), and any failure (a missing script,
-  # an error) exits 2, which blocks the call.
-  quoted_script="'$(printf '%s' "$CHANNEL_SCRIPT" | sed "s/'/'\\\\''/g")'"
-  hook_cmd="bash ${quoted_script} hook || { echo 'Tool call refused: the Tamma hook failed (fail closed).' >&2; exit 2; }"
-  HOOKS_JSON="$(jq -cn --arg cmd "$hook_cmd" --argjson t "$ask_seconds" \
+  HOOKS_JSON="$(jq -cn --arg cmd "$HOOK_CMD" --argjson t "$ask_seconds" \
     '{PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $cmd, timeout: $t}]}]}')"
+  HOOK_MODE=default
   # Every Claude Code tool maps to a Tamma action and goes to the hook: web reads,
   # the to-do and task lists, plan mode, skills, tool search and subagents too
-  # (1.21.0). Only a question to a person is turned off here; it goes to the
-  # Orchestrator over the channel next.
-  NO_ACTION_TOOLS='["AskUserQuestion"]'
+  # (1.21.0), and the agent's question (1.22.0), which the hook sends to the
+  # Orchestrator. None is turned off.
+  NO_ACTION_TOOLS='[]'
+  echo "Tool approvals: asked of Tamma over the run's channel." >> "$LOG"
+elif [ "$IS_REVIEW" != true ]; then
+  # No channel: the agent's question still goes through the hook, which keeps it
+  # and stops the agent, so the run waits on the person (runner 1.22.0+). Other
+  # tools keep the mode above.
+  HOOKS_JSON="$(jq -cn --arg cmd "$HOOK_CMD" \
+    '{PreToolUse: [{matcher: "AskUserQuestion", hooks: [{type: "command", command: $cmd, timeout: 60}]}]}')"
+fi
+
+if [ -n "$HOOKS_JSON" ]; then
   # disableAllHooks: false here outranks the repository's own .claude settings, so
   # a checked-in (or agent-written) settings file cannot switch the hook off.
   with_hooks() { jq -c --argjson h "$HOOKS_JSON" --argjson off "$NO_ACTION_TOOLS" \
@@ -1562,8 +1595,8 @@ if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-confi
   i=0
   while [ "$i" -lt "${#CLAUDE_ARGS[@]}" ]; do
     arg="${CLAUDE_ARGS[$i]}"
-    if [ "$arg" = "--permission-mode" ]; then
-      hooked+=(--permission-mode default)
+    if [ "$arg" = "--permission-mode" ] && [ -n "$HOOK_MODE" ]; then
+      hooked+=(--permission-mode "$HOOK_MODE")
       i=$((i + 2))
       continue
     fi
@@ -1578,7 +1611,6 @@ if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-confi
   done
   [ "$has_settings" = true ] || hooked+=(--settings "$(with_hooks <<< '{}')")
   CLAUDE_ARGS=("${hooked[@]}")
-  echo "Tool approvals: asked of Tamma over the run's channel." >> "$LOG"
 fi
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"
@@ -1628,6 +1660,7 @@ run_turn() {
 # A turn that failed stops the run. `is_error` is the agent's own verdict; a
 # zero exit with is_error:true is still a failed task.
 stop_if_turn_failed() {
+  stop_if_waiting_on_person
   [ "$AGENT_EXIT" -eq 0 ] || agent_failed_stop "claude-code exited with ${AGENT_EXIT}."
   if [ -s "$OUTPUT_JSON" ] && command -v jq >/dev/null 2>&1; then
     if [ "$(jq -r '.is_error // false' "$OUTPUT_JSON" 2>/dev/null)" = "true" ]; then
@@ -1705,8 +1738,62 @@ stop_if_missing_tool() {
   fail 70 "missing-tool: ${text}"
 }
 
+# ── The agent's question (port of tamma-desktop #578) ──────────────────────
+# The agent asks with AskUserQuestion. The hook sends the question to the
+# Orchestrator over the channel, keeps it in TAMMA_QUESTION_FILE and stops the
+# agent. The run then ends cleanly with failure kind waiting_on_person: the
+# workflow pushes the work so far, and the task waits, with no job held open,
+# until the person answers in the main chat. The step then runs again on the same
+# branch with every answer so far in plan.json (agentAnswers), put in the
+# instructions below. A review only reads and never asks.
+
+agent_question_instructions() {
+  local count i question answer
+  echo
+  echo "## When you need the person's decision"
+  echo
+  echo "If you cannot go on without a decision only the person can make (a product choice, a missing requirement), ask with AskUserQuestion. Tamma sends your question to the person and stops this run: your work so far is kept on the branch, and the task goes on with their answer. Decide what the code, the plan and the project's conventions already answer yourself; ask only what they do not."
+  count="$(jq -r '.agentAnswers // [] | if type == "array" then length else 0 end' "${TAMMA_DIR}/plan.json" 2>/dev/null || echo 0)"
+  case "$count" in (''|*[!0-9]*) count=0 ;; esac
+  [ "$count" -gt 0 ] || return 0
+  [ "$count" -le 20 ] || count=20
+  echo
+  echo "## The person's answers to your questions"
+  echo
+  echo "An earlier run of this task stopped to ask the person. Its work is on this branch; carry on from it, using these answers:"
+  i=0
+  while [ "$i" -lt "$count" ]; do
+    question="$(jq -r --argjson i "$i" '.agentAnswers[$i].question // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 2000 || true)"
+    answer="$(jq -r --argjson i "$i" '.agentAnswers[$i].answer // empty | strings' "${TAMMA_DIR}/plan.json" 2>/dev/null | one_line 4000 || true)"
+    if [ -n "$question" ] && [ -n "$answer" ]; then
+      echo
+      echo "- You asked: ${question}"
+      echo "  The person answered: ${answer}"
+    fi
+    i=$((i + 1))
+  done
+}
+
+if [ "$IS_REVIEW" != true ]; then
+  agent_question_instructions >> "${TAMMA_DIR}/INSTRUCTIONS.md"
+fi
+
+# The hook kept a question: end the run cleanly as waiting_on_person, before any
+# other check of the turn (the hook's stop is not the agent failing).
+stop_if_waiting_on_person() {
+  local text
+  [ "$IS_REVIEW" != true ] || return 0
+  [ -s "$TAMMA_QUESTION_FILE" ] || return 0
+  # 1900 characters, so "waiting-on-person: " and a note that the push failed
+  # still fit the 2000-character error message.
+  text="$(one_line 1900 < "$TAMMA_QUESTION_FILE" || true)"
+  [ -n "$text" ] || text="The agent asked the person a question."
+  printf 'waiting_on_person\n' > "${TAMMA_DIR}/failure-kind"
+  fail 70 "waiting-on-person: ${text}"
+}
+
 if runs_red_then_green; then
-  RED_START="$(git rev-parse HEAD 2>/dev/null)" || fail 70 "The runner cannot read HEAD, so it cannot tell which tests red writes."
+  RED_START="$(red_start_commit)" || fail 70 "The runner cannot read HEAD, so it cannot tell which tests red writes."
   [ -z "$TESTS_FILE" ] || rm -f "$TESTS_FILE" 2>/dev/null || true
   [ -z "$TEST_CHECK_FILE" ] || rm -f "$TEST_CHECK_FILE" 2>/dev/null || true
   TEST_CHECK_ACTIVE=true

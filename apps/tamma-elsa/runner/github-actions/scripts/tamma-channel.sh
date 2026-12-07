@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.21.0
+# tamma-runner-version: 1.22.0
 #
 # The runner's live channel to the tenant's Orchestrator on Tamma's server: one
 # WebSocket, opened from the agent's job only (outbound), kept open for the run.
@@ -34,6 +34,12 @@
 #       command, the git subcommand, the path); file contents never leave the
 #       runner, and a field too long to check is refused here. A web read's URL
 #       or query, a skill's name and a subagent's type are sent too (1.21.0).
+#       The agent's question (AskUserQuestion, runner 1.22.0+) is not a tool
+#       approval: it goes to the Orchestrator as agent.question, and the hook
+#       writes it to TAMMA_QUESTION_FILE and stops the agent (continue: false).
+#       The run then ends cleanly as waiting_on_person and the task waits for
+#       the person's answer. No channel or no answer parks it the same way: the
+#       question reaches Tamma in the run's result either way.
 #
 # The channel is off when agent-config.json has no "channel" (the server has no
 # public URL set): open and start then do nothing and request answers "unreachable".
@@ -54,6 +60,40 @@ set -euo pipefail
 
 CHANNEL_DIR="${TAMMA_CHANNEL_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-channel}"
 CHANNEL_JS="${CHANNEL_DIR}/channel.mjs"
+
+# ask_the_person <call JSON>: the agent's question (AskUserQuestion). It goes to the
+# Orchestrator over the channel (agent.question), which routes it; the question is
+# kept in TAMMA_QUESTION_FILE as one line and the agent stops. Whatever the reply
+# (none, a failure, the person), the run ends as waiting_on_person: only a person
+# answers an agent's question until the Orchestrator can answer one itself.
+ask_the_person() {
+  local call="$1" questions text data
+  questions="$(jq -c '[.tool_input.questions // [] | .[]? | objects
+      | select((.question | type) == "string" and (.question | test("\\S")))
+      | {question: .question[0:2000]}
+        + (if (.header | type) == "string" then {header: .header[0:100]} else {} end)
+        + (if (.options | type) == "array" then {options: [.options[]? | objects | select((.label | type) == "string") | {label: .label[0:200]}][0:10]} else {} end)
+        + (if (.multiSelect | type) == "boolean" then {multiSelect: .multiSelect} else {} end)][0:4]' <<< "$call" 2>/dev/null || echo '[]')"
+  text="$(jq -r 'map((if .header then "[\(.header)] " else "" end) + .question
+      + (if (.options // []) | length > 0 then " (Options: " + ([.options[].label] | join("; ")) + ")" else "" end)) | join(" ")' <<< "$questions" 2>/dev/null || true)"
+  if [ -z "$text" ]; then
+    printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Question refused: it has no question text. Ask again with the question in question."}}'
+    return 0
+  fi
+  if [ -f "$CHANNEL_JS" ]; then
+    data="$(jq -cn --argjson q "$questions" '{questions: $q}')"
+    # The reply is recorded on the server; the run waits on the person either way.
+    TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" request agent.question "$data" "${TAMMA_ASK_TIMEOUT_MS:-30000}" >/dev/null 2>&1 || true
+  fi
+  if [ -z "${TAMMA_QUESTION_FILE:-}" ] || ! printf '%s' "$text" > "$TAMMA_QUESTION_FILE"; then
+    echo "Question refused: the runner could not keep it, so the run cannot wait for the answer (fail closed)." >&2
+    exit 2
+  fi
+  jq -cn '{continue: false,
+    stopReason: "Waiting on a person: Tamma asks them your question, and the task goes on with their answer.",
+    hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+      permissionDecisionReason: "Tamma has sent your question to a person. Stop here: your work is kept, and the task goes on with their answer."}}'
+}
 
 unreachable() { # $1 = detail
   jq -cn --arg d "$1" '{ok: false, error: "unreachable", detail: $d}'
@@ -137,6 +177,8 @@ async function askAboutTheCall(answer) {
   let call;
   try { call = JSON.parse(input); } catch { call = null; }
   if (!call || typeof call.tool_name !== 'string') answer('deny', 'Tool call refused: the hook could not read the call.');
+  // The agent's question is never a tool approval: the shell side sends it as agent.question.
+  if (call.tool_name.toLowerCase() === 'askuserquestion') answer('deny', 'Question refused: it goes to the person through Tamma, not as a tool call.');
   const given = call.tool_input && typeof call.tool_input === 'object' && !Array.isArray(call.tool_input) ? call.tool_input : {};
   const toolInput = {};
   for (const field of ASK_FIELDS) {
@@ -465,13 +507,24 @@ case "$command" in
     TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" request "$@"
     ;;
   hook)
+    call="$(cat)"
+    # A call the runner cannot read is blocked (fail closed). The name is matched in
+    # any case, so the question never reaches the tool-approval path.
+    if ! tool="$(jq -er '.tool_name | strings | ascii_downcase' <<< "$call" 2>/dev/null)"; then
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Tool call refused: the hook could not read the call (fail closed)."}}'
+      exit 0
+    fi
+    if [ "$tool" = askuserquestion ]; then
+      ask_the_person "$call"
+      exit 0
+    fi
     if [ ! -f "$CHANNEL_JS" ]; then
       printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Tool call refused: the channel to Tamma is not running, so nothing runs unasked (fail closed)."}}'
       exit 0
     fi
     # Any failure blocks the call: Claude Code lets a call through on a hook's other
     # exit codes, and blocks it on 2.
-    TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" hook \
+    TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" hook <<< "$call" \
       || { echo "Tool call refused: the Tamma hook failed, so the call does not run (fail closed)." >&2; exit 2; }
     ;;
   stop)

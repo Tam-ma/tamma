@@ -712,13 +712,29 @@ public class ActionPerformerCoverageSweepTests
         {
             foreach (var (name, key) in ToolNameAliases.All)
             {
-                // A tool the runner turns off is not performed.
-                if (key.Ns != ActionNamespace.Effect || turnedOff.Contains($"\"{name}\"", StringComparison.Ordinal)) continue;
+                // A tool the runner turns off is not performed; the agent's question has its own
+                // handler (below).
+                if (key.Ns != ActionNamespace.Effect || name == "AskUserQuestion"
+                    || turnedOff.Contains($"\"{name}\"", StringComparison.Ordinal)) continue;
                 performers.Add(new DerivedPerformer(
                     PlaneDispatch,
                     key.ToWire(),
                     $"runner agent's {name} (PreToolUse hook → RunnerToolApprovalHandler)"));
             }
+        }
+
+        //     - the runner agent's question (effect:agent.ask.person): the hook sends AskUserQuestion
+        //       to the Orchestrator as agent.question and RunnerAgentQuestionHandler routes it.
+        var channelScript = File.ReadAllText(
+            Path.Combine(root, "runner", "github-actions", "scripts", "tamma-channel.sh"));
+        if (File.Exists(Path.Combine(root, "src", "Tamma.Api", "Services", "RunnerChannel", "RunnerAgentQuestionHandler.cs"))
+            && channelScript.Contains("request agent.question", StringComparison.Ordinal)
+            && !turnedOff.Contains("\"AskUserQuestion\"", StringComparison.Ordinal))
+        {
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentAskPerson.ToWire()).ToWire(),
+                "runner agent's AskUserQuestion (hook → agent.question → RunnerAgentQuestionHandler)"));
         }
 
         //     - a file write to an agent's permissions or config (effect:fs.write.agent-permissions):

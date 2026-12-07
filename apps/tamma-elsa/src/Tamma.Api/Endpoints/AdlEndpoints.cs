@@ -553,14 +553,17 @@ public static class AdlEndpoints
     /// <summary>Which held run to re-run: the task's repository, branch and session, as on its
     /// <c>AGENT_RUN.PROVIDER_LIMIT.ESCALATED</c> or <c>AGENT_RUN.MISSING_TOOL.ASKED</c> event.
     /// For a missing-program question, <c>Answer</c> is skip (skip the checks that need the
-    /// program), alternative (do it another way, in the person's words: <c>Note</c>) or stop.</summary>
+    /// program), alternative (do it another way, in the person's words: <c>Note</c>) or stop.
+    /// For the agent's question (<c>AGENT_RUN.QUESTION.ASKED</c>), <c>Answer</c> is reply (the
+    /// person's reply in <c>Note</c>, required) or stop.</summary>
     public sealed record AgentRunRerunRequest(
         string Repository, string BranchName, string SessionId, string? Answer = null, string? Note = null);
 
     private static readonly HashSet<string> AllowedMissingToolAnswers =
-        new(StringComparer.OrdinalIgnoreCase) { "skip", "alternative", "stop" };
+        new(StringComparer.OrdinalIgnoreCase) { "skip", "alternative", "stop", "reply" };
 
-    /// <summary>The longest note accepted. The engine keeps the first 1,000 characters, on one line.</summary>
+    /// <summary>The longest note accepted. The engine keeps it on one line: the first 1,000
+    /// characters of a missing program's note, the first 4,000 of a reply to the agent's question.</summary>
     public const int MaxRerunNoteChars = 4000;
 
     /// <summary>Route: <c>POST /api/adl/agent-run/rerun</c>.</summary>
@@ -578,7 +581,9 @@ public static class AdlEndpoints
             return Results.BadRequest(new { error = "repository, branchName and sessionId are required" });
         var answer = string.IsNullOrWhiteSpace(req.Answer) ? null : req.Answer.Trim().ToLowerInvariant();
         if (answer is not null && !AllowedMissingToolAnswers.Contains(answer))
-            return Results.BadRequest(new { error = "answer must be skip, alternative or stop" });
+            return Results.BadRequest(new { error = "answer must be skip, alternative, stop or reply" });
+        if (answer == "reply" && (req.Note is null || !req.Note.Any(c => !char.IsControl(c) && !char.IsWhiteSpace(c))))
+            return Results.BadRequest(new { error = "a reply needs the person's words in note" });
         if (req.Note is { Length: > MaxRerunNoteChars })
             return Results.BadRequest(new { error = $"note must be at most {MaxRerunNoteChars} characters" });
 

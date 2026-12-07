@@ -2,7 +2,7 @@
 
 The live connection between a run in a tenant's GitHub Actions and the tenant's Orchestrator on Tamma's server (runner 1.19.0+). The agent runs as a process in the customer's Actions job; the Orchestrator runs on the server. They talk over one WebSocket per run, opened from the job (outbound only).
 
-This page covers the channel and what travels over it: the runner's `run.progress` (`started`, `finished`) and, from runner 1.20.0, the agent's tool approvals. The agent's questions and the command reader come in later changes.
+This page covers the channel and what travels over it: the runner's `run.progress` (`started`, `finished`) and, from runner 1.20.0, the agent's tool approvals; from runner 1.22.0, the agent's question to a person (below). The command reader comes in a later change.
 
 ## Turning it on
 
@@ -54,12 +54,13 @@ The agent in the job asks the tenant's Orchestrator before every tool call, as a
   | `Agent`, `Task` (a subagent; its own calls are each asked about) | `effect:agent.delegate` | 35 |
   | `EnterPlanMode`, `ExitPlanMode` | `effect:agent.mode.switch` | 100 (Desktop: always a person) |
   | `Skill`, `SlashCommand` (what the skill's file runs is never seen) | `effect:shell.opaque` | 100 (Desktop: always a person) |
+  | `AskUserQuestion` (1.22.0+; not a tool approval: sent as `agent.question`, below) | `effect:agent.ask.person` | 100 (Desktop: always a person); the dial never answers it |
 
   The file rows are graded by the path the call names, at the gate, for the runner agent and the server's own tool loop alike (as Desktop's `fs.read.secrets` and `fs.write.agent_permissions`). A secret read is not a level-5 read that a level-30 web read could then send out, and a written hook, subagent, skill or test command (which run without a tool call Tamma sees) is not a level-25 file write. The rest of `.tamma/` stays a file write: the agent is told to write its reports there. `effect:fs.write.agent-permissions` is in the command-execution group, not code-write as on Desktop (my call): a group threshold sets every member, and code-write's members are file writes at 25.
 
-  A review keeps its own `--disallowedTools`: every tool that writes, runs, fetches, starts a subagent, runs a skill or switches mode (`Bash`, `BashOutput`, `KillShell`, `TaskOutput`, `TaskStop`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Task`, `Agent`, `Skill`, `SlashCommand`, `EnterPlanMode`, `ExitPlanMode`), so the hook never decides them for a review.
+  A review keeps its own `--disallowedTools`: every tool that writes, runs, fetches, starts a subagent, runs a skill or switches mode (`Bash`, `BashOutput`, `KillShell`, `TaskOutput`, `TaskStop`, `Edit`, `Write`, `MultiEdit`, `NotebookEdit`, `WebFetch`, `WebSearch`, `Task`, `Agent`, `Skill`, `SlashCommand`, `EnterPlanMode`, `ExitPlanMode`, and from 1.22.0 `AskUserQuestion`: a review never asks), so the hook never decides them for a review.
 
-  Two SaaS rules make the differences from Desktop: nothing runs on its own at dial 1, and nothing is always a person, so dial 100 automates everything. Only `AskUserQuestion` is turned off for the run until the agent's questions go to the Orchestrator over the channel. Any other tool is an unknown tool: refused, with no ask, since nothing a person allows could let it run. A channel that is not connected when the agent starts stops the run before the agent runs. A run without a channel keeps `bypassPermissions` (my call, so a server without `RunnerChannel:PublicUrl` behaves as before).
+  Two SaaS rules make the differences from Desktop: nothing runs on its own at dial 1, and nothing is always a person, so dial 100 automates everything. From runner 1.22.0 no tool is turned off: the agent's question (`AskUserQuestion`) goes to the Orchestrator as `agent.question` (below). Any other tool is an unknown tool: refused, with no ask, since nothing a person allows could let it run. A channel that is not connected when the agent starts stops the run before the agent runs. A run without a channel keeps `bypassPermissions` (my call, so a server without `RunnerChannel:PublicUrl` behaves as before).
 - **Orchestrator** (`RunnerToolApprovalHandler`), in the run's tenant:
   0. a policy row that turns the action off, or limits it to roles (this seam has no role, so any role limit refuses), refuses the call with no grant, memory or ask (`refused`), as on the HTTP seam;
   1. the tenant's own dial (its base acceptance rules, read for each ask) against the action's level from the policy snapshot, by rule: no model call and no database write before the answer (`decidedBy: rules`, or `break_glass` when the policy could not be read). Tool calls used to be decided at the shipped dial (70) whatever the tenant set; the runner's asks and the server's own tool loop now use the tenant's dial (the SaaS side of Tamma Desktop #595). A dial that cannot be read decides nothing automatically (`failed`);
@@ -73,6 +74,14 @@ The agent in the job asks the tenant's Orchestrator before every tool call, as a
 - **Recorded:** the tool, the action, the decision, who decided, the dial and how long it took (`decisionMs`). Never the tool's input, which can hold secrets. The gate's own events (`APPROVAL_REQUESTED`, `ANSWERED_FROM_MEMORY`, `BREAK_GLASS_BYPASS`) carry `seam: runner-channel` and the tenant.
 
 Judging an unclear action with the Orchestrator's model comes with the port of Desktop #587; until then an unclear action is asked of a person.
+
+## The agent's question (runner 1.22.0+)
+
+The agent's `AskUserQuestion` is not a tool approval. The hook sends `agent.question` `{questions: [{question, header?, options?: [{label}], multiSelect?}]}` (1 to 4 questions, each at most 2,000 characters; an option's description stays on the runner).
+
+- **Orchestrator** (`RunnerAgentQuestionHandler`): routes it at once, by rule. An agent's question is the person's (`agent_question`, as on Desktop): only the Orchestrator decides to involve a person. Answer: `answer {decision: person, routing: {to: person, rule: agent_question, kind: agent_question}, reason}`. A message with no question is `bad_request`. Recorded: the number of questions, the role and the routing, never the text (it reaches the person through the task's wait).
+- **Runner:** whatever the reply, or none, the hook keeps the question and stops the agent (`continue: false`); the run ends as `waiting_on_person` with the work pushed, and the task waits for the person (see [Agent Dispatch](Agent-Dispatch)). Short waits the Orchestrator answers at once stay on the socket; a person's answer never holds the job open.
+- **Never a tool approval:** `tool.approval` refuses `AskUserQuestion` (any case, or its action `effect:agent.ask.person`) at every dial, on the runner and on the server, so no rule or grant can let the agent answer its own question. A run with no channel still gets the hook for `AskUserQuestion` alone, so its question stops it the same way.
 
 ## Events
 

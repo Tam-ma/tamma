@@ -34,6 +34,9 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
 {
     public const string MessageType = "tool.approval";
 
+    private const string AskUserQuestionTool = "AskUserQuestion";
+    private static readonly ActionKey AskPersonKey = new(ActionNamespace.Effect, ExternalEffect.AgentAskPerson.ToWire());
+
     /// <summary>The <c>seam</c> tag on this handler's gate events.</summary>
     public const string Seam = "runner-channel";
 
@@ -122,6 +125,11 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
                 effectiveMinAutonomy: decision.MinAutonomy, tenantId: session.TenantId, correlationId: correlation,
                 degradedReason: AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable).ConfigureAwait(false);
         }
+        // The agent's question goes to a person as agent.question (RunnerAgentQuestionHandler).
+        // As a tool approval an allow would let the agent answer itself, so it is refused at any dial.
+        if (decision.ActionKey == AskPersonKey || string.Equals(tool, AskUserQuestionTool, StringComparison.OrdinalIgnoreCase))
+            return new Answer("deny", "refused", actionKey,
+                "Question refused: it goes to the person through Tamma, not as a tool call.", null, dial);
         if (!decision.IsDenied)
             return new Answer("allow", decision.BreakGlass is null ? "rules" : "break_glass", actionKey, null, null, dial);
 

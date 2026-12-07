@@ -5,6 +5,7 @@ using Elsa.Workflows.Models;
 using Elsa.Workflows.Runtime.Activities;
 using FluentAssertions;
 using NUnit.Framework;
+using Tamma.Activities.AgentDispatch.Models;
 using Tamma.ElsaServer.Workflows;
 
 namespace Tamma.Activities.Tests.Workflows;
@@ -143,6 +144,21 @@ public class SingleIssueCycleSafetyTests
         HasEdge("TddStoppedOnMissingTool", "TddWaitEscalate", "True").Should().BeTrue();
         ReachableFromPort("TddStoppedOnMissingTool", "True").Should().NotContain("DispatchTddRetry")
             .And.Contain("ReportError", "the cycle fails loud");
+    }
+
+    /// <summary>
+    /// A run the person already answered and ended (a missing program, Desktop #538, or the
+    /// agent's question, Desktop #578, answered "stop") ends the task: a debug retry would run
+    /// the agent again and ask again. Any other failure goes to the debug retry.
+    /// </summary>
+    [TestCase(AgentFailureKinds.MissingTool, true)]
+    [TestCase(AgentFailureKinds.WaitingOnPerson, true)]
+    [TestCase(AgentFailureKinds.AgentFailed, false)]
+    [TestCase(AgentFailureKinds.QuotaExhausted, false)]
+    [TestCase(null, false)]
+    public void ARunThePersonEnded_IsNotRetried(string? kind, bool ended)
+    {
+        SingleIssueCycleWorkflow.EndedByAPersonsAnswer(kind).Should().Be(ended);
     }
 
     [Test]

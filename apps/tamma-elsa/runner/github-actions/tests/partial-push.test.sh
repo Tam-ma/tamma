@@ -78,6 +78,18 @@ test "$(remote_head)" = "$partial"
 rm .env
 rm -f "$TAMMA_DIR/failure-kind"
 
+# The agent asked the person a question (port of tamma-desktop #578): the run ended
+# cleanly, and its work is committed as partial and pushed, so the step that runs
+# again with the answer continues from it.
+printf 'three\n' > app.txt
+printf 'waiting_on_person\n' > "$TAMMA_DIR/failure-kind"
+AGENT_OUTCOME=failure bash "$work/commit"
+test "$(remote_head)" = "$(git rev-parse HEAD)"
+test "$(git rev-parse HEAD^)" = "$partial"
+git log -1 --format=%s | grep -qxF "tamma(implement): issue #1 (partial: stopped at waiting_on_person)"
+partial="$(git rev-parse HEAD)"
+rm -f "$TAMMA_DIR/failure-kind"
+
 # A debug fix whose partial work deleted the plan's regression test: nothing pushed.
 printf 'test\n' > regression.test.txt
 git add regression.test.txt

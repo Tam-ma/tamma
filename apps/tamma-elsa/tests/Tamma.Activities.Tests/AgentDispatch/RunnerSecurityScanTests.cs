@@ -664,7 +664,7 @@ public class RunnerSecurityScanTests
         list.Should().Contain(new[]
         {
             "Agent", "Skill", "SlashCommand", "EnterPlanMode", "ExitPlanMode",
-            "BashOutput", "KillShell", "TaskOutput", "TaskStop", "WebSearch",
+            "BashOutput", "KillShell", "TaskOutput", "TaskStop", "WebSearch", "AskUserQuestion",
         });
         list.Should().Contain("Read(//proc/**)", "/proc/self/environ holds the key");
         list.Should().Contain("Read(//home/runner/work/_temp/**)", "the runner temp directory holds step files");

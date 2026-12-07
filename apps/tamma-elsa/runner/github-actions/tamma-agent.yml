@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.21.0
+# tamma-runner-version: 1.22.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -77,19 +77,19 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.21.0'
+  TAMMA_RUNNER_VERSION: '1.22.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '73cde0155795e3fe14e7a622bfaf62816f6a11e931781d97a340455d1a481d9e'
-  TAMMA_SHA256_RUN_SECURITY_SCAN: '8f5b8a7cb0b81a4a1a31060907ea8cb2b813da75d1c0fccc9360a0d54b62e945'
-  TAMMA_SHA256_COLLECT_RESULTS: '29a853b742463f980b99999e95182b60f04f897a47b5d015279f1c06e714617b'
-  TAMMA_SHA256_CHECK_SECRET_PATHS: '07cac7e970366b0cd885859be67526ab3996ea8db3c9db07b636d02240aafdb1'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: '9fa96c7233fe317b0d6ad33af1d693719486345979b1cbfe316b9123f5e96c52'
+  TAMMA_SHA256_RUN_SECURITY_SCAN: '1ac2ec810e58a4f6b7883652a4e244af21dde48f7418534f50818b5c4a2505c7'
+  TAMMA_SHA256_COLLECT_RESULTS: '14359d0a9d464b00c51478b5da46204cf98241375991a9da9c87e75812a49ad1'
+  TAMMA_SHA256_CHECK_SECRET_PATHS: '5663c39c7d3153ac436cf53d889099885c612b61e016b6bee7ac3ea9aaade426'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
-  TAMMA_SHA256_TAMMA_CHANNEL: '9c0efc41c21c7ee0a43047e9af266830f2a19887d938b581b74a186dfcb258b1'
+  TAMMA_SHA256_TAMMA_CHANNEL: 'f2e8aea58523c5aba2a6612c6ef9a9d2a0f19106882093c78008171ebc234aeb'
 
 jobs:
   # ── The run's channel session (runner 1.19.0+). ──
@@ -709,6 +709,8 @@ jobs:
       # limit, model not available: .tamma/failure-kind) may have done useful
       # work: it is committed as partial and pushed, after the same secret
       # check, so the next run continues from it (port of tamma-desktop #539).
+      # So is a run that stopped to ask the person a question (waiting_on_person,
+      # tamma-desktop #578): the step runs again with the answer on this branch.
       # Any other agent failure commits nothing.
       - name: Commit and push
         id: push
@@ -732,7 +734,7 @@ jobs:
           if [ "$AGENT_OUTCOME" != "success" ]; then
             kind="$(tr -dc 'a-z_' 2>/dev/null < "$TAMMA_DIR/failure-kind" || true)"
             case "$kind" in
-              quota_exhausted|rate_limited|model_unavailable) PARTIAL="$kind" ;;
+              quota_exhausted|rate_limited|model_unavailable|waiting_on_person) PARTIAL="$kind" ;;
               *) echo "The agent did not finish, so nothing is committed or pushed."; exit 0 ;;
             esac
             if [ "$TASK" = "resolve-conflicts" ]; then
