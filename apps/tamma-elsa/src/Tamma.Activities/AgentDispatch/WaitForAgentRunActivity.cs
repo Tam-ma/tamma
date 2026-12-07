@@ -227,7 +227,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "The structured report the plan asked the agent to write (.tamma/report.json), as JSON; null when the run produced none")]
     public Output<string?> ReportJson { get; set; } = default!;
 
-    [Output(Description = "Why the agent stopped, for a failed run: quota_exhausted, rate_limited, model_unavailable (work so far pushed as partial), missing_tool or agent_failed; null otherwise")]
+    [Output(Description = "Why the agent stopped, for a failed run: quota_exhausted, rate_limited, model_unavailable (work so far pushed as partial), missing_tool, waiting_on_person (the agent asked a person; work so far pushed as partial) or agent_failed; null otherwise")]
     public Output<string?> FailureKind { get; set; } = default!;
 
     [Output(Description = "Final acceptance's verify run: JSON array [{id, outcome, places, capHit, runs}], whether the runner showed each exact string at runtime (runner 1.16.0+); null when not reported")]
@@ -808,15 +808,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (runId is { } id) context.SetProperty(LimitRunIdProperty, id.ToString(CultureInfo.InvariantCulture));
         context.SetProperty(QuestionProperty, question);
 
-        var rerunBookmark = LifecycleBookmarks.ForAgentRunRerun(
-            TenantId.GetOrDefault(context), Repository.Get(context), BranchName.Get(context), SessionId.Get(context));
-        context.CreateBookmark(new CreateBookmarkArgs
-        {
-            BookmarkName = rerunBookmark,
-            Callback = OnAgentQuestionAnswerAsync,
-            AutoBurn = true,
-            IncludeActivityInstanceId = false,
-        });
+        var rerunBookmark = ArmQuestionBookmark(context);
 
         _logger?.LogInformation("The agent for session {SessionId} asked a person; the task waits for the answer", request.SessionId);
         EmitWait(context, AgentQuestionEventTypes.Asked, new()
@@ -837,6 +829,21 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         return true;
     }
 
+    /// <summary>The wait for the person's answer: the re-run bookmark, with no deadline.</summary>
+    private string ArmQuestionBookmark(ActivityExecutionContext context)
+    {
+        var rerunBookmark = LifecycleBookmarks.ForAgentRunRerun(
+            TenantId.GetOrDefault(context), Repository.Get(context), BranchName.Get(context), SessionId.Get(context));
+        context.CreateBookmark(new CreateBookmarkArgs
+        {
+            BookmarkName = rerunBookmark,
+            Callback = OnAgentQuestionAnswerAsync,
+            AutoBurn = true,
+            IncludeActivityInstanceId = false,
+        });
+        return rerunBookmark;
+    }
+
     /// <summary>
     /// The person answered the agent's question. Stop ends the task; a reply dispatches the
     /// step again from the pushed work, with every answer so far in the plan
@@ -844,7 +851,6 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     /// </summary>
     private async ValueTask OnAgentQuestionAnswerAsync(ActivityExecutionContext context)
     {
-        DropRunBookmarks(context);
         var request = BuildRequest(context);
         var question = context.GetProperty<object?>(QuestionProperty)?.ToString() ?? string.Empty;
         var input = context.WorkflowInput;
@@ -852,6 +858,14 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         var answer = AgentQuestion.NormalizeAnswer(input.TryGetValue("answer", out var a) ? a?.ToString() : null)
                      ?? AgentQuestion.Reply;
         var reply = MissingTool.OneLine(input.TryGetValue("note", out var n) ? n?.ToString() : null, AgentQuestion.MaxAnswerChars);
+        if (answer != AgentQuestion.Stop && reply.Length == 0)
+        {
+            // A reply with nothing in it answers nothing: the question stays open.
+            _logger?.LogWarning("An empty reply to the agent's question for session {SessionId} was ignored; the task still waits", request.SessionId);
+            ArmQuestionBookmark(context);
+            return;
+        }
+        DropRunBookmarks(context);
 
         EmitWait(context, AgentQuestionEventTypes.Answered, new()
         {
@@ -875,8 +889,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
 
         var answers = ReadAnswers(context);
         answers.Add(new JsonObject { ["question"] = question, ["answer"] = reply });
-        while (answers.Count > AgentQuestion.MaxAnswers) answers.RemoveAt(0);
-        context.SetProperty(AnswersProperty, answers.ToJsonString());
+        context.SetProperty(AnswersProperty, KeepLatestAnswers(answers));
 
         if (!await DispatchAndSuspendAsync(context, BuildRequest(context), DateTime.UtcNow)
             && context.GetVariable<object?>("LastAgentExecutionResult") is AgentExecutionResult failed)
@@ -888,6 +901,25 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
                 ["reason"] = MissingTool.NotDispatchedReason,
             }, reason);
         }
+    }
+
+    private static readonly JsonSerializerOptions RelaxedJson = new() { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+
+    /// <summary>
+    /// The answers the next run gets: the latest <see cref="AgentQuestion.MaxAnswers"/>, within
+    /// <see cref="AgentQuestion.MaxAnswersBytes"/> (the plan travels in the dispatch inputs,
+    /// which GitHub caps at 65,535 bytes), dropping the oldest first. The latest is always kept.
+    /// </summary>
+    internal static string KeepLatestAnswers(JsonArray answers)
+    {
+        while (answers.Count > AgentQuestion.MaxAnswers) answers.RemoveAt(0);
+        var json = answers.ToJsonString(RelaxedJson);
+        while (answers.Count > 1 && System.Text.Encoding.UTF8.GetByteCount(json) > AgentQuestion.MaxAnswersBytes)
+        {
+            answers.RemoveAt(0);
+            json = answers.ToJsonString(RelaxedJson);
+        }
+        return json;
     }
 
     private static JsonArray ReadAnswers(ActivityExecutionContext context)
@@ -915,25 +947,52 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     /// removed: only the person's answers reach the runner. A plan that is not a JSON object is
     /// sent as it is.
     /// </summary>
-    private string PlanWithAnswer(ActivityExecutionContext context)
+    private string PlanWithAnswer(ActivityExecutionContext context) =>
+        PlanWithAnswers(
+            PlanJson.Get(context),
+            context.GetProperty<object?>(MissingAnswerProperty)?.ToString(),
+            context.GetProperty<object?>(AnswersProperty)?.ToString());
+
+    /// <summary>
+    /// The plan rebuilt property by property, every time: a <c>missingTool</c> or
+    /// <c>agentAnswers</c> the input carries is dropped however it is spelled (an escaped name
+    /// such as <c>\u0061gentAnswers</c> reads as <c>agentAnswers</c> on the runner) and however
+    /// often it appears, and then the recorded answers are added. A plan that is not a JSON
+    /// object is sent as it is.
+    /// </summary>
+    internal static string PlanWithAnswers(string? plan, string? missingToolAnswer, string? agentAnswers)
     {
-        var plan = PlanJson.Get(context);
-        var answer = context.GetProperty<object?>(MissingAnswerProperty)?.ToString();
-        var answers = context.GetProperty<object?>(AnswersProperty)?.ToString();
-        if (string.IsNullOrWhiteSpace(plan)
-            || !plan.Contains("missingTool", StringComparison.Ordinal) && !plan.Contains("agentAnswers", StringComparison.Ordinal)
-               && string.IsNullOrEmpty(answer) && string.IsNullOrEmpty(answers))
-            return plan;
+        if (string.IsNullOrWhiteSpace(plan)) return plan ?? string.Empty;
         try
         {
-            if (JsonNode.Parse(plan) is not JsonObject obj) return plan;
-            obj.Remove("missingTool");
-            obj.Remove("agentAnswers");
-            if (!string.IsNullOrEmpty(answer)) obj["missingTool"] = JsonNode.Parse(answer);
-            if (!string.IsNullOrEmpty(answers)) obj["agentAnswers"] = JsonNode.Parse(answers);
-            return obj.ToJsonString();
+            using var doc = JsonDocument.Parse(plan);
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return plan;
+            using var buffer = new MemoryStream();
+            using (var writer = new Utf8JsonWriter(buffer, new JsonWriterOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+            {
+                writer.WriteStartObject();
+                foreach (var property in doc.RootElement.EnumerateObject())
+                {
+                    if (property.NameEquals("missingTool") || property.NameEquals("agentAnswers")) continue;
+                    property.WriteTo(writer);
+                }
+                if (!string.IsNullOrEmpty(missingToolAnswer))
+                {
+                    using var answer = JsonDocument.Parse(missingToolAnswer);
+                    writer.WritePropertyName("missingTool");
+                    answer.RootElement.WriteTo(writer);
+                }
+                if (!string.IsNullOrEmpty(agentAnswers))
+                {
+                    using var answers = JsonDocument.Parse(agentAnswers);
+                    writer.WritePropertyName("agentAnswers");
+                    answers.RootElement.WriteTo(writer);
+                }
+                writer.WriteEndObject();
+            }
+            return System.Text.Encoding.UTF8.GetString(buffer.ToArray());
         }
-        catch (Exception ex) when (ex is JsonException or ArgumentException)
+        catch (JsonException)
         {
             return plan;
         }

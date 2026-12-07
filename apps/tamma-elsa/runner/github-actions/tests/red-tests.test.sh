@@ -186,6 +186,27 @@ run_agent code 0 implement red-newline
 [ $? -eq 70 ] || fail "a red test with a line break in its name should fail the run"
 [ "$(steps)" = "red " ] || fail "green should not run when the red tests cannot be listed, got: $(steps)"
 
+# 14. A run that goes on from work pushed as partial (the earlier run stopped to
+#     ask the person, or at a provider limit): red's tests in the partial commit
+#     are still red's, so green may not edit them.
+partial_commit() {
+  (
+    cd "${WORK}/repo" || exit 1
+    mkdir -p tests
+    printf 'test("new", () => { expect(two).toBe(2); });\n' > tests/new.test.js
+    git add tests/new.test.js && git commit -q -m "tamma(implement): issue #1 (partial: stopped at waiting_on_person)" \
+      -m "Tamma-Session: s1
+Tamma-Partial: waiting_on_person"
+  )
+}
+new_checkout
+partial_commit
+run_agent code 0 implement red-none || fail "going on from partial work should pass, got: $(error_text)"
+grep -q -- '- tests/new.test.js' "${WORK}/turns.green" 2>/dev/null || fail "the green prompt should list the red test from the partial commit"
+new_checkout
+partial_commit
+run_agent edit-red 0 implement red-none; expect_edit_refused $? "editing a red test from the partial commit" tests/new.test.js
+
 if [ "$failures" -ne 0 ]; then
   echo "${failures} red/green check(s) failed"
   exit 1

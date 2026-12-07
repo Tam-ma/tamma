@@ -75,6 +75,7 @@ public class AgentRunRerunApiTests
 
     [TestCase(null)]
     [TestCase("   ")]
+    [TestCase("\u0007\u0000\t")]
     public async Task A_reply_to_the_agents_question_with_no_words_is_400(string? note)
     {
         var result = await AdlEndpoints.RerunAgentRun(

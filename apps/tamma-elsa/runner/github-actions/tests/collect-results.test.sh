@@ -94,6 +94,24 @@ case "$("$REAL_JQ" -r '.error_message' "$RESULT")" in
   *"The partial work was not pushed.") : ;;
   *) fail "a failed push of the work before a question was not reported" ;;
 esac
+# A secret staged with the work before a question: blocked-secret is said, not a bare push failure.
+printf '{"outcome":"secret-staged","counts":{"secret":1}}' > "${TAMMA_DIR}/hygiene.json"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=failure TAMMA_PUSH_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (question + secret)"
+case "$("$REAL_JQ" -r '.error_message' "$RESULT")" in
+  "blocked-secret: 1 staged file(s)"*"partial work was not committed or pushed.") : ;;
+  *) fail "a secret blocking the partial work was not reported as blocked-secret" ;;
+esac
+rm -f "${TAMMA_DIR}/hygiene.json"
+# The error is cut at 2000 characters, never inside a character.
+{ printf 'waiting-on-person: '; for _ in $(seq 1 2500); do printf '\xc3\xa9'; done; } > "${TAMMA_DIR}/agent-error.txt"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (long error)"
+msg="$("$REAL_JQ" -r '.error_message' "$RESULT")"
+[ "$(printf '%s' "$msg" | "$REAL_JQ" -Rrs 'length')" -eq 2000 ] \
+  || fail "a long error should keep whole characters, got $(printf '%s' "$msg" | "$REAL_JQ" -Rrs 'length') characters"
+case "$msg" in *$'\xef\xbf\xbd'*) fail "the error was cut inside a character" ;; esac
+printf '%s' "$ERROR_MARKER" > "${TAMMA_DIR}/agent-error.txt"
 printf 'something_else' > "${TAMMA_DIR}/failure-kind"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
   TAMMA_AGENT_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (unknown kind)"

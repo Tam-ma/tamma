@@ -2,7 +2,7 @@
 
 The live connection between a run in a tenant's GitHub Actions and the tenant's Orchestrator on Tamma's server (runner 1.19.0+). The agent runs as a process in the customer's Actions job; the Orchestrator runs on the server. They talk over one WebSocket per run, opened from the job (outbound only).
 
-This page covers the channel and what travels over it: the runner's `run.progress` (`started`, `finished`) and, from runner 1.20.0, the agent's tool approvals. The agent's questions and the command reader come in later changes.
+This page covers the channel and what travels over it: the runner's `run.progress` (`started`, `finished`) and, from runner 1.20.0, the agent's tool approvals; from runner 1.22.0, the agent's question to a person (below). The command reader comes in a later change.
 
 ## Turning it on
 
@@ -81,6 +81,7 @@ The agent's `AskUserQuestion` is not a tool approval. The hook sends `agent.ques
 
 - **Orchestrator** (`RunnerAgentQuestionHandler`): routes it at once, by rule. An agent's question is the person's (`agent_question`, as on Desktop): only the Orchestrator decides to involve a person. Answer: `answer {decision: person, routing: {to: person, rule: agent_question, kind: agent_question}, reason}`. A message with no question is `bad_request`. Recorded: the number of questions, the role and the routing, never the text (it reaches the person through the task's wait).
 - **Runner:** whatever the reply, or none, the hook keeps the question and stops the agent (`continue: false`); the run ends as `waiting_on_person` with the work pushed, and the task waits for the person (see [Agent Dispatch](Agent-Dispatch)). Short waits the Orchestrator answers at once stay on the socket; a person's answer never holds the job open.
+- **Never a tool approval:** `tool.approval` refuses `AskUserQuestion` (any case, or its action `effect:agent.ask.person`) at every dial, on the runner and on the server, so no rule or grant can let the agent answer its own question. A run with no channel still gets the hook for `AskUserQuestion` alone, so its question stops it the same way.
 
 ## Events
 

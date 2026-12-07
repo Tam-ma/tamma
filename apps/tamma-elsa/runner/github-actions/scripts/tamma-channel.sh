@@ -69,7 +69,7 @@ CHANNEL_JS="${CHANNEL_DIR}/channel.mjs"
 ask_the_person() {
   local call="$1" questions text data
   questions="$(jq -c '[.tool_input.questions // [] | .[]? | objects
-      | select((.question | type) == "string" and (.question | length) > 0)
+      | select((.question | type) == "string" and (.question | test("\\S")))
       | {question: .question[0:2000]}
         + (if (.header | type) == "string" then {header: .header[0:100]} else {} end)
         + (if (.options | type) == "array" then {options: [.options[]? | objects | select((.label | type) == "string") | {label: .label[0:200]}][0:10]} else {} end)
@@ -177,6 +177,8 @@ async function askAboutTheCall(answer) {
   let call;
   try { call = JSON.parse(input); } catch { call = null; }
   if (!call || typeof call.tool_name !== 'string') answer('deny', 'Tool call refused: the hook could not read the call.');
+  // The agent's question is never a tool approval: the shell side sends it as agent.question.
+  if (call.tool_name.toLowerCase() === 'askuserquestion') answer('deny', 'Question refused: it goes to the person through Tamma, not as a tool call.');
   const given = call.tool_input && typeof call.tool_input === 'object' && !Array.isArray(call.tool_input) ? call.tool_input : {};
   const toolInput = {};
   for (const field of ASK_FIELDS) {
@@ -506,7 +508,13 @@ case "$command" in
     ;;
   hook)
     call="$(cat)"
-    if [ "$(jq -r '.tool_name // empty | strings' <<< "$call" 2>/dev/null || true)" = AskUserQuestion ]; then
+    # A call the runner cannot read is blocked (fail closed). The name is matched in
+    # any case, so the question never reaches the tool-approval path.
+    if ! tool="$(jq -er '.tool_name | strings | ascii_downcase' <<< "$call" 2>/dev/null)"; then
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Tool call refused: the hook could not read the call (fail closed)."}}'
+      exit 0
+    fi
+    if [ "$tool" = askuserquestion ]; then
       ask_the_person "$call"
       exit 0
     fi

@@ -82,6 +82,22 @@ public class RunnerToolApprovalDialTests
         handled.Failed.Should().BeTrue();
     }
 
+    [TestCase("AskUserQuestion")]
+    [TestCase("askuserquestion")]
+    public async Task TheAgentsQuestion_IsNeverAToolApproval_EvenAtTheTopDial(string tool)
+    {
+        // The question goes to the person as agent.question; as a tool approval an
+        // allow would let the agent answer itself, so it is refused at any dial.
+        var handled = await Handler(new FakeRules { Dial = 100 }).HandleAsync(Session, new RunnerMessage("m1", RunnerToolApprovalHandler.MessageType, null, new JsonObject
+        {
+            ["tool"] = tool,
+            ["input"] = new JsonObject(),
+        }), CancellationToken.None);
+
+        handled.Reply.Data["decision"]!.GetValue<string>().Should().Be("deny");
+        handled.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("refused");
+    }
+
     internal sealed class FakeRules : IAcceptanceRulesResolver
     {
         public int Dial { get; init; } = AcceptanceDefaults.DefaultAutonomyLevel;

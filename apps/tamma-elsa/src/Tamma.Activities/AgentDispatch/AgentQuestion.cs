@@ -23,6 +23,11 @@ public static class AgentQuestion
     public const int MaxAnswerChars = 4000;
     /// <summary>How many earlier answers the next run gets (the latest).</summary>
     public const int MaxAnswers = 20;
+    /// <summary>
+    /// The most the answers may take in the plan, in UTF-8 bytes: the plan travels in the
+    /// workflow dispatch inputs, which GitHub caps at 65,535 bytes.
+    /// </summary>
+    public const int MaxAnswersBytes = 24 * 1024;
 
     /// <summary>The person replied (<c>note</c> holds the reply).</summary>
     public const string Reply = "reply";

@@ -77,4 +77,35 @@ public class RunnerAgentQuestionTests
         handled.Reply.Type.Should().Be("error");
         handled.Reply.Data["code"]!.GetValue<string>().Should().Be("bad_request");
     }
+
+    [Test]
+    public async Task TooManyQuestions_ALongQuestion_OrOneOfOnlySpaces_IsABadRequest()
+    {
+        var five = new JsonArray();
+        for (var i = 0; i < 5; i++) five.Add(new JsonObject { ["question"] = $"Question {i}?" });
+        var asks = new[]
+        {
+            new JsonObject { ["questions"] = five },
+            new JsonObject { ["questions"] = new JsonArray(new JsonObject { ["question"] = new string('q', 2001) }) },
+            new JsonObject { ["questions"] = new JsonArray(new JsonObject { ["question"] = " \t\n " }) },
+        };
+
+        foreach (var ask in asks)
+        {
+            var handled = await AskAsync(ask);
+            handled.Reply.Data["code"]!.GetValue<string>().Should().Be("bad_request");
+        }
+    }
+
+    [Test]
+    public async Task TheRole_IsRecordedTrimmed_AndCapped()
+    {
+        var ask = OneQuestion();
+        ask["role"] = "  " + new string('r', 100) + "  ";
+
+        var handled = await AskAsync(ask);
+
+        using var record = JsonDocument.Parse(JsonSerializer.Serialize(handled.Record));
+        record.RootElement.GetProperty("role").GetString().Should().Be(new string('r', 64));
+    }
 }

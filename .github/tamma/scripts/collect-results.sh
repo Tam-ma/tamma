@@ -163,7 +163,12 @@ fi
 SUCCESS=false
 ERROR_MESSAGE=""
 if [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -f "${TAMMA_DIR}/agent-error.txt" ]; then
-  ERROR_MESSAGE="$(head -c 2000 "${TAMMA_DIR}/agent-error.txt" | tr '\r\n' '  ')"
+  # 2000 characters, not bytes: a cut never splits a character.
+  if command -v jq >/dev/null 2>&1; then
+    ERROR_MESSAGE="$(head -c 16000 "${TAMMA_DIR}/agent-error.txt" | jq -Rrs 'gsub("[\r\n]"; " ") | .[0:2000]' 2>/dev/null || true)"
+  else
+    ERROR_MESSAGE="$(head -c 2000 "${TAMMA_DIR}/agent-error.txt" | tr '\r\n' '  ')"
+  fi
 fi
 case "$AGENT_OUTCOME" in
   success)
@@ -206,7 +211,9 @@ fi
 # A provider-limit stop or a question tries to push its work as partial; say when that push failed.
 case "$FAILURE_KIND" in
   (quota_exhausted|rate_limited|model_unavailable|waiting_on_person)
-    if [ "$PUSH_OUTCOME" = "failure" ]; then
+    if [ "$HYGIENE_OUTCOME" = "secret-staged" ]; then
+      ERROR_MESSAGE="blocked-secret: ${HYGIENE_SECRETS} staged file(s) match the secret-file list, so the partial work was not committed or pushed."
+    elif [ "$PUSH_OUTCOME" = "failure" ]; then
       ERROR_MESSAGE="${ERROR_MESSAGE:+${ERROR_MESSAGE} }The partial work was not pushed."
     fi
     ;;
@@ -517,7 +524,7 @@ else
   safe_task="$(printf '%s' "$TASK" | tr -cd 'A-Za-z0-9._-')"
   safe_provider="$(printf '%s' "$PROVIDER" | tr -cd 'A-Za-z0-9._-')"
   safe_sha="$(printf '%s' "$COMMIT_SHA" | tr -cd '0-9a-f')"
-  # FAILURE_KIND is one of five fixed words or empty (checked above).
+  # FAILURE_KIND is one of six fixed words or empty (checked above).
   failure_kind_json=null
   [ -z "$FAILURE_KIND" ] || failure_kind_json="\"${FAILURE_KIND}\""
   # AGENT_MODEL passed the model-id check above: no quote or backslash in it.

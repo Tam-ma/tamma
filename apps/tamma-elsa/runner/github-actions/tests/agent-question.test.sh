@@ -87,12 +87,12 @@ FAKE_ASK='[Cache] Redis or Postgres for the session cache? (Options: Redis; Post
 [ "$(error_text)" = "waiting-on-person: [Cache] Redis or Postgres for the session cache? (Options: Redis; Postgres)" ] \
   || fail "the error should carry the question, got: $(error_text)"
 
-# 2. The question is one line of at most 2000 characters; control characters become spaces.
+# 2. The question is one line of at most 1900 characters (the error stays under 2000); control characters become spaces.
 new_project
 FAKE_ASK="$(printf 'Which one?\n\033[31m%s' "$(head -c 3000 /dev/zero | tr '\0' 'q')")" run_agent investigate
 text="$(error_text)"
 [ "${text:0:31}" = "waiting-on-person: Which one? [" ] || fail "the question should be one line, got: ${text:0:60}"
-[ "${#text}" -le 2019 ] || fail "the question should be at most 2000 characters, got ${#text}"
+[ "${#text}" -le 1919 ] || fail "the question should be at most 1900 characters, got ${#text}"
 
 # 3. No question, no stop.
 new_project

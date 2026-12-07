@@ -23,6 +23,9 @@ public sealed class RunnerAgentQuestionHandler : IRunnerMessageHandler
 {
     public const string MessageType = "agent.question";
 
+    /// <summary>The longest role recorded (as the tool-approval handler).</summary>
+    private const int MaxRoleLength = 64;
+
     /// <summary>Claude Code asks at most four questions in one call.</summary>
     public const int MaxQuestions = 4;
 
@@ -45,7 +48,9 @@ public sealed class RunnerAgentQuestionHandler : IRunnerMessageHandler
         }
 
         var routing = new { to = "person", rule = AgentQuestion.RuleAgentQuestion, kind = AgentQuestion.RuleAgentQuestion };
-        var role = message.Data["role"] is JsonValue r && r.TryGetValue<string>(out var rs) ? rs : null;
+        var role = message.Data["role"] is JsonValue r && r.TryGetValue<string>(out var rs) ? rs.Trim() : null;
+        if (role is { Length: > MaxRoleLength }) role = role[..MaxRoleLength];
+        if (string.IsNullOrEmpty(role)) role = null;
         var ms = Math.Round(watch.Elapsed.TotalMilliseconds, 3);
         return Task.FromResult(new RunnerHandled(
             RunnerMessage.Reply(message, "answer", new
