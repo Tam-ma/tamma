@@ -460,6 +460,68 @@ public class RunnerContractTests
     public void TestCheck_ThatIsNotReadable_IsNull(string value)
         => AgentResultArtifactParser.ParseResultJson(ExampleWith("test_check", value))!.TestCheck.Should().BeNull();
 
+    // ── Desktop #574 round 5: exact strings shown at runtime ──
+
+    [Test]
+    public void ExactCheck_IsNotPartOfTheResult_ItIsItsOwnArtifact()
+    {
+        // The check runs the branch's code, so it cannot write into the result a review's
+        // verdict travels in: collect-results.sh does not emit it, and the workflow uploads it
+        // after the result.
+        ReadRunnerFile("scripts", "collect-results.sh").Should().NotContain("exact_check");
+        var yaml = ReadRunnerFile("tamma-agent.yml");
+        yaml.Should().Contain($"name: {AgentResultArtifactParser.ExactCheckArtifactName}");
+        yaml.Should().Contain(AgentResultArtifactParser.ExactCheckFileName);
+        ReadRunnerFile("scripts", "run-claude-code.sh").Should().Contain(AgentResultArtifactParser.ExactCheckFileName);
+    }
+
+    [Test]
+    public void ExactCheck_KeepsOnlyTheKnownShape()
+    {
+        var names = string.Join(",", Enumerable.Range(0, 30).Select(i => $"\"t{i}\""));
+        var runs = string.Join(",", Enumerable.Range(0, 12).Select(_ => "{\"place\":1,\"point\":\"first\",\"caught\":true}"));
+        var report = AgentResultArtifactParser.ParseExactCheckJson($$$"""
+            {"ms":1234,"exact_check":
+            [{"id":"ASK-2.1","outcome":"proven","places":1,"cap_hit":false,"text":"Moved.",
+              "runs":[{"place":1,"point":"inner","caught":true,"failing_count":30,"failing":[{{{names}}}],"ms":40},
+                      {"place":7,"point":"middle","caught":"yes","failing":["a token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"],"ms":-1}]},
+             {"id":"rm -rf /","outcome":"proven"},
+             {"id":"AC-1.1","outcome":"looks fine","places":2,"cap_hit":true,"runs":[{{{runs}}}]}]}
+            """)!;
+        report.Ms.Should().Be(1234);
+        var check = report.Strings;
+        check.Select(c => c.Id).Should().Equal("ASK-2.1", "AC-1.1");
+        check[0].Outcome.Should().Be("proven");
+        check[0].Runs[0].Should().BeEquivalentTo(new { Place = 1, Point = "inner", Caught = true, FailingCount = 30, Ms = 40L });
+        check[0].Runs[0].Failing.Should().HaveCount(AgentExactCheck.MaxNames);
+        check[0].Runs[1].Should().BeEquivalentTo(new { Place = 0, Point = (string?)null, Caught = false, Ms = 0L });
+        check[0].Runs[1].Failing.Single().Should().NotContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+        check[1].Outcome.Should().Be("not_measured", "an unknown outcome is never proven");
+        check[1].CapHit.Should().BeTrue();
+        check[1].Runs.Should().HaveCount(AgentExactCheck.MaxRuns);
+    }
+
+    [TestCase("""[{"id":"ASK-2.1","outcome":"proven","runs":[]}]""")]
+    [TestCase("""[{"id":"ASK-2.1","outcome":"proven"}]""")]
+    [TestCase("""[{"id":"ASK-2.1","outcome":"proven","runs":[{"place":1,"point":"first","caught":false}]}]""")]
+    public void ExactCheck_ProvenWithoutARunThatCaughtTheChange_IsNotProven(string strings)
+        => AgentResultArtifactParser.ParseExactCheckJson($$"""{"exact_check":{{strings}}}""")!
+            .Strings.Single().Outcome.Should().Be("not_proven");
+
+    [TestCase("null")]
+    [TestCase("{}")]
+    [TestCase("[]")]
+    [TestCase("""{"exact_check":[]}""")]
+    [TestCase("""{"exact_check":[{"id":7,"outcome":"proven"}]}""")]
+    [TestCase("""[{"id":"ASK-2.1","outcome":"proven"}]""")]
+    public void ExactCheck_ThatIsNotReadable_IsNull(string value)
+        => AgentResultArtifactParser.ParseExactCheckJson(value).Should().BeNull();
+
+    [TestCase("""{"ms":-5,"exact_check":[{"id":"ASK-2.1","outcome":"no_literal"}]}""")]
+    [TestCase("""{"ms":"soon","exact_check":[{"id":"ASK-2.1","outcome":"no_literal"}]}""")]
+    public void ExactCheck_ABadTime_IsNotReported(string value)
+        => AgentResultArtifactParser.ParseExactCheckJson(value)!.Ms.Should().BeNull();
+
     /// <summary>The golden example with one top-level key set to <paramref name="valueJson"/>.</summary>
     private static string ExampleWith(string key, string valueJson)
     {

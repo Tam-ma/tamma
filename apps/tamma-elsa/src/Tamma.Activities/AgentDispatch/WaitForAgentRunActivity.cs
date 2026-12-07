@@ -222,6 +222,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     [Output(Description = "Why the agent stopped, for a failed run: quota_exhausted, rate_limited, model_unavailable (work so far pushed as partial) or agent_failed; null otherwise")]
     public Output<string?> FailureKind { get; set; } = default!;
 
+    [Output(Description = "Final acceptance's verify run: JSON array [{id, outcome, places, capHit, runs}], whether the runner showed each exact string at runtime (runner 1.16.0+); null when not reported")]
+    public Output<string?> ExactCheckJson { get; set; } = default!;
+
     [Input(Description = "The model to report when this run's model is not known (e.g. the model of an earlier run on the branch)")]
     public Input<string?> AgentModelFallback { get; set; } = new((string?)null);
 
@@ -682,6 +685,30 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             row.Status = AgentRunTestEventTypes.StatusFor(check);
             TammaEventEmitter.Emit(context, this, _logger, row);
         }
+        // Final acceptance: one row per exact string, by id (never the string itself).
+        foreach (var x in result.ExactCheck ?? Array.Empty<AgentExactCheck>())
+        {
+            var row = BuildWaitEvent(
+                AgentRunTestEventTypes.ExactStringChecked,
+                SessionId.Get(context),
+                IssueNumber.Get(context),
+                Repository.Get(context),
+                BranchName.Get(context),
+                DocumentEvents.ParseTenantId(TenantId.GetOrDefault(context)),
+                TaskIndex.GetOrDefault(context),
+                TaskId.GetOrDefault(context),
+                new Dictionary<string, object?>
+                {
+                    ["workflowRunId"] = workflowRunId,
+                    ["id"] = x.Id,
+                    ["outcome"] = x.Outcome,
+                    ["places"] = x.Places,
+                    ["capHit"] = x.CapHit,
+                    ["runs"] = x.Runs,
+                });
+            row.Status = AgentRunTestEventTypes.StatusFor(x);
+            TammaEventEmitter.Emit(context, this, _logger, row);
+        }
     }
 
     /// <summary>Story 40-6 — emit one <see cref="AgentRunWaitEventTypes"/> row for this wait.</summary>
@@ -801,6 +828,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         SecurityScanJson.Set(context, r.SecurityScanJson);
         ReportJson.Set(context, r.ReportJson);
         FailureKind.Set(context, r.FailureKind);
+        ExactCheckJson.Set(context, r.ExactCheck is null ? null : System.Text.Json.JsonSerializer.Serialize(r.ExactCheck));
         // A run that reports no model (failed, timed out, older runner) keeps the earlier one.
         AgentModel.Set(context, string.IsNullOrWhiteSpace(r.AgentModel) ? AgentModelFallback.GetOrDefault(context) : r.AgentModel);
         context.SetVariable("LastAgentExecutionResult", r);

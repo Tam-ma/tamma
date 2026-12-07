@@ -179,6 +179,17 @@ public class AgentResultCollectorServiceTests
     }
 
     [Test]
+    public void ExactCheck_TravelsOnTheWire_AndReachesTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":true,"exactCheck":[{"id":"ASK-2.1","outcome":"not_proven","places":1,"capHit":false,"runs":[{"place":1,"point":"first","caught":true,"failingCount":1,"failing":["a > b"],"ms":40},{"place":1,"point":"last","caught":false,"failingCount":0,"failing":[],"ms":38}]}]}""");
+        var result = AgentResultCollectorService.MapResponse(parsed!, "claude-code");
+        result.ExactCheck!.Single().Outcome.Should().Be("not_proven");
+        result.ExactCheck![0].Runs.Select(r => r.Caught).Should().Equal(true, false);
+        result.ExactCheck![0].Runs[0].Failing.Should().Equal("a > b");
+    }
+
+    [Test]
     public void FailureKind_TravelsOnTheWireUnderItsCamelCaseName()
     {
         var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(

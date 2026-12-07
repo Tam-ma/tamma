@@ -106,7 +106,9 @@ public sealed record AgentExecutionResult(
     // The tests the runner measured after red and after green; null when not reported.
     IReadOnlyList<AgentTestMeasurement>? Tests = null,
     // The runner's red and green checks; null when not reported.
-    AgentTestCheck? TestCheck = null)
+    AgentTestCheck? TestCheck = null,
+    // Final acceptance's verify run: whether each exact string was shown at runtime; null when not reported.
+    IReadOnlyList<AgentExactCheck>? ExactCheck = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -228,6 +230,13 @@ public sealed record AgentResultArtifact(
     AgentTestCheck? TestCheck = null);
 
 /// <summary>
+/// A review run's exact-string check (runner 1.16.0+): its own artifact
+/// (<c>tamma-exact-check</c>), uploaded after the result because the check runs the branch's
+/// code. <see cref="Ms"/> is how long the check took; null when not reported.
+/// </summary>
+public sealed record AgentExactCheckReport(IReadOnlyList<AgentExactCheck> Strings, long? Ms);
+
+/// <summary>
 /// One phase of a coding run's tests as the runner measured them (result.json <c>tests</c>,
 /// runner 1.14.0+, port of tamma-desktop #553/#574). After red and after green the runner runs
 /// the project's tests and reads the results from the test runner's own report
@@ -309,6 +318,52 @@ public sealed record AgentGreenCheck(
 }
 
 /// <summary>
+/// Whether the runner showed one exact string at runtime (result.json <c>exact_check</c>, runner
+/// 1.16.0+, port of tamma-desktop #574 round 5). In final acceptance's verify run the runner
+/// changes one character of the string where the change added it, at three points, and runs the
+/// project's tests: a test that passed before must fail each time. <see cref="Outcome"/>:
+/// <c>proven</c>, <c>not_proven</c>, <c>no_literal</c>, <c>baseline_failing</c> or
+/// <c>not_measured</c>. Holds the string's id (<c>ASK-2.1</c>), never the string.
+/// </summary>
+public sealed record AgentExactCheck(
+    [property: System.Text.Json.Serialization.JsonPropertyName("id")] string Id,
+    [property: System.Text.Json.Serialization.JsonPropertyName("outcome")] string Outcome,
+    [property: System.Text.Json.Serialization.JsonPropertyName("places")] int Places,
+    [property: System.Text.Json.Serialization.JsonPropertyName("capHit")] bool CapHit,
+    [property: System.Text.Json.Serialization.JsonPropertyName("runs")] IReadOnlyList<AgentExactRun> Runs)
+{
+    public static readonly IReadOnlyList<string> Outcomes = new[] { "proven", "not_proven", "no_literal", "baseline_failing", "not_measured" };
+
+    /// <summary>Most strings kept per run.</summary>
+    public const int MaxEntries = 50;
+
+    /// <summary>Most runs kept per string: three points at each of three places.</summary>
+    public const int MaxRuns = 9;
+
+    /// <summary>Most places tried per string.</summary>
+    public const int MaxPlaces = 3;
+
+    /// <summary>Most failing test names kept per run.</summary>
+    public const int MaxNames = 20;
+}
+
+/// <summary>
+/// One change and test run: <see cref="Place"/> (1–3), <see cref="Point"/> (<c>first</c>,
+/// <c>last</c>, <c>inner</c>), whether a test that passed before failed (<see cref="Caught"/>),
+/// those tests (capped, redacted) and how long the run took.
+/// </summary>
+public sealed record AgentExactRun(
+    [property: System.Text.Json.Serialization.JsonPropertyName("place")] int Place,
+    [property: System.Text.Json.Serialization.JsonPropertyName("point")] string? Point,
+    [property: System.Text.Json.Serialization.JsonPropertyName("caught")] bool Caught,
+    [property: System.Text.Json.Serialization.JsonPropertyName("failingCount")] int FailingCount,
+    [property: System.Text.Json.Serialization.JsonPropertyName("failing")] IReadOnlyList<string> Failing,
+    [property: System.Text.Json.Serialization.JsonPropertyName("ms")] long Ms)
+{
+    public static readonly IReadOnlyList<string> Points = new[] { "first", "last", "inner" };
+}
+
+/// <summary>
 /// One runner phase and how long it took (result.json <c>phases</c>, runner 1.11.0+). The
 /// phases are <see cref="Names"/>, in that order; a skipped step has no entry. The agent runs
 /// the tests inside <c>agent</c>.
@@ -317,7 +372,10 @@ public sealed record AgentRunPhase(
     [property: System.Text.Json.Serialization.JsonPropertyName("phase")] string Phase,
     [property: System.Text.Json.Serialization.JsonPropertyName("ms")] long Ms)
 {
-    public static readonly IReadOnlyList<string> Names = new[] { "setup", "prepare", "agent", "scan", "push", "collect" };
+    /// <summary>A review's exact-string check, timed after the result is collected.</summary>
+    public const string Exact = "exact";
+
+    public static readonly IReadOnlyList<string> Names = new[] { "setup", "prepare", "agent", "scan", "push", "collect", Exact };
 }
 
 /// <summary>

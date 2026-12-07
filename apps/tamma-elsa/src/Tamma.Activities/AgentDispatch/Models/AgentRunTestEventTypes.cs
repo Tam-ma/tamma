@@ -13,6 +13,22 @@ public static class AgentRunTestEventTypes
     public const string Checked = "AGENT_RUN.TESTS.CHECKED";
 
     /// <summary>
+    /// Final acceptance's verify run: whether the runner showed one exact string at runtime
+    /// (<c>data.id</c>, <c>data.outcome</c>, the runs). Never the string itself. Status
+    /// <c>success</c> when proven, <c>error</c> when not proven or not written in the added code,
+    /// <c>partial</c> when the tests could not show it.
+    /// </summary>
+    public const string ExactStringChecked = "AGENT_RUN.EXACT_STRING.CHECKED";
+
+    /// <summary>The event status for one exact string's check.</summary>
+    public static string StatusFor(AgentExactCheck check) => check.Outcome switch
+    {
+        "proven" => "success",
+        "not_proven" or "no_literal" => "error",
+        _ => "partial",
+    };
+
+    /// <summary>
     /// The event status for a check: refused or failed is an error; success only when red and
     /// green both passed; anything else (unverified, or a run that stopped before green was
     /// checked) is partial.

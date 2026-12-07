@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.15.0 to enable code review and security scan" with the upgrade
+runner to 1.16.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -350,8 +350,9 @@ reason is in `result.json` — that is the same path Tamma reads.
 
 Tamma sends exactly seven `workflow_dispatch` inputs — `issue_number`, `task`,
 `plan_json`, `branch_name`, `tamma_session_id`, `agent_provider`,
-`agent_config_json` — and reads back exactly one artifact, `tamma-result`, whose
-`result.json` matches `result.schema.json`.
+`agent_config_json` — and reads back one artifact, `tamma-result`, whose
+`result.json` matches `result.schema.json`. A review that checked exact
+strings also uploads `tamma-exact-check` (see "Exact strings").
 
 Three copies of that key set exist: this schema, `TAMMA_RESULT_KEYS` in
 `collect-results.sh`, and the `AgentResultArtifact` record in C#.
@@ -401,7 +402,8 @@ carries `failure_kind` (null when the agent succeeded) so Tamma knows why.
 
 Each step writes `<phase> <epoch ms>` to `$RUNNER_TEMP/tamma-phases` when it
 starts: `setup` (the first step, before checkout and the install check),
-`prepare`, `agent`, `scan` and `push`. `collect-results.sh` adds `collect` and
+`prepare`, `agent`, `scan`
+and `push`. `collect-results.sh` adds `collect` and
 reports `phases` in `result.json`, in order: a phase lasts until the next mark,
 and `collect` lasts until the result is assembled (its redaction pass is not counted). A skipped step has no entry; its
 time is in the phase before it. The agent runs the tests inside `agent`. A mark
@@ -409,7 +411,7 @@ file that is missing, has an unknown line, or goes back in time gives `null`.
 Tamma records the phases, the run's duration and the agent CLI's name and
 version on the `AGENT_RUN.RECEIVED` event.
 The agent runs on the same machine and can write `$RUNNER_TEMP`, so the
-timings are advisory: only the six names and whole numbers get through, never
+timings are advisory: only the seven names and whole numbers get through, never
 other text.
 
 ## Which model ran (runner 1.12.0+)
@@ -545,6 +547,49 @@ file an agent turn wrote there is replaced. The engine records it as one
 `AGENT_RUN.TESTS.CHECKED` event: status `error` for a refused red or a failed
 green, `success` only when both passed, and `partial` otherwise (unverified, or
 a run that stopped before green was checked). TRX names carry the test's class.
+
+## Exact strings (runner 1.16.0+)
+
+Final acceptance's verify run (`task=review`) can carry `plan.json`
+`exactStrings`: `[{id, item, text}]`, the quoted strings the request asks the
+program to show exactly as written (port of tamma-desktop #574, round 5). The
+verifier only reads the change, so the runner shows each string at runtime.
+
+A review holds the agent key and reads untrusted code, so it runs nothing. The
+check runs the branch's code, so it runs last, in the step `Check exact
+strings` (`run-claude-code.sh --exact-check`): after the result is uploaded and
+after every step that holds a secret, with no secret in its environment. Its
+tests cannot reach a key or change the review's result. It runs only when the
+review succeeded and the plan has strings (at most 50). It:
+
+1. installs dependencies when `node_modules` is missing (`npm ci`, or pnpm/yarn
+   with a frozen lockfile), or runs `.tamma/config.json` `installCommand`;
+2. finds each string in the lines the change added (from the merge base with
+   `origin/<baseBranch>`), in regular files outside tests, snapshots and build or
+   dependency output (when the branch adds no commit of its own, every tracked
+   file of those counts);
+3. runs the tests once unchanged (the baseline, with the test command from the
+   base commit's config);
+4. changes one character of the string at the first, the last and an inner point
+   (the first inner space, else the first inner symbol, else the middle), one at
+   a time, runs the tests after each change, and puts the file back.
+
+A string is `proven` when, at one place, a test that passed at the baseline
+fails at every point. Up to three places are tried (`cap_hit` when there were
+more). Otherwise it is `not_proven`, `no_literal` (not written in the added
+code), `baseline_failing` (no test passed at the baseline) or `not_measured`
+(no test command, nothing readable, or a timeout). Only a test that passed at
+the baseline counts, so an old failure neither proves nor hides anything.
+
+The step `Upload exact-string check` uploads `$RUNNER_TEMP/tamma-exact-check.json`
+as the artifact `tamma-exact-check`: `{ms, exact_check: [...]}`, each string by
+id with its outcome, the places tried and each run (`place`, `point`, `caught`,
+the failing tests, at most 20 names, and `ms`). It never holds the string. The
+branch's code ran before it was written, so Tamma reads it with the same caps
+as the result, and a string is proven only by a run that caught the change.
+The engine records one `AGENT_RUN.EXACT_STRING.CHECKED` event per string, and
+final acceptance makes every entry with a string that is not proven `unmet`.
+`ms` becomes the run's last phase, `exact`.
 
 ## History
 

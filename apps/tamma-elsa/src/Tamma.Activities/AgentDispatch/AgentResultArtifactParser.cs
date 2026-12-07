@@ -98,6 +98,35 @@ public static class AgentResultArtifactParser
         }
     }
 
+    /// <summary>The artifact a review run uploads after its result, holding the exact-string check.</summary>
+    public const string ExactCheckArtifactName = "tamma-exact-check";
+
+    /// <summary>The file in <see cref="ExactCheckArtifactName"/>.</summary>
+    public const string ExactCheckFileName = "tamma-exact-check.json";
+
+    /// <summary>
+    /// The exact-string check file (<c>{ms, exact_check: [...]}</c>). It is written after the
+    /// branch's code ran, so it is read with the same caps as everything else and never
+    /// trusted further: an unknown outcome is not proven. Null when unreadable or empty.
+    /// </summary>
+    public static AgentExactCheckReport? ParseExactCheckJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object || ReadExactCheck(root) is not { } strings) return null;
+            long? ms = root.TryGetProperty("ms", out var m) && m.ValueKind == JsonValueKind.Number
+                && m.TryGetInt64(out var v) && v >= 0 && v <= 86_400_000 ? v : null;
+            return new AgentExactCheckReport(strings, ms);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>
     /// The <c>security_scan</c> object, or null when absent or not a report. Clamped by
     /// <see cref="Tamma.Core.Security.SecurityScanReport.Read"/>.
@@ -191,6 +220,51 @@ public static class AgentResultArtifactParser
             green = new AgentGreenCheck(go, TestNames(g, "failing"));
         return red is null && green is null ? null : new AgentTestCheck(red, green);
     }
+
+    /// <summary>
+    /// The <c>exact_check</c> list: each entry with an id shaped like <c>ASK-2.1</c>, a known
+    /// outcome (unknown words become <c>not_measured</c>, never <c>proven</c>), at most
+    /// <see cref="AgentExactCheck.MaxRuns"/> runs with capped, redacted names. Null when absent or empty.
+    /// </summary>
+    internal static IReadOnlyList<AgentExactCheck>? ReadExactCheck(JsonElement root)
+    {
+        if (!root.TryGetProperty("exact_check", out var xs) || xs.ValueKind != JsonValueKind.Array) return null;
+        var checks = new List<AgentExactCheck>();
+        foreach (var x in xs.EnumerateArray())
+        {
+            if (checks.Count >= AgentExactCheck.MaxEntries) break;
+            if (x.ValueKind != JsonValueKind.Object || ReadString(x, "id") is not { } id || !ExactId.IsMatch(id)) continue;
+            var outcome = ReadString(x, "outcome") is { } o && AgentExactCheck.Outcomes.Contains(o) ? o : "not_measured";
+            var runs = new List<AgentExactRun>();
+            if (x.TryGetProperty("runs", out var rs) && rs.ValueKind == JsonValueKind.Array)
+                foreach (var r in rs.EnumerateArray())
+                {
+                    if (runs.Count >= AgentExactCheck.MaxRuns) break;
+                    if (r.ValueKind != JsonValueKind.Object) continue;
+                    var point = ReadString(r, "point");
+                    var failing = TestNames(r, "failing");
+                    runs.Add(new AgentExactRun(
+                        Whole(r, "place", AgentExactCheck.MaxPlaces),
+                        point is not null && AgentExactRun.Points.Contains(point) ? point : null,
+                        r.TryGetProperty("caught", out var c) && c.ValueKind == JsonValueKind.True,
+                        Whole(r, "failing_count", int.MaxValue),
+                        failing.Count > AgentExactCheck.MaxNames ? failing.Take(AgentExactCheck.MaxNames).ToList() : failing,
+                        Whole(r, "ms", int.MaxValue)));
+                }
+            // Proven needs a run that caught the change: a check that ran nothing proved nothing.
+            if (outcome == "proven" && !runs.Any(r => r.Caught)) outcome = "not_proven";
+            checks.Add(new AgentExactCheck(id, outcome, Whole(x, "places", AgentExactCheck.MaxPlaces),
+                x.TryGetProperty("cap_hit", out var cap) && cap.ValueKind == JsonValueKind.True, runs));
+        }
+        return checks.Count == 0 ? null : checks;
+
+        static int Whole(JsonElement obj, string name, int max)
+            => obj.TryGetProperty(name, out var n) && n.ValueKind == JsonValueKind.Number
+                && n.TryGetInt32(out var v) && v >= 0 && v <= max ? v : 0;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex ExactId =
+        new(@"^[A-Za-z]{1,16}-[0-9]{1,6}\.[0-9]{1,4}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     /// <summary>At most <see cref="AgentTestMeasurement.MaxNames"/> test names, each capped and redacted.</summary>
     private static IReadOnlyList<string> TestNames(JsonElement obj, string name)
