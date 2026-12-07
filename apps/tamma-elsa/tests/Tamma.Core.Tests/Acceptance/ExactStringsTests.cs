@@ -114,6 +114,17 @@ public class ExactStringsTests
         v.Files.Should().Equal(("src/a.js", new string('a', 64)));
     }
 
+    // Review of the #627 port: a verdict proven through the tests says so when it is reused.
+    [Test]
+    public void AVerdictProvenThroughTheTests_KeepsSayingSo()
+    {
+        var v = ExactStrings.ReadVerdict(VerdictData("proven").Replace("\"reused\":false", "\"reused\":false,\"inTests\":true"))!;
+        v.InTests.Should().BeTrue();
+        using var doc = JsonDocument.Parse(ExactStrings.WithPrevious(
+            """{"exactStrings":[{"id":"ASK-2.1","text":"Moved."}]}""", new[] { v }));
+        doc.RootElement.GetProperty("exactStrings")[0].GetProperty("previous").GetProperty("in_tests").GetBoolean().Should().BeTrue();
+    }
+
     [Test]
     public void AVerdictThatCannotBeKept_IsNotRead()
     {
@@ -142,6 +153,7 @@ public class ExactStringsTests
         previous.GetProperty("cap_hit").GetBoolean().Should().BeTrue();
         previous.GetProperty("change_sha256").GetString().Should().Be(Change, "the runner keeps it only for the same test command and diff");
         previous.GetProperty("files")[0].GetProperty("sha256").GetString().Should().Be(new string('a', 64));
+        previous.GetProperty("in_tests").GetBoolean().Should().BeFalse();
         strings[1].TryGetProperty("previous", out _).Should().BeFalse("only a recorded verdict is sent");
         ExactStrings.WithPrevious("""{"a":1}""", new[] { newest }).Should().Be("""{"a":1}""");
         ExactStrings.HasExactStrings(plan).Should().BeTrue();

@@ -461,6 +461,31 @@ spec_review "export const total = [\"${FORMULA}\"].join(\"\");" tests/sheet.spec
 run_review "$(plan_for "$FORMULA")"
 check "the code's literal comes first" '.[0].outcome == "proven" and .[0].in_tests == false'
 
+# ── Review of the #627 port ──
+
+# A verdict proven through the tests keeps saying so when it is reused.
+spec_review "$BUILT" tests/sheet.spec.js "$SPEC_EXACT"
+run_review "$(plan_for "$FORMULA")"
+SPEC_FIRST="$(cat "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+run_review "$(jq -cn --arg s "$FORMULA" --argjson e "$(printf '%s' "$SPEC_FIRST" | jq -c '.exact_check[0]')" \
+  '{baseBranch: "main", exactStrings: [{id: "ASK-1.1", item: "ASK-1", text: $s,
+    previous: {outcome: $e.outcome, places: $e.places, cap_hit: $e.cap_hit, change_sha256: $e.change_sha256, files: $e.files, in_tests: $e.in_tests}}]}')"
+check "a reused verdict keeps in_tests" '.[0].outcome == "proven" and .[0].reused == true and .[0].in_tests == true'
+
+# Top-level fixtures and test-helper folders are test data, not code: the
+# test's expected value proves the string.
+for helper in fixtures/sheet.json testutils/sheet.js test_helpers/expect.js test-support/sheet.js; do
+  spec_review "$BUILT" "$helper" "export const input = \"${FORMULA}\";" tests/sheet.spec.js "$SPEC_EXACT"
+  run_review "$(plan_for "$FORMULA")"
+  check "built at run time: ${helper} is test data" '.[0].outcome == "proven" and .[0].in_tests == true'
+done
+
+# Places do not overlap: "------" holds "---" twice, then the real literal.
+new_review 'export const bar = "------";
+export const out = "---";' "shows dashes|---"
+run_review "$(plan_for "---")"
+check "places do not overlap" '.[0].places == 3 and .[0].cap_hit == false'
+
 if [ "$failures" -ne 0 ]; then
   echo "${failures} exact-string check(s) failed"
   exit 1

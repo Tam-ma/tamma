@@ -57,7 +57,19 @@ is_test_path() {
     */__snapshots__/*|*/__pycache__/*|*.pyc|*/.pytest_cache/*|*/bin/*|*/obj/*|*/TestResults/*|*/node_modules/*|*/coverage/*|*/target/*) return 1 ;;
     */test/*|*/tests/*|*/Test/*|*/Tests/*|*/UnitTests/*|*/__tests__/*|*/spec/*|*/e2e/*|*/testdata/*|*/__mocks__/*|*/__fixtures__/*) return 0 ;;
     *.Tests/*|*.Test/*|*.UnitTests/*|*.IntegrationTests/*|*.Specs/*) return 0 ;;
+    # Top-level fixtures (src/fixtures/ can be product code), as in Desktop's is_test_path.
+    /fixtures/*|/Fixtures/*) return 0 ;;
   esac
+  # A test-support folder: testutils/, test_helpers/, test-support/.
+  local dir="${1%/*}" d
+  [ "$dir" != "$1" ] || dir=""
+  while [ -n "$dir" ]; do
+    d="${dir##*/}"
+    d="$(printf '%s' "${d//[_-]/}" | tr '[:upper:]' '[:lower:]')"
+    case "$d" in test*util*|test*helper*|test*support*) return 0 ;; esac
+    [ "${dir%/*}" != "$dir" ] || break
+    dir="${dir%/*}"
+  done
   case "$base" in
     *.test.*|*.spec.*|*_test.*|*_spec.*|*.cy.*|test_*.py|conftest.py) return 0 ;;
     *Test.cs|*Tests.cs|*Test.java|*Tests.java|*Test.kt|*Tests.kt|*Test.swift|*Tests.swift) return 0 ;;
@@ -872,7 +884,7 @@ def code_places(text, lang, exact):
     out, i = [], text.find(exact)
     while i >= 0:
         if all(c != COMMENT for c in cls[i:i + len(exact)]): out.append(i)
-        i = text.find(exact, i + 1)
+        i = text.find(exact, i + len(exact))
     return out
 
 def pairs(text, cls):
@@ -1119,7 +1131,7 @@ def expected_places(text, lang, exact):
         frm, to = s[2], s[3]
         i = text.find(exact, frm)
         while 0 <= i and i + len(exact) <= to:
-            out.append(i); i = text.find(exact, i + 1)
+            out.append(i); i = text.find(exact, i + len(exact))
     return out
 
 def is_test_data_or_helper(path):
@@ -1327,7 +1339,7 @@ exact_entry() {
       text_sha256: $text_sha, change_sha256: $change, files: $files, reused: $reused, in_tests: $in_tests}' >> "${AGENT_HOME}/exact-entries"
 }
 
-# The previous verdict to keep, as "<outcome> <places> <cap_hit>", or nothing.
+# The previous verdict to keep, as "<outcome> <places> <cap_hit> <in_tests>", or nothing.
 # $1 = the string's index in plan.json. Kept only for a verdict about the code
 # (proven, not_proven) made on the same change (EXACT_CHANGE_SHA: the same test
 # command and the same whole diff) whose files are EXACT_HOLDERS exactly.
@@ -1340,7 +1352,7 @@ exact_previous() {
     | select(.change_sha256 == $change)
     | select((.files | type) == "array" and (.files | length) > 0 and all(.files[]; type == "object")
         and ([.files[] | {path, sha256}] | sort_by(.path)) == ($now | sort_by(.path)))
-    | "\(.outcome) \(if (.places | type) == "number" and .places >= 0 and .places <= 3 then (.places | floor) else 0 end) \(.cap_hit == true)"
+    | "\(.outcome) \(if (.places | type) == "number" and .places >= 0 and .places <= 3 then (.places | floor) else 0 end) \(.cap_hit == true) \(.in_tests == true)"
   ' "${TAMMA_DIR}/plan.json" 2>/dev/null || true
 }
 
@@ -1462,7 +1474,8 @@ exact_check() {
       EXACT_HOLDERS='[]'
     fi
     if [ -n "$previous" ]; then
-      read -r outcome tried cap <<< "$previous"
+      read -r outcome tried cap in_tests <<< "$previous"
+      [ "$in_tests" != true ] || EXACT_IN_TESTS=true
       echo "Exact strings: ${id} ${outcome} (kept: the same change and test command)." >> "$LOG"
       exact_entry "$id" "$outcome" "$tried" "$cap" "$runs" true
       continue

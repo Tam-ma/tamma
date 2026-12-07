@@ -13,10 +13,11 @@ public sealed record ExactString(string Id, string Item, string Text);
 /// <summary>
 /// The last verdict on an exact string, from its <c>AGENT_RUN.EXACT_STRING.CHECKED</c> event:
 /// the string's hash, the outcome, the change it was checked on (the SHA-256 of the test
-/// command and the whole diff, runner 1.18.0+) and the files that held it, each with its hash.
+/// command and the whole diff, runner 1.18.0+), the files that held it, each with its hash,
+/// and whether it was proven through the test lines the change added (runner 1.24.0+).
 /// </summary>
 public sealed record ExactVerdict(string TextSha256, string Outcome, int Places, bool CapHit,
-    IReadOnlyList<(string Path, string Sha256)> Files, string ChangeSha256);
+    IReadOnlyList<(string Path, string Sha256)> Files, string ChangeSha256, bool InTests = false);
 
 /// <summary>
 /// Exact strings need runtime evidence (port of tamma-desktop #574, round 5). A quoted string
@@ -235,7 +236,8 @@ public static class ExactStrings
             if (files.Count == 0) return null;
             var places = d.TryGetProperty("places", out var pl) && pl.ValueKind == JsonValueKind.Number && pl.TryGetInt32(out var n) && n is >= 0 and <= 3 ? n : 0;
             var cap = d.TryGetProperty("capHit", out var c) && c.ValueKind == JsonValueKind.True;
-            return new ExactVerdict(t.GetString()!, o.GetString()!, places, cap, files, ch.GetString()!);
+            var inTests = d.TryGetProperty("inTests", out var it) && it.ValueKind == JsonValueKind.True;
+            return new ExactVerdict(t.GetString()!, o.GetString()!, places, cap, files, ch.GetString()!, inTests);
         }
         catch (JsonException)
         {
@@ -245,7 +247,7 @@ public static class ExactStrings
 
     /// <summary>
     /// The verify plan with each exact string's last verdict added as <c>previous</c>
-    /// (<c>{outcome, places, cap_hit, change_sha256, files:[{path, sha256}]}</c>), matched by the string's hash.
+    /// (<c>{outcome, places, cap_hit, change_sha256, in_tests, files:[{path, sha256}]}</c>), matched by the string's hash.
     /// <paramref name="newestFirst"/> holds the verdicts newest first; the first per hash wins.
     /// The runner keeps a previous verdict only for the same change (test command and whole diff)
     /// while the files holding the string are unchanged.
@@ -269,6 +271,7 @@ public static class ExactStrings
                     ["places"] = v.Places,
                     ["cap_hit"] = v.CapHit,
                     ["change_sha256"] = v.ChangeSha256,
+                    ["in_tests"] = v.InTests,
                     ["files"] = new JsonArray(v.Files.Select(f => (JsonNode)new JsonObject { ["path"] = f.Path, ["sha256"] = f.Sha256 }).ToArray()),
                 };
             }
