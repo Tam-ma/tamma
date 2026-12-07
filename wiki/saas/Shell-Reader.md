@@ -62,10 +62,23 @@ After a timeout or a bad answer the process is stopped, because its late answer 
 
 ## Recorded
 
-The runner channel's received event for each tool approval carries `reading`: the action, the level, the routing kind, the failure, and for each part the program, subcommand, action, level, what raised it and the opaque cause. It never carries the command.
+The runner channel's received event for each tool approval carries `reading`: the action, the level, the routing kind, the failure, and for each part the program, subcommand, action, level, the reader's reason (only when it is a plain name), what raised it and the opaque cause. It never carries the command.
+
+## The commands Tamma can't read
+
+`GET /api/actions/unread-shell?days=7` lists, for the caller's tenant, the shell commands the reader did not fully read in the last 1 to 30 days (7 by default). It is the SaaS form of Desktop's `scripts/unread-shell.py` (#584). Any member of the tenant can read it.
+
+A shell decision is listed when:
+
+- the reading, or any part of it, is `unknown`, `shell.invalid`, `shell.oversize`, `shell.opaque` or `shell.run`;
+- a part is one of the reader's placeholders (`<unread>`, `<invalid>`, `<size>`, `<dynamic>`, `<grammar_rejected>`); or
+- the reader failed (listed as `(the reader failed: <code>)`).
+
+Decisions are grouped by shape: each part's program and subcommand, and for a listed part `=action(cause)`, where the cause is the opaque cause, else what raised the part, else the reader's reason. The records hold no command text, so the list shows names only.
+
+The answer has `shellDecisions` (every read shell call in the window), `watched` (listed calls per action), `shapes` (action, shape, count, last seen) and `scanned`. The window is applied in the query, and the list reads at most the window's 10,000 most recent runner messages; `truncated` is true when the window held more. The route has the `ConfigRead` rate limit.
 
 ## What comes next
 
-- The list of commands Tamma can't read (#581's list, the reader's `shell.opaque`, `shell.invalid` and `shell.oversize`).
 - The Orchestrator's model mapping an unclear reading to named actions (Desktop #587). The reader's `judge_prompt` and `judge_reply` operations keep the judging in Desktop's code.
 - The server's own tool loop (`shell_execute` in the engine) still grades a shell call as one action: the reader runs in the API image only.
