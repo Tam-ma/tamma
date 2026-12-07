@@ -14,6 +14,7 @@
 #   render-prod-env.sh <output-file>   # validate + write
 #   render-prod-env.sh --keys          # print every key it writes (for CI)
 #   render-prod-env.sh --inputs        # print the env vars it reads (for CI)
+#   render-prod-env.sh --fixed         # print the fixed KEY=value lines it writes (for CI)
 set -euo pipefail
 
 # Must be non-empty.
@@ -49,6 +50,10 @@ FIXED=(
   "DASHBOARD_URL=https://admin.tamma.dev"
   "CUSTOMER_DASHBOARD_URL=https://dash.tamma.dev"
   "DASHBOARD_ADDITIONAL_ORIGINS=https://app.tamma.dev"
+  # The runner channel: each dispatched run's agent asks the tenant's Orchestrator
+  # over it before every tool call, instead of running with bypassPermissions.
+  # nginx routes /api/runner/channel on api.tamma.dev with the WebSocket upgrade.
+  "TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev"
 )
 
 case "${1:-}" in
@@ -61,8 +66,12 @@ case "${1:-}" in
     printf '%s\n' "${REQUIRED[@]}" "${OPTIONAL[@]}"
     exit 0
     ;;
+  --fixed)
+    printf '%s\n' "${FIXED[@]}"
+    exit 0
+    ;;
   ''|-*)
-    echo "usage: $0 <output-file> | --keys | --inputs" >&2
+    echo "usage: $0 <output-file> | --keys | --inputs | --fixed" >&2
     exit 2
     ;;
 esac

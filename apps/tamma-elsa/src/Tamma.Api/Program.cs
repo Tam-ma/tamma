@@ -1264,6 +1264,24 @@ builder.Services.AddRateLimiter(options =>
         o.QueueProcessingOrder = System.Threading.RateLimiting.QueueProcessingOrder.OldestFirst;
         o.QueueLimit = 0;
     });
+    // The runner channel's anonymous routes (the OIDC session POST and the socket) get their
+    // own budget, apart from the GitHub/Stripe webhooks, so a flood of channel requests or a
+    // reconnect burst after a restart never answers a webhook with 429. Partitioned by the
+    // caller's address (the forwarded client address when Tamma:TrustedProxies:Cidrs trusts
+    // the proxy in front, otherwise the proxy's own).
+    options.AddPolicy("RunnerChannel", context =>
+    {
+        var ip = context.RequestServices.GetRequiredService<Tamma.Api.Services.Auth.TrustedProxyResolver>()
+            .ResolveActorIp(context) ?? "unknown";
+        return System.Threading.RateLimiting.RateLimitPartition.GetFixedWindowLimiter(ip, _ =>
+            new System.Threading.RateLimiting.FixedWindowRateLimiterOptions
+            {
+                PermitLimit = builder.Configuration.GetValue("RateLimits:RunnerChannel", 300),
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = System.Threading.RateLimiting.QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0,
+            });
+    });
     options.AddFixedWindowLimiter("OAuthStart", o =>
     {
         o.PermitLimit = 60;
@@ -3667,11 +3685,11 @@ app.MapPost("/api/webhooks/{platform}", WebhookEndpoints.Receive)
 // socket hands back). The socket is refused (503) while the channel is off.
 app.MapPost("/api/runner/channel/session", RunnerChannelEndpoints.OpenSession)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.RunnerChannelOpen.ToWire()))
-    .RequireRateLimiting("GitHubWebhook");
+    .RequireRateLimiting("RunnerChannel");
 // A WebSocket upgrade is a GET, so the socket is mapped as one: the governed step is the session
 // POST above, and the socket only accepts a ticket that POST issued or the run token it was traded for.
 app.MapGet("/api/runner/channel", RunnerChannelEndpoints.Connect)
-    .RequireRateLimiting("GitHubWebhook");
+    .RequireRateLimiting("RunnerChannel");
 
 // ── Story 35-5 — Stripe billing webhook (signature-gated, no JWT) ──
 // The webhook route is anonymous at the app-auth layer (Stripe calls it) and gated

@@ -207,6 +207,11 @@ test_endpoint_strict "app.tamma.dev /api prefix survives (auth/me → 401)" "app
 # Webhooks must not require auth (GitHub sends unsigned POSTs for pings)
 test_endpoint "api.tamma.dev /api/github/webhooks reachable" "api.tamma.dev" "/api/github/webhooks" "401" "POST" '{"action":"ping"}'
 
+# The runner channel is on and routed: a plain GET of the socket is refused as
+# "not a WebSocket" (400). 503 means the channel is off (TAMMA_RUNNER_CHANNEL_URL
+# not set), 404 means nginx or the API lost the route.
+test_endpoint_strict "api.tamma.dev /api/runner/channel on (plain GET → 400)" "api.tamma.dev" "/api/runner/channel" "400"
+
 # ---------------------------------------------------------------------------
 header "Story 17-1: Tenant Model"
 
