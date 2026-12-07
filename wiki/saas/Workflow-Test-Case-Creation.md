@@ -12,7 +12,7 @@ Line references without a path point into the source file above.
 
 ## Purpose
 
-Writes test cases for the task breakdown. It is a thin binding over [Document Lifecycle](Workflow-Document-Lifecycle) that produces a `test-spec` document. Each test case must point at a task that exists in the breakdown; the lifecycle's validator checks this and the repair loop fixes it.
+Writes test cases for the task breakdown. It is a thin binding over [Document Lifecycle](Workflow-Document-Lifecycle) that produces a `test-spec` document. Each test case must point at a task that exists in the breakdown; the lifecycle's validator checks this and the repair loop fixes it. The validator also bounds the test spec at 48 KiB of compact JSON as it is stored (`TEST_SPEC_TOO_LARGE`, port of tamma-desktop #509), so its reviewers get it whole.
 
 ## Steps
 

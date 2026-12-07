@@ -185,6 +185,10 @@ public class DocumentLifecycleExecutionTests
         Status(result).Should().Be(DocumentLifecycleResult.StatusEscalated);
         Outcome(result).Should().Be(DocumentLifecycleOutcome.ValidationExhausted.ToWire());
         CapturedTypes(capture).Should().Contain(DocumentEvents.Escalated);
+        // Review of #677: a draft that never passed validation is not stored. The store
+        // validates every write and refuses it, which used to fault the workflow here
+        // (this fake accepts any write, so the test checks no write is sent).
+        capture.Paths.Should().NotContain(p => p.EndsWith("/api/engine/documents", StringComparison.Ordinal));
     }
 
     [Test]
@@ -483,10 +487,12 @@ public class DocumentLifecycleExecutionTests
     private sealed class CapturingHandler : HttpMessageHandler
     {
         public List<string> Bodies { get; } = new();
+        public List<string> Paths { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken cancellationToken)
         {
+            lock (Paths) Paths.Add(request.RequestUri?.AbsolutePath ?? "");
             if (request.Content is not null)
                 Bodies.Add(await request.Content.ReadAsStringAsync(cancellationToken));
             return new HttpResponseMessage(HttpStatusCode.Created)
