@@ -6,7 +6,9 @@ This page covers the channel and what travels over it: the runner's `run.progres
 
 ## Turning it on
 
-The channel is on when the API has `RunnerChannel:PublicUrl` set (in Docker: `TAMMA_RUNNER_CHANNEL_URL`, e.g. `https://api.tamma.dev`). Tamma then adds `channel: {url, tenantId, audience}` to each dispatched run's `agent_config_json`. None of it is secret: public repositories show a run's inputs. Without the setting nothing changes: runs carry no channel and the runner skips it.
+The channel is on when the API has `RunnerChannel:PublicUrl` set (in Docker: `TAMMA_RUNNER_CHANNEL_URL`, e.g. `https://api.tamma.dev`). Production sets it: the deploy's `scripts/deploy/render-prod-env.sh` writes `TAMMA_RUNNER_CHANNEL_URL=https://api.tamma.dev`, and `ci/check-deploy-env.sh` fails CI if it stops writing that value exactly once or no compose file reads it (a fix that is off in production is not released). After each deploy, `docker/post-deploy-tests.sh` checks that a plain GET of `/api/runner/channel` gets 400 (on and routed), not 503 (off) or 404. Tamma then adds `channel: {url, tenantId, audience}` to each dispatched run's `agent_config_json`. None of it is secret: public repositories show a run's inputs. Without the setting nothing changes: runs carry no channel and the runner skips it.
+
+A deploy restarts the API, so a run's tool calls during the restart get no answer and are refused (fail closed); the channel reconnects with the run token once the API is back.
 
 Settings (`RunnerChannel:*`): `PublicUrl`, `Audience` (default `tamma-runner-channel`), `TokenLifetime` (default 6 h), `AuthTimeout` (10 s), `MaxMessageBytes` (256 KB), `TokenKey` (base64, 32 bytes; when unset the key is derived from `Cranl:EncryptionKey`; with neither, a random key that does not survive a restart).
 
@@ -20,7 +22,7 @@ Settings (`RunnerChannel:*`): `PublicUrl`, `Audience` (default `tamma-runner-cha
 
 ## The socket
 
-`GET /api/runner/channel` (WebSocket; 503 while the channel is off; rate limited like the session route). The first message must be `{"v":1,"id","type":"auth","data":{"ticket"}}` (or `{"token"}` with the run token, to reconnect) within 10 s; neither is ever in the URL. Then every message, either way, is `{"v":1,"id","type","replyTo","data"}`.
+`GET /api/runner/channel` (WebSocket; 503 while the channel is off). The socket and the session route share their own rate limit, `RunnerChannel` (`RateLimits:RunnerChannel`, default 300 a minute per caller address), apart from the GitHub and Stripe webhooks' budget. The caller address is the forwarded client address only when `Tamma:TrustedProxies:Cidrs` trusts the proxy in front; otherwise every runner shares the proxy's budget. The first message must be `{"v":1,"id","type":"auth","data":{"ticket"}}` (or `{"token"}` with the run token, to reconnect) within 10 s; neither is ever in the URL. Then every message, either way, is `{"v":1,"id","type","replyTo","data"}`.
 
 - Each message type has one handler (`IRunnerMessageHandler`); its answer names the message in `replyTo`. An unknown type gets `error` `unknown_type`; a malformed message gets `bad_message`. Messages are handled side by side (up to 16 per socket), each within `HandlerTimeout` (2 min), and a handler keeps going if the socket drops.
 - Tamma keeps each session's last 256 answers. A runner that lost its socket resends an unanswered message with the same id and gets the same answer, or waits for it if it is still being decided: an ask is never decided twice. A failed answer (`handler_failed`) is not kept, so a resend tries again. A session's answers are dropped 7 h after its last message.
