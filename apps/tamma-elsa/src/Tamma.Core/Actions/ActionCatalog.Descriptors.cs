@@ -885,6 +885,15 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.AccountSelfErase, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Delete own account", "Erase the caller's own account and personal data (GDPR right to erasure).",
             "DELETE /api/auth/me — AccountEndpoints.DeleteMe", reversible: false, machinery: true),
 
+        // Issue #438 — a signed-in person edits their own profile or personal API keys from the
+        // dashboard. Machinery: a person's own account settings, never dial-governed.
+        Effect(ExternalEffect.AccountSelfProfileUpdate, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Update own profile", "Change the caller's own display name.",
+            "PATCH /api/auth/me — AccountEndpoints.UpdateMe", machinery: true),
+        Effect(ExternalEffect.AccountSelfApiKeyCreate, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Create own API key", "Mint a personal read-only API key for the caller in the active organization.",
+            "POST /api/v1/me/keys — AccountEndpoints.CreateMyApiKey", machinery: true),
+        Effect(ExternalEffect.AccountSelfApiKeyRevoke, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Revoke own API key", "Revoke one of the caller's own personal API keys.",
+            "DELETE /api/v1/me/keys/{keyId:guid} — AccountEndpoints.RevokeMyApiKey", reversible: false, machinery: true),
+
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),
         Effect(ExternalEffect.BillingWebhookReplay, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Replay billing event", "Replay a stored billing event as a platform operator.",

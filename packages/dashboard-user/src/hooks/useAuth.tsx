@@ -39,6 +39,12 @@ export interface AuthContextValue {
   ) => Promise<void>;
   logout: () => Promise<void>;
   refresh: () => Promise<void>;
+  /**
+   * Merge fields the caller just saved into the in-memory user without a
+   * round trip. Unlike `refresh`, it never toggles `loading` — `refresh`
+   * makes AuthGuard unmount the whole shell while /api/auth/me reloads.
+   */
+  updateUser: (patch: Partial<Pick<AuthUser, 'displayName'>>) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -111,13 +117,17 @@ export function AuthProvider({ children }: { children: ReactNode }): JSX.Element
     setUser(null);
   }, []);
 
+  const updateUser = useCallback((patch: Partial<Pick<AuthUser, 'displayName'>>) => {
+    setUser((prev) => (prev === null ? prev : { ...prev, ...patch }));
+  }, []);
+
   useEffect(() => {
     void refresh();
   }, [refresh]);
 
   const value = useMemo<AuthContextValue>(
-    () => ({ user, loading, error, login, register, logout, refresh }),
-    [user, loading, error, login, register, logout, refresh],
+    () => ({ user, loading, error, login, register, logout, refresh, updateUser }),
+    [user, loading, error, login, register, logout, refresh, updateUser],
   );
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
