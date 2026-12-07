@@ -890,9 +890,9 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.AccountSelfProfileUpdate, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Update own profile", "Change the caller's own display name.",
             "PATCH /api/auth/me — AccountEndpoints.UpdateMe", machinery: true),
         Effect(ExternalEffect.AccountSelfApiKeyCreate, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Create own API key", "Mint a personal read-only API key for the caller in the active organization.",
-            "POST /api/auth/me/keys — AccountEndpoints.CreateMyApiKey", machinery: true),
+            "POST /api/v1/me/keys — AccountEndpoints.CreateMyApiKey", machinery: true),
         Effect(ExternalEffect.AccountSelfApiKeyRevoke, ActionGroup.PlatformAutomation, ActionRisk.Destructive, "Revoke own API key", "Revoke one of the caller's own personal API keys.",
-            "DELETE /api/auth/me/keys/{keyId:guid} — AccountEndpoints.RevokeMyApiKey", reversible: false, machinery: true),
+            "DELETE /api/v1/me/keys/{keyId:guid} — AccountEndpoints.RevokeMyApiKey", reversible: false, machinery: true),
 
         Effect(ExternalEffect.BillingWebhookReceive, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Receive Stripe webhook", "Process a Stripe-signed billing event.",
             "POST /api/v1/billing/stripe/webhook — Receive", machinery: true),

@@ -240,7 +240,7 @@ public class ActionEnforcementSitesTests
         // 78 → 79 (+ POST /api/adl/agent-run/rerun, born .Governs-bound).
         // 79 → 80 (+ POST /api/runner/channel/session, born .Governs-bound).
         // 80 → 81 (+ DELETE /api/auth/me, born .Governs-bound).
-        // 81 → 84 (+ PATCH /api/auth/me, POST /api/auth/me/keys, DELETE /api/auth/me/keys/{keyId:guid}, #438, born .Governs-bound).
+        // 81 → 84 (+ PATCH /api/auth/me, POST /api/v1/me/keys, DELETE /api/v1/me/keys/{keyId:guid}, #438, born .Governs-bound).
         bound.Count.Should().Be(84);
 
         // Story 43-9 D17, 2026-08-01 — `baselined` is now the UNION of two

@@ -5,9 +5,9 @@
  * Server contracts (apps/tamma-elsa/src/Tamma.Api):
  *
  *   PATCH  /api/auth/me                 { displayName } → { id, email, displayName }
- *   GET    /api/auth/me/keys            → { apiKeys: ApiKeyEntry[] }
- *   POST   /api/auth/me/keys            { label } → { id, key, prefix, label, createdAt }
- *   DELETE /api/auth/me/keys/{keyId}    → { ok: true }
+ *   GET    /api/v1/me/keys            → { apiKeys: ApiKeyEntry[] }
+ *   POST   /api/v1/me/keys            { label } → { id, key, prefix, label, createdAt }
+ *   DELETE /api/v1/me/keys/{keyId}    → { ok: true }
  *     Owner and organization come from the session, never the path, so any
  *     member can use these and none can reach another user's keys.
  *
@@ -57,16 +57,16 @@ export async function updateProfile(displayName: string): Promise<ProfileUpdateR
 }
 
 export async function listMyApiKeys(): Promise<ApiKeyEntry[]> {
-  const res = await apiClient.get<{ apiKeys: ApiKeyEntry[] }>('/api/auth/me/keys');
+  const res = await apiClient.get<{ apiKeys: ApiKeyEntry[] }>('/api/v1/me/keys');
   return res.apiKeys ?? [];
 }
 
 export async function createMyApiKey(label: string): Promise<CreatedApiKey> {
-  return apiClient.post<CreatedApiKey>('/api/auth/me/keys', { label });
+  return apiClient.post<CreatedApiKey>('/api/v1/me/keys', { label });
 }
 
 export async function revokeMyApiKey(keyId: string): Promise<void> {
-  await apiClient.delete(`/api/auth/me/keys/${encodeURIComponent(keyId)}`);
+  await apiClient.delete(`/api/v1/me/keys/${encodeURIComponent(keyId)}`);
 }
 
 export async function getOrg(tenantId: string): Promise<OrgInfo> {

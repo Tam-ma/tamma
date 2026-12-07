@@ -15,7 +15,7 @@ namespace Tamma.Api.Tests.Auth;
 
 /// <summary>
 /// Issue #438 — the self-service routes the tenant-facing dashboard uses:
-/// <c>PATCH /api/auth/me</c> and <c>/api/auth/me/keys</c>. The owner and the
+/// <c>PATCH /api/auth/me</c> and <c>/api/v1/me/keys</c>. The owner and the
 /// tenant come from the session, so the tests pin that a caller only ever
 /// sees, mints in, and revokes their own keys in their active organization.
 /// </summary>
@@ -108,7 +108,19 @@ public class AccountSelfServiceEndpointsTests
         Status(result).Should().Be(StatusCodes.Status401Unauthorized);
     }
 
-    // ── GET /api/auth/me/keys ──
+    // ── tenant binding ──
+
+    [TestCase("/api/v1/me/keys")]
+    [TestCase("/api/v1/me/keys/00000000-0000-0000-0000-000000000001")]
+    public void KeyRoutes_AreTenantBound_NotOnTheTenantFreeList(string path)
+    {
+        // The handlers read ITenantContext.TenantId, which TenantContextMiddleware
+        // only sets (after a membership check) for paths NOT on its bypass list.
+        // /api/auth/* IS on that list — keys mounted there would always see null.
+        TenantContextMiddleware.IsTenantFreePath(path).Should().BeFalse();
+    }
+
+    // ── GET /api/v1/me/keys ──
 
     [Test]
     public async Task ListMyApiKeys_ReturnsOnlyOwnUserKeysInActiveTenant()
@@ -133,7 +145,7 @@ public class AccountSelfServiceEndpointsTests
         Status(result).Should().Be(StatusCodes.Status400BadRequest);
     }
 
-    // ── POST /api/auth/me/keys ──
+    // ── POST /api/v1/me/keys ──
 
     [Test]
     public async Task CreateMyApiKey_MintsReadOnlyUserKey_ForCallerInActiveTenant()
@@ -171,7 +183,7 @@ public class AccountSelfServiceEndpointsTests
         Status(result).Should().Be(StatusCodes.Status403Forbidden);
     }
 
-    // ── DELETE /api/auth/me/keys/{keyId} ──
+    // ── DELETE /api/v1/me/keys/{keyId} ──
 
     [Test]
     public async Task RevokeMyApiKey_OwnKey_Revokes()

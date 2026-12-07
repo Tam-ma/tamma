@@ -2118,12 +2118,15 @@ app.MapGet("/api/auth/me/export", AccountEndpoints.ExportMe).RequireAuthorizatio
 // tenant-facing dashboard. Owner and tenant come from the session (never the
 // path), so any member can use them and none can reach another user's keys.
 // The admin-prefixed /api/admin/users/{id}/keys routes stay for the admin app.
+// The key routes live under /api/v1/me (NOT /api/auth/, which is on
+// TenantContextMiddleware's tenant-free list) so the middleware binds the
+// caller's active tenant and checks their membership before the handler runs.
 app.MapPatch("/api/auth/me", AccountEndpoints.UpdateMe).RequireAuthorization(jwtOnly)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfProfileUpdate.ToWire()));
-app.MapGet("/api/auth/me/keys", AccountEndpoints.ListMyApiKeys).RequireAuthorization(jwtOnly);
-app.MapPost("/api/auth/me/keys", AccountEndpoints.CreateMyApiKey).RequireAuthorization(jwtOnly)
+app.MapGet("/api/v1/me/keys", AccountEndpoints.ListMyApiKeys).RequireAuthorization(jwtOnly);
+app.MapPost("/api/v1/me/keys", AccountEndpoints.CreateMyApiKey).RequireAuthorization(jwtOnly)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfApiKeyCreate.ToWire()));
-app.MapDelete("/api/auth/me/keys/{keyId:guid}", AccountEndpoints.RevokeMyApiKey).RequireAuthorization(jwtOnly)
+app.MapDelete("/api/v1/me/keys/{keyId:guid}", AccountEndpoints.RevokeMyApiKey).RequireAuthorization(jwtOnly)
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfApiKeyRevoke.ToWire()));
 // /api/auth/role-check is the nginx auth_request gate — must accept either
 // the JWT cookie or the Authorization header and return 200/401/403 by

@@ -18,7 +18,7 @@ public sealed record DeleteAccountRequest(string? ConfirmEmail);
 /// <summary>Body of <c>PATCH /api/auth/me</c>: the fields the caller may change on their own profile.</summary>
 public sealed record UpdateMeRequest(string? DisplayName);
 
-/// <summary>Body of <c>POST /api/auth/me/keys</c>.</summary>
+/// <summary>Body of <c>POST /api/v1/me/keys</c>.</summary>
 public sealed record CreateMyApiKeyRequest(string? Label);
 
 /// <summary>
@@ -134,7 +134,7 @@ public static class AccountEndpoints
     }
 
     /// <summary>
-    /// <c>GET /api/auth/me/keys</c> — the caller's own personal API keys in
+    /// <c>GET /api/v1/me/keys</c> — the caller's own personal API keys in
     /// the active organization. Same <c>{ apiKeys: [...] }</c> shape as the
     /// admin route, but the owner and tenant come from the session, never the
     /// path, so a member can use it and cannot see anyone else's keys.
@@ -157,7 +157,7 @@ public static class AccountEndpoints
     }
 
     /// <summary>
-    /// <c>POST /api/auth/me/keys</c> — mint a personal key for the caller in
+    /// <c>POST /api/v1/me/keys</c> — mint a personal key for the caller in
     /// the active organization. The raw key is returned once.
     /// </summary>
     public static async Task<IResult> CreateMyApiKey(
@@ -187,12 +187,12 @@ public static class AccountEndpoints
             TenantId = tenantId,
         });
 
-        return Results.Created($"/api/auth/me/keys/{apiKey.Id}",
+        return Results.Created($"/api/v1/me/keys/{apiKey.Id}",
             new CreateUserApiKeyResponse(apiKey.Id, rawKey, apiKey.KeyPrefix, apiKey.Label, apiKey.CreatedAt));
     }
 
     /// <summary>
-    /// <c>DELETE /api/auth/me/keys/{keyId}</c> — revoke one of the caller's own
+    /// <c>DELETE /api/v1/me/keys/{keyId}</c> — revoke one of the caller's own
     /// keys. A key owned by someone else, or minted in another organization,
     /// is reported as not found.
     /// </summary>

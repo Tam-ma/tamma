@@ -3,7 +3,7 @@
  *
  * Personal API keys for the signed-in user in the active organization,
  * ported from the admin app's MyApiKeysPage onto the member-safe
- * /api/auth/me/keys routes. The raw key is shown once after creation and
+ * /api/v1/me/keys routes. The raw key is shown once after creation and
  * kept only in component state until dismissed.
  */
 

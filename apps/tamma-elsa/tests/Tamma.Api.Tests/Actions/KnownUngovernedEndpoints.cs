@@ -339,8 +339,8 @@ internal static class KnownUngovernedEndpoints
     // Account erasure — 289 → 290: DELETE /api/auth/me is a NEW in-scope mutating endpoint,
     // BORN .Governs-BOUND to machinery member effect:account.self.erase — PinnedCount and
     // PinHistory are unmodified.
-    // Account self-service (#438) — 290 → 293: PATCH /api/auth/me, POST /api/auth/me/keys and
-    // DELETE /api/auth/me/keys/{keyId:guid} are NEW in-scope mutating endpoints, BORN
+    // Account self-service (#438) — 290 → 293: PATCH /api/auth/me, POST /api/v1/me/keys and
+    // DELETE /api/v1/me/keys/{keyId:guid} are NEW in-scope mutating endpoints, BORN
     // .Governs-BOUND to machinery members effect:account.self.{profile.update,apikey.create,
     // apikey.revoke} — PinnedCount and PinHistory are unmodified.
     internal const int PinnedInScopeCount = 293;
