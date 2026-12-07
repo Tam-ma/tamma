@@ -32,6 +32,8 @@ trap cleanup EXIT
 failures=0
 fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
 pass() { echo "ok: $*"; }
+# Running, and not just an exited process waiting to be reaped.
+alive() { kill -0 "$1" 2>/dev/null && [[ "$(ps -o stat= -p "$1" 2>/dev/null)" != Z* ]]; }
 
 if ! node -e 'process.exit(typeof WebSocket === "function" ? 0 : 1)' 2>/dev/null; then
   echo "FAIL: these tests need Node.js 22 or newer"
@@ -243,7 +245,7 @@ open_session "" > /dev/null
 channel start > /dev/null
 pid="$(cat "${WORK}/ch/pid")"
 channel stop
-kill -0 "$pid" 2>/dev/null && fail "stop returns while the channel still runs" || pass "stop returns once the channel has ended"
+alive "$pid" && fail "stop returns while the channel still runs" || pass "stop returns once the channel has ended"
 [ ! -e "${WORK}/ch/pid" ] && [ ! -e "${WORK}/ch/sock" ] && pass "stop removes the channel's files" || fail "files left: $(ls "${WORK}/ch")"
 reply="$(channel request ping '{}')"; code=$?
 [ "$code" = 3 ] && [ "$(jq -r '.error' <<< "$reply")" = unreachable ] && pass "after stop, a request is unreachable" || fail "after stop: ${code} ${reply}"
@@ -253,7 +255,7 @@ channel start > /dev/null
 pid="$(cat "${WORK}/ch/pid")"
 kill -STOP "$pid"
 out="$(channel stop)"
-kill -0 "$pid" 2>/dev/null && fail "a hung channel survives stop" || pass "stop ends a channel that does not answer"
+alive "$pid" && fail "a hung channel survives stop" || pass "stop ends a channel that does not answer"
 [[ "$out" == *"did not stop when asked"* ]] && pass "ending it is reported" || fail "stop output: ${out}"
 
 open_session > /dev/null

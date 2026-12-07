@@ -442,10 +442,13 @@ case "$command" in
     TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" stop || true
     # Make sure the channel has ended before anything after this step runs.
     pid="$(cat "${CHANNEL_DIR}/pid" 2>/dev/null || true)"
+    # Running, and not just waiting to be reaped (an exited child of another parent).
+    alive() { kill -0 "$1" 2>/dev/null && [[ "$(ps -o stat= -p "$1" 2>/dev/null)" != Z* ]]; }
     if [[ "$pid" =~ ^[0-9]+$ ]]; then
-      for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
-      if kill -0 "$pid" 2>/dev/null; then
+      for _ in $(seq 1 50); do alive "$pid" || break; sleep 0.1; done
+      if alive "$pid"; then
         kill -9 "$pid" 2>/dev/null || true
+        for _ in $(seq 1 20); do alive "$pid" || break; sleep 0.1; done
         echo "::warning::The Tamma channel did not stop when asked; it was ended."
       fi
     fi
