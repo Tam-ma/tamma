@@ -1,6 +1,8 @@
 namespace Tamma.Api.Dtos.Auth;
 
-public record RegisterRequest(string Email, string Password, string? DisplayName);
+/// <param name="AcceptTerms">Must be true: the user ticked "I agree to the Terms
+/// of Service and Privacy Policy". Recorded with the versions and time.</param>
+public record RegisterRequest(string Email, string Password, string? DisplayName, bool AcceptTerms = false);
 public record RegisterResponse(Guid UserId, string Message);
 public record LoginRequest(string Email, string Password);
 public record LoginResponse(string AccessToken, string RefreshToken, int ExpiresIn, UserInfo User);

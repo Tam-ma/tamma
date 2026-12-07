@@ -85,6 +85,7 @@ public class AuthRegisterTxnIdIntegrationTests
 
         var response = await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = TestEmail,
             password = "Sup3rSecure!",
             displayName = "TxnId Tester"
@@ -149,6 +150,7 @@ public class AuthRegisterTxnIdIntegrationTests
 
         var response = await client.PostAsJsonAsync("/api/v1/auth/register", new
         {
+            acceptTerms = true,
             email = "outbox-row@example.com",
             password = "Sup3rSecure!",
         });

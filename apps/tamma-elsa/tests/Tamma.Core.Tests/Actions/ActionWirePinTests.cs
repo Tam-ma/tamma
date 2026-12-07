@@ -141,6 +141,8 @@ public class ActionWirePinTests
             "project.setup.conventions",
             // runner channel: the runner opens its live channel (machinery).
             "runner.channel.open",
+            // account erasure: a person deletes their own account (machinery).
+            "account.self.erase",
             "billing.webhook.receive",
             "billing.webhook.replay",
             "billing.subscription.checkout",

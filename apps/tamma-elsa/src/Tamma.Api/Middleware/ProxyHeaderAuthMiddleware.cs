@@ -1,3 +1,5 @@
+using Tamma.Api.Services.Legal;
+using Tamma.Data.Abstractions;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json.Serialization;
@@ -222,6 +224,7 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
 
     private static readonly TimeSpan IdentityCacheTtl = TimeSpan.FromMinutes(5);
     private const string ResolutionIdMatch = "github_id_match";
+    private const string ResolutionAccountCreated = "account_created";
 
     private static IMemoryCache? TryResolveCache(HttpContext context)
     {
@@ -337,7 +340,7 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
 
         var byEmail = await _userRepo.GetByEmailAsync(email);
         if (byEmail is null)
-            return AccountMatch.SignIn(await CreateUserAsync(github), "account_created");
+            return AccountMatch.SignIn(await CreateUserAsync(github), ResolutionAccountCreated);
 
         if (!byEmail.IsActive) return AccountMatch.Reject(ReasonDeactivated, byEmail);
 
@@ -364,7 +367,10 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
 
         // 5. Email/password account, email never verified: whoever set the
         //    password did not prove they own the address. Hand it over.
-        var revoked = await _userRepo.ReclaimUnverifiedAccountForGitHubAsync(byEmail.Id, github.Id, login);
+        // The new owner accepts the Terms/Privacy shown next to "Sign up with GitHub";
+        // recorded in the same transaction as the reclaim.
+        var revoked = await _userRepo.ReclaimUnverifiedAccountForGitHubAsync(byEmail.Id, github.Id, login,
+            LegalAcceptance.BuildEvent(byEmail.Id, LegalAcceptance.MethodGitHub, _config, DateTime.UtcNow));
         var reclaimed = await _userRepo.GetByIdAsync(byEmail.Id);
         if (revoked is null || reclaimed is null || !reclaimed.IsActive
             || reclaimed.GitHubId != github.Id || reclaimed.PasswordHash is not null)
@@ -390,7 +396,10 @@ public class ProxyHeaderAuthMiddleware : IMiddleware
             EmailVerified = true,
             Role = "member",
             PlatformRole = "user",
-        });
+        },
+        // GDPR audit: a GitHub sign-up accepts the Terms/Privacy shown next to the
+        // "Sign up with GitHub" button; saved in the same transaction as the account.
+        id => LegalAcceptance.BuildEvent(id, LegalAcceptance.MethodGitHub, _config, DateTime.UtcNow));
 
         // PF-S9 — first-user-via-bridge races for the bootstrap sentinel
         // the same way the email Register and (deleted) GitHub callback

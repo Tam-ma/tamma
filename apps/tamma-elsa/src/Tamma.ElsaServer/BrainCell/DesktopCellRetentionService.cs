@@ -460,17 +460,19 @@ public sealed class DesktopCellRetentionService(
     }
 
     /// <summary>The bridge's per-instance lock, waiting at most <see cref="LockTimeout"/>.</summary>
-    private static async Task<IAsyncDisposable> AcquireAsync(
-        IDistributedLockProvider? distributed, BrainCellInstanceLocks? local, string instanceId, CancellationToken ct)
+    internal static async Task<IAsyncDisposable> AcquireAsync(
+        IDistributedLockProvider? distributed, BrainCellInstanceLocks? local, string instanceId, CancellationToken ct,
+        TimeSpan? lockTimeout = null)
     {
+        var wait = lockTimeout ?? LockTimeout;
         var key = WorkflowInstanceLock.KeyForInstance(instanceId);
         if (distributed is not null)
-            return await distributed.AcquireLockAsync(key, LockTimeout, ct).ConfigureAwait(false);
+            return await distributed.AcquireLockAsync(key, wait, ct).ConfigureAwait(false);
         if (local is null)
             return NoLock.Instance;
 
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(LockTimeout);
+        timeout.CancelAfter(wait);
         try
         {
             var handle = await local.AcquireAsync(key, timeout.Token).ConfigureAwait(false);

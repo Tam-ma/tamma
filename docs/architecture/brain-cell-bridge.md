@@ -60,6 +60,7 @@ Replays inside the 30 s window are harmless: `start` is idempotent per (pool, te
 | `POST /internal/brain/v1/workflows/events` | The run's event ledger. Owning seat only. |
 | `POST /internal/brain/v1/workflows/active` | The caller's unfinished root runs and what each waits for. Used to resume after a client restart. |
 | `POST /internal/brain/v1/workflows/cancel` | The owning seat ends a run, root or fan-out child, and the children it started. |
+| `POST /internal/brain/v1/seats/erase` | Account deletion: deletes every run of the caller's tenant + seat in this pool, any status, with its children. |
 | `POST /internal/brain/v1/workflows/evaluate` | Deterministic ambiguity / plan critique / gate scoring. |
 | `POST /internal/brain/v1/orc/decide` | Deterministic role, tier and provider choice (cross-provider review). |
 | `GET /internal/brain/v1/health` | Pool, cell id, pack version. Unsigned. |
@@ -357,6 +358,18 @@ the run (`action_needs_approval`, `action_denied`). When green fails 3 times, a 
 with `needs_debug`. `desktop-debug` runs only as a root today, so Desktop can start it for the
 failing task and answer `retry` with the root cause it documents. Once `desktop-debug` runs as a
 child (registered in `ChildWorkflows`), a coding root starts it directly instead.
+
+## Seat erase (account deletion)
+
+`POST /internal/brain/v1/seats/erase` (body `{"caller": {...}}`, signed like every other route)
+deletes every workflow instance whose tenant, seat and pool properties match the caller, of any
+definition and status, grouped into runs (a root and its fan-out children; a child whose root is
+already gone is deleted too). It works in every pool and pages through instances in batches of 100. Each run is deleted under the same
+per-instance locks and through the same `BulkDeleteAsync` as retention, so bookmarks, activity
+records and execution logs go too. The reply is `{"erased": true, "deleted": <instances>}`. If a
+run's lock stays busy for 2 seconds, the other runs are still deleted and the reply is
+`503 {"error": "seat_busy"}`; the gateway retries. A repeat call is safe and returns
+`deleted: 0`.
 
 ## Data retention (Desktop pool)
 

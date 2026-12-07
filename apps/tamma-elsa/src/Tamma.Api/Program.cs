@@ -320,6 +320,9 @@ builder.Services.AddSingleton(sp =>
 
 // Keep existing mentorship repos/services for backward compat
 builder.Services.AddScoped<IMentorshipSessionRepository, MentorshipSessionRepository>();
+// GDPR audit B3/B4 — account erasure and data export.
+builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountErasureService, Tamma.Api.Services.Accounts.AccountErasureService>();
+builder.Services.AddScoped<Tamma.Api.Services.Accounts.IAccountExportService, Tamma.Api.Services.Accounts.AccountExportService>();
 builder.Services.AddScoped<IMentorshipService, MentorshipService>();
 // Slack stays registered — OutboxSlackSender resolves ISlackIntegrationService.
 builder.Services.AddScoped<ISlackIntegrationService, SlackIntegrationService>();
@@ -2104,6 +2107,13 @@ auth.MapPost("/password-reset/confirm", AuthEndpoints.PasswordResetConfirm);
 auth.MapPost("/switch-org", AuthEndpoints.SwitchOrg).RequireAuthorization("MemberAccess");
 
 app.MapGet("/api/auth/me", AuthEndpoints.GetMe).RequireAuthorization("AuthenticatedAny");
+// GDPR audit B3/B4: self-service erasure (signed-in session only, no API
+// keys) and a JSON export of the caller's own data.
+var jwtOnly = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder(JwtBearerDefaults.AuthenticationScheme)
+    .RequireAuthenticatedUser().Build();
+app.MapDelete("/api/auth/me", AccountEndpoints.DeleteMe).RequireAuthorization(jwtOnly)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfErase.ToWire()));
+app.MapGet("/api/auth/me/export", AccountEndpoints.ExportMe).RequireAuthorization(jwtOnly);
 // /api/auth/role-check is the nginx auth_request gate — must accept either
 // the JWT cookie or the Authorization header and return 200/401/403 by
 // status alone (audit finding 010). AuthenticatedAny enforces auth; the
@@ -2639,6 +2649,9 @@ orgs.MapGet("/{tenantId:guid}/audit", OrgEndpoints.ListTenantAudit)
 orgs.MapGet("/{tenantId:guid}/audit/verify", OrgEndpoints.VerifyTenantAudit)
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
 orgs.MapPost("/{tenantId:guid}/transfer-ownership", OrgEndpoints.TransferOwnership)
+    .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
+// GDPR audit B4: organization data export (owner/admin).
+orgs.MapGet("/{tenantId:guid}/export", AccountEndpoints.ExportOrg)
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
 orgs.MapDelete("/{tenantId:guid}", OrgEndpoints.DeleteOrg)
     .AddEndpointFilter<Tamma.Api.Authorization.RequireTenantMembershipFilter>();
