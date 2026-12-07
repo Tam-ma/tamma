@@ -47,6 +47,22 @@ EOF
 check "JUnit XML" "$(parse junit-xml "$F/junit.xml" /dev/null)" \
   '.source == "report" and .counts == {"passed":1,"failed":2,"skipped":1} and .passed == ["tests.test_app::test_add"]'
 
+# node --test's JUnit reporter names the file on each case: the name is
+# "<file> > <title>", like Jest's. A loop's titles arrive as run (Desktop #508:
+# `ac20 (${shape} file)` reports as "(array file)" and "({bookings} file)").
+cat > "$F/node.xml" <<'EOF'
+<testsuites>
+  <testcase name="ac20_old_data_file_still_works (array file)" classname="test" file="tests/loop.test.js"><failure message="x"/></testcase>
+  <testcase name="ac20_old_data_file_still_works ({bookings} file)" classname="test" file="tests/loop.test.js"><failure message="x"/></testcase>
+  <testcase name="keeps one" classname="test" file="tests/old.test.js"/>
+  <testsuite name="suite"><testcase name="skipped one" classname="test" file="tests/old.test.js"><skipped/></testcase></testsuite>
+</testsuites>
+EOF
+check "node --test JUnit" "$(parse junit-xml "$F/node.xml" /dev/null)" \
+  '.source == "report" and .counts == {"passed":1,"failed":2,"skipped":1}
+   and .failed == ["tests/loop.test.js > ac20_old_data_file_still_works (array file)", "tests/loop.test.js > ac20_old_data_file_still_works ({bookings} file)"]
+   and .passed == ["tests/old.test.js > keeps one"]'
+
 for d in a b; do
   cat > "$F/trx/$d/r.trx" <<EOF
 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
@@ -197,6 +213,25 @@ new_repo; echo '<Project/>' > "${WORK}/p/App.sln"; commit_all
 case "$(plan_in "${WORK}/p")" in "trx"$'\t'"dotnet test --logger trx"*) ;; *) fail "dotnet should be detected" ;; esac
 new_repo; echo '{}' > "${WORK}/p/package.json"; commit_all
 plan_in "${WORK}/p" >/dev/null && fail "a package.json with no test runner should give no plan"
+# node --test (Desktop #508's project): read through its JUnit reporter, with
+# the script's own paths kept; a script with shell operators is not guessed at.
+NODE_REPORTERS='node --test --test-reporter=junit --test-reporter-destination="$TAMMA_TEST_REPORT" --test-reporter=spec --test-reporter-destination=stdout'
+new_repo; echo '{"scripts":{"test":"node --test"}}' > "${WORK}/p/package.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"$NODE_REPORTERS" ] || fail "node --test should be detected, got: $(plan_in "${WORK}/p")"
+new_repo; echo '{"scripts":{"test":"node --test tests/"}}' > "${WORK}/p/package.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"$NODE_REPORTERS tests/" ] || fail "node --test should keep its paths, got: $(plan_in "${WORK}/p")"
+new_repo; echo '{"scripts":{"test":"node --test && rm -rf /tmp/x"}}' > "${WORK}/p/package.json"; commit_all
+plan_in "${WORK}/p" >/dev/null && fail "a node --test script with shell operators should give no plan"
+new_repo; echo '{"scripts":{"test":"node --test $(id)"}}' > "${WORK}/p/package.json"; commit_all
+plan_in "${WORK}/p" >/dev/null && fail "a node --test script with a substitution should give no plan"
+new_repo; echo '{"scripts":{"test":"node --testing"}}' > "${WORK}/p/package.json"; commit_all
+plan_in "${WORK}/p" >/dev/null && fail "node --testing is not node --test"
+new_repo; echo '{"scripts":{"test":"node --test"},"devDependencies":{"vitest":"^2"}}' > "${WORK}/p/package.json"; commit_all
+case "$(plan_in "${WORK}/p")" in "jest-json"$'\t'*vitest*) ;; *) fail "vitest should win over a node --test script, got: $(plan_in "${WORK}/p")" ;; esac
+# The package.json is read from the commit too: the agent cannot change which command measures it.
+new_repo; echo '{"devDependencies":{"jest":"^29"}}' > "${WORK}/p/package.json"; commit_all
+echo '{"scripts":{"test":"node --test"}}' > "${WORK}/p/package.json"
+case "$(plan_in "${WORK}/p")" in "jest-json"$'\t'*jest*) ;; *) fail "an uncommitted package.json change should be ignored, got: $(plan_in "${WORK}/p")" ;; esac
 new_repo; echo '{}' > "${WORK}/p/package.json"; echo 'module ex' > "${WORK}/p/go.mod"; commit_all
 case "$(plan_in "${WORK}/p")" in "go-json"$'\t'*) ;; *) fail "a tooling package.json should not hide go, got: $(plan_in "${WORK}/p")" ;; esac
 new_repo; echo '[pytest]' > "${WORK}/p/pytest.ini"; commit_all

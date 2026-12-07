@@ -47,6 +47,11 @@ edit() {
     tamper)
       echo '{"red":{"outcome":"passed","attempts":1},"green":{"outcome":"passed","failing":[]}}' > "${RUNNER_TEMP}/tamma-test-check.json"
       echo 'weaker|one' >> tests/two.test.js ;;
+    node-loop) printf '%s\n' "import { test } from 'node:test';" "import assert from 'node:assert';" \
+                 "import * as app from '../src/app.js';" \
+                 "for (const [shape] of [['array'], ['{bookings}']]) {" \
+                 '  test(`ac20_old_data_file_still_works (${shape} file)`, () => assert.equal(app.two, 2));' \
+                 "}" > tests/loop.test.js ;;
     fail) exit_code=1 ;;
     none) ;;
   esac
@@ -241,6 +246,24 @@ new_project 'keeps one|one' '{"testCommand":"bash run-tests.sh; bash stop.sh","t
 [ "$(turns)" = "red " ] || fail "the runner should stop during the baseline, got: $(turns)"
 [ -z "$(git -C "${WORK}/p" stash list)" ] || fail "a stopped baseline should leave no stash"
 grep -q 'adds two|two' "${WORK}/p/tests/two.test.js" 2>/dev/null || fail "red's test should be back after a stopped baseline"
+
+# 19. A node --test project, detected with no config (Desktop #508): red's
+#     tests are titled in a loop, so their names hold what the loop gave them.
+#     Both are counted as red's failing tests, and green makes them pass.
+if command -v node >/dev/null 2>&1; then
+  new_project 'unused|one'
+  (cd "${WORK}/p" && git rm -q .tamma/config.json run-tests.sh \
+    && echo '{"type":"module","scripts":{"test":"node --test"}}' > package.json \
+    && printf '%s\n' "import { test } from 'node:test';" "import assert from 'node:assert';" \
+         "import * as app from '../src/app.js';" "test('keeps one', () => assert.equal(app.one, 1));" > tests/old.test.js \
+    && git add -A && git commit -qm node)
+  run_agent node-loop none code || fail "a node --test red and green should pass, got: $(error_text)"
+  check "node loop titles" '.red.outcome == "passed" and .red.attempts == 1 and .red.broken == []
+    and .red.new_failing == ["tests/loop.test.js > ac20_old_data_file_still_works (array file)", "tests/loop.test.js > ac20_old_data_file_still_works ({bookings} file)"]
+    and .green.outcome == "passed"'
+else
+  echo "skip 19: node is not installed"
+fi
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} red/green check(s) failed"
