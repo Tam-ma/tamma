@@ -29,7 +29,10 @@
 #       Claude Code's PreToolUse hook (runner 1.20.0+): reads the tool call on
 #       stdin, asks the tenant's Orchestrator over the channel (tool.approval) and
 #       prints the hook's allow or deny. No answer within TAMMA_ASK_TIMEOUT_MS
-#       (default 30000), or no channel, is a deny: the call never runs unasked.
+#       (default 30000), no channel, or any failure of the hook is a deny: the
+#       call never runs unasked. Only what Tamma reads to decide is sent (the
+#       command, the git subcommand, the path); file contents never leave the
+#       runner, and a field too long to check is refused here.
 #
 # The channel is off when agent-config.json has no "channel" (the server has no
 # public URL set): open and start then do nothing and request answers "unreachable".
@@ -44,7 +47,7 @@
 # The local socket and the log live in TAMMA_CHANNEL_DIR (mode 700). The log
 # holds message types and ids only: no tokens, no message contents.
 #
-# Exit codes of request: 0 ok, 3 unreachable, 4 timeout.
+# Exit codes of request: 0 ok, 3 unreachable or too_large (never sent), 4 timeout.
 
 set -euo pipefail
 
@@ -67,7 +70,10 @@ const dir = process.env.TAMMA_CHANNEL_DIR;
 const SOCK = path.join(dir, 'sock');
 const LOG = path.join(dir, 'log');
 const STATE = path.join(dir, 'state');
-const EXIT = { ok: 0, unreachable: 3, timeout: 4 };
+const EXIT = { ok: 0, unreachable: 3, too_large: 3, timeout: 4 };
+// Below the server's 256 KiB message limit, so a message the server would close the
+// socket over is never sent (and never resent on reconnect).
+const MAX_FRAME_BYTES = 200 * 1024;
 const WELCOME_MS = Number(process.env.TAMMA_CHANNEL_WELCOME_MS) || 15000;
 
 const newId = () => crypto.randomUUID().replaceAll('-', '');
@@ -78,7 +84,7 @@ const setState = (s) => { try { fs.writeFileSync(STATE, `${s}\n`); } catch {} };
 // ── request: one message through the running channel ───────────────────
 async function request([type, json, timeoutArg]) {
   const done = (result) => {
-    process.stdout.write(`${JSON.stringify(result)}\n`);
+    fs.writeSync(1, `${JSON.stringify(result)}\n`); // written before exit, even into a pipe
     process.exit(result.ok ? EXIT.ok : (EXIT[result.error] ?? EXIT.unreachable));
   };
   let data;
@@ -92,6 +98,7 @@ async function request([type, json, timeoutArg]) {
   const guard = setTimeout(() => done({ ok: false, error: 'unreachable', detail: 'The local channel did not answer.' }), timeoutMs + 5000);
   let buffer = '';
   client.on('error', () => { clearTimeout(guard); done({ ok: false, error: 'unreachable', detail: 'The channel is not running.' }); });
+  client.on('close', () => { clearTimeout(guard); done({ ok: false, error: 'unreachable', detail: 'The local channel closed without an answer.' }); });
   client.on('connect', () => client.write(`${JSON.stringify({ op: 'request', type, data, timeoutMs })}\n`));
   client.on('data', (chunk) => {
     buffer += chunk;
@@ -105,24 +112,45 @@ async function request([type, json, timeoutArg]) {
 }
 
 // ── hook: Claude Code's PreToolUse permission hook ──────────────────────
+// Only what Tamma reads to decide whether a call runs. File contents (Write, Edit)
+// never leave the runner.
+const ASK_FIELDS = ['command', 'subcommand', 'file_path', 'path', 'notebook_path'];
+const MAX_ASK_FIELD = 64 * 1024;
+
+const hookAnswer = (decision, reason) => {
+  // Written before exit, even into a pipe: an empty answer would let the call through.
+  fs.writeSync(1, `${JSON.stringify({ hookSpecificOutput: {
+    hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } })}\n`);
+  process.exit(0);
+};
+
 async function hook() {
-  const answer = (decision, reason) => {
-    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: {
-      hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } })}\n`);
-    process.exit(0);
-  };
+  try { await askAboutTheCall(hookAnswer); }
+  catch { hookAnswer('deny', 'Tool call refused: the Tamma hook failed, so the call does not run (fail closed). Continue without it.'); }
+}
+
+async function askAboutTheCall(answer) {
   let input = '';
   for await (const chunk of process.stdin) input += chunk;
   let call;
   try { call = JSON.parse(input); } catch { call = null; }
   if (!call || typeof call.tool_name !== 'string') answer('deny', 'Tool call refused: the hook could not read the call.');
-  const toolInput = call.tool_input && typeof call.tool_input === 'object' && !Array.isArray(call.tool_input) ? call.tool_input : {};
+  const given = call.tool_input && typeof call.tool_input === 'object' && !Array.isArray(call.tool_input) ? call.tool_input : {};
+  const toolInput = {};
+  for (const field of ASK_FIELDS) {
+    if (typeof given[field] !== 'string') continue;
+    if (given[field].length > MAX_ASK_FIELD) {
+      answer('deny', `Tool call refused: its ${field} is too long for Tamma to check (over ${MAX_ASK_FIELD} characters). Split it into smaller steps.`);
+    }
+    toolInput[field] = given[field];
+  }
   const timeoutMs = Math.min(Math.max(Number(process.env.TAMMA_ASK_TIMEOUT_MS) || 30000, 100), 600000);
   const result = await new Promise((resolve) => {
     const client = net.createConnection(SOCK);
     const guard = setTimeout(() => resolve({ ok: false, error: 'unreachable' }), timeoutMs + 5000);
     let buffer = '';
     client.on('error', () => { clearTimeout(guard); resolve({ ok: false, error: 'unreachable' }); });
+    client.on('close', () => { clearTimeout(guard); resolve({ ok: false, error: 'unreachable' }); });
     client.on('connect', () => client.write(`${JSON.stringify({ op: 'request', type: 'tool.approval', data: { tool: call.tool_name, input: toolInput }, timeoutMs })}\n`));
     client.on('data', (chunk) => {
       buffer += chunk;
@@ -257,6 +285,11 @@ async function serve() {
           return;
         }
         const message = { v: 1, id: newId(), type: op.type, data: op.data };
+        if (Buffer.byteLength(JSON.stringify(message)) > MAX_FRAME_BYTES) {
+          log(`too_large ${message.type} ${message.id}`);
+          client.end(`${JSON.stringify({ ok: false, error: 'too_large', detail: `The message is over ${MAX_FRAME_BYTES} bytes and was not sent.` })}\n`);
+          return;
+        }
         const timeoutMs = Math.min(Math.max(Number(op.timeoutMs) || 30000, 100), 600000);
         const entry = { message, sent: false };
         const timer = setTimeout(() => entry.finish(entry.sent
@@ -316,7 +349,7 @@ if (command === 'serve') await serve();
 else if (command === 'request') await request(rest);
 else if (command === 'stop') control('stop');
 else if (command === 'hook') await hook();
-else { process.stderr.write('usage: channel.mjs serve|request|stop\n'); process.exit(2); }
+else { process.stderr.write('usage: channel.mjs serve|request|hook|stop\n'); process.exit(2); }
 JS
 }
 
@@ -431,11 +464,13 @@ case "$command" in
     ;;
   hook)
     if [ ! -f "$CHANNEL_JS" ]; then
-      jq -cn '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
-        permissionDecisionReason: "Tool call refused: the channel to Tamma is not running, so nothing runs unasked (fail closed)."}}'
+      printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"Tool call refused: the channel to Tamma is not running, so nothing runs unasked (fail closed)."}}'
       exit 0
     fi
-    TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" hook
+    # Any failure blocks the call: Claude Code lets a call through on a hook's other
+    # exit codes, and blocks it on 2.
+    TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" hook \
+      || { echo "Tool call refused: the Tamma hook failed, so the call does not run (fail closed)." >&2; exit 2; }
     ;;
   stop)
     [ -f "$CHANNEL_JS" ] || exit 0

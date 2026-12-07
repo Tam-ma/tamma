@@ -4,7 +4,8 @@
 # bypassPermissions when the run has a channel, stops a run whose channel is not
 # connected, and keeps the old mode when Tamma sent no channel. The hook
 # (tamma-channel.sh hook) asks over the channel and allows only on Tamma's allow;
-# a deny, no answer or no channel is a deny with the reason.
+# a deny, no answer, no channel or any failure of the hook is a deny with the
+# reason. Only the fields Tamma reads are sent; file contents never are.
 #
 #   bash apps/tamma-elsa/runner/github-actions/tests/approvals.test.sh
 
@@ -68,7 +69,7 @@ server.on('upgrade', (req, sock) => {
       if (!authed) { authed = true; send({ type: 'welcome', replyTo: m.id, data: { token: 'run-token' } }); continue; }
       record({ type: m.type, tool: m.data?.tool, input: m.data?.input });
       if (m.type !== 'tool.approval') { send({ type: 'ack', replyTo: m.id }); continue; }
-      if (m.data.tool === 'Read') send({ type: 'decision', replyTo: m.id, data: { decision: 'allow', decidedBy: 'rules' } });
+      if (m.data.tool === 'Read' || m.data.tool === 'Write') send({ type: 'decision', replyTo: m.id, data: { decision: 'allow', decidedBy: 'rules' } });
       else if (m.data.tool === 'Bash') send({ type: 'decision', replyTo: m.id, data: { decision: 'deny', decidedBy: 'asked', reason: 'A person has been asked.' } });
     }
   });
@@ -115,6 +116,34 @@ out="$(hook '{"tool_name":"Slow","tool_input":{}}')"
 out="$(hook 'not json')"
 [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] && pass "a call the hook cannot read is refused" || fail "bad input: ${out}"
 
+out="$(hook '{"tool_name":"Write","tool_input":{"file_path":"src/b.js","content":"const secret = 1;\n"}}')"
+[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = allow ] \
+  && jq -se 'map(select(.tool == "Write")) | length == 1 and (.[0].input == {"file_path": "src/b.js"})' "${WORK}/events.jsonl" >/dev/null \
+  && pass "a file's contents never leave the runner; its path does" || fail "write sent: $(grep Write "${WORK}/events.jsonl")"
+
+long="$(head -c 70000 /dev/zero | tr '\0' 'a')"
+out="$(hook "$(jq -cn --arg c "echo ${long}" '{tool_name: "Bash", tool_input: {command: $c}}')")"
+[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] \
+  && [[ "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<< "$out")" == *"too long for Tamma to check"* ]] \
+  && [ "$(jq -s 'map(select(.tool == "Bash")) | length' "${WORK}/events.jsonl")" = 1 ] \
+  && pass "a command too long to check is refused on the runner and never sent" || fail "long command: ${out:0:300}"
+
+# The local channel closes without answering: refused at once, not at the timeout.
+mkdir -p "${WORK}/closing" && chmod 700 "${WORK}/closing" && cp "${CHANNEL_DIR}/channel.mjs" "${WORK}/closing/"
+node -e "require('net').createServer((c) => c.destroy()).listen(process.argv[1])" "${WORK}/closing/sock" &
+CLOSER_PID=$!
+for _ in $(seq 1 50); do [ -S "${WORK}/closing/sock" ] && break; sleep 0.1; done
+started=$SECONDS
+out="$(TAMMA_CHANNEL_DIR="${WORK}/closing" TAMMA_ASK_TIMEOUT_MS=20000 bash "${SCRIPTS}/tamma-channel.sh" hook <<< '{"tool_name":"Read","tool_input":{}}')"
+kill "$CLOSER_PID" 2>/dev/null; wait "$CLOSER_PID" 2>/dev/null
+[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] && [ $((SECONDS - started)) -lt 10 ] \
+  && pass "a channel that closes without an answer refuses the call at once" || fail "closed: ${out} after $((SECONDS - started)) s"
+
+# node itself fails: the hook exits 2, which blocks the call.
+mkdir -p "${WORK}/badnode" && printf '#!/bin/sh\nexit 1\n' > "${WORK}/badnode/node" && chmod +x "${WORK}/badnode/node"
+err="$(env PATH="${WORK}/badnode:${PATH}" TAMMA_CHANNEL_DIR="$CHANNEL_DIR" bash "${SCRIPTS}/tamma-channel.sh" hook <<< '{"tool_name":"Read","tool_input":{}}' 2>&1 >/dev/null)"; code=$?
+[ "$code" = 2 ] && [[ "$err" == *"fail closed"* ]] && pass "a hook that fails exits 2, which blocks the call" || fail "failing hook: ${code} ${err}"
+
 # ── 3. run-claude-code.sh picks the permission mode ────────────────────
 printf '#!/usr/bin/env bash\nexit 0\n' > "${WORK}/bin/npm"
 cat > "${WORK}/bin/claude" <<'EOS'
@@ -141,10 +170,28 @@ run_agent investigate
 grep -qx bypassPermissions "${WORK}/args" && fail "bypassPermissions is still passed with a channel" || pass "bypassPermissions is gone with a channel"
 settings="$(arg_after --settings)"
 [ "$(jq -r '.hooks.PreToolUse[0].matcher' <<< "$settings")" = '*' ] \
-  && [[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' <<< "$settings")" == *"tamma-channel.sh hook" ]] \
+  && [[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' <<< "$settings")" == "bash '"*"/tamma-channel.sh' hook || "* ]] \
   && pass "every tool call goes through Tamma's hook" || fail "settings: ${settings}"
-[ "$(jq -c '.permissions.deny' <<< "$settings")" = '["ExitPlanMode","Task","TodoWrite","WebFetch","WebSearch"]' ] \
+[ "$(jq -c '.permissions.deny' <<< "$settings")" = '["Agent","AskUserQuestion","EnterPlanMode","ExitPlanMode","Skill","SlashCommand","Task","TaskCreate","TaskGet","TaskList","TaskOutput","TaskStop","TaskUpdate","TodoWrite","ToolSearch","WebFetch","WebSearch"]' ] \
   && pass "tools with no Tamma action are turned off" || fail "deny: ${settings}"
+[ "$(jq -r '.disableAllHooks' <<< "$settings")" = false ] \
+  && pass "the repository's settings cannot switch the hook off" || fail "disableAllHooks: ${settings}"
+[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].timeout' <<< "$settings")" = 60 ] \
+  && pass "the hook's timeout is past its own 30 s deny" || fail "timeout: ${settings}"
+# The command as Claude Code runs it, with /bin/sh: no channel here, so a deny.
+cmd="$(jq -r '.hooks.PreToolUse[0].hooks[0].command' <<< "$settings")"
+out="$(TAMMA_CHANNEL_DIR="${WORK}/none" sh -c "$cmd" <<< '{"tool_name":"Read","tool_input":{}}')"
+[ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] \
+  && pass "the hook command runs under /bin/sh" || fail "sh hook: ${out}"
+sh -c "${cmd//tamma-channel.sh/missing.sh}" < /dev/null 2>/dev/null; code=$?
+[ "$code" = 2 ] && pass "a hook script that cannot run blocks the call" || fail "missing script: ${code}"
+
+TAMMA_ASK_TIMEOUT_MS=0 run_agent investigate
+[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].timeout' <<< "$(arg_after --settings)")" = 60 ] \
+  && pass "a zero ask timeout is the default, never a hook timeout shorter than the wait" || fail "zero timeout: $(arg_after --settings)"
+
+TAMMA_CLAUDE_EXTRA_ARGS="--setting-sources project" run_agent investigate; code=$?
+[ "$code" = 64 ] && pass "the repo variable cannot choose which settings load" || fail "setting sources: ${code}"
 
 run_agent review
 settings="$(arg_after --settings)"

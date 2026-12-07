@@ -414,6 +414,10 @@ builder.Services.AddScoped<Tamma.Api.Services.AcceptanceRules.AcceptanceRulesSer
 builder.Services.AddScoped<Tamma.Core.Documents.Policy.IAcceptanceRulesResolver>(
     sp => sp.GetRequiredService<Tamma.Api.Services.AcceptanceRules.AcceptanceRulesService>());
 builder.Services.AddScoped<Tamma.Api.Services.AcceptanceRules.GetAcceptanceRulesToolFactory>();
+// Port of Tamma Desktop #595 — an agent's tool calls are decided under the tenant's own dial
+// (its base acceptance rules), not the shipped one.
+builder.Services.AddScoped<Tamma.Api.Services.Agents.IToolLoopDialSource,
+    Tamma.Api.Services.Agents.TenantToolLoopDialSource>();
 // Story 44-2 — the native tracker's application service + assignee picker.
 // The repositories (IProjectRepository / IWorkItemRepository /
 // IIterationRepository / ITrackerPreferenceRepository) were registered by

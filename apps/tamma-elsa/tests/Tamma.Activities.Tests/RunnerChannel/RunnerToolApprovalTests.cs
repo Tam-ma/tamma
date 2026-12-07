@@ -8,6 +8,7 @@ using Tamma.Api.Services.Actions;
 using Tamma.Api.Services.Agents;
 using Tamma.Api.Services.RunnerChannel;
 using Tamma.Core.Actions;
+using Tamma.Core.Documents.Policy;
 using Tamma.Data;
 using Tamma.Data.Entities;
 using Tamma.Data.Repositories;
@@ -30,8 +31,8 @@ public class RunnerToolApprovalTests
     private FakeTenant _tenant = null!;
     private Mock<IActionAuthorizationLedger> _ledger = null!;
     private Mock<IApprovalMemoryStore> _memory = null!;
-    private RunnerChannelSessionTests.RecordedEvents _recorded = null!;
     private List<DomainEvent> _gateEvents = null!;
+    private bool _appendFails;
     private RunnerToolApprovalHandler _handler = null!;
 
     [SetUp]
@@ -42,12 +43,19 @@ public class RunnerToolApprovalTests
         _ledger = new Mock<IActionAuthorizationLedger>();
         _memory = new Mock<IApprovalMemoryStore>();
         _gateEvents = new List<DomainEvent>();
+        _appendFails = false;
         var events = new Mock<IEventRepository>();
         events.Setup(e => e.AppendAsync(It.IsAny<DomainEvent>()))
-            .ReturnsAsync((DomainEvent e) => { lock (_gateEvents) _gateEvents.Add(e); return e; });
+            .ReturnsAsync((DomainEvent e) =>
+            {
+                if (_appendFails) throw new InvalidOperationException("event store down");
+                lock (_gateEvents) _gateEvents.Add(e);
+                return e;
+            });
         var services = new ServiceCollection()
             .AddScoped<ITenantContext>(_ => _tenant)
             .AddScoped<IToolLoopAutonomyGate>(_ => _gate)
+            .AddScoped<IToolLoopDialSource>(_ => new FixedDial(70))
             .AddScoped<IGovernancePrincipalResolver>(sp => new GovernancePrincipalResolver(sp.GetRequiredService<ITenantContext>()))
             .AddScoped(sp => new ToolLoopAuthorizationBroker(_ledger.Object, sp.GetRequiredService<IGovernancePrincipalResolver>(), null, _memory.Object))
             .AddScoped(_ => new ActionGateEventsService(events.Object))
@@ -81,8 +89,8 @@ public class RunnerToolApprovalTests
         data["decision"]!.GetValue<string>().Should().Be("allow");
         data["decidedBy"]!.GetValue<string>().Should().Be("rules");
         _tenant.TenantId.Should().Be(Tenant, "the decision reads the tenant's own policy");
-        _gate.Seen.Should().Equal(("Bash", "{\"command\":\"npm test\",\"note\":\"token=sk-secret\"}"));
-        record.Should().Contain("\"decidedBy\":\"rules\"").And.Contain("decisionMs").And.NotContain("sk-secret", "the input is never recorded");
+        _gate.Seen.Should().Equal(("Bash", "{\"command\":\"npm test\",\"note\":\"token=sk-secret\"}", 70));
+        record.Should().Contain("\"decidedBy\":\"rules\"").And.Contain("decisionMs").And.Contain("\"dial\":70").And.NotContain("sk-secret", "the input is never recorded");
         _ledger.VerifyNoOtherCalls();
     }
 
@@ -134,19 +142,75 @@ public class RunnerToolApprovalTests
             data["authorizationId"]!.GetValue<Guid>().Should().Be(pending.Id);
             data["reason"]!.GetValue<string>().Should().Contain("A person has been asked");
         }
-        _gateEvents.Count(e => e.Type.Contains("APPROVAL") && e.Type.Contains("REQUESTED")).Should().Be(1, "one ask per run, however many calls join it");
+        var asked = _gateEvents.Where(e => e.Type.Contains("APPROVAL") && e.Type.Contains("REQUESTED")).ToList();
+        asked.Should().HaveCount(1, "one ask per run, however many calls join it");
+        asked[0].Tags.Should().Contain("\"seam\":\"runner-channel\"");
     }
 
     [Test]
-    public async Task AnUnknownTool_IsRefused_WithoutLookingForAGrant()
+    public async Task AnUnknownTool_IsRefused_WithNoAskAndNoPromise()
     {
-        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, null, null, 70, CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
+        // The real gate's shape for a name with no catalog action: a key, and the unknown-tool reason.
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, new ActionKey(ActionNamespace.Tool, "Teleport"),
+            AutonomyDial.AlwaysHuman, 70, CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
 
         var (data, _) = await DecideAsync(Ask(tool: "Teleport"));
 
         data["decision"]!.GetValue<string>().Should().Be("deny");
-        data["reason"]!.GetValue<string>().Should().Contain("not a known tool");
-        _ledger.Verify(l => l.TryConsumeAsync(It.IsAny<Guid?>(), It.IsAny<Guid?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+        data["decidedBy"]!.GetValue<string>().Should().Be("refused");
+        data["reason"]!.GetValue<string>().Should().Contain("not a known tool").And.NotContain("A person has been asked");
+        _ledger.VerifyNoOtherCalls();
+        _gateEvents.Should().BeEmpty();
+    }
+
+    [Test]
+    public async Task ABreakGlassDecision_IsRecordedWithTheTenantAndTheSeam()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonBreakGlassBypass,
+            BreakGlassState.Engaged(DateTimeOffset.UtcNow.AddHours(1), "incident"));
+
+        var (data, _) = await DecideAsync();
+
+        data["decidedBy"]!.GetValue<string>().Should().Be("break_glass");
+        var bypass = _gateEvents.Single(e => e.Type.Contains("BREAK_GLASS"));
+        bypass.Tags.Should().Contain($"\"tenantId\":\"{Tenant}\"").And.Contain("\"seam\":\"runner-channel\"");
+    }
+
+    [Test]
+    public async Task ARememberedAllow_ThatCannotBeRecorded_FailsClosed()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, 90, 70, AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+        _memory.Setup(m => m.RecallAsync(Tenant, null, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ApprovalMemoryEntry { Id = Guid.NewGuid(), TenantId = Tenant, ShapeKey = "k", ShapeDisplay = "npm test", Decision = "allow" });
+        _appendFails = true;
+
+        var handled = await _handler.HandleAsync(Session, Ask(), CancellationToken.None);
+
+        handled.Reply.Data["decision"]!.GetValue<string>().Should().Be("deny", "an above-the-dial run with no record of why is not allowed");
+        handled.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("failed");
+        handled.Failed.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ALongRole_IsCutBeforeItReachesTheRecord()
+    {
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, 90, 70, AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+        var ask = Ask();
+        ask.Data["role"] = new string('r', 5000);
+
+        await DecideAsync(ask);
+
+        var asked = _gateEvents.Single(e => e.Type.Contains("APPROVAL") && e.Type.Contains("REQUESTED"));
+        asked.Tags.Should().Contain("\"role\":\"" + new string('r', 64) + "\"").And.NotContain(new string('r', 65));
+    }
+
+    [Test]
+    public async Task ASessionWithoutATenant_IsNotDecided()
+    {
+        var handled = await _handler.HandleAsync(Session with { TenantId = Guid.Empty }, Ask(), CancellationToken.None);
+
+        handled.Reply.Data["decidedBy"]!.GetValue<string>().Should().Be("failed");
+        _gate.Seen.Should().BeEmpty();
     }
 
     [Test]
@@ -179,14 +243,22 @@ public class RunnerToolApprovalTests
     {
         public ToolLoopGateDecision? Next { get; set; }
         public bool Throw { get; set; }
-        public List<(string, string?)> Seen { get; } = new();
+        public List<(string, string?, int)> Seen { get; } = new();
 
         public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson)
+            => throw new InvalidOperationException("the runner channel decides under the tenant's dial");
+
+        public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson, int dial)
         {
             if (Throw) throw new InvalidOperationException("policy read failed");
-            Seen.Add((toolName, argumentsJson));
+            Seen.Add((toolName, argumentsJson, dial));
             return Next!;
         }
+    }
+
+    private sealed class FixedDial(int dial) : IToolLoopDialSource
+    {
+        public Task<int?> ResolveAsync(CancellationToken ct) => Task.FromResult<int?>(dial);
     }
 
     private sealed class FakeTenant : ITenantContext

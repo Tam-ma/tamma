@@ -340,4 +340,22 @@ public class ToolLoopAutonomyGateTests
             decision.Dial.Should().Be(dial);
         }
     }
+
+    // ── Port of Tamma Desktop #595: the caller's dial, not the shipped one ──
+
+    [TestCase(85, ToolLoopGateOutcome.Allowed)]
+    [TestCase(80, ToolLoopGateOutcome.Allowed)]
+    [TestCase(79, ToolLoopGateOutcome.Denied)]
+    [TestCase(1, ToolLoopGateOutcome.Denied)]
+    public void The_given_dial_decides_a_shell_call_whatever_the_shipped_dial(int dial, ToolLoopGateOutcome expected)
+    {
+        var gate = new CatalogDefaultToolLoopAutonomyGate();
+
+        var decision = gate.Evaluate("Bash", """{"command":"npm test"}""", dial);
+
+        decision.Outcome.Should().Be(expected, "shell_execute is level 80");
+        decision.Dial.Should().Be(dial);
+        gate.Evaluate("Bash", """{"command":"npm test"}""").Dial.Should().Be(AcceptanceDefaults.DefaultAutonomyLevel,
+            "the two-argument form keeps the shipped dial");
+    }
 }

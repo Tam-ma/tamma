@@ -133,6 +133,10 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
 
     /// <inheritdoc />
     public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson)
+        => Evaluate(toolName, argumentsJson, _dial);
+
+    /// <inheritdoc />
+    public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson, int dial)
     {
         // Owner rule (2026-12-06): every command maps to an action, with no fallback.
         // A name with no catalog action is never allowed silently (it was, under epic
@@ -148,13 +152,13 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
                 name);
             return new ToolLoopGateDecision(
                 ToolLoopGateOutcome.Denied, new ActionKey(ActionNamespace.Tool, name),
-                AutonomyDial.AlwaysHuman, _dial, ReasonUnknownTool);
+                AutonomyDial.AlwaysHuman, dial, ReasonUnknownTool);
         }
 
         if (!(_enforceableOverride?.Invoke(descriptor) ?? descriptor.Enforceable))
         {
             return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Allowed, key, null, _dial, "not-enforceable");
+                ToolLoopGateOutcome.Allowed, key, null, dial, "not-enforceable");
         }
 
         var (minAutonomy, source) = ResolveMinAutonomy(descriptor, out var breakGlass);
@@ -173,14 +177,14 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
                 + "reason: {Reason}) let this call resolve on shipped defaults instead of failing "
                 + "closed: Action={ActionKey}, MinAutonomy={MinAutonomy}, Dial={Dial}",
                 breakGlass?.ExpiresAtUtc, breakGlass?.ReasonOrUnspecified,
-                key.ToWire(), minAutonomy, _dial);
+                key.ToWire(), minAutonomy, dial);
 
             return new ToolLoopGateDecision(
-                IsAutomated(minAutonomy, _dial)
+                IsAutomated(minAutonomy, dial)
                     ? ToolLoopGateOutcome.Allowed
                     : ToolLoopGateOutcome.Denied,
-                key, minAutonomy, _dial,
-                IsAutomated(minAutonomy, _dial)
+                key, minAutonomy, dial,
+                IsAutomated(minAutonomy, dial)
                     ? AutonomyGateEvaluator.ReasonBreakGlassBypass
                     : minAutonomy == AutonomyDial.AlwaysHuman
                         ? AutonomyGateEvaluator.ReasonAlwaysHuman : AutonomyGateEvaluator.ReasonBelowMinAutonomy,
@@ -195,16 +199,16 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
             _logger?.LogError(
                 "Autonomy gate DENIED tool call because the governance policy snapshot has "
                 + "never loaded (fail-closed, 43-5 F6): Action={ActionKey}, Dial={Dial}",
-                key.ToWire(), _dial);
+                key.ToWire(), dial);
             return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Denied, key, minAutonomy, _dial,
+                ToolLoopGateOutcome.Denied, key, minAutonomy, dial,
                 AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable);
         }
 
-        if (IsAutomated(minAutonomy, _dial))
+        if (IsAutomated(minAutonomy, dial))
         {
             return new ToolLoopGateDecision(
-                ToolLoopGateOutcome.Allowed, key, minAutonomy, _dial, AutonomyGateEvaluator.ReasonAutomated);
+                ToolLoopGateOutcome.Allowed, key, minAutonomy, dial, AutonomyGateEvaluator.ReasonAutomated);
         }
 
         // A denial under enforcement is never swallowed silently (epic audit
@@ -212,9 +216,9 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
         // until then the structured warning is the trail.
         _logger?.LogWarning(
             "Autonomy gate DENIED tool call: Action={ActionKey}, MinAutonomy={MinAutonomy}, Dial={Dial}",
-            key.ToWire(), minAutonomy, _dial);
+            key.ToWire(), minAutonomy, dial);
         return new ToolLoopGateDecision(
-            ToolLoopGateOutcome.Denied, key, minAutonomy, _dial,
+            ToolLoopGateOutcome.Denied, key, minAutonomy, dial,
             minAutonomy == AutonomyDial.AlwaysHuman
                         ? AutonomyGateEvaluator.ReasonAlwaysHuman : AutonomyGateEvaluator.ReasonBelowMinAutonomy);
     }

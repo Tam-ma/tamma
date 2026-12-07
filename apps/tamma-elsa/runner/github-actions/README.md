@@ -720,12 +720,21 @@ agent asks Tamma before each tool call:
 - When the run has a channel, `run-claude-code.sh` runs Claude Code with
   `--permission-mode default` and a `PreToolUse` hook for every tool
   (`tamma-channel.sh hook`) instead of `bypassPermissions`. The hook sends
-  `tool.approval` (`tool`, `input`) and lets the call run only on Tamma's
-  `allow`. A `deny`, no answer within `TAMMA_ASK_TIMEOUT_MS` (default 30 s), or
-  an unreachable channel refuses the call with the reason, and the agent goes on
-  without it. Nothing falls back to `bypassPermissions`. Claude Code's tools
-  that no Tamma action covers yet (`Task`, `TodoWrite`, `ExitPlanMode`,
-  `WebFetch`, `WebSearch`) are turned off for the run.
+  `tool.approval` (`tool`, and only the input fields Tamma reads: `command`,
+  `subcommand`, `file_path`, `path`, `notebook_path`; file contents never leave
+  the runner) and lets the call run only on Tamma's `allow`. A `deny`, no answer
+  within `TAMMA_ASK_TIMEOUT_MS` (default 30 s, clamped to 0.1 s to 10 min), an
+  unreachable or closed channel, a field over 64 KB, or any failure of the hook
+  itself (it then exits 2, which blocks the call) refuses the call with the
+  reason, and the agent goes on without it. Nothing falls back to
+  `bypassPermissions`. The hook's timeout is 30 s past the wait, so Claude Code
+  never kills it first. The run's settings set `disableAllHooks: false`, which
+  outranks the repository's own `.claude` settings, and
+  `TAMMA_CLAUDE_EXTRA_ARGS` cannot pass `--setting-sources`. Claude Code's tools
+  that no Tamma action covers yet (`Agent`/`Task`, `TodoWrite` and the `Task*`
+  list tools, `EnterPlanMode`/`ExitPlanMode`, `AskUserQuestion`, `Skill`,
+  `SlashCommand`, `ToolSearch`, `WebFetch`, `WebSearch`) are turned off for the
+  run.
 - A channel that is not connected when the agent starts stops the run (exit 70)
   before the agent runs.
 - A run without a channel keeps `bypassPermissions`, as before.

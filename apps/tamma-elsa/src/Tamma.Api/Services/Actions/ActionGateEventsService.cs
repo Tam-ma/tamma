@@ -411,14 +411,15 @@ public sealed class ActionGateEventsService
     /// denial itself is already rejected and logged.
     /// </summary>
     public Task EmitApprovalRequestedAsync(
-        Guid? tenantId, Guid? userId, Guid? authorizationId, Agents.ToolApprovalAsk ask)
+        Guid? tenantId, Guid? userId, Guid? authorizationId, Agents.ToolApprovalAsk ask,
+        string seam = "tool-loop")
     {
         ArgumentNullException.ThrowIfNull(ask);
         var tags = new Dictionary<string, string?>
         {
             ["actionKey"] = ask.ActionKey,
             ["correlationId"] = ask.CorrelationId,
-            ["seam"] = "tool-loop",
+            ["seam"] = seam,
         };
         // No id when the ledger could not open the pending row: the ask is still recorded.
         if (authorizationId is Guid id) tags["authorizationId"] = id.ToString();
@@ -495,7 +496,7 @@ public sealed class ActionGateEventsService
     /// </summary>
     public Task EmitAnsweredFromMemoryAsync(
         ApprovalMemoryEntry entry, string actionKeyWire, string correlationId, string toolName,
-        string? role, int turn)
+        string? role, int turn, string seam = "tool-loop")
     {
         ArgumentNullException.ThrowIfNull(entry);
         var tags = new Dictionary<string, string?>
@@ -504,7 +505,7 @@ public sealed class ActionGateEventsService
             ["correlationId"] = correlationId,
             ["memoryEntryId"] = entry.Id.ToString(),
             ["decision"] = entry.Decision,
-            ["seam"] = "tool-loop",
+            ["seam"] = seam,
         };
         if (!string.IsNullOrWhiteSpace(role)) tags["role"] = role;
         if (entry.TenantId is Guid t) tags["tenantId"] = t.ToString();
