@@ -69,7 +69,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         "Inspect or control Elsa workflows. Read verb: 'inspect' (instanceId). " +
         "Individually allowlisted write verbs (require write permission): 'dispatch' (workflowName, repo, input), " +
         "'resume' (instanceId or sessionId+decisionKind; or, for a person's answer to an agent run that waits on them, " +
-        "agentRun {repository, branchName, sessionId} + answer reply|stop|skip|alternative + note), 'cancel' (instanceId).";
+        "agentRun {repository, branchName, sessionId} + answer reply|stop + note), 'cancel' (instanceId).";
 
     public Dictionary<string, object> InputSchema => new()
     {
@@ -98,8 +98,8 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     ["sessionId"] = new Dictionary<string, object> { ["type"] = "string" },
                 },
             },
-            ["answer"] = new Dictionary<string, object> { ["type"] = "string", ["enum"] = new[] { "reply", "stop", "skip", "alternative" }, ["description"] = "The person's answer to an agent run (with agentRun)." },
-            ["note"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "The person's own words (required for reply and alternative)." },
+            ["answer"] = new Dictionary<string, object> { ["type"] = "string", ["enum"] = new[] { "reply", "stop" }, ["description"] = "The person's answer to the agent's question (with agentRun)." },
+            ["note"] = new Dictionary<string, object> { ["type"] = "string", ["description"] = "The person's own words (required for reply)." },
         },
         ["required"] = new[] { "verb" },
     };
@@ -203,7 +203,7 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
                     // Story 39-19 AC5 / D8: when acting for a chat user, task completion MUST flow
                     // through Story 39-8's DocumentDecisionSubmissionService with server-derived
                     // decider identity (never a caller/LLM-supplied decider or raw workflow bypass).
-                    if (root.TryGetProperty("agentRun", out var agentRun))
+                    if (root.TryGetProperty("agentRun", out var agentRun) && agentRun.ValueKind != JsonValueKind.Null)
                         return await AnswerAgentRunAsync(toolCallId, sw, root, agentRun).ConfigureAwait(false);
 
                     if (_ctx.ActingUserId is { } actingUserId && actingUserId != Guid.Empty)
@@ -295,14 +295,19 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         }
     }
 
-    /// <summary>The answers an agent run waiting on a person takes (the agent's question, a missing program).</summary>
+    /// <summary>
+    /// The answers the agent's question takes from chat. A missing program's skip and
+    /// alternative stay on <c>POST /api/adl/agent-run/rerun</c>: against a question they would
+    /// re-arm the wait with no answer recorded while the chat says the task went on.
+    /// </summary>
     public static readonly IReadOnlySet<string> AgentRunAnswers =
-        new HashSet<string>(StringComparer.Ordinal) { "reply", "stop", "skip", "alternative" };
+        new HashSet<string>(StringComparer.Ordinal) { "reply", "stop" };
 
     /// <summary>
     /// A person's answer, given in the main chat, to an agent run that waits on them (port of
-    /// tamma-desktop #578: the agent's question; also a missing program's skip / alternative /
-    /// stop). Only for a chat user who can see the repository: the answerer recorded on
+    /// tamma-desktop #578: the agent's question). Only for a chat user who is an admin or owner
+    /// able to see the repository, the people the question goes to and the ones
+    /// <c>POST /api/adl/agent-run/rerun</c> admits: the answerer recorded on
     /// <c>AGENT_RUN.QUESTION.ANSWERED</c> is the acting user, never a value from the arguments,
     /// and the engine folds the caller's tenant into the wait it looks up. The Orchestrator
     /// never answers for a person here.
@@ -325,9 +330,9 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
 
         var answer = GetString(root, "answer")?.Trim().ToLowerInvariant();
         if (answer is null || !AgentRunAnswers.Contains(answer))
-            return Fail(toolCallId, sw, "answer must be reply, stop, skip or alternative.");
+            return Fail(toolCallId, sw, "answer must be reply or stop.");
         var note = GetString(root, "note") ?? GetString(root, "notes");
-        if (answer is "reply" or "alternative" && (note is null || !note.Any(c => !char.IsControl(c) && !char.IsWhiteSpace(c))))
+        if (answer is "reply" && (note is null || !note.Any(c => !char.IsControl(c) && !char.IsWhiteSpace(c))))
             return Fail(toolCallId, sw, $"answer '{answer}' needs the person's words in note.");
         if (note is { Length: > AdlEndpoints.MaxRerunNoteChars })
             return Fail(toolCallId, sw, $"note must be at most {AdlEndpoints.MaxRerunNoteChars} characters.");
@@ -335,8 +340,8 @@ public sealed class WorkflowControlTool : IPrincipalScopedToolExecutor
         // Fail closed: with no audience check, nobody answers from chat.
         if (_audienceResolver is null)
             return Fail(toolCallId, sw, "The task's audience cannot be checked, so the answer is refused.");
-        if (!await _audienceResolver.CanSeeAsync(actingUserId, new TaskRef(tenantId, InitiatorUserId: null, RepoKey: repository, IssueId: null)).ConfigureAwait(false))
-            return Fail(toolCallId, sw, "Acting user is not authorized to answer for this repository.");
+        if (!await AgentQuestionAudience.CanAnswerAsync(_audienceResolver, tenantId, repository, actingUserId).ConfigureAwait(false))
+            return Fail(toolCallId, sw, "Acting user is not authorized to answer for this repository: an agent's question is answered by an admin or owner who can see it.");
 
         var result = await _elsa.RerunAgentRunAsync(
             tenantId.ToString("D"), repository, branchName, sessionId, actingUserId.ToString("D"), answer, note).ConfigureAwait(false);

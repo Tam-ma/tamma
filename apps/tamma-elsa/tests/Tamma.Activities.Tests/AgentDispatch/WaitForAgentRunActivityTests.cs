@@ -51,9 +51,13 @@ public class WaitForAgentRunActivityTests
     private sealed class RecordingChannelPublisher : Tamma.Activities.Documents.IEngineChannelPublisher
     {
         public List<Tamma.Core.Documents.Channels.ChannelEnvelope> Sent { get; } = new();
+        /// <summary>Read at each send: whether the question's event was already saved.</summary>
+        public Func<bool>? AskedSaved { get; init; }
+        public List<bool> AskedSavedAtSend { get; } = new();
         public Task PublishAsync(Tamma.Core.Documents.Channels.ChannelEnvelope envelope, CancellationToken ct)
         {
             Sent.Add(envelope);
+            AskedSavedAtSend.Add(AskedSaved?.Invoke() ?? false);
             return Task.CompletedTask;
         }
     }
@@ -68,7 +72,7 @@ public class WaitForAgentRunActivityTests
         _dispatch.Setup(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new AgentDispatchResult(true, null, null, DateTime.UtcNow));
         _collector = new Mock<IAgentResultCollectorService>();
-        _channel = new RecordingChannelPublisher();
+        _channel = new RecordingChannelPublisher { AskedSaved = () => PostedEvents(AgentQuestionEventTypes.Asked).Count > 0 };
         _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) => Collected(r, m));
         _buffer = new PendingAgentRunCompletionBuffer();
@@ -852,6 +856,8 @@ public class WaitForAgentRunActivityTests
         asked.GetProperty("data").GetProperty("question").GetString()
             .Should().Be("Which store should the session cache use: Redis or Postgres?");
         asked.GetProperty("data").GetProperty("rerunBookmark").GetString().Should().Be(RerunBookmark);
+        asked.GetProperty("data").GetProperty("workflowInstanceId").GetString().Should().Be(held.WorkflowState.Id, "the chat skips a question whose workflow ended");
+        _channel.AskedSavedAtSend.Should().Equal(new[] { true }, "the question is saved before the person can see it");
         asked.GetProperty("data").GetProperty("routing").GetProperty("rule").GetString().Should().Be("agent_question");
         asked.GetProperty("tags").GetProperty("tenantId").GetString().Should().Be(Tenant);
         asked.GetProperty("status").GetString().Should().Be("started");

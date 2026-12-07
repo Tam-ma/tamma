@@ -13,8 +13,9 @@ namespace Tamma.Api.Tests.Chat;
 /// Port of Tamma Desktop #578: the person answers the runner agent's question in the main
 /// chat. The Orchestrator's <c>workflow_control resume</c> with <c>agentRun</c> re-runs the
 /// held step through the same engine hold as <c>POST /api/adl/agent-run/rerun</c>. The
-/// answerer is the acting chat user (never an argument), the user must see the repository,
-/// and the Orchestrator never answers for a person.
+/// answerer is the acting chat user (never an argument), who must be an admin or owner able to
+/// see the repository (the people the endpoint admits), and the Orchestrator never answers for
+/// a person.
 /// </summary>
 [TestFixture]
 public sealed class ChatAgentQuestionAnswerTests
@@ -40,10 +41,12 @@ public sealed class ChatAgentQuestionAnswerTests
             elsa,
             audienceResolver: audience);
 
-    private static Mock<ITaskAudienceResolver> Audience(bool canSee)
+    /// <summary>The repository's admins and owners: <see cref="User"/> among them, or someone else.</summary>
+    private static Mock<ITaskAudienceResolver> Audience(bool canAnswer)
     {
         var audience = new Mock<ITaskAudienceResolver>(MockBehavior.Strict);
-        audience.Setup(a => a.CanSeeAsync(User, It.Is<TaskRef>(t => t.TenantId == Tenant && t.RepoKey == "acme/app"))).ReturnsAsync(canSee);
+        audience.Setup(a => a.EligibleAudienceAsync(It.Is<TaskRef>(t => t.TenantId == Tenant && t.RepoKey == "acme/app"), "admin"))
+            .ReturnsAsync(new[] { new AudienceMember(canAnswer ? User : Guid.NewGuid(), "admin") });
         return audience;
     }
 
@@ -81,7 +84,7 @@ public sealed class ChatAgentQuestionAnswerTests
     }
 
     [Test]
-    public async Task AUserWhoCannotSeeTheRepository_IsRefused_AndNothingIsReRun()
+    public async Task AUserWhoIsNotAnAdminOrOwnerOfTheRepository_IsRefused_AndNothingIsReRun()
     {
         var elsa = new Mock<IElsaWorkflowService>(MockBehavior.Strict);
 
@@ -112,6 +115,8 @@ public sealed class ChatAgentQuestionAnswerTests
 
     [TestCase("""{"verb":"resume","agentRun":{"repository":"acme/app","branchName":"tamma/issue-7","sessionId":"adl-7-task-0"},"answer":"reply","note":"  \t "}""", "needs the person's words")]
     [TestCase("""{"verb":"resume","agentRun":{"repository":"acme/app","branchName":"tamma/issue-7","sessionId":"adl-7-task-0"},"answer":"approve","note":"x"}""", "answer must be")]
+    [TestCase("""{"verb":"resume","agentRun":{"repository":"acme/app","branchName":"tamma/issue-7","sessionId":"adl-7-task-0"},"answer":"skip"}""", "answer must be reply or stop")]
+    [TestCase("""{"verb":"resume","agentRun":{"repository":"acme/app","branchName":"tamma/issue-7","sessionId":"adl-7-task-0"},"answer":"alternative","note":"use yarn"}""", "answer must be reply or stop")]
     [TestCase("""{"verb":"resume","agentRun":{"repository":"acme/app","sessionId":"adl-7-task-0"},"answer":"stop"}""", "needs repository, branchName and sessionId")]
     [TestCase("""{"verb":"resume","agentRun":"acme/app","answer":"stop"}""", "must be an object")]
     public async Task ABadAnswer_IsRefused_AndNothingIsReRun(string args, string error)
@@ -134,5 +139,18 @@ public sealed class ChatAgentQuestionAnswerTests
 
         res.Success.Should().BeFalse();
         res.Output.Should().Contain("run_not_held");
+    }
+
+    [Test]
+    public async Task ANullAgentRun_IsAnOrdinaryResume()
+    {
+        var elsa = new Mock<IElsaWorkflowService>();
+        var res = await Tool(elsa.Object, Audience(true).Object, User).ExecuteAsync("c1", """
+            {"verb":"resume","instanceId":"wf-9","agentRun":null}
+            """);
+
+        res.Output.Should().NotContain("agentRun");
+        elsa.Verify(e => e.RerunAgentRunAsync(It.IsAny<string?>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(),
+            It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()), Times.Never);
     }
 }

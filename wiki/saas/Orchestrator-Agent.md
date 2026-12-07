@@ -11,7 +11,7 @@ Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/Orchest
 
 ## An agent's question for a person
 
-A runner agent's question (`agent-question`, sent when a task parks on it, see [Agent Dispatch](Agent-Dispatch)) is routed by rule, with no model call: it goes to the main chat of each admin or owner who can see the repository. Each chat turn of that person then carries the open questions (from the stream, at most 5), so the person's answer re-runs the held step through `workflow_control` `resume` with `agentRun`, as that person. Only a chat user answers; the Orchestrator never answers for a person.
+A runner agent's question (`agent-question`, sent when a task parks on it, see [Agent Dispatch](Agent-Dispatch)) is routed by rule, with no model call: it goes to the main chat of each admin or owner who can see the repository. Each chat turn of such a person then carries their open questions for that turn only (from the stream, at most 5, each as a JSON string in a marked block), so their answer re-runs the held step through `workflow_control` `resume` with `agentRun`, as that person. Only an admin or owner chatting answers (a member or viewer cannot); the Orchestrator never answers for a person. The routing runs under the turn lock, as every other turn.
 
 ## A weak or too-small model stops the turn
 

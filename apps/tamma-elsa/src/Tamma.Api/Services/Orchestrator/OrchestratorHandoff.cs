@@ -75,6 +75,9 @@ public sealed record OrchestratorHandoff(string Text, int OpenWorkflows, int Ope
         "Finished", "Completed", "Cancelled", "Canceled", "Faulted", "Failed", "Terminated",
     };
 
+    /// <summary>Whether a workflow status names an ended workflow.</summary>
+    internal static bool IsFinished(string? status) => status is not null && FinishedStatuses.Contains(status);
+
     private sealed record OpenWorkflow(string Id, string Name, string Status, string Snapshot, string? Task, string? Repository);
     private sealed record OpenAssignment(string Key, string? DocumentId, string? IssueId, string Data, string? Repository);
 

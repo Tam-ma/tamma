@@ -825,7 +825,11 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["choices"] = new[] { AgentQuestion.Reply, AgentQuestion.Stop },
             ["rerunBookmark"] = rerunBookmark,
             ["agentProvider"] = request.AgentProvider,
+            // The chat leaves out a question whose workflow has ended (cancelled, failed).
+            ["workflowInstanceId"] = context.WorkflowExecutionContext.Id,
         });
+        // Saved before the person can see the question: the chat finds it on the stream.
+        await EventPersistenceMiddleware.DrainAsync(context);
         await SendQuestionToOrchestratorAsync(context, question);
         return true;
     }
@@ -839,7 +843,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     private async ValueTask SendQuestionToOrchestratorAsync(ActivityExecutionContext context, string question)
     {
         var publisher = context.GetService<IEngineChannelPublisher>();
-        if (publisher is null || DocumentEvents.ParseTenantId(TenantId.GetOrDefault(context)) is not Guid tenant)
+        if (publisher is null || DocumentEvents.ParseTenantId(TenantId.GetOrDefault(context)) is not Guid tenant || tenant == Guid.Empty)
         {
             _logger?.LogWarning("The agent's question for session {SessionId} was not sent to the Orchestrator: no channel publisher or tenant",
                 SessionId.Get(context));
