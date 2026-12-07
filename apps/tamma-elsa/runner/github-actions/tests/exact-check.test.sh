@@ -171,6 +171,63 @@ new_review "export const msg = \"Moved\";" "mentions|Moved"
 run_review "$(jq -cn '{baseBranch: "main", exactStrings: [range(1; 61) | {id: "ASK-\(.).1", item: "ASK-\(.)", text: "zz\(.)"}]}')"
 check "fifty" 'length == 50 and all(.[]; .outcome == "no_literal")'
 
+# 11. Reuse (Desktop: mutation runs happen once). The check records the string's
+#    hash and every changed file that holds it, with the file's hash. A later
+#    verify run gets that verdict back as "previous" and keeps it, running no
+#    test, while those files are unchanged.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
+run_review "$(plan_for "$STRING")"
+FIRST="$(cat "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+HOLDERS="$(printf '%s' "$FIRST" | jq -c '.exact_check[0].files' 2>/dev/null)"
+sha256() { if command -v sha256sum >/dev/null 2>&1; then sha256sum | cut -d' ' -f1; else shasum -a 256 | cut -d' ' -f1; fi; }
+APP_SHA="$(sha256 < "${WORK}/p/src/app.js")"
+TEST_SHA="$(sha256 < "${WORK}/p/tests/app.test.js")"
+TEXT_SHA="$(printf '%s' "$STRING" | sha256)"
+[ "$HOLDERS" = "$(jq -cn --arg a "$APP_SHA" --arg t "$TEST_SHA" '[{path: "src/app.js", sha256: $a}, {path: "tests/app.test.js", sha256: $t}]')" ] \
+  || fail "the check should list the changed files holding the string, code and tests: ${HOLDERS}"
+[ "$(printf '%s' "$FIRST" | jq -r '.exact_check[0].text_sha256')" = "$TEXT_SHA" ] || fail "the check should carry the string's hash"
+[ "$(printf '%s' "$FIRST" | jq -r '.exact_check[0].reused')" = false ] || fail "a measured check is not reused"
+with_previous() { # $1 = previous outcome, $2 = files
+  jq -cn --arg s "$STRING" --arg o "$1" --argjson f "$2" \
+    '{baseBranch: "main", exactStrings: [{id: "ASK-1.1", item: "ASK-1", text: $s,
+      previous: {outcome: $o, places: 1, cap_hit: false, files: $f}}]}'
+}
+run_review "$(with_previous proven "$HOLDERS")"
+check "reused" '.[0].outcome == "proven" and .[0].reused == true and .[0].runs == [] and .[0].places == 1'
+grep -q 'Tests (exact' "${WORK}/p/.tamma/agent.log" && fail "a reused verdict must run no test"
+run_review "$(with_previous not_proven "$HOLDERS")"
+check "a reused gap" '.[0].outcome == "not_proven" and .[0].reused == true'
+
+# 12. A file holding the string changed (or a new one holds it): measured again.
+CHANGED="$(jq -cn --arg t "$TEST_SHA" '[{path: "src/app.js", sha256: ("0" * 64)}, {path: "tests/app.test.js", sha256: $t}]')"
+run_review "$(with_previous proven "$CHANGED")"
+check "changed file" '.[0].outcome == "proven" and .[0].reused == false and (.[0].runs | length) == 3'
+ONLY_CODE="$(jq -cn --arg a "$APP_SHA" '[{path: "src/app.js", sha256: $a}]')"
+run_review "$(with_previous proven "$ONLY_CODE")"
+check "new holder" '.[0].reused == false and (.[0].runs | length) == 3'
+
+# 13. Only proven and not_proven are kept: a verdict that says nothing about the
+#     code is measured again, no_literal is looked up again (it runs no test),
+#     and a verdict with no file holding the string has nothing to compare.
+run_review "$(with_previous not_measured "$HOLDERS")"
+check "not measured is measured again" '.[0].reused == false and .[0].outcome == "proven"'
+run_review "$(with_previous no_literal "$HOLDERS")"
+check "no literal is looked up again" '.[0].reused == false and .[0].outcome == "proven"'
+new_review "export const msg = \"Moved\";" "mentions|Moved"
+run_review "$(with_previous proven '[]')"
+check "no holders" '.[0].reused == false and .[0].outcome == "no_literal"'
+
+# 14. More than 50 files hold the string: never kept, and none are recorded.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
+(cd "${WORK}/p" && for n in $(seq 1 51); do printf 'export const m%s = "%s";\n' "$n" "$STRING" > "src/m${n}.js"; done \
+  && git add src && git -c user.name=Test -c user.email=test@example.invalid commit -qm many >/dev/null && git push -q origin HEAD:tamma/1-test && git rev-parse HEAD > .tamma/base-sha)
+# The first 50 holders, as a capped list would have recorded them: the 51st
+# could change unseen.
+FIRST50="$(cd "${WORK}/p" && for f in $(grep -rlF -- "$STRING" src tests | LC_ALL=C sort | head -50); do
+  printf '%s\t%s\n' "$f" "$(sha256 < "$f")"; done | jq -Rsc 'split("\n") | map(select(length > 0) | split("\t") | {path: .[0], sha256: .[1]})')"
+run_review "$(with_previous proven "$FIRST50")"
+check "many holders" '.[0].reused == false and .[0].files == [] and (.[0].runs | length) > 0'
+
 if [ "$failures" -ne 0 ]; then
   echo "${failures} exact-string check(s) failed"
   exit 1

@@ -180,6 +180,94 @@ public class AgentDispatchMediationServiceTests
         Inputs = new Dictionary<string, string> { ["task"] = "review", ["branch_name"] = WorkBranch },
     };
 
+    // ===================================================================
+    // Final acceptance's exact strings: the last verdict on this issue is sent back
+    // (Desktop #574: the mutation runs happen once)
+    // ===================================================================
+
+    private static readonly string MovedSha = Tamma.Core.Acceptance.ExactStrings.Sha256("Moved.");
+
+    private DomainEvent ExactVerdict(int issue, string outcome, long sequence, string repo = Repo) => new()
+    {
+        Type = Tamma.Activities.AgentDispatch.Models.AgentRunTestEventTypes.ExactStringChecked,
+        TenantId = _tenant,
+        SequenceNumber = sequence,
+        IssueNumber = issue,
+        Tags = JsonSerializer.Serialize(new { repository = repo, issueNumber = issue.ToString() }),
+        Data = JsonSerializer.Serialize(new
+        {
+            id = "ASK-1.1", outcome, places = 1, capHit = false, textSha256 = MovedSha,
+            files = new[] { new { path = "src/app.js", sha256 = new string('a', 64) } }, reused = false,
+        }),
+    };
+
+    private static DispatchAgentRunRequest ExactReviewBody() => ReviewBody() with
+    {
+        Inputs = new Dictionary<string, string>
+        {
+            ["task"] = "review", ["branch_name"] = WorkBranch, ["issue_number"] = "7",
+            // A previous verdict in the caller's plan is never kept: only a recorded one is.
+            ["plan_json"] = """{"baseBranch":"main","exactStrings":[{"id":"ASK-1.1","item":"ASK-1","text":"Moved.","previous":{"outcome":"proven","files":[]}},{"id":"ASK-1.2","item":"ASK-1","text":"Other"}]}""",
+        },
+    };
+
+    [Test]
+    public async Task Trigger_ReviewWithExactStrings_SendsTheLastVerdictOnThisIssue()
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
+        _events.Stored.AddRange(new[]
+        {
+            ExactVerdict(7, "not_proven", 10),
+            ExactVerdict(7, "proven", 20),
+            ExactVerdict(8, "not_proven", 30),
+            ExactVerdict(7, "not_proven", 40, repo: "acme/other"),
+            ExactVerdict(7, "not_measured", 50),
+        });
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ExactReviewBody());
+
+        result.Success.Should().BeTrue();
+        _events.QueriedTenants.Should().Equal(_tenant);
+        _events.QueriedIssues.Should().Equal(7);
+        var strings = JsonDocument.Parse(_actions.DispatchCalls.Single().Request.Inputs["plan_json"]).RootElement.GetProperty("exactStrings");
+        var previous = strings[0].GetProperty("previous");
+        previous.GetProperty("outcome").GetString().Should().Be("proven", "the newest verdict about the code on this repository and issue");
+        previous.GetProperty("files")[0].GetProperty("path").GetString().Should().Be("src/app.js");
+        strings[1].TryGetProperty("previous", out _).Should().BeFalse("no verdict was recorded for this string");
+    }
+
+    [Test]
+    public async Task Trigger_ReviewWithExactStrings_WhenTheVerdictsCannotBeRead_KeepsNoneAndStillDispatches()
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
+        _events.QueryFails = true;
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ExactReviewBody());
+
+        result.Success.Should().BeTrue();
+        var strings = JsonDocument.Parse(_actions.DispatchCalls.Single().Request.Inputs["plan_json"]).RootElement.GetProperty("exactStrings");
+        strings[0].TryGetProperty("previous", out _).Should().BeFalse("the runner measures every string again");
+    }
+
+    [Test]
+    public async Task Trigger_ReviewWithExactStrings_WhenTheVerdictsDoNotFitTheInputs_KeepsNoneAndStillDispatches()
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
+        var many = Enumerable.Range(0, 400).Select(i => new { path = $"src/f{i:D4}/{new string('p', 120)}.js", sha256 = new string('a', 64) }).ToArray();
+        var big = ExactVerdict(7, "proven", 10);
+        big.Data = JsonSerializer.Serialize(new { id = "ASK-1.1", outcome = "proven", places = 1, capHit = false, textSha256 = MovedSha, files = many, reused = false });
+        _events.Stored.Add(big);
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ExactReviewBody());
+
+        result.Success.Should().BeTrue();
+        var strings = JsonDocument.Parse(_actions.DispatchCalls.Single().Request.Inputs["plan_json"]).RootElement.GetProperty("exactStrings");
+        strings[0].TryGetProperty("previous", out _).Should().BeFalse("a plan over GitHub's input limit would not dispatch");
+    }
+
     [TestCase("# tamma-runner-version: 1.0.0\nname: Tamma Agent\n")]
     [TestCase("# tamma-runner-version: 1.1.0\nname: Tamma Agent\n")]
     [TestCase("name: Tamma Agent\n")]
@@ -442,7 +530,7 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeFalse();
         result.FailureCode.Should().Be(AgentDispatchFailureCodes.RunnerOutdated);
-        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.16.0");
+        result.FailureReason.Should().Contain("1.4.0").And.Contain("Upgrade to runner 1.17.0");
         _actions.DispatchCalls.Should().BeEmpty();
     }
 
@@ -1353,6 +1441,26 @@ public class AgentDispatchMediationServiceTests
     private sealed class RecordingEventRepository : IEventRepository
     {
         public ConcurrentBag<DomainEvent> Appended { get; } = new();
+        public List<DomainEvent> Stored { get; } = new();
+        public List<Guid> QueriedTenants { get; } = new();
+        public bool QueryFails { get; set; }
+
+        public List<int?> QueriedIssues { get; } = new();
+
+        public Task<(IReadOnlyList<DomainEvent> Events, int? Total)> QueryEventsAsync(
+            Guid tenantId, string? type, bool typeIsPrefix, string? correlationId, string? actor,
+            DateTimeOffset? from, DateTimeOffset? to, long? cursor, int limit, bool includeTotal = false)
+            => Task.FromResult(((IReadOnlyList<DomainEvent>)Array.Empty<DomainEvent>(), (int?)null));
+
+        public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit)
+        {
+            QueriedTenants.Add(tenantId!.Value);
+            QueriedIssues.Add(issueNumber);
+            if (QueryFails) throw new InvalidOperationException("the event store is down");
+            return Task.FromResult(Stored
+                .Where(e => e.TenantId == tenantId && e.Type == type && (issueNumber is null || e.IssueNumber == issueNumber))
+                .OrderByDescending(e => e.SequenceNumber).Take(limit).ToList());
+        }
 
         public Task<DomainEvent> AppendAsync(DomainEvent evt)
         {
@@ -1361,8 +1469,6 @@ public class AgentDispatchMediationServiceTests
         }
 
         public Task<DomainEvent?> GetByIdAsync(Guid id) => Task.FromResult<DomainEvent?>(null);
-        public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit)
-            => Task.FromResult(new List<DomainEvent>());
         public Task<DomainEvent?> GetLastByTypeAsync(Guid tenantId, string type) => Task.FromResult<DomainEvent?>(null);
         public Task ClearAsync(Guid tenantId) => Task.CompletedTask;
         public Task<(IReadOnlyList<DomainEvent> Events, int Total)> QueryWithPaginationAsync(

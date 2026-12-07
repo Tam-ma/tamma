@@ -11,6 +11,13 @@ namespace Tamma.Core.Acceptance;
 public sealed record ExactString(string Id, string Item, string Text);
 
 /// <summary>
+/// The last verdict on an exact string, from its <c>AGENT_RUN.EXACT_STRING.CHECKED</c> event:
+/// the string's hash, the outcome and the files that held it, each with its hash.
+/// </summary>
+public sealed record ExactVerdict(string TextSha256, string Outcome, int Places, bool CapHit,
+    IReadOnlyList<(string Path, string Sha256)> Files);
+
+/// <summary>
 /// Exact strings need runtime evidence (port of tamma-desktop #574, round 5). A quoted string
 /// that an acceptance criterion or an asked item tells the program to show, print, return or
 /// otherwise produce is sent to final acceptance's verify run. There the runner changes the
@@ -169,6 +176,106 @@ public static class ExactStrings
             .Select(r => notShown.TryGetValue(r.Id, out var evidence) ? new CriterionResult(r.Id, FinalAcceptance.Unmet, evidence) : r)
             .ToList();
     }
+
+    /// <summary>Whether the plan carries any exact string (read as JSON, as the runner reads it).</summary>
+    public static bool HasExactStrings(string? planJson)
+    {
+        if (string.IsNullOrWhiteSpace(planJson)) return false;
+        try
+        {
+            using var doc = JsonDocument.Parse(planJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.EnumerateObject().Any(p => p.Name == "exactStrings"
+                    && p.Value.ValueKind == JsonValueKind.Array && p.Value.GetArrayLength() > 0);
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Outcomes kept while the files holding the string do not change: the two that cost test
+    /// runs. <c>no_literal</c> runs no test, so it is simply looked up again.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Reusable = new[] { Proven, "not_proven" };
+
+    /// <summary>Lower-case hex SHA-256 of the string's UTF-8 bytes (the runner hashes the same bytes).</summary>
+    public static string Sha256(string text)
+        => Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(text))).ToLowerInvariant();
+
+    /// <summary>
+    /// The verdict in one <c>AGENT_RUN.EXACT_STRING.CHECKED</c> event's data, or null when it
+    /// cannot be kept: an outcome that is not kept, no string hash, or no file holding the string.
+    /// </summary>
+    public static ExactVerdict? ReadVerdict(string? dataJson)
+    {
+        if (string.IsNullOrWhiteSpace(dataJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(dataJson);
+            var d = doc.RootElement;
+            if (d.ValueKind != JsonValueKind.Object
+                || !d.TryGetProperty("textSha256", out var t) || t.ValueKind != JsonValueKind.String || !IsSha256(t.GetString())
+                || !d.TryGetProperty("outcome", out var o) || o.ValueKind != JsonValueKind.String || !Reusable.Contains(o.GetString()!)
+                || !d.TryGetProperty("files", out var fs) || fs.ValueKind != JsonValueKind.Array)
+                return null;
+            var files = new List<(string, string)>();
+            foreach (var f in fs.EnumerateArray())
+            {
+                if (f.ValueKind != JsonValueKind.Object
+                    || !f.TryGetProperty("path", out var p) || p.ValueKind != JsonValueKind.String
+                    || !f.TryGetProperty("sha256", out var h) || h.ValueKind != JsonValueKind.String || !IsSha256(h.GetString()))
+                    return null;
+                files.Add((p.GetString()!, h.GetString()!));
+            }
+            if (files.Count == 0) return null;
+            var places = d.TryGetProperty("places", out var pl) && pl.ValueKind == JsonValueKind.Number && pl.TryGetInt32(out var n) && n is >= 0 and <= 3 ? n : 0;
+            var cap = d.TryGetProperty("capHit", out var c) && c.ValueKind == JsonValueKind.True;
+            return new ExactVerdict(t.GetString()!, o.GetString()!, places, cap, files);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// The verify plan with each exact string's last verdict added as <c>previous</c>
+    /// (<c>{outcome, places, cap_hit, files:[{path, sha256}]}</c>), matched by the string's hash.
+    /// <paramref name="newestFirst"/> holds the verdicts newest first; the first per hash wins.
+    /// The runner keeps a previous verdict only while the files holding the string are unchanged.
+    /// Unchanged when the plan has no exact strings or is not a JSON object.
+    /// </summary>
+    public static string WithPrevious(string planJson, IEnumerable<ExactVerdict> newestFirst)
+    {
+        try
+        {
+            if (JsonNode.Parse(planJson) is not JsonObject root || root["exactStrings"] is not JsonArray strings) return planJson;
+            var latest = new Dictionary<string, ExactVerdict>(StringComparer.Ordinal);
+            foreach (var v in newestFirst) latest.TryAdd(v.TextSha256, v);
+            foreach (var s in strings.OfType<JsonObject>())
+            {
+                s.Remove("previous");
+                if (s["text"] is not JsonValue tv || !tv.TryGetValue<string>(out var text)
+                    || !latest.TryGetValue(Sha256(text), out var v)) continue;
+                s["previous"] = new JsonObject
+                {
+                    ["outcome"] = v.Outcome,
+                    ["places"] = v.Places,
+                    ["cap_hit"] = v.CapHit,
+                    ["files"] = new JsonArray(v.Files.Select(f => (JsonNode)new JsonObject { ["path"] = f.Path, ["sha256"] = f.Sha256 }).ToArray()),
+                };
+            }
+            return root.ToJsonString();
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
+        {
+            return planJson;
+        }
+    }
+
+    private static bool IsSha256(string? s) => s is { Length: 64 } && s.All(ch => ch is >= '0' and <= '9' or >= 'a' and <= 'f');
 
     private static string Why(string? outcome) => outcome switch
     {

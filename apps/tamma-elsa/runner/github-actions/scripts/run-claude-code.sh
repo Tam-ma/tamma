@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.16.0
+# tamma-runner-version: 1.17.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -607,7 +607,13 @@ restore_red_work() {
 # could not be run). A string is proven only by runs that caught the change.
 # The result goes to EXACT_CHECK_FILE as {ms, exact_check: [...]}, uploaded as
 # its own artifact (tamma-exact-check). It never holds the strings, only their
-# ids. At most MAX_EXACT_STRINGS strings are checked.
+# ids and hashes. At most MAX_EXACT_STRINGS strings are checked.
+# Reuse (runner 1.17.0+): each entry records the string's hash and every file
+# the change added or changed (tests included) that holds the string, with the
+# file's hash. Tamma sends the last verdict back as exactStrings[].previous; a
+# proven or not_proven verdict is kept ("reused": true, no test run) while the
+# files holding the string are the same files with the same hashes. More than 50
+# holders, or holders that could not be read, are never kept.
 EXACT_CHECK_FILE="${TAMMA_EXACT_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-exact-check.json}}"
 MAX_EXACT_PLACES=3
 MAX_EXACT_NAMES=20
@@ -615,6 +621,8 @@ MAX_EXACT_STRINGS=50
 # The file being changed and its saved copy, so an exit puts it back.
 EXACT_FILE=""
 EXACT_SAVED=""
+EXACT_TEXT_SHA=""
+EXACT_HOLDERS='[]'
 
 now_ms() {
   local d
@@ -636,6 +644,8 @@ exact_put_back() {
 #   files that cannot be read are skipped.
 # exact_helper points <text-file>: "<name> <offset>" for each point.
 # exact_helper mutate <path> <line> <column>: change that one character.
+# exact_helper holders <text-file> <paths-file>: the files (NUL-separated paths)
+#   that hold the text, as JSON [{path, sha256}] sorted by path (at most 50).
 exact_helper() {
   python3 -I -B - "$@" <<'PY'
 import json, os, re, stat, subprocess, sys
@@ -701,6 +711,24 @@ elif mode == "mutate":
     lines[n - 1] = line[:col] + r + line[col + 1:]
     with open(path, "w", encoding="utf-8", errors="surrogateescape", newline="") as f:
         f.write("\n".join(lines))
+elif mode == "holders":
+    import hashlib
+    text = read(sys.argv[2])
+    held = []
+    for path in sorted(p for p in read(sys.argv[3]).split("\0") if p):
+        try:
+            st = os.lstat(path)
+            if not stat.S_ISREG(st.st_mode) or st.st_size > 1048576:
+                continue
+            with open(path, "rb") as f:
+                data = f.read()
+        except OSError:
+            continue
+        if text and text in data.decode("utf-8", "surrogateescape"):
+            held.append({"path": path, "sha256": hashlib.sha256(data).hexdigest()})
+        if len(held) > 50:
+            break
+    print(json.dumps(held))
 PY
 }
 
@@ -731,10 +759,27 @@ exact_install() {
 }
 
 # One string's entry. $1 = id, $2 = outcome, $3 = places tried, $4 = cap hit,
-# $5 = the runs file (JSON lines).
+# $5 = the runs file (JSON lines), $6 = reused (true/false). The string's hash
+# and the files holding it come from EXACT_TEXT_SHA and EXACT_HOLDERS.
 exact_entry() {
   jq -cn --arg id "$1" --arg outcome "$2" --argjson places "$3" --argjson cap "$4" --slurpfile runs "$5" \
-    '{id: $id, outcome: $outcome, places: $places, cap_hit: $cap, runs: $runs}' >> "${AGENT_HOME}/exact-entries"
+    --argjson reused "${6:-false}" --arg text_sha "$EXACT_TEXT_SHA" --argjson files "$EXACT_HOLDERS" \
+    '{id: $id, outcome: $outcome, places: $places, cap_hit: $cap, runs: $runs,
+      text_sha256: $text_sha, files: $files, reused: $reused}' >> "${AGENT_HOME}/exact-entries"
+}
+
+# The previous verdict to keep, as "<outcome> <places> <cap_hit>", or nothing.
+# $1 = the string's index in plan.json. Kept only for a verdict about the code
+# (proven, not_proven, no_literal) whose files are EXACT_HOLDERS exactly.
+exact_previous() {
+  jq -r --argjson i "$1" --argjson now "$EXACT_HOLDERS" '
+    .exactStrings[$i].previous
+    | select(type == "object")
+    | select(.outcome == "proven" or .outcome == "not_proven")
+    | select((.files | type) == "array" and (.files | length) > 0 and all(.files[]; type == "object")
+        and ([.files[] | {path, sha256}] | sort_by(.path)) == ($now | sort_by(.path)))
+    | "\(.outcome) \(if (.places | type) == "number" and .places >= 0 and .places <= 3 then (.places | floor) else 0 end) \(.cap_hit == true)"
+  ' "${TAMMA_DIR}/plan.json" 2>/dev/null || true
 }
 
 # A file the check may change: a regular file (not a link) outside the Tamma
@@ -750,7 +795,7 @@ exact_candidate() {
 
 exact_check() {
   local plan="${TAMMA_DIR}/plan.json" count base_branch base="" since="" baseline="" i id places found tried cap
-  local p file line col point off start caught proven outcome runs textf pathsf f nruns began
+  local p file line col point off start caught proven outcome runs textf pathsf allf f previous nruns began
   [ -n "$EXACT_CHECK_FILE" ] || return 0
   rm -f "$EXACT_CHECK_FILE"
   began="$(now_ms)"
@@ -761,21 +806,27 @@ exact_check() {
   echo "Exact strings: ${count} to show at runtime." >> "$LOG"
   textf="${AGENT_HOME}/exact-text"
   pathsf="${AGENT_HOME}/exact-paths"
+  allf="${AGENT_HOME}/exact-all-paths"
   runs="${AGENT_HOME}/exact-runs"
   EXACT_SAVED="${AGENT_HOME}/exact-saved"
   : > "${AGENT_HOME}/exact-entries"
   : > "$pathsf"
+  : > "$allf"
   base_branch="$(jq -r '.baseBranch // empty | strings' "$plan" 2>/dev/null || true)"
   [ -z "$base_branch" ] || base="$(git merge-base "origin/${base_branch}" HEAD 2>/dev/null || true)"
   if [ -n "$base" ] && [ "$base" != "$(git rev-parse HEAD 2>/dev/null)" ]; then
     since="$base"
     while IFS= read -r -d '' f; do
+      case "$f" in "${TAMMA_DIR}/"*) continue ;; esac
+      [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\0' "$f" >> "$allf"
       exact_candidate "$f" && printf '%s\0' "$f" >> "$pathsf"
     done < <(git diff --name-only -z --no-renames --diff-filter=AM "$base" HEAD 2>/dev/null)
   elif [ -n "$base" ]; then
     # Nothing added on the branch itself (a split's parent): the code as it is.
     echo "Exact strings: the branch adds no commit of its own, so every tracked file is searched." >> "$LOG"
     while IFS= read -r -d '' f; do
+      case "$f" in "${TAMMA_DIR}/"*) continue ;; esac
+      [ -f "$f" ] && [ ! -L "$f" ] && printf '%s\0' "$f" >> "$allf"
       exact_candidate "$f" && printf '%s\0' "$f" >> "$pathsf"
     done < <(git ls-files -z 2>/dev/null)
   fi
@@ -783,8 +834,23 @@ exact_check() {
     : > "$runs"
     id="$(jq -r --argjson i "$i" '.exactStrings[$i].id // "" | tostring' "$plan")"
     jq -j --argjson i "$i" '.exactStrings[$i].text // "" | tostring' "$plan" > "$textf"
+    EXACT_TEXT_SHA="$(sha256_stdin < "$textf")"
+    EXACT_HOLDERS='[]'
     if [ -z "$base" ] || ! command -v python3 >/dev/null 2>&1; then
       exact_entry "$id" not_measured 0 false "$runs"
+      continue
+    fi
+    previous=""
+    if EXACT_HOLDERS="$(exact_helper holders "$textf" "$allf" 2>/dev/null)" \
+       && printf '%s' "$EXACT_HOLDERS" | jq -e 'type == "array" and length <= 50' >/dev/null 2>&1; then
+      previous="$(exact_previous "$i")"
+    else
+      EXACT_HOLDERS='[]'
+    fi
+    if [ -n "$previous" ]; then
+      read -r outcome tried cap <<< "$previous"
+      echo "Exact strings: ${id} ${outcome} (kept: the files holding it did not change)." >> "$LOG"
+      exact_entry "$id" "$outcome" "$tried" "$cap" "$runs" true
       continue
     fi
     places='[]'

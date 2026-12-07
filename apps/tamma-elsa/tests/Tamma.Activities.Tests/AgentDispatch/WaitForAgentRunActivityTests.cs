@@ -372,7 +372,8 @@ public class WaitForAgentRunActivityTests
             {
                 ExactCheck = new[]
                 {
-                    new AgentExactCheck("ASK-2.1", "proven", 1, false, runs[..1]),
+                    new AgentExactCheck("ASK-2.1", "proven", 1, false, runs[..1], new string('a', 64),
+                        new[] { new AgentExactFile("src/app.js", new string('b', 64)) }, Reused: true),
                     new AgentExactCheck("ASK-2.2", "not_proven", 1, false, runs),
                     new AgentExactCheck("AC-1.1", "not_measured", 0, false, Array.Empty<AgentExactRun>()),
                 },
@@ -390,6 +391,12 @@ public class WaitForAgentRunActivityTests
         notProven.GetProperty("runs").EnumerateArray().Select(r => r.GetProperty("caught").GetBoolean()).Should().Equal(true, false);
         notProven.GetProperty("workflowRunId").GetInt64().Should().Be(401);
         rows[0].GetProperty("tags").GetProperty("correlationId").GetString().Should().NotBeNullOrEmpty();
+        // What the next verify run needs to keep this verdict.
+        var proven = rows[0].GetProperty("data");
+        proven.GetProperty("textSha256").GetString().Should().Be(new string('a', 64));
+        proven.GetProperty("files")[0].GetProperty("path").GetString().Should().Be("src/app.js");
+        proven.GetProperty("files")[0].GetProperty("sha256").GetString().Should().Be(new string('b', 64));
+        proven.GetProperty("reused").GetBoolean().Should().BeTrue();
     }
 
     // ── Provider limit: wait, then re-dispatch from the pushed work ──────

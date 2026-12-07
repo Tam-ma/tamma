@@ -186,6 +186,18 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
                 AgentDispatchFailureCodes.DispatchRejected,
                 "Role prompt fields in plan_json are reserved for the dispatch API.", null, ct).ConfigureAwait(false);
 
+        // Final acceptance's exact strings: each gets its last verdict on this issue, which the
+        // runner keeps while the files holding the string are unchanged (no mutation runs again).
+        if (IsReviewTask(body.Inputs) && body.Inputs is { } exactInputs && exactInputs.TryGetValue("plan_json", out var exactPlan)
+            && Tamma.Core.Acceptance.ExactStrings.HasExactStrings(exactPlan))
+            body = body with
+            {
+                Inputs = new Dictionary<string, string>(exactInputs, StringComparer.Ordinal)
+                {
+                    ["plan_json"] = await WithLastExactVerdictsAsync(tenantId, repo, exactInputs, exactPlan, ct).ConfigureAwait(false),
+                },
+            };
+
         if (hasRole)
         {
             var (withPrompt, promptError) = await AddRolePromptAsync(tenantId, body, ct).ConfigureAwait(false);
@@ -487,7 +499,7 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version with the security scan (task=security-scan).</summary>
     internal const string SecurityScanRunnerVersion = "1.2.0";
 
-    internal const string ShippedRunnerVersion = "1.16.0";
+    internal const string ShippedRunnerVersion = "1.17.0";
 
     /// <summary>The first runner version with the db flow tasks (db-*, write-migration, review-migration).</summary>
     internal const string DbFlowRunnerVersion = "1.9.0";
@@ -502,6 +514,69 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// <summary>The first runner version that reviews the default branch itself (no diff against its base).</summary>
     internal const string DefaultBranchReviewRunnerVersion = "1.7.0";
     internal const string RolePromptRunnerVersion = "1.5.0";
+
+    /// <summary>Most recent exact-string verdicts read for reuse.</summary>
+    internal const int MaxExactVerdictsRead = 200;
+
+    /// <summary>
+    /// The plan with each exact string's last verdict on this repository and issue
+    /// (<c>AGENT_RUN.EXACT_STRING.CHECKED</c>, this tenant only) added as <c>previous</c>. Any
+    /// <c>previous</c> already in the plan is dropped, so only a recorded verdict can be kept.
+    /// A failed read keeps nothing: the runner measures every string again. So does a plan that
+    /// would no longer fit GitHub's dispatch input limit with the verdicts in it.
+    /// </summary>
+    private async Task<string> WithLastExactVerdictsAsync(
+        Guid? tenantId, string repo, IReadOnlyDictionary<string, string> inputs, string plan, CancellationToken ct)
+    {
+        var none = Array.Empty<Tamma.Core.Acceptance.ExactVerdict>();
+        var bare = Tamma.Core.Acceptance.ExactStrings.WithPrevious(plan, none);
+        if (tenantId is not Guid tid || tid == Guid.Empty
+            || !inputs.TryGetValue("issue_number", out var issue)
+            || !int.TryParse(issue.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var issueNumber))
+            return bare;
+        try
+        {
+            ct.ThrowIfCancellationRequested();
+            // This issue's verdicts only, so other issues' runs cannot push them out of the window.
+            var rows = await _events.QueryAsync(tid, Tamma.Activities.AgentDispatch.Models.AgentRunTestEventTypes.ExactStringChecked,
+                issueNumber, MaxExactVerdictsRead).ConfigureAwait(false);
+            var verdicts = rows
+                .Where(e => TagIs(e.Tags, "repository", repo) && TagIs(e.Tags, "issueNumber", issue.Trim()))
+                .OrderByDescending(e => e.SequenceNumber)
+                .Select(e => Tamma.Core.Acceptance.ExactStrings.ReadVerdict(e.Data))
+                .OfType<Tamma.Core.Acceptance.ExactVerdict>()
+                .ToList();
+            var withPrevious = Tamma.Core.Acceptance.ExactStrings.WithPrevious(plan, verdicts);
+            var sized = new Dictionary<string, string>(inputs, StringComparer.Ordinal) { ["plan_json"] = withPrevious };
+            if (JsonSerializer.SerializeToUtf8Bytes(sized).Length > AgentRunRolePrompt.MaxInputsPayloadLength)
+            {
+                _logger.LogWarning("The exact-string verdicts for {Repository} do not fit the dispatch inputs; every string is measured again", repo);
+                return bare;
+            }
+            return withPrevious;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning("Could not read the last exact-string verdicts for {Repository}; every string is measured again ({ErrorType})",
+                repo, ex.GetType().Name);
+            return bare;
+        }
+
+        static bool TagIs(string? tagsJson, string name, string value)
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(tagsJson) ? "{}" : tagsJson);
+                return doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+                    && string.Equals(v.GetString(), value, StringComparison.OrdinalIgnoreCase);
+            }
+            catch (JsonException)
+            {
+                return false;
+            }
+        }
+    }
 
     /// <summary>
     /// Validates the request's role and action and returns a copy whose <c>plan_json</c>
