@@ -591,6 +591,21 @@ The engine records one `AGENT_RUN.EXACT_STRING.CHECKED` event per string, and
 final acceptance makes every entry with a string that is not proven `unmet`.
 `ms` becomes the run's last phase, `exact`.
 
+### Reuse (runner 1.17.0+)
+
+Mutation runs happen once, not on every verify run (port of tamma-desktop #574).
+Each entry also carries `text_sha256` (the string's SHA-256), `files` (every
+file the change added or changed, tests included, that holds the string, as
+`{path, sha256}`, at most 50) and `reused`. When Tamma dispatches a verify run,
+it adds the last verdict recorded for that string on the same issue
+(`AGENT_RUN.EXACT_STRING.CHECKED`, matched by the string's hash) as
+`exactStrings[].previous`: `{outcome, places, cap_hit, files}`. The runner keeps
+a `proven`, `not_proven` or `no_literal` verdict, with `reused: true` and no
+test run, when the files holding the string now are exactly those files with
+the same hashes. Any change to one of them, or a new file holding the string,
+measures it again. `baseline_failing` and `not_measured` are always measured
+again.
+
 ## History
 
 Story 19-1 wrote this contract and left it `ready-for-dev`; the files were never
