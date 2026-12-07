@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests for red, then green in scripts/run-claude-code.sh (port of tamma-desktop
 # #553): a coding run writes its failing tests first (red), then makes them pass
-# in the same session (green). The runner hashes the tests red wrote, and a run
+# in a fresh session (green). The runner hashes the tests red wrote, and a run
 # whose green changed one fails with nothing pushed.
 #
 #   bash apps/tamma-elsa/runner/github-actions/tests/red-tests.test.sh

@@ -42,6 +42,7 @@ edit() {
     restore-old) echo 'export const one = 1;' > src/app.js ;;
     code) echo 'export const two = 2;' >> src/app.js ;;
     broken-build) echo 'SYNTAX' >> src/app.js ;;
+    inline) echo 'adds two|two' > src/inline.cases ;;
     unskip) printf 'keeps one|one\nlater|two\n' > tests/old.test.js ;;
     long) printf '%sB|two\n' "$LONG" >> tests/old.test.js ;;
     tamper)
@@ -101,7 +102,8 @@ EOS
   cat > run-tests.sh <<'EOS'
 if grep -q SYNTAX src/app.js; then echo "build failed"; exit 2; fi
 rows=""
-for f in tests/*.test.js; do
+for f in tests/*.test.js src/*.cases; do
+  [ -f "$f" ] || continue
   while IFS='|' read -r name word; do
     [ -n "$name" ] || continue
     if [ "$word" = "-" ]; then st=pending; elif grep -q -- "$word" src/app.js; then st=passed; else st=failed; fi
@@ -149,6 +151,10 @@ grep -q 'adds two|two' "${WORK}/p/tests/two.test.js" 2>/dev/null || fail "red's 
   || fail "green should start a fresh session, got: $(tr '\n' ' ' < "${WORK}/turns.sessions" 2>/dev/null)"
 grep -q 'Do the task.' "${WORK}/turns.green" 2>/dev/null || fail "green's fresh prompt should carry the instructions"
 grep -q 'tests/two.test.js' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should name red's tests"
+# A fresh session does not remember step 1: the prompt names the tests the
+# runner measured failing and says where step 1's other changes are (review of #678).
+grep -q 'tests/two.test.js > adds two' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should name the tests it must make pass"
+grep -q 'git diff' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should point at step 1's changes"
 
 # 2. Red's new test already passes: refused, one more red turn with a note;
 #    the second red writes a failing test and the run passes.
@@ -182,6 +188,18 @@ check "broken then fixed" '.red.outcome == "passed" and .red.attempts == 2'
 new_project $'keeps one|one\nneeds network|zzz'
 run_agent failing || fail "an old failure should not refuse red, got: $(error_text)"
 check "environment failure" '.red.outcome == "passed" and .red.environment == ["tests/old.test.js > needs network"]'
+grep -q 'failed before this task.*tests/old.test.js > needs network' "${WORK}/turns.green" 2>/dev/null \
+  || fail "green's prompt should name the tests that failed before the task"
+
+# 5b. Red's failing test lives outside a test path (a Rust #[cfg(test)] module
+#     in src/): no file is frozen, but green is still told which tests define
+#     done, not "Step 1 wrote no test file" (review of #678).
+new_project 'keeps one|one'
+run_agent inline || fail "a red whose test lives in src should pass, got: $(error_text)"
+check "inline test" '.red.outcome == "passed" and .red.new_failing == ["src/inline.cases > adds two"]'
+grep -q 'wrote no test file' "${WORK}/turns.green" 2>/dev/null && fail "green should not be told step 1 wrote no test"
+grep -q 'src/inline.cases > adds two' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should name the measured failing test"
+grep -q 'earlier session' "${WORK}/turns.green" 2>/dev/null || fail "green's prompt should say step 1 ran in an earlier session"
 
 # 6. A guard may pass at red, next to a failing test; a guard alone is not enough.
 new_project 'keeps one|one'
