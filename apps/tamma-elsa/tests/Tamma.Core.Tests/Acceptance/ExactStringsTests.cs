@@ -32,6 +32,43 @@ public class ExactStringsTests
     public void AStringNotAskedToBeShown_IsNotGated(string text)
         => ExactStrings.ToShow(text).Should().BeEmpty();
 
+    // Port of tamma-desktop #627: gridcalc-sort v0.1.54 named `npm run calc` as the command that
+    // shows a value, not as text the program shows. The gate asked for it written literally in
+    // the change's code, which no correct change does, and the run looped on exact strings for
+    // over two hours.
+    [TestCase("The page and `npm run calc` must keep showing the same value for the same sheet.")]
+    [TestCase("Reloading sometimes fixes it, and `npm run calc` on the exported file can show yet another number.")]
+    [TestCase("`npm run calc` prints the sorted values.")]
+    [TestCase("`gridcalc` displays 3 sheets.")]
+    [TestCase("`npm run calc` is showing the wrong number.")]
+    [TestCase("`npm run calc` prints the run time.")]
+    [TestCase("`npm run calc` shows the load time.")]
+    [TestCase("After a sort, `npm run calc` on the exported file prints the same values the page shows.")]
+    [TestCase("One Undo puts the sheet back exactly as it was (formulas included); Redo sorts again; the sorted sheet survives a reload and `npm run calc` agrees with the page.")]
+    public void AStringThatShowsSomethingElse_IsNotGated(string text)
+        => ExactStrings.ToShow(text).Should().BeEmpty();
+
+    [TestCase("`Saved` is shown under the button.", "Saved")]
+    [TestCase("`Saved` shows when the sheet is stored.", "Saved")]
+    [TestCase("`Saved: 3 rows` should display under the grid.", "Saved: 3 rows")]
+    [TestCase("The label `Sort A→Z` gets displayed in the toolbar.", "Sort A→Z")]
+    [TestCase("`Saved` shows every time the user saves.", "Saved")]
+    [TestCase("`Saved` displays each time a sheet is stored.", "Saved")]
+    [TestCase("`Saved` shows all the time.", "Saved")]
+    [TestCase("The `Saved` message the user sees is shown in the footer.", "Saved")]
+    [TestCase("The `Saved` label the toolbar has is displayed in bold.", "Saved")]
+    public void AStringThatIsWhatIsShown_IsStillGated(string text, string expected)
+        => ExactStrings.ToShow(text).Should().Equal(expected);
+
+    [Test]
+    public void TheGridcalcTicket_AsksForTheFormulaText_NotTheCommand()
+    {
+        const string ticket = "# GRID-112: Sort for lists, plus two bugs users reported\n\n## Bugs reported (symptoms from support)\n1. \"My totals sometimes show an old number, or 0, right after I change a value. Clicking around or reloading sometimes fixes it and sometimes doesn't, and `npm run calc` on the exported file can show yet another number.\" Seen most on sheets where people built the list bottom-up or put the total above the list.\n2. \"When I delete the last item of a list, the total under it turns into #CYCLE!. Deleting an item in the middle is fine.\" Same with deleting the last column of a range.\n\n## Constraints\n- Follow CONTRIBUTING.md and SPEC.md. No third-party packages, no build step, npm scripts unchanged.\n- The page and `npm run calc` must keep showing the same value for the same sheet.\n- One Undo puts the sheet back exactly as it was (formulas included); Redo sorts again; the sorted sheet survives a reload and `npm run calc` agrees with the page.\n";
+        ExactStrings.ToShow(ticket).Should().NotContain("npm run calc");
+        ExactStrings.ToShow("Given A1:A5 hold numbers and A7 holds \"=SUM(A1:A5)\", when the user deletes row 5, then the total formula (now in A6) reads \"=SUM(A1:A4)\", shows the sum of the remaining cells and does not show #CYCLE!.")
+            .Should().Equal("=SUM(A1:A4)");
+    }
+
     [Test]
     public void OnlyTheStringInTheShowingClause_IsGated()
         => ExactStrings.ToShow("The old page said `Booked`, now it must show `Moved to 10:00`.")

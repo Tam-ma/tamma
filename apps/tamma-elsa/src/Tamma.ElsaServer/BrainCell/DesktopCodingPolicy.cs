@@ -392,6 +392,22 @@ public static partial class DesktopCodingPolicy
         return c.FailReason is FailAssertion or FailMissingCode ? RedVerdict.Accepted : RedVerdict.WrongReason;
     }
 
+    /// <summary>
+    /// The red receipt a revision run moves on with although a first run is sent back for it: no
+    /// new tests, or new tests that all already pass. Only on a real run (a test report, counts
+    /// that fit, a hash of the tests to keep) that failed for no wrong reason; null otherwise.
+    /// </summary>
+    public static CodingReceipt? RevisionMovesOn(StepReceipt? receipt)
+    {
+        var c = receipt?.Coding;
+        if (c?.TestsWritten is not { } written || c.TestsFailed is not { } failed
+            || written < 0 || failed < 0 || failed > written || c.RedTestsSha256 is null
+            || c.FailReason is not (FailAssertion or FailMissingCode)
+            || !receipt!.Documents.Any(d => d.Kind == DocumentKind.TestReport && d.ByteLen > 0))
+            return null;
+        return written == 0 || failed < written ? c : null;
+    }
+
     // ── What the current stage hands out ────────────────────────────────
 
     public static bool IsDebugFanOut(DesktopCodingState s) => s.Stage == Debug && s.PendingWait is null && !s.IsTerminal;
@@ -585,8 +601,16 @@ public static partial class DesktopCodingPolicy
                 return s.RedTestsSha256 is null ? Go(next, Red) : Go(next, Green) with { IsRevision = true };
 
             case Red:
-                if (s.IsRevisionRun && receipt?.Coding?.TestsWritten == 0)
-                    return Go(next with { RedTestsSha256 = receipt.Coding.RedTestsSha256 }, Green);
+                // A revision may add no tests, or tests that already pass (a done check that asks
+                // for a test of what the code already shows), but only on a real run that failed
+                // for no wrong reason, with a hash of the tests it keeps (port of tamma-desktop #627).
+                if (s.IsRevisionRun && RevisionMovesOn(receipt) is { } kept)
+                    return Go(next with
+                    {
+                        RedTestsSha256 = kept.RedTestsSha256,
+                        TestsWritten = kept.TestsWritten!.Value,
+                        RedTestsFailed = kept.TestsFailed!.Value,
+                    }, Green);
                 switch (JudgeRed(receipt))
                 {
                     case RedVerdict.Accepted:
