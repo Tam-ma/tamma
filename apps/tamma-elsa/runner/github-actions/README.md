@@ -471,7 +471,7 @@ never reads test sources.
 | `package.json` with jest | `npx --no-install jest --ci --json` | `jest-json` |
 | `go.mod` | `go test -json ./...` | `go-json` |
 | `Cargo.toml` | `cargo nextest run --message-format libtest-json` when nextest is installed, else `cargo test` | `libtest-json` / `lines` |
-| `pytest.ini`, `conftest.py`, or pytest in `pyproject.toml` / `setup.cfg` / `tox.ini` | `python3 -m pytest --junitxml` | `junit-xml` |
+| `pytest.ini`, `conftest.py`, or pytest in `pyproject.toml` / `setup.cfg` / `tox.ini` | `python3 -B -m pytest --junitxml` | `junit-xml` |
 | `*.sln`, `*.slnx` or `*.csproj` at the root | `dotnet test --logger trx` | `trx` |
 
 A repository can name its own command in `.tamma/config.json`:
@@ -491,8 +491,14 @@ is read, the phase is `source: "none"` with a `reason` (`no_test_command`,
 `nothing_readable`), and it never counts as a pass.
 
 The tests run without the agent keys: every environment variable whose name
-says it is a secret is removed first. A run is limited to
-`TAMMA_TEST_TIMEOUT_SECONDS` (default 900). Measuring never fails a run.
+says it is a secret is removed first. A run is limited to the repository
+variable `TAMMA_TEST_TIMEOUT_SECONDS` (default 900); a run that ignores the
+stop signal is killed 10 seconds later. Measuring never fails a run.
+
+Results are counted by each test's full name, and a retried test counts once,
+by its last result. A `package.json` without vitest or jest does not stop the
+other checks. A TRX data-driven test counts its rows, and a test that could
+not run counts as failed.
 
 Each phase becomes one entry of `result.json` `tests`: `phase`, `source`,
 `format`, `exit_code`, `timed_out`, `counts`, at most 100 names of at most 200

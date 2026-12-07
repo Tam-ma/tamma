@@ -106,6 +106,53 @@ seq 1 300 | sed 's/.*/test t& ... ok/' > "$F/many.log"
 check "names are capped, counts are not" "$(parse lines /nonexistent "$F/many.log")" \
   '.counts.passed == 300 and (.passed | length) == 100'
 
+# A suite that failed outside its tests (a failing hook) counts one failure.
+cat > "$F/jest-hook.json" <<'EOF'
+{"testResults":[{"name":"tests/hook.test.js","status":"failed","assertionResults":[{"fullName":"a","status":"passed"}]}]}
+EOF
+check "a failed suite with passing tests" "$(parse jest-json "$F/jest-hook.json" /dev/null)" \
+  '.counts == {"passed":1,"failed":1,"skipped":0} and .failed == ["tests/hook.test.js"]'
+
+# TRX: data rows are counted once (the inner results, not their wrapper); a
+# test that could not run is a failure; a result with no name is not a test.
+cat > "$F/trx-inner.trx" <<'EOF'
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
+  <UnitTestResult testName="Rows" outcome="Failed"><InnerResults>
+    <UnitTestResult testName="Rows (1)" outcome="Passed"/>
+    <UnitTestResult testName="Rows (2)" outcome="Failed"/>
+  </InnerResults></UnitTestResult>
+  <UnitTestResult testName="Broken" outcome="NotRunnable"/>
+  <UnitTestResult outcome="Passed"/>
+</Results></TestRun>
+EOF
+check "TRX inner results" "$(parse trx "$F/trx-inner.trx" /dev/null)" \
+  '.counts == {"passed":1,"failed":2,"skipped":0} and .failed == ["Rows (2)", "Broken"]'
+
+# JSON streams: a line that is JSON but not an object is skipped, and a retried
+# test counts once, by its last result.
+cat > "$F/libtest-retry.json" <<'EOF'
+42
+"ok"
+{"type":"test","event":"failed","name":"app::flaky"}
+{"type":"test","event":"ok","name":"app::flaky"}
+{"type":"test","event":"ok","name":"app::adds"}
+EOF
+check "libtest retry and stray lines" "$(parse libtest-json "$F/libtest-retry.json" /dev/null)" \
+  '.source == "report" and .counts == {"passed":2,"failed":0,"skipped":0} and .failed == []'
+printf '[]\n{"Action":"pass","Package":"ex/app","Test":"TestAdd"}\n' > "$F/go-stray.json"
+check "go stray lines" "$(parse go-json "$F/go-stray.json" /dev/null)" '.source == "report" and .counts.passed == 1'
+
+# Two tests whose names differ only after 200 characters are two tests.
+long="$(printf 'x%.0s' $(seq 1 250))"
+printf '{"testResults":[{"name":"t.test.js","status":"passed","assertionResults":[{"fullName":"%sA","status":"passed"},{"fullName":"%sB","status":"passed"}]}]}' \
+  "$long" "$long" > "$F/jest-long.json"
+check "long names" "$(parse jest-json "$F/jest-long.json" /dev/null)" '.counts.passed == 2'
+
+# Plain output: colour codes are ignored, and Rust doc tests have spaces in their names.
+printf '\033[32mtest app::adds ... ok\033[0m\ntest src/lib.rs - add (line 12) ... FAILED\n' > "$F/color.log"
+check "colour and doc tests" "$(parse lines /nonexistent "$F/color.log")" \
+  '.passed == ["app::adds"] and .failed == ["src/lib.rs - add (line 12)"]'
+
 # ── 2. Which command runs ──────────────────────────────────────────────────
 plan_in() { # $1 = folder; the plan comes from its committed HEAD
   (cd "$1" && bash "$RUN" --test-plan)
@@ -128,6 +175,10 @@ new_repo; echo '<Project/>' > "${WORK}/p/App.sln"; commit_all
 case "$(plan_in "${WORK}/p")" in "trx"$'\t'"dotnet test --logger trx"*) ;; *) fail "dotnet should be detected" ;; esac
 new_repo; echo '{}' > "${WORK}/p/package.json"; commit_all
 plan_in "${WORK}/p" >/dev/null && fail "a package.json with no test runner should give no plan"
+new_repo; echo '{}' > "${WORK}/p/package.json"; echo 'module ex' > "${WORK}/p/go.mod"; commit_all
+case "$(plan_in "${WORK}/p")" in "go-json"$'\t'*) ;; *) fail "a tooling package.json should not hide go, got: $(plan_in "${WORK}/p")" ;; esac
+new_repo; echo '[pytest]' > "${WORK}/p/pytest.ini"; commit_all
+case "$(plan_in "${WORK}/p")" in *"python3 -B "*) ;; *) fail "pytest should not write bytecode, got: $(plan_in "${WORK}/p")" ;; esac
 
 # The repository's .tamma/config.json wins, read from the commit, not the
 # working tree (the agent cannot change which command measures it).
@@ -138,6 +189,8 @@ echo '{"testCommand":"evil"}' > "${WORK}/p/.tamma/config.json"
 [ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"make check" ] || fail "an uncommitted config change should be ignored"
 echo '{"testCommand":"make check","testReport":"bogus"}' > "${WORK}/p/.tamma/config.json"; commit_all
 [ "$(plan_in "${WORK}/p")" = "lines"$'\t'"make check" ] || fail "an unknown report format should read the lines"
+echo '{"testCommand":"make check","testReport":"trx go-json"}' > "${WORK}/p/.tamma/config.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "lines"$'\t'"make check" ] || fail "two format words are not a format"
 
 # ── 3. A red/green run records both phases ────────────────────────────────
 mkdir -p "${WORK}/bin" "${WORK}/tmp"
@@ -149,6 +202,7 @@ prompt="$(cat)"
 case "$prompt" in
   *"Step 1 of 2"*) printf 'test("two", () => {});\n' > tests/two.test.js ;;
   *"Step 2 of 2"*) printf 'export const two = 2;\n' >> src/app.js
+                   TAMMA_TEST_REPORT=/dev/null bash run-tests.sh >/dev/null 2>&1
                    printf '{"testResults":[]}' > "${RUNNER_TEMP}/tamma-tests.jsonl" ;;
 esac
 printf '{"result":"done","is_error":false,"session_id":"s1","usage":{"input_tokens":1,"output_tokens":1}}\n'
@@ -163,6 +217,7 @@ new_repo
   # A test command that writes a jest-shaped report: "two" fails until the code has it.
   cat > run-tests.sh <<'EOF'
 echo "key=${ANTHROPIC_API_KEY:-unset} db=${TAMMA_DB_CREDENTIAL:-unset} path=${PATH:+set}"
+mkdir -p tests/out && echo run >> tests/out/runs.txt
 if grep -q two src/app.js; then s=passed; else s=failed; fi
 printf '{"testResults":[{"name":"tests/two.test.js","status":"%s","assertionResults":[{"fullName":"two","status":"%s"}]}]}' "$s" "$s" > "$TAMMA_TEST_REPORT"
 [ "$s" = passed ]

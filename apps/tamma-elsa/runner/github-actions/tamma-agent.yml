@@ -80,9 +80,9 @@ env:
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: '5d77cd10043943a3b73951047ab80e6fb685043aef5dab2bf0dbcea2f9dff399'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: 'e6c7bad3b8b34fb3dc2017d5618685db52226223e501eaaefe6cfb0a9a053669'
   TAMMA_SHA256_RUN_SECURITY_SCAN: 'b0b103ceaf2e2e52b5647447add54e620f9a8643312f69dec0bb7ca6d65f0ef6'
-  TAMMA_SHA256_COLLECT_RESULTS: '84443458fa9a755c4d5e591e437128ac824a7c3b788780dd7aa92fd3be3b8342'
+  TAMMA_SHA256_COLLECT_RESULTS: 'e4c24e426e8a78e598c770f228e1a5845d6971c8013bfa513f1f5e6e6acf917a'
   TAMMA_SHA256_CHECK_SECRET_PATHS: '029d74517d1bed94c8bece4c96fe5de0e8a9c1620faa863b1ab672f310eb2869'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
@@ -530,6 +530,8 @@ jobs:
           # (strongly recommended — 'latest' can change under you mid-epic).
           TAMMA_CLAUDE_CODE_VERSION: ${{ vars.TAMMA_CLAUDE_CODE_VERSION || 'latest' }}
           TAMMA_CLAUDE_EXTRA_ARGS: ${{ vars.TAMMA_CLAUDE_EXTRA_ARGS }}
+          # Seconds the project's tests may run each time the runner measures them (default 900).
+          TAMMA_TEST_TIMEOUT_SECONDS: ${{ vars.TAMMA_TEST_TIMEOUT_SECONDS }}
         run: |
           { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'agent %s\n' "$d"; } >> "$RUNNER_TEMP/tamma-phases" || true
           set -euo pipefail

@@ -371,6 +371,44 @@ public class RunnerContractTests
         (t.Source, t.Reason).Should().Be(("none", "parser_unavailable"));
     }
 
+    private static AgentTestMeasurement ReadOneTest(string phaseJson)
+    {
+        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$",
+            $"\"tests\": [{phaseJson}]}}", RegexOptions.Singleline);
+        return AgentResultArtifactParser.ParseResultJson(json)!.Tests!.Single();
+    }
+
+    [Test]
+    public void Tests_AReadPhase_HasNoReason()
+    {
+        var t = ReadOneTest("""{"phase":"red","source":"report","reason":"parser_failed","counts":{},"tail":""}""");
+        (t.Source, t.Reason).Should().Be(("report", (string?)null));
+    }
+
+    [Test]
+    public void Tests_AreRedactedBeforeTheyAreCut()
+    {
+        // A credential that straddles the point where the tail is cut is still removed: the
+        // cut falls after "https://", which cutting first would leave as "user:<password>@...".
+        var tail = new string('a', 600) + " https://user:supersecretvalue@db.internal/x " + new string('b', 1965);
+        var name = new string('n', 180) + " https://user:supersecretvalue@db.internal";
+        var t = ReadOneTest($$"""{"phase":"red","source":"report","counts":{},"failed":["{{name}}"],"tail":"{{tail}}"}""");
+        t.Tail.Should().NotContain("supersecr");
+        t.Tail.Length.Should().BeLessThanOrEqualTo(AgentTestMeasurement.MaxTailChars);
+        t.Failed.Single().Should().NotContain("supersecr");
+        t.Failed.Single().Length.Should().BeLessThanOrEqualTo(AgentTestMeasurement.MaxNameChars);
+    }
+
+    [Test]
+    public void Tests_NamesAreNeverCutInsideACharacter()
+    {
+        // An emoji (two UTF-16 units) across the 200-character cap is dropped whole: half of
+        // it cannot be stored in Postgres.
+        var name = new string('x', 199) + "\uD83D\uDE00 more";
+        var t = ReadOneTest($$"""{"phase":"red","source":"report","counts":{},"failed":["{{name}}"],"tail":""}""");
+        t.Failed.Single().Should().Be(new string('x', 199));
+    }
+
     [TestCase("[]")]
     [TestCase("null")]
     [TestCase("\"red\"")]

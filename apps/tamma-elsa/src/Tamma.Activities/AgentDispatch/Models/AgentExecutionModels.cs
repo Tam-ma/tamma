@@ -266,13 +266,6 @@ public sealed record AgentTestMeasurement(
     public const int MaxPhases = 3;
 }
 
-/// <summary>The event a measured test phase is recorded as (one per phase, tagged like the run's wait events).</summary>
-public static class AgentRunTestEventTypes
-{
-    /// <summary>The runner measured the project's tests for one phase of a coding run (<c>data.phase</c>).</summary>
-    public const string Measured = "AGENT_RUN.TESTS.MEASURED";
-}
-
 /// <summary>
 /// One runner phase and how long it took (result.json <c>phases</c>, runner 1.11.0+). The
 /// phases are <see cref="Names"/>, in that order; a skipped step has no entry. The agent runs
