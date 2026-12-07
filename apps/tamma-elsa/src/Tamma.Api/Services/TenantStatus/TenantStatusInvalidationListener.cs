@@ -336,14 +336,37 @@ public sealed class TenantStatusInvalidationListener : BackgroundService
         // already-started evictions a bounded budget to complete after
         // cancellation propagates.
         var evictionToken = _stoppingToken;
+        if (evictionToken.IsCancellationRequested)
+        {
+            // Shutdown already signalled: no new eviction (Task.Run skipped it too).
+            _logger.LogDebug(
+                "Skipped resolver eviction for {TenantId}: the listener is stopping", tenantId);
+            return;
+        }
 
         // The eviction is tracked BEFORE it starts, so neither StopAsync's drain nor the
         // in-flight gauge can miss one that is already running (Task.Run used to start it
         // first and track it after, a window the drain could fall into). It is created
-        // cold, tracked, then started; a shutdown already signalled still reaches
-        // RunEvictionAsync through its token, which handles cancellation itself.
-        var cold = new Task<Task>(() => RunEvictionAsync(tenantId, evictionToken));
+        // cold, its self-removal is attached, it is tracked, then started.
+        var cold = new Task<Task>(
+            () => RunEvictionAsync(tenantId, evictionToken),
+            TaskCreationOptions.DenyChildAttach);
         var evictionTask = cold.Unwrap();
+
+        // Self-cleaning: when the task completes, evict ourselves from
+        // the tracker so a long-running listener doesn't accumulate
+        // completed-task references in memory between shutdowns.
+        // TryRemove (KeyValuePair) only removes if the slot still
+        // points at the task we just registered — protects against
+        // racing NOTIFYs that re-bind the slot to a fresher task.
+        // Attached before the task is tracked, so a drain that snapshots
+        // the tracker always waits behind it.
+        _ = evictionTask.ContinueWith(
+            t => _inFlightEvictions.TryRemove(
+                new KeyValuePair<Guid, Task>(tenantId, t)),
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
 
         // Stash the task in the in-flight tracker. Concurrent NOTIFYs
         // for the same tenant collapse into one slot — the prior task
@@ -352,20 +375,17 @@ public sealed class TenantStatusInvalidationListener : BackgroundService
         // pending task is the one StopAsync will await on.
         _inFlightEvictions[tenantId] = evictionTask;
 
-        // Self-cleaning: when the task completes, evict ourselves from
-        // the tracker so a long-running listener doesn't accumulate
-        // completed-task references in memory between shutdowns.
-        // TryRemove (KeyValuePair) only removes if the slot still
-        // points at the task we just registered — protects against
-        // racing NOTIFYs that re-bind the slot to a fresher task.
-        _ = evictionTask.ContinueWith(
-            t => _inFlightEvictions.TryRemove(
-                new KeyValuePair<Guid, Task>(tenantId, t)),
-            CancellationToken.None,
-            TaskContinuationOptions.ExecuteSynchronously,
-            TaskScheduler.Default);
-
-        cold.Start(TaskScheduler.Default);
+        try
+        {
+            cold.Start(TaskScheduler.Default);
+        }
+        catch (Exception ex)
+        {
+            // Never leave a task that will not run in the tracker: the drain would wait on it.
+            _inFlightEvictions.TryRemove(new KeyValuePair<Guid, Task>(tenantId, evictionTask));
+            _logger.LogWarning(ex, "Failed to start resolver eviction for {TenantId}", tenantId);
+            return;
+        }
 
         _applied.Add(1);
 

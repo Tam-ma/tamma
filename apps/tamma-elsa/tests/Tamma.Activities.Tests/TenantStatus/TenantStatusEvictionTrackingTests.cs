@@ -40,11 +40,15 @@ public class TenantStatusEvictionTrackingTests
             {
                 var done = resolver.Next();
                 listener.ApplyNotification(PostgresTenantStatusInvalidationBus.ChannelName, Guid.NewGuid().ToString());
-                (await Task.WhenAny(done, Task.Delay(TimeSpan.FromSeconds(5)))).Should().BeSameAs(done);
+                await done.WaitAsync(TimeSpan.FromSeconds(5));
             }
 
             resolver.Untracked.Should().Be(0,
                 $"of {Notifications} evictions, each was in the in-flight tracker when it started");
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (listener.InFlightEvictionCount > 0 && DateTime.UtcNow < deadline)
+                await Task.Delay(10);
+            listener.InFlightEvictionCount.Should().Be(0, "every finished eviction removes itself from the tracker");
         }
         finally
         {

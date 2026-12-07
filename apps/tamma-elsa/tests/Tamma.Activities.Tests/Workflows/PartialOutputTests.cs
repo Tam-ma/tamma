@@ -23,9 +23,16 @@ namespace Tamma.Activities.Tests.Workflows;
 [Category(ElsaRuntimeHarness.Category)]
 public class PartialOutputTests
 {
+    /// <summary>Holds the run between its two outputs until the test has read it.</summary>
+    private static TaskCompletionSource _firstWritten = new();
+    private static TaskCompletionSource _proceed = new();
+
     [Test]
     public async Task A_running_instance_shows_its_outputs_half_written_and_a_finished_one_shows_them_all()
     {
+        _firstWritten = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        _proceed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
         var services = new ServiceCollection();
         services.AddLogging();
         services.AddElsa(elsa => elsa.AddWorkflow<TwoOutputsWorkflow>());
@@ -40,19 +47,21 @@ public class PartialOutputTests
         });
         var run = Task.Run(() => client.RunInstanceAsync(new RunWorkflowInstanceRequest()));
 
-        // The run pauses between its two outputs; the reader polls meanwhile.
-        var reader = await runtime.CreateClientAsync(client.WorkflowInstanceId);
-        var halfWritten = false;
-        while (!run.IsCompleted)
+        try
         {
-            var state = await reader.ExportStateAsync();
-            halfWritten |= state.Status == WorkflowStatus.Running
-                           && state.Output.ContainsKey("first") && !state.Output.ContainsKey("second");
-            await Task.Delay(20);
-        }
-        await run;
-        halfWritten.Should().BeTrue("a running instance's exported output holds only what is written so far");
+            await _firstWritten.Task.WaitAsync(TimeSpan.FromSeconds(20));
 
+            var state = await (await runtime.CreateClientAsync(client.WorkflowInstanceId)).ExportStateAsync();
+            state.Status.Should().Be(WorkflowStatus.Running);
+            state.Output.Keys.Should().BeEquivalentTo(new[] { "first" },
+                "a running instance's exported output holds only what is written so far");
+        }
+        finally
+        {
+            _proceed.TrySetResult();
+        }
+
+        await run;
         var finished = await ElsaRuntimeHarness.WaitForFinishedAsync(provider, client.WorkflowInstanceId);
         finished.Output.Keys.Should().BeEquivalentTo(new[] { "first", "second" },
             "once Finished, every output is written");
@@ -70,7 +79,11 @@ public class PartialOutputTests
                 Activities =
                 {
                     new SetOutput { OutputName = new("first"), OutputValue = new(_ => (object)"1") },
-                    new Inline(() => Thread.Sleep(600)),
+                    new Inline(async _ =>
+                    {
+                        _firstWritten.TrySetResult();
+                        await _proceed.Task.WaitAsync(TimeSpan.FromSeconds(20));
+                    }),
                     new SetOutput { OutputName = new("second"), OutputValue = new(_ => (object)"2") },
                 },
             };
