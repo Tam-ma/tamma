@@ -22,7 +22,11 @@
   "workers_dev": true,
   "preview_urls": true,
 
+  // No per-request invocation logs: they would hold visitors' IP-derived data.
   "observability": {
-    "enabled": true
+    "enabled": true,
+    "logs": {
+      "invocation_logs": false
+    }
   }
 }

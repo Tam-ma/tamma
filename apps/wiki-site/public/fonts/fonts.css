@@ -1,0 +1,18 @@
+/* Self-hosted fonts (SIL Open Font License 1.1; see LICENSE-*.txt).
+   Served from our own domain so visitors' IP addresses are not sent to Google. */
+@font-face {
+  font-family: 'Space Grotesk';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 300 700;
+  src: url('/fonts/space-grotesk-latin-wght-normal.woff2') format('woff2-variations'),
+       url('/fonts/space-grotesk-latin-wght-normal.woff2') format('woff2');
+}
+@font-face {
+  font-family: 'JetBrains Mono';
+  font-style: normal;
+  font-display: swap;
+  font-weight: 100 800;
+  src: url('/fonts/jetbrains-mono-latin-wght-normal.woff2') format('woff2-variations'),
+       url('/fonts/jetbrains-mono-latin-wght-normal.woff2') format('woff2');
+}
