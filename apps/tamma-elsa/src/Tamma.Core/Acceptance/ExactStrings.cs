@@ -104,7 +104,9 @@ public static class ExactStrings
             // marks nothing about `npm run calc` (port of tamma-desktop #627).
             var semi = before.LastIndexOf(';');
             var markedBefore = Exactly.IsMatch(semi < 0 ? before : before[(semi + 1)..]);
-            var markedAfter = Exactly.Match(after.TrimStart()) is { Success: true, Index: 0 };
+            // "\"Saved\", exactly." and "\"OK\" (verbatim)": punctuation may come between.
+            var semiAfter = after.IndexOf(';');
+            var markedAfter = Exactly.Match((semiAfter < 0 ? after : after[..semiAfter]).TrimStart(AfterQuote)) is { Success: true, Index: 0 };
             // An output word after the string asks for it, unless the string is what shows
             // something else: "`npm run calc` must keep showing the same value".
             var afterWords = Words(afterClause);
@@ -321,7 +323,11 @@ public static class ExactStrings
         return outcomes;
     }
 
-    private static readonly Regex Word = new(@"[\p{L}\p{N}']+", RegexOptions.CultureInvariant);
+    // A quoted string after the output word stays a word (its placeholder), so "`npm run calc`
+    // prints \"42\"" sees that the command prints something else.
+    private static readonly Regex Word = new(@"[\p{L}\p{N}']+|\u0001", RegexOptions.CultureInvariant);
+
+    private static readonly char[] AfterQuote = { ' ', '\t', ',', '(', '[', ':', '-', '\u2013', '\u2014' };
 
     private static IReadOnlyList<string> Words(string text)
         => Word.Matches(text).Select(w => w.Value.ToLowerInvariant()).ToList();
@@ -387,7 +393,7 @@ public static class ExactStrings
         var when = at + 1 < after.Count && Every.Contains(after[at + 1])
             && after.Skip(at + 2).Take(2).Any(Time.Contains);
         return !passive && !when && at + 1 < after.Count
-            && (Object.Contains(after[at + 1]) || char.IsAsciiDigit(after[at + 1][0]));
+            && (Object.Contains(after[at + 1]) || char.IsAsciiDigit(after[at + 1][0]) || after[at + 1] == "\u0001");
     }
 
     // A negation in the three words before the verb (or the clause's end) rules it out.

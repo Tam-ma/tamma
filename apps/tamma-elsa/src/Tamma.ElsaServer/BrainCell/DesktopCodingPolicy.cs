@@ -379,14 +379,17 @@ public static partial class DesktopCodingPolicy
     /// <summary>
     /// Red counts only when the tests were run and every new test failed for the right reason.
     /// The failing count comes from the run's output (a test report document is required) and
-    /// must equal the count written — a generated-test count is never taken as failures.
+    /// must equal the count written — a generated-test count is never taken as failures. As in
+    /// Desktop's <c>red_verdict</c>: a run that cannot be read, then a reason other than a
+    /// failing assertion or missing code, then the counts.
     /// </summary>
     public static RedVerdict JudgeRed(StepReceipt? receipt)
     {
         var c = receipt?.Coding;
-        if (c?.TestsWritten is not { } written || c.TestsFailed is not { } failed
-            || written <= 0 || failed > written || c.RedTestsSha256 is null
-            || !receipt!.Documents.Any(d => d.Kind == DocumentKind.TestReport && d.ByteLen > 0))
+        if (c?.TestsWritten is null || c.TestsFailed is null) return RedVerdict.NoRunEvidence;
+        if (c.FailReason is not (FailAssertion or FailMissingCode)) return RedVerdict.WrongReason;
+        var (written, failed) = (c.TestsWritten.Value, c.TestsFailed.Value);
+        if (written <= 0 || failed > written || c.RedTestsSha256 is null || !HasTestReport(receipt))
             return RedVerdict.NoRunEvidence;
         if (failed < written) return RedVerdict.AlreadyPassing;
         return c.FailReason is FailAssertion or FailMissingCode ? RedVerdict.Accepted : RedVerdict.WrongReason;
@@ -403,10 +406,13 @@ public static partial class DesktopCodingPolicy
         if (c?.TestsWritten is not { } written || c.TestsFailed is not { } failed
             || written < 0 || failed < 0 || failed > written || c.RedTestsSha256 is null
             || c.FailReason is not (FailAssertion or FailMissingCode)
-            || !receipt!.Documents.Any(d => d.Kind == DocumentKind.TestReport && d.ByteLen > 0))
+            || !HasTestReport(receipt))
             return null;
         return written == 0 || failed < written ? c : null;
     }
+
+    private static bool HasTestReport(StepReceipt? receipt)
+        => receipt?.Documents?.Any(d => d.Kind == DocumentKind.TestReport && d.ByteLen > 0) == true;
 
     // ── What the current stage hands out ────────────────────────────────
 

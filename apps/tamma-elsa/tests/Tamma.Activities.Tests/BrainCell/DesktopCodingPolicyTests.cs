@@ -330,6 +330,35 @@ public class DesktopCodingPolicyTests
         P.Advance(s, W.OutcomeSucceeded, RedOk(written: 0, reason: reason)).Stage.Should().Be(P.Red);
     }
 
+    // Review of the #627 port: as in Desktop's red_verdict, the reason is judged before the
+    // counts, so a run that failed for the wrong reason is sent back as that, on any run.
+    [TestCase(0, 0, P.FailTestError, true)]
+    [TestCase(6, 0, P.FailTestError, true)]
+    [TestCase(6, 0, P.FailEnvironment, false)]
+    [TestCase(6, 6, P.FailTestError, false)]
+    public void A_wrong_reason_is_judged_before_the_counts(int written, int failed, string reason, bool revision)
+    {
+        var s = Walk(Start(labels: revision ? new[] { P.RevisionLabel } : Array.Empty<string>()), (Design, Ok(Design)));
+        var receipt = BrainCellWire.Deserialize<StepReceipt>(RedOk(written: written, failed: failed, reason: reason));
+        P.JudgeRed(receipt).Should().Be(P.RedVerdict.WrongReason);
+        s = P.Advance(s, W.OutcomeSucceeded, RedOk(written: written, failed: failed, reason: reason));
+        s.Stage.Should().Be(P.Red);
+        s.RedRewrites.Should().Be(1);
+    }
+
+    [Test]
+    public void A_receipt_without_documents_is_no_run()
+    {
+        var receipt = new StepReceipt
+        {
+            Status = ReceiptStatus.Succeeded,
+            Documents = null!,
+            Coding = new CodingReceipt { TestsWritten = 0, TestsFailed = 0, FailReason = P.FailAssertion, RedTestsSha256 = new string('a', 64) },
+        };
+        P.RevisionMovesOn(receipt).Should().BeNull();
+        P.JudgeRed(receipt).Should().Be(P.RedVerdict.NoRunEvidence);
+    }
+
     [Test]
     public void A_revision_without_tests_needs_a_run_and_a_hash_of_the_tests_it_keeps()
     {

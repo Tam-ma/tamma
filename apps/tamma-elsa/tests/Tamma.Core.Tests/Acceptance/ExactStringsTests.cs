@@ -60,6 +60,23 @@ public class ExactStringsTests
     public void AStringThatIsWhatIsShown_IsStillGated(string text, string expected)
         => ExactStrings.ToShow(text).Should().Equal(expected);
 
+    // Review of the #627 port: a quoted string after the output word is what is shown, so the
+    // command, route or cell before it is not.
+    [TestCase("`npm run calc` prints \"42\".", "42")]
+    [TestCase("`npm run calc` prints \"42\" to stdout.", "42")]
+    [TestCase("`npm run calc` shows \"the same value\".", "the same value")]
+    [TestCase("`GET /health` returns `{\"ok\":true}`.", "{\"ok\":true}")]
+    [TestCase("Cell `A6` reads \"=SUM(A1:A4)\".", "=SUM(A1:A4)")]
+    public void TheStringAfterTheOutputWord_IsTheOneShown(string text, string expected)
+        => ExactStrings.ToShow(text).Should().Equal(expected);
+
+    // "exactly" right after the string marks it, past a comma or a bracket.
+    [TestCase("The cell must hold \"=SUM(A1:A4)\", verbatim.", "=SUM(A1:A4)")]
+    [TestCase("The status must be \"Saved\", exactly.", "Saved")]
+    [TestCase("The value must match \"OK\" (verbatim).", "OK")]
+    public void ExactlyAfterTheString_PastPunctuation_MarksIt(string text, string expected)
+        => ExactStrings.ToShow(text).Should().Equal(expected);
+
     [Test]
     public void TheGridcalcTicket_AsksForTheFormulaText_NotTheCommand()
     {
