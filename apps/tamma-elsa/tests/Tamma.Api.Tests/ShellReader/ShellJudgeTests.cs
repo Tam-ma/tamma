@@ -28,7 +28,7 @@ public sealed class ShellJudgeTests
         public ShellJudgeVerdict Verdict { get; set; } = new("allowed", "fs.read", 30, new[] { new ShellJudgedAction(1, "fs.read", 30) });
         public bool IsConfigured => true;
 
-        public Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default) =>
+        public Task<ShellReading> ReadAsync(string command, ShellReadContext context, int? dial = null, CancellationToken ct = default) =>
             throw new NotSupportedException();
 
         public Task<ShellJudgePrompt> JudgePromptAsync(string command, ShellReadContext context, int dial, CancellationToken ct = default) =>
@@ -209,6 +209,16 @@ public sealed class ShellJudgeTests
         var j = ShellJudge.UnderPolicy(Allowed(("fs.read", 30)), gate, shell, 70);
 
         j.Should().BeEquivalentTo(new { Allowed = false, Outcome = "escalated" });
+    }
+
+    [Test]
+    public void AnAllowWithNoDecidingAction_IsAlwaysAsk_EvenWhereTheTenantLoweredShellOpaque()
+    {
+        var gate = Gate(new Dictionary<string, int> { ["effect:shell.opaque"] = 5 });
+        var shell = gate.Evaluate("Bash", """{"command":"eval x"}""", 70);
+        var j = new ShellJudgement("allowed", true, true, "p/m", null, 30, new[] { new ShellJudgedAction(1, "fs.read", 30) }, 1);
+
+        ShellJudge.UnderPolicy(j, gate, shell, 70).Should().BeEquivalentTo(new { Allowed = false, Outcome = "escalated" });
     }
 
     [Test]

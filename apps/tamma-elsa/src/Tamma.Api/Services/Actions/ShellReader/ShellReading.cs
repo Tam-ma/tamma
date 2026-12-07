@@ -8,7 +8,7 @@ namespace Tamma.Api.Services.Actions.ShellReader;
 /// (<c>context</c>: <c>cwd</c>, <c>run_root</c>, <c>scratch_root</c>, <c>home_dir</c>). The reader
 /// runs on the API server and never sees the runner's disk, so these paths are all it knows of
 /// the run; a field it does not get is unknown, and the reader then takes the strictest reading.
-/// Each is an absolute POSIX path of at most <see cref="MaxPathChars"/> characters with no
+/// Each is an absolute POSIX path of at most <see cref="MaxPathChars"/> UTF-8 bytes (as the reader counts them) with no
 /// control characters; anything else is dropped.
 /// </summary>
 public sealed record ShellReadContext(string? Cwd, string? RunRoot, string? ScratchRoot, string? HomeDir)
@@ -27,7 +27,7 @@ public sealed record ShellReadContext(string? Cwd, string? RunRoot, string? Scra
     private static string? Path(JsonNode? node)
     {
         if (node is not JsonValue v || !v.TryGetValue<string>(out var s)) return null;
-        if (s.Length is 0 or > MaxPathChars || s[0] != '/') return null;
+        if (s.Length == 0 || System.Text.Encoding.UTF8.GetByteCount(s) > MaxPathChars || s[0] != '/') return null;
         foreach (var c in s)
             if (char.IsControl(c)) return null;
         return s;
@@ -93,7 +93,11 @@ public interface IShellCommandReader
 {
     bool IsConfigured { get; }
 
-    Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default);
+    /// <summary>
+    /// The reading of <paramref name="command"/>. <paramref name="dial"/> is the tenant's dial: the
+    /// reader gives the routing kind of an ask at it (Desktop reads it at 100 when none is sent).
+    /// </summary>
+    Task<ShellReading> ReadAsync(string command, ShellReadContext context, int? dial = null, CancellationToken ct = default);
 
     /// <summary>#587: the judge's prompt for an unclear command at <paramref name="dial"/>, or why a person decides instead.</summary>
     Task<ShellJudgePrompt> JudgePromptAsync(string command, ShellReadContext context, int dial, CancellationToken ct = default) =>
@@ -143,6 +147,6 @@ public sealed class NoShellCommandReader : IShellCommandReader
 
     public bool IsConfigured => false;
 
-    public Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default) =>
+    public Task<ShellReading> ReadAsync(string command, ShellReadContext context, int? dial = null, CancellationToken ct = default) =>
         Task.FromResult(ShellReading.Failed("not_configured"));
 }

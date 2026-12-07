@@ -99,6 +99,84 @@ public sealed class ProcessShellCommandReaderTests
         reader.RunningVersion.Should().Be("1.0.0");
     }
 
+    [TestCase(-1)]
+    [TestCase(101)]
+    public async Task ADialOutsideZeroTo100_IsNeverSent_AndTheCallIsAPersons(int dial)
+    {
+        using var reader = Reader(Script(Answering));
+
+        (await reader.ReadAsync("ls", Run, dial)).Failure.Should().Be("bad_dial");
+        (await reader.JudgePromptAsync("eval x", Run, dial)).ToPerson.Should().Be("bad_dial");
+        (await reader.JudgeReplyAsync("eval x", Run, dial, "r")).Outcome.Should().Be("bad_dial");
+        Starts().Should().Be(0, "nothing was sent");
+    }
+
+    [TestCase(0)]
+    [TestCase(100)]
+    public async Task TheDialsEnds_AreSentAsTheyAre(int dial)
+    {
+        using var reader = Reader(Script(Answering));
+
+        (await reader.ReadAsync("ls", Run, dial)).IsFailed.Should().BeFalse();
+
+        var sent = File.ReadAllLines(_log).Where(l => l.StartsWith('{')).Select(l => JsonNode.Parse(l)!.AsObject()).Single();
+        sent["dial"]!.GetValue<int>().Should().Be(dial);
+    }
+
+    [Test]
+    public async Task ALineThatWouldPassTheReadersLimit_IsNeverSent()
+    {
+        using var reader = Reader(Script(Answering));
+        // Under the command limit, but each quote and newline doubles once written as JSON.
+        var command = new string('"', ProcessShellCommandReader.MaxCommandBytes / 2 + 16);
+
+        var reading = await reader.ReadAsync(command, Run, 70);
+
+        reading.Should().BeEquivalentTo(new { ActionId = "shell.oversize", Level = ShellReading.AlwaysAsk, Failure = (string?)null });
+        (await reader.JudgePromptAsync(command, Run, 70)).ToPerson.Should().Be("too_large");
+        (await reader.JudgeReplyAsync("eval x", Run, 70, new string('"', ProcessShellCommandReader.MaxReplyBytes - 1) + new string('a', 0)))
+            .Outcome.Should().NotBe("reader_bad_answer");
+        (await reader.JudgeReplyAsync(new string('"', 100_000), Run, 70, new string('"', 60_000))).Outcome.Should().Be("too_large");
+        Starts().Should().BeLessThan(2, "no line past the limit was sent, so the reader never restarted");
+    }
+
+    [TestCase("""{"ready":true,"protocol":1}""", "no version")]
+    [TestCase("""{"ready":true,"protocol":1,"reader":"one"}""", "a version that is not semver")]
+    public async Task AReadyLineWithoutASemverVersion_IsABadStart(string ready, string what)
+    {
+        using var reader = Reader(Script($"echo '{ready}'; while read -r line; do :; done"));
+
+        (await reader.ReadAsync("ls", Run)).Failure.Should().Be("bad_start", what);
+    }
+
+    [Test]
+    public async Task AVersionWithBuildMetadata_IsKept()
+    {
+        using var reader = Reader(Script($$"""
+            echo '{"ready":true,"protocol":1,"reader":"1.2.3+git.abc"}'
+            while IFS= read -r line; do
+              id=$(printf '%s' "$line" | sed -E 's/.*"id":"([0-9]+)".*/\1/')
+              echo "{\"id\":\"$id\",\"action_id\":\"fs.read\",\"level\":1,\"parts\":[],\"routing_kind\":null}"
+            done
+            """));
+
+        (await reader.ReadAsync("ls", Run)).IsFailed.Should().BeFalse();
+        reader.RunningVersion.Should().Be("1.2.3+git.abc");
+    }
+
+    [Test]
+    public async Task TheTenantsDial_GoesWithTheRead_SoTheAskIsKindedAtIt()
+    {
+        using var reader = Reader(Script(Answering));
+
+        (await reader.ReadAsync("ls", Run, dial: 75)).IsFailed.Should().BeFalse();
+        (await reader.ReadAsync("ls", Run)).IsFailed.Should().BeFalse();
+
+        var sent = File.ReadAllLines(_log).Where(l => l.StartsWith('{')).Select(l => JsonNode.Parse(l)!.AsObject()).ToList();
+        sent[0]["dial"]!.GetValue<int>().Should().Be(75);
+        sent[1].ContainsKey("dial").Should().BeFalse("with no dial the reader reads at its own 100");
+    }
+
     [Test]
     public async Task TheJudgesPrompt_AndTheEnginesVerdict_ComeFromTheReader()
     {
@@ -143,6 +221,10 @@ public sealed class ProcessShellCommandReaderTests
     [TestCase("""{"id":"1","outcome":"allowed","level":30,"actions":[{"part":0,"action_id":"fs.read","level":30}]}""")]
     [TestCase("""{"id":"1","outcome":"escalated","level":102,"actions":[]}""")]
     [TestCase("""{"id":"2","outcome":"escalated","level":90,"actions":[]}""")]
+    [TestCase("""{"id":"1","outcome":"allowed","level":30,"actions":[{"part":1,"action_id":"fs.read","level":30}]}""")] // no deciding action
+    [TestCase("""{"id":"1","outcome":"allowed","action_id":"shell.opaque","level":101,"actions":[{"part":1,"action_id":"shell.opaque","level":101}]}""")] // past every dial
+    [TestCase("""{"id":"1","outcome":"escalated","level":90}""")] // actions is required
+    [TestCase("""{"id":"1","outcome":"unreadable","level":101,"actions":null}""")]
     public void AJudgeReplyAnswerOutsideTheContract_IsRefused(string line) =>
         ProcessShellCommandReader.ParseJudgeReply(line, "1", out _).Should().BeNull();
 
@@ -150,6 +232,9 @@ public sealed class ProcessShellCommandReaderTests
     [TestCase("""{"id":"1","prompt":"p","to_person":"withheld"}""")]
     [TestCase("""{"id":"1","to_person":"has a space"}""")]
     [TestCase("""{"id":"1"}""")]
+    [TestCase("""{"id":"1","to_person":"unexpected_code"}""")] // not one of the four codes
+    [TestCase("""{"id":"1","prompt":"p","to_person":null}""")]
+    [TestCase("""{"id":"1","to_person":null}""")]
     public void AJudgePromptAnswerOutsideTheContract_IsRefused(string line) =>
         ProcessShellCommandReader.ParseJudgePrompt(line, "1", out _).Should().BeNull();
 
@@ -296,6 +381,10 @@ public sealed class ProcessShellCommandReaderTests
     [TestCase("""{"id":"1","action_id":"fs.read","level":5,"parts":[{"command":"git","subcommand":{"x":1},"action_id":"fs.read","level":5}]}""", "a subcommand that is not text")]
     [TestCase("""{"id":"1","action_id":"fs.read","level":5,"parts":[{"command":"cat","action_id":"fs.read","level":5,"opaque_cause":7}]}""", "a cause that is not text")]
     [TestCase("""{"id":"1","action_id":"fs.read","level":5,"error":{"code":"x"}}""", "an error that is not a code")]
+    [TestCase("""{"id":"1","action_id":"fs.read","level":5}""", "a read answer with no parts or routing kind that is not read_failed")]
+    [TestCase("""{"id":"1","action_id":"fs.read","level":5,"parts":[]}""", "a read answer with no routing kind")]
+    [TestCase("""{"id":"1","action_id":"fs.read","level":5,"routing_kind":null}""", "a read answer with no parts")]
+    [TestCase("""{"id":"","action_id":"fs.read","level":5,"parts":[],"routing_kind":null}""", "an empty id on an answer that is not an error")]
     public void ParseAnswer_RefusesAnythingButTheContract(string line, string what)
     {
         ProcessShellCommandReader.ParseAnswer(line, "1", out var error).Should().BeNull(what);
@@ -311,6 +400,32 @@ public sealed class ProcessShellCommandReaderTests
 
         reading!.RoutingKind.Should().Be("unclear");
         reading.Parts.Single().Should().Be(new ShellReadPart("<unread>", null, "shell.opaque", 101, null, null, "unmodeled_shape"));
+    }
+
+    [Test]
+    public void ParseAnswer_ReadFailed_IsUnknownAt101()
+    {
+        var reading = ProcessShellCommandReader.ParseAnswer("""{"id":"1","action_id":"unknown","level":101}""", "1", out var error);
+
+        error.Should().BeNull();
+        reading.Should().BeEquivalentTo(new { ActionId = "unknown", Level = 101, Parts = Array.Empty<ShellReadPart>(), RoutingKind = (string?)null });
+    }
+
+    [Test]
+    public void AToPersonCode_FromTheContract_IsKept()
+    {
+        foreach (var code in new[] { "not_unclear", "too_large", "withheld", "unseeable_value" })
+            ProcessShellCommandReader.ParseJudgePrompt($$"""{"id":"1","to_person":"{{code}}"}""", "1", out _)!.ToPerson.Should().Be(code);
+    }
+
+    [Test]
+    public void ATooLargeErrorWithTheEmptyId_IsAReaderError_NotABadAnswer()
+    {
+        // The reader never reads the id of a line past 262144 bytes, so its error's id is empty.
+        ProcessShellCommandReader.ParseAnswer("""{"id":"","error":"too_large"}""", "7", out var error).Should().BeNull();
+        error.Should().Be("too_large");
+        ProcessShellCommandReader.ParseJudgePrompt("""{"id":"","error":"too_large"}""", "7", out error).Should().BeNull();
+        error.Should().Be("too_large");
     }
 
     [Test]
@@ -362,11 +477,11 @@ public sealed class ProcessShellCommandReaderTests
             {{Ready}}
             while IFS= read -r line; do
               id=$(printf '%s' "$line" | sed -E 's/.*"id":"([0-9]+)".*/\1/')
-              echo "{\"id\":\"$id\",\"action_id\":\"fs.read\",\"level\":5}"
+              echo "{\"id\":\"$id\",\"action_id\":\"fs.read\",\"level\":5,\"parts\":[],\"routing_kind\":null}"
             done
             """));
         using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
-            await FluentActions.Awaiting(() => reader.ReadAsync("ls", ShellReadContext.None, cts.Token))
+            await FluentActions.Awaiting(() => reader.ReadAsync("ls", ShellReadContext.None, ct: cts.Token))
                 .Should().ThrowAsync<OperationCanceledException>();
 
         var next = await reader.ReadAsync("ls", ShellReadContext.None);

@@ -19,13 +19,14 @@ While no version is pinned, nothing is fetched and the API has no reader. A shel
 The API runs `tamma-shell-reader serve` as one long-lived process. The first shell call starts it; that call's budget starts once the ready line arrives.
 
 - **Lines.** It reads one JSON object per line on stdin and answers one per line on stdout, in order.
-- **Ready line.** At start it writes `{"ready":true,"protocol":1,"reader":"<version>"}`.
+- **Ready line.** At start it writes `{"ready":true,"protocol":1,"reader":"<version>"}`. The version is required, as semver (build metadata included); anything else is `bad_start`.
 - **Environment.** It gets only `PATH` and `LANG`, so no secret of the API reaches it.
-- **Read request.** `{"op":"read","id","tool":"Bash","command","context":{cwd,run_root,scratch_root,home_dir}}`.
-- **Read answer.** `{"id","action_id","level":0-101,"parts":[…],"routing_kind"}`. `parts` holds Desktop's part decisions: program, subcommand, action, level, reason, what raised it, and the opaque cause (`unmodeled_shape`, `dynamic_evaluation` or `unknown_value_picks`). They are names only.
-- **Judge prompt request** (#587). `{"op":"judge_prompt","id","tool":"Bash","command","context","dial"}`. The answer is `{"id","prompt"}`, or `{"id","to_person":"<code>"}` when a person decides with no model call (for example `unseeable_value`, `too_large`, `withheld`, or `not_unclear` at this dial).
-- **Judge reply request** (#587). `{"op":"judge_reply","id","tool":"Bash","command","context","dial","reply"}`, where `reply` is the model's text (at most 64 KB). The answer is `{"id","outcome","action_id","level","actions":[{"part","action_id","level"}]}`. The outcome is `allowed`, `escalated`, `unmapped`, `unseeable_value`, `cannot_map` or `unreadable`. An `allowed` answer must name at least one action, each at or below its level.
-- **Error answer.** `{"id","error":"<code>"}`.
+- **Read request.** `{"op":"read","id","tool":"Bash","command","context":{cwd,run_root,scratch_root,home_dir},"dial"}`. `dial` is the tenant's dial: the reader gives the ask's routing kind at it, so the judge sees the same asks Desktop's Orchestrator would at that dial. Without it the reader reads at 100. A dial outside 0 to 100 is never sent: the call is a person's (`bad_dial`). Paths are absolute, at most 4096 UTF-8 bytes; a longer one is left out.
+- **Read answer.** `{"id","action_id","level":0-101,"parts":[…],"routing_kind"}`, with `parts` and `routing_kind` always present. A read the reader could not give is `{"id","action_id":"unknown","level":101}` only. `parts` holds Desktop's part decisions: program, subcommand, action, level, reason, what raised it, and the opaque cause (`unmodeled_shape`, `dynamic_evaluation` or `unknown_value_picks`). They are names only.
+- **Judge prompt request** (#587). `{"op":"judge_prompt","id","tool":"Bash","command","context","dial"}`. The answer is `{"id","prompt"}`, or `{"id","to_person":"<code>"}` when a person decides with no model call : one of `not_unclear` (at this dial), `too_large`, `withheld` and `unseeable_value`. Exactly one of the two is present.
+- **Judge reply request** (#587). `{"op":"judge_reply","id","tool":"Bash","command","context","dial","reply"}`, where `reply` is the model's text (at most 64 KB). The answer is `{"id","outcome","action_id","level","actions":[{"part","action_id","level"}]}`. The outcome is `allowed`, `escalated`, `unmapped`, `unseeable_value`, `cannot_map` or `unreadable`. `actions` is always present. An `allowed` answer must also name its deciding `action_id`, at a level of at most 100, and at least one action, each at or below that level.
+- **Error answer.** `{"id","error":"<code>"}`, with an empty `id` when the reader could not read the request's (a line past its limit). Either way it is a reader error for that request; the process stays.
+- **Line size.** A request line is at most 262144 bytes, the whole JSON line. A request whose line would be longer is never sent: a read is `shell.oversize`, a judge request `too_large`.
 
 Judge requests have 1 s each (`ShellReader:JudgeBudgetMs`).
 
@@ -61,6 +62,7 @@ Once a reader is pinned, every failure makes the call `shell.opaque` at 101, a p
 | `busy`, `timeout` | the reading took more than 100 ms, queueing included (`busy`: the wait used the budget, so nothing was sent and the process stays) |
 | `exited`, `bad_answer` | the process stopped, or its answer is not the contract's |
 | `reader_error` | the reader refused the command |
+| `bad_dial` | the tenant's dial is outside 0 to 100, so nothing was sent |
 
 After a timeout or a bad answer the process is stopped, because its late answer would answer the next request. The next reading starts a fresh process. After a failed start, no new start is tried for 30 s, so a broken binary fails each call at once instead of slowly. A command over 256 KB is `shell.oversize` without being sent.
 

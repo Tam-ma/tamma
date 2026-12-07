@@ -136,7 +136,7 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
         if (reader is { IsConfigured: true } && ShellCommandOf(tool, input) is { } command)
         {
             var shell = decision;
-            reading = await reader.ReadAsync(command, context, ct).ConfigureAwait(false);
+            reading = await reader.ReadAsync(command, context, dial, ct).ConfigureAwait(false);
             decision = ShellReadingGate.Apply(gate, shell, reading, dial);
 
             // #587: a call the reader could not read clearly (routing kind "unclear") that the

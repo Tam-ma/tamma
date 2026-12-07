@@ -174,7 +174,9 @@ public sealed class ShellJudge(ILogger<ShellJudge> logger, IShellCommandReader r
         ArgumentNullException.ThrowIfNull(judgement);
         if (!judgement.Allowed) return judgement;
         var named = judgement.Actions.Select(a => (a.ActionId, a.Level))
-            .Append((judgement.ActionId ?? ShellReading.OpaqueAction, judgement.Level ?? ShellReading.AlwaysAsk));
+            .Append(judgement.ActionId is { } deciding
+                ? (deciding, judgement.Level ?? ShellReading.AlwaysAsk)
+                : (ShellReading.OpaqueAction, ShellReading.AlwaysAsk));
         foreach (var (actionId, level) in named)
         {
             var d = ShellReadingGate.Apply(gate, shell, new ShellReading(actionId, level, Array.Empty<ShellReadPart>(), null, null), dial);
