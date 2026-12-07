@@ -26,6 +26,21 @@ public class TestSpecTypeTests
     private static IEnumerable<string> Codes(DocumentValidationResult r) => r.Violations.Select(v => v.Code);
 
     [Test]
+    public void A_test_spec_over_the_prompt_bound_is_sent_back()
+    {
+        // Port of tamma-desktop #509: the implementer and reviewers get the test spec whole.
+        var json = JsonSerializer.Serialize(new
+        {
+            testCases = Enumerable.Range(1, 60).Select(i => new
+            {
+                id = $"TC-{i}", taskId = "T-1", behavior = $"behaviour {i} " + new string('x', 1000),
+            }),
+        });
+
+        Codes(Validate(json)).Should().Contain(TestSpecDocumentType.TestSpecTooLarge);
+    }
+
+    [Test]
     public void Valid_spec_passes()
     {
         var r = Validate(

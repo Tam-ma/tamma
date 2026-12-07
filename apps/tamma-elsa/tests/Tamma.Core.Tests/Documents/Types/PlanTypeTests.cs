@@ -41,6 +41,48 @@ public class PlanTypeTests
         r.IsValid.Should().BeTrue(string.Join(", ", Codes(r)));
     }
 
+    // ── port of tamma-desktop #509: every later step gets the plan whole, so it is bounded ──
+
+    private static string PlanOf(int tasks, string description) =>
+        JsonSerializer.Serialize(new
+        {
+            tasks = Enumerable.Range(1, tasks).Select(i => new
+            {
+                id = $"T-{i}", description, files = new[] { $"src/f{i}.cs" }, dependsOn = Array.Empty<string>(), testing = "unit",
+            }),
+        }, new JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping });
+
+    [Test]
+    public void A_plan_over_the_prompt_bound_is_sent_back_with_its_size_and_the_limit()
+    {
+        var r = Validate(PlanOf(60, new string('x', 1000)));
+
+        var v = r.Violations.Should().ContainSingle(x => x.Code == PlanDocumentType.PlanTooLarge).Subject;
+        v.Message.Should().Contain("48 KiB").And.Contain("bytes");
+    }
+
+    [Test]
+    public void A_plan_within_the_bound_passes_and_whitespace_is_not_counted()
+    {
+        // About 40 KiB compact; indented it is well over 48 KiB.
+        var compact = PlanOf(40, new string('x', 900));
+        var pretty = JsonSerializer.Serialize(JsonDocument.Parse(compact).RootElement,
+            new JsonSerializerOptions { WriteIndented = true }).Replace("\n", "\n" + new string(' ', 200));
+        System.Text.Encoding.UTF8.GetByteCount(pretty).Should().BeGreaterThan(DocumentSizeBound.MaxPromptDocumentBytes);
+
+        Validate(pretty).IsValid.Should().BeTrue();
+    }
+
+    [Test]
+    public void The_bound_counts_bytes_not_characters()
+    {
+        // 30 tasks × 600 three-byte characters: about 19k characters, about 55 KiB.
+        var json = PlanOf(30, new string('€', 600));
+        json.Length.Should().BeLessThan(DocumentSizeBound.MaxPromptDocumentBytes);
+
+        Codes(Validate(json)).Should().Contain(PlanDocumentType.PlanTooLarge);
+    }
+
     [Test]
     public void Empty_plan_is_reported()
     {
