@@ -156,8 +156,8 @@ public class ActionWirePinTests
             "agent.analyze",
             "agent.mode.switch",
             "shell.opaque",
-            "fs.write.agent-permissions",
-            "agent.ask.person");
+            "agent.ask.person",
+            "fs.write.agent-permissions");
     }
 
     [Test]

@@ -728,7 +728,7 @@ public class ActionPerformerCoverageSweepTests
         var channelScript = File.ReadAllText(
             Path.Combine(root, "runner", "github-actions", "scripts", "tamma-channel.sh"));
         if (File.Exists(Path.Combine(root, "src", "Tamma.Api", "Services", "RunnerChannel", "RunnerAgentQuestionHandler.cs"))
-            && channelScript.Contains("\"agent.question\"", StringComparison.Ordinal)
+            && channelScript.Contains("request agent.question", StringComparison.Ordinal)
             && !turnedOff.Contains("\"AskUserQuestion\"", StringComparison.Ordinal))
         {
             performers.Add(new DerivedPerformer(

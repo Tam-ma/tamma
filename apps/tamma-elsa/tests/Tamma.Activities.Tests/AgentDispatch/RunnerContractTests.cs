@@ -756,12 +756,13 @@ public class RunnerContractTests
     }
 
     [Test]
-    public void Workflow_PushesPartialWork_OnlyForAProviderLimit_AndNeverForAConflictResolution()
+    public void Workflow_PushesPartialWork_OnlyForAProviderLimitOrAQuestion_AndNeverForAConflictResolution()
     {
         var yaml = ReadRunnerFile("tamma-agent.yml");
         yaml.Should().Contain("steps.agent.outcome == 'success' || steps.agent.outcome == 'failure'",
             "the commit step runs after a failed agent so a provider-limit stop can keep its work");
-        yaml.Should().Contain("quota_exhausted|rate_limited|model_unavailable) PARTIAL=\"$kind\" ;;");
+        // A question for the person (tamma-desktop #578) keeps its work too: the step runs again with the answer.
+        yaml.Should().Contain("quota_exhausted|rate_limited|model_unavailable|waiting_on_person) PARTIAL=\"$kind\" ;;");
         yaml.Should().Contain("Tamma-Partial: ${PARTIAL}");
 
         var partial = yaml.IndexOf("PARTIAL=\"\"", StringComparison.Ordinal);
