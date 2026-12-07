@@ -36,7 +36,8 @@ namespace Tamma.ElsaServer.Workflows;
 /// <para>Inputs: <c>repository</c>, <c>issueNumber</c>, <c>branchName</c>, <c>baseBranch</c>,
 /// <c>prNumber</c>, <c>prUrl</c>, <c>workItemJson</c>, <c>conventions</c>, <c>tenantId</c>,
 /// <c>testResults</c>, <c>canRevise</c> (revision budget left), <c>round</c>, and optional
-/// <c>diffNote</c> (replaces the diff in the verifier's prompt; used for a split parent).</para>
+/// <c>diffNote</c> (replaces the diff in the verifier's prompt; used for a split parent) and
+/// <c>previousGapsJson</c> (the last round's gaps: the same work still open is held for a person).</para>
 ///
 /// <para>Outputs: <c>decision</c> (accept | gaps | needs_human | error), <c>detail</c>,
 /// <c>gapsJson</c>, <c>criteria</c>, <c>met</c>, <c>unmet</c>, <c>untested</c>,
@@ -101,6 +102,8 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         var decision = builder.WithVariable<string>("Decision", Error).Persisted();
         var detail = builder.WithVariable<string>("Detail", "").Persisted();
         var gapsJson = builder.WithVariable<string>("GapsJson", "[]").Persisted();
+        // The gaps the last round was sent back to fix (port of Desktop #505).
+        var previousGapsJson = builder.WithVariable<string>("PreviousGapsJson", "").Persisted();
         var unsure = builder.WithVariable<bool>("Unsure", false).Persisted();
         var commentBody = builder.WithVariable<string>("CommentBody", "").Persisted();
         var countCriteria = builder.WithVariable<int>("CountCriteria", 0).Persisted();
@@ -152,6 +155,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 round.Set(ctx, ctx.GetInput<int>("round"));
                 diffNote.Set(ctx, ctx.GetInput<string>("diffNote") ?? "");
                 requestAnswers.Set(ctx, ctx.GetInput<string>("requestAnswers") ?? "");
+                previousGapsJson.Set(ctx, ctx.GetInput<string>("previousGapsJson") ?? "");
                 runKey.Set(ctx, Guid.NewGuid().ToString("N"));
                 return (object)(ctx.GetInput<string>("repository") ?? "");
             }),
@@ -377,7 +381,8 @@ public class FinalAcceptanceWorkflow : WorkflowBase
                 var criteria = CheckList(ctx);
                 var results = Verification(ctx);
                 var po = FinalAcceptance.ReadDecision(ReadLlmResponse(llmResult.Get(ctx)));
-                var outcome = FinalAcceptance.Decide(results, po, canRevise.Get(ctx), criteria);
+                var outcome = FinalAcceptance.Decide(results, po, canRevise.Get(ctx), criteria,
+                    FinalAcceptance.ReadGapIds(previousGapsJson.Get(ctx)));
                 var isUnsure = po?.Decision == FinalAcceptance.Unsure && FinalAcceptance.AllMet(results);
                 unsure.Set(ctx, isUnsure);
                 detail.Set(ctx, outcome.Detail);

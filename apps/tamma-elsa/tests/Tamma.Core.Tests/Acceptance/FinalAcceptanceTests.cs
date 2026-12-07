@@ -203,4 +203,132 @@ public class FinalAcceptanceTests
         withHint.Should().Contain("| AC-2 | untested | e2 |").And.Contain("/tamma accept");
         FinalAcceptance.BuildComment(outcome, Results("met", "untested"), unsure: false).Should().NotContain("/tamma accept");
     }
+
+    // ── port of Desktop #505: a repair round that leaves the same work open is held ──
+
+    [Test]
+    public void TheSameGapsAfterARepairRound_GoToAPerson_NotAnotherRound()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-2", "earlier wording") });
+
+        var outcome = FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: true, Criteria,
+            FinalAcceptance.ReadGapIds(previous));
+
+        outcome.Decision.Should().Be(FinalAcceptance.NeedsHuman);
+        outcome.Detail.Should().Contain("AC-2").And.Contain(FinalAcceptance.SameWorkStillOpen);
+        outcome.Gaps.Should().ContainSingle().Which.CriterionId.Should().Be("AC-2", "the gaps still name the open work");
+    }
+
+    [TestCase("[]")]
+    [TestCase("")]
+    [TestCase("not json")]
+    public void TheFirstRound_SendsGapsBackAsBefore(string previous)
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: true, Criteria, FinalAcceptance.ReadGapIds(previous))
+            .Decision.Should().Be(FinalAcceptance.Gaps);
+    }
+
+    [Test]
+    public void ARoundThatChangedWhatIsOpen_GetsAnotherRound()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        // AC-1 fixed, AC-2 broken: different work is open.
+        var previous = FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-1", "x") });
+        FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: true, Criteria, FinalAcceptance.ReadGapIds(previous))
+            .Decision.Should().Be(FinalAcceptance.Gaps);
+
+        // AC-1 still open and AC-2 newly open: not the same work either.
+        FinalAcceptance.Decide(Results("unmet", "unmet"), po, canRevise: true, Criteria, FinalAcceptance.ReadGapIds(previous))
+            .Decision.Should().Be(FinalAcceptance.Gaps);
+    }
+
+    [Test]
+    public void ARoundThatClosedSomeOfTheWork_GetsAnotherRound()
+    {
+        // Review of #676: progress (a strict subset still open) is not the same work.
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(
+            new[] { new AcceptanceGap("AC-1", "x"), new AcceptanceGap("AC-2", "y") }));
+        FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: true, Criteria, previous)
+            .Decision.Should().Be(FinalAcceptance.Gaps);
+    }
+
+    [Test]
+    public void TheSameSetInAnotherOrder_IsTheSameWork()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(
+            new[] { new AcceptanceGap("AC-2", "y"), new AcceptanceGap("AC-1", "x") }));
+        FinalAcceptance.Decide(Results("unmet", "untested"), po, canRevise: true, Criteria, previous)
+            .Decision.Should().Be(FinalAcceptance.NeedsHuman);
+    }
+
+    [Test]
+    public void AnAskedItemStillOpen_IsTheSameWork()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var results = new[] { new CriterionResult("AC-1", "met", "e1"), new CriterionResult("ASK-1", "unmet", "e") };
+        var checkList = new List<(string Id, string Text)> { ("AC-1", "Export button exists"), ("ASK-1", "PATCH is in scope") };
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("ASK-1", "x") }));
+
+        var outcome = FinalAcceptance.Decide(results, po, canRevise: true, checkList, previous);
+
+        outcome.Decision.Should().Be(FinalAcceptance.NeedsHuman);
+        outcome.Gaps.Single().Missing.Should().Contain("PATCH is in scope", "the person's words stay on the gap");
+    }
+
+    [Test]
+    public void AnAcceptWhileTheVerifierStillSeesTheSameGap_IsHeld()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Accept, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-2", "x") }));
+        var outcome = FinalAcceptance.Decide(Results("met", "untested"), po, canRevise: true, Criteria, previous);
+        outcome.Decision.Should().Be(FinalAcceptance.NeedsHuman);
+        outcome.Detail.Should().Contain(FinalAcceptance.SameWorkStillOpen);
+    }
+
+    [Test]
+    public void AnUnsureAfterARepairRound_KeepsTheUnsureReason()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Unsure, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-2", "x") }));
+        FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: true, Criteria, previous)
+            .Detail.Should().Contain("unsure").And.NotContain(FinalAcceptance.SameWorkStillOpen);
+    }
+
+    [Test]
+    public void AHeldOutcome_CommentsTheGaps_WithoutTheAcceptHint()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-2", "x") }));
+        var outcome = FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: true, Criteria, previous);
+        FinalAcceptance.BuildComment(outcome, Results("met", "unmet"), unsure: false)
+            .Should().Contain("### Gaps").And.Contain(FinalAcceptance.SameWorkStillOpen).And.NotContain("/tamma accept");
+    }
+
+    [TestCase(null)]
+    [TestCase("{}")]
+    [TestCase("[1, \"AC-1\", {\"missing\":\"x\"}, {\"criterionId\":\"  \"}]")]
+    public void ReadGapIds_SkipsWhatIsNotAGap(string? json)
+        => FinalAcceptance.ReadGapIds(json).Should().BeEmpty();
+
+    [Test]
+    public void WithNoBudgetLeft_TheSpentBudgetIsTheReason()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-2", "x") }));
+        FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: false, Criteria, previous)
+            .Detail.Should().Contain("revision budget is spent");
+    }
+
+    [Test]
+    public void AnAcceptAfterARepairRound_IsAnAccept()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Accept, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-2", "x") }));
+        FinalAcceptance.Decide(Results("met", "met"), po, canRevise: true, Criteria, previous)
+            .Decision.Should().Be(FinalAcceptance.Accept);
+    }
 }

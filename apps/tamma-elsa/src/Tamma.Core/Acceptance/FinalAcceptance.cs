@@ -265,11 +265,14 @@ public static class FinalAcceptance
     /// <summary>
     /// The guard. Accept only with the product owner's accept AND 0 unmet AND 0 untested.
     /// Gaps keep only the triage criteria; the verifier's unmet/untested criteria are always
-    /// gaps. Gaps with no budget left, unsure, or no readable decision → needs-human.
+    /// gaps. Gaps with no budget left, unsure, or no readable decision → needs-human. Gaps naming
+    /// exactly the criteria in <paramref name="previousOpen"/> (the last repair round's) →
+    /// needs-human too: another round would get the same gaps (port of Desktop #505).
     /// </summary>
     public static AcceptanceOutcome Decide(
         IReadOnlyList<CriterionResult> results, ProductOwnerDecision? po, bool canRevise,
-        IReadOnlyList<(string Id, string Text)>? checkList = null)
+        IReadOnlyList<(string Id, string Text)>? checkList = null,
+        IReadOnlyCollection<string>? previousOpen = null)
     {
         if (po is null)
             return new AcceptanceOutcome(NeedsHuman, Array.Empty<AcceptanceGap>(),
@@ -306,9 +309,43 @@ public static class FinalAcceptance
             return new AcceptanceOutcome(NeedsHuman, gaps,
                 Prefix("The product owner reported gaps that match no acceptance criterion.", po.Summary));
 
+        // Port of Desktop #505: a repair round that leaves the same work open is held. Another
+        // round would get the same gaps, so a person decides instead of the budget running out.
+        if (canRevise && IsSameOpenWork(gaps, previousOpen))
+            return new AcceptanceOutcome(NeedsHuman, gaps,
+                $"{gaps.Count} acceptance criteria are not done: {string.Join(", ", gaps.Select(g => g.CriterionId))} "
+                + $"({SameWorkStillOpen}).");
+
         return canRevise
             ? new AcceptanceOutcome(Gaps, gaps, $"{gaps.Count} acceptance criteria are not done yet. Sending the change back to implement.")
             : new AcceptanceOutcome(NeedsHuman, gaps, $"{gaps.Count} acceptance criteria are not done and the revision budget is spent.");
+    }
+
+    /// <summary>The reason a repair round is not started again (port of Desktop #505).</summary>
+    public const string SameWorkStillOpen = "the same work is still open after the last repair round";
+
+    /// <summary>True when the open criteria and asked items are exactly the ones the last round was sent to fix.</summary>
+    public static bool IsSameOpenWork(IReadOnlyList<AcceptanceGap> gaps, IReadOnlyCollection<string>? previousOpen)
+        => previousOpen is { Count: > 0 } && gaps.Count > 0
+           && new HashSet<string>(gaps.Select(g => g.CriterionId), StringComparer.Ordinal).SetEquals(previousOpen);
+
+    /// <summary>The criterion ids in a <see cref="SerializeGaps"/> list; empty when unreadable.</summary>
+    public static IReadOnlyCollection<string> ReadGapIds(string? gapsJson)
+    {
+        var ids = new HashSet<string>(StringComparer.Ordinal);
+        if (string.IsNullOrWhiteSpace(gapsJson)) return ids;
+        try
+        {
+            using var doc = JsonDocument.Parse(gapsJson);
+            if (doc.RootElement.ValueKind != JsonValueKind.Array) return ids;
+            foreach (var g in doc.RootElement.EnumerateArray())
+                if (g.ValueKind == JsonValueKind.Object && Text(g, "criterionId")?.Trim() is { Length: > 0 } id)
+                    ids.Add(id);
+        }
+        catch (JsonException)
+        {
+        }
+        return ids;
     }
 
     public static bool AllMet(IReadOnlyList<CriterionResult> results)

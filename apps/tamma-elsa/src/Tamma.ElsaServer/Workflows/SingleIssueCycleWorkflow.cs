@@ -1627,6 +1627,9 @@ public class SingleIssueCycleWorkflow : WorkflowBase
                 ["reviewedSha"] = reviewedSha.Get(ctx) ?? "",
                 ["canRevise"] = codeRevisionCount.Get(ctx) < Tamma.Core.Acceptance.FinalAcceptance.MaxRevisions,
                 ["round"] = codeRevisionCount.Get(ctx),
+                // The gaps the last acceptance round sent back (port of Desktop #505): the
+                // same ones still open after the fix go to a person, not another round.
+                ["previousGapsJson"] = acceptanceGapsJson.Get(ctx) ?? "",
             }),
             WaitForCompletion = new(true),
             Result = new(subResult),
