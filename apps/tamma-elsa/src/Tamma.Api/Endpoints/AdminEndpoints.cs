@@ -5,6 +5,7 @@ using Tamma.Api.Auth;
 using Tamma.Api.Dtos.Admin;
 using Tamma.Api.Dtos.Audit;
 using Tamma.Api.Services;
+using Tamma.Api.Services.Accounts;
 using Tamma.Api.Services.Audit;
 using Tamma.Core.Audit;
 using Tamma.Api.Services.PromptStore;
@@ -237,6 +238,7 @@ public static class AdminEndpoints
         IApiKeyRepository apiKeyRepo,
         ITenantMembershipRepository membershipRepo,
         IRefreshTokenRepository refreshTokenRepo,
+        IAccountErasureService erasure,
         ClaimsPrincipal principal,
         [FromServices] ILoggerFactory loggerFactory)
     {
@@ -300,13 +302,13 @@ public static class AdminEndpoints
                 statusCode: StatusCodes.Status409Conflict);
         }
 
-        await userRepo.SoftDeleteAsync(id);
-        await apiKeyRepo.RevokeAllByOwnerAsync(id.ToString());
-        // A deleted account's sessions end now, not at their next refresh.
-        await refreshTokenRepo.RevokeAllForUserAsync(id, RefreshTokenRevokedReasons.AdminForceLogout);
-        // Cascade: remove all tenant memberships. Safe because the
-        // sole-owner guard above ruled out orphaning any tenant.
-        await membershipRepo.RemoveAllForUserAsync(id);
+        // GDPR audit B3: erase, not just soft-delete — the email, name,
+        // GitHub id and password hash are removed; sessions, API keys and
+        // memberships end. The sole-owner guard above means no
+        // organization is deleted from here.
+        var erased = await erasure.EraseAsync(id, Guid.TryParse(callerSub, out var actor) ? actor : Guid.Empty, "admin");
+        if (!erased.Erased)
+            return AccountEndpoints.SoleOwnerConflict(erased);
 
         // Story 28-R2 / PF-S1 — structured audit log for the platform-
         // admin-scoped mutation.

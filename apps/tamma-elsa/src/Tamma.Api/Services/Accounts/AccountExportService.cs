@@ -1,0 +1,240 @@
+using System.Text.Json.Nodes;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Tamma.Data;
+using Tamma.Data.Abstractions;
+using Tamma.Data.Entities;
+
+namespace Tamma.Api.Services.Accounts;
+
+/// <summary>
+/// Data export for GDPR access/portability requests (audit B4): one JSON
+/// document for an account, one for an organization. Password hashes,
+/// tokens and connection strings are never included. Each list is capped
+/// at <see cref="MaxRows"/>; a capped list is named in <c>truncated</c>.
+/// </summary>
+public interface IAccountExportService
+{
+    Task<JsonObject?> ExportUserAsync(Guid userId, CancellationToken ct = default);
+    Task<JsonObject?> ExportTenantAsync(Guid tenantId, CancellationToken ct = default);
+}
+
+public sealed class AccountExportService(
+    ControlPlaneDbContext db,
+    ITenantDbContextFactory tenantDbs,
+    TimeProvider time,
+    ILogger<AccountExportService> logger) : IAccountExportService
+{
+    public const int MaxRows = 10_000;
+
+    public async Task<JsonObject?> ExportUserAsync(Guid userId, CancellationToken ct = default)
+    {
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == userId, ct);
+        if (user is null) return null;
+
+        var truncated = new JsonArray();
+        var memberships = await db.TenantMemberships.AsNoTracking()
+            .Where(m => m.UserId == userId)
+            .Select(m => new { m.TenantId, m.Role, m.JoinedAt, m.Tenant.Name, m.Tenant.Slug })
+            .ToListAsync(ct);
+
+        var platformEvents = await db.PlatformEvents.AsNoTracking()
+            .Where(e => e.UserId == userId)
+            .OrderBy(e => e.SequenceNumber)
+            .Take(MaxRows + 1)
+            .ToListAsync(ct);
+
+        var idText = userId.ToString("D");
+        var audit = await db.AuditRecords.AsNoTracking()
+            .Where(a => a.ActorUserId == userId || a.UserId == userId || a.TargetId == idText)
+            .OrderBy(a => a.OccurredAt)
+            .Take(MaxRows + 1)
+            .ToListAsync(ct);
+
+        var tenants = new JsonArray();
+        foreach (var m in memberships)
+        {
+            var section = new JsonObject
+            {
+                ["tenantId"] = m.TenantId,
+                ["name"] = m.Name,
+                ["slug"] = m.Slug,
+                ["role"] = m.Role,
+                ["joinedAt"] = m.JoinedAt,
+            };
+            try
+            {
+                await using var tdb = await tenantDbs.CreateAsync(m.TenantId, ct);
+                var byUser = $"{{\"userId\":\"{idText}\"}}";
+                var byActor = $"{{\"actorUserId\":\"{idText}\"}}";
+                var events = await tdb.DomainEvents.AsNoTracking()
+                    .Where(e => EF.Functions.JsonContains(e.Tags, byUser) || EF.Functions.JsonContains(e.Tags, byActor))
+                    .OrderBy(e => e.SequenceNumber)
+                    .Take(MaxRows + 1)
+                    .ToListAsync(ct);
+                var tAudit = await tdb.AuditRecords.AsNoTracking()
+                    .Where(a => a.ActorUserId == userId || a.UserId == userId || a.TargetId == idText)
+                    .OrderBy(a => a.OccurredAt)
+                    .Take(MaxRows + 1)
+                    .ToListAsync(ct);
+                section["events"] = Events(events, $"tenants[{m.TenantId}].events", truncated);
+                section["auditRecords"] = Audit(tAudit, $"tenants[{m.TenantId}].auditRecords", truncated);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                logger.LogWarning(ex, "Account export: tenant {TenantId} store unavailable", m.TenantId);
+                section["unavailable"] = true;
+            }
+            tenants.Add(section);
+        }
+
+        return new JsonObject
+        {
+            ["kind"] = "tamma.account-export",
+            ["version"] = 1,
+            ["exportedAt"] = time.GetUtcNow().UtcDateTime,
+            ["user"] = new JsonObject
+            {
+                ["id"] = user.Id,
+                ["email"] = user.Email,
+                ["displayName"] = user.DisplayName,
+                ["avatarUrl"] = user.AvatarUrl,
+                ["gitHubId"] = user.GitHubId,
+                ["gitHubLogin"] = user.GitHubLogin,
+                ["authMethod"] = user.AuthMethod,
+                ["emailVerified"] = user.EmailVerified,
+                ["settings"] = ParseJson(user.Settings),
+                ["createdAt"] = user.CreatedAt,
+                ["updatedAt"] = user.UpdatedAt,
+                ["lastActiveAt"] = user.LastActiveAt,
+            },
+            ["organizations"] = tenants,
+            ["platformEvents"] = Events(platformEvents, "platformEvents", truncated),
+            ["auditRecords"] = Audit(audit, "auditRecords", truncated),
+            ["truncated"] = truncated,
+        };
+    }
+
+    public async Task<JsonObject?> ExportTenantAsync(Guid tenantId, CancellationToken ct = default)
+    {
+        var tenant = await db.Tenants.AsNoTracking().FirstOrDefaultAsync(t => t.Id == tenantId, ct);
+        if (tenant is null) return null;
+
+        var truncated = new JsonArray();
+        var members = await db.TenantMemberships.AsNoTracking()
+            .Where(m => m.TenantId == tenantId)
+            .Select(m => new { m.UserId, m.Role, m.JoinedAt, m.User.Email, m.User.DisplayName })
+            .ToListAsync(ct);
+        var invites = await db.UserInvites.AsNoTracking()
+            .Where(i => i.TenantId == tenantId)
+            .Select(i => new { i.Id, i.Email, i.Role, i.InvitedBy, i.CreatedAt, i.ExpiresAt, i.AcceptedAt })
+            .ToListAsync(ct);
+
+        var result = new JsonObject
+        {
+            ["kind"] = "tamma.organization-export",
+            ["version"] = 1,
+            ["exportedAt"] = time.GetUtcNow().UtcDateTime,
+            ["organization"] = new JsonObject
+            {
+                ["id"] = tenant.Id,
+                ["name"] = tenant.Name,
+                ["slug"] = tenant.Slug,
+                ["type"] = tenant.Type,
+                ["plan"] = tenant.Plan,
+                ["ownerId"] = tenant.OwnerId,
+                ["settings"] = ParseJson(tenant.Settings),
+                ["createdAt"] = tenant.CreatedAt,
+                ["updatedAt"] = tenant.UpdatedAt,
+            },
+            ["members"] = new JsonArray(members.Select(m => (JsonNode)new JsonObject
+            {
+                ["userId"] = m.UserId,
+                ["email"] = m.Email,
+                ["displayName"] = m.DisplayName,
+                ["role"] = m.Role,
+                ["joinedAt"] = m.JoinedAt,
+            }).ToArray()),
+            ["invites"] = new JsonArray(invites.Select(i => (JsonNode)new JsonObject
+            {
+                ["id"] = i.Id,
+                ["email"] = i.Email,
+                ["role"] = i.Role,
+                ["invitedBy"] = i.InvitedBy,
+                ["createdAt"] = i.CreatedAt,
+                ["expiresAt"] = i.ExpiresAt,
+                ["acceptedAt"] = i.AcceptedAt,
+            }).ToArray()),
+            ["truncated"] = truncated,
+        };
+
+        try
+        {
+            await using var tdb = await tenantDbs.CreateAsync(tenantId, ct);
+            var events = await tdb.DomainEvents.AsNoTracking()
+                .OrderBy(e => e.SequenceNumber).Take(MaxRows + 1).ToListAsync(ct);
+            var audit = await tdb.AuditRecords.AsNoTracking()
+                .OrderBy(a => a.OccurredAt).Take(MaxRows + 1).ToListAsync(ct);
+            result["events"] = Events(events, "events", truncated);
+            result["auditRecords"] = Audit(audit, "auditRecords", truncated);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "Organization export: tenant {TenantId} store unavailable", tenantId);
+            result["unavailable"] = true;
+        }
+        return result;
+    }
+
+    private static JsonArray Events(IReadOnlyList<DomainEvent> rows, string name, JsonArray truncated)
+        => Capped(rows, name, truncated, e => new JsonObject
+        {
+            ["id"] = e.Id,
+            ["sequence"] = e.SequenceNumber,
+            ["type"] = e.Type,
+            ["tags"] = ParseJson(e.Tags),
+            ["data"] = ParseJson(e.Data),
+            ["createdAt"] = e.CreatedAt,
+        });
+
+    private static JsonArray Events(IReadOnlyList<PlatformEvent> rows, string name, JsonArray truncated)
+        => Capped(rows, name, truncated, e => new JsonObject
+        {
+            ["id"] = e.Id,
+            ["sequence"] = e.SequenceNumber,
+            ["type"] = e.Type,
+            ["tenantId"] = e.TenantId,
+            ["tags"] = ParseJson(e.Tags),
+            ["data"] = ParseJson(e.Data),
+            ["createdAt"] = e.CreatedAt,
+        });
+
+    private static JsonArray Audit(IReadOnlyList<AuditRecord> rows, string name, JsonArray truncated)
+        => Capped(rows, name, truncated, a => new JsonObject
+        {
+            ["id"] = a.Id,
+            ["actionCode"] = a.ActionCode,
+            ["category"] = a.Category,
+            ["outcome"] = a.Outcome,
+            ["actorUserId"] = a.ActorUserId,
+            ["targetType"] = a.TargetType,
+            ["targetId"] = a.TargetId,
+            ["ipAddress"] = a.IpAddress,
+            ["userAgent"] = a.UserAgent,
+            ["payload"] = ParseJson(a.PayloadJson),
+            ["occurredAt"] = a.OccurredAt,
+        });
+
+    private static JsonArray Capped<T>(IReadOnlyList<T> rows, string name, JsonArray truncated, Func<T, JsonObject> map)
+    {
+        if (rows.Count > MaxRows) truncated.Add(name);
+        return new JsonArray(rows.Take(MaxRows).Select(r => (JsonNode)map(r)).ToArray());
+    }
+
+    private static JsonNode? ParseJson(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json)) return null;
+        try { return JsonNode.Parse(json); }
+        catch (System.Text.Json.JsonException) { return JsonValue.Create(json); }
+    }
+}
