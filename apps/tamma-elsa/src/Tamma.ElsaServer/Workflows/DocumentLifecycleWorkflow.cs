@@ -109,6 +109,9 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         var repairResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var reviseResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
         var reviewResult = builder.WithVariable<IDictionary<string, object>?>().Persisted();
+        // The provider that wrote the draft under review (Desktop #503): set by each produce, repair
+        // and revise call that returns a draft; "" for a draft loaded on re-entry (author unknown).
+        var draftProvider = builder.WithVariable<string>("DraftProvider", "").Persisted();
 
         // ── Routing flags ──────────────────────────────────────────────
         var producedOk = builder.WithVariable<bool>("ProducedOk", false).Persisted();
@@ -318,6 +321,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 var state = DocumentLifecycleHelper.Deserialize(stateJson.Get(ctx));
                 var (newState, ok, _) = IngestDraft(
                     produceResult.Get(ctx), state, DocumentLifecycleHelper.DraftOrigin.Produce);
+                if (ok) draftProvider.Set(ctx, DocumentLifecycleHelper.ReadProviderUsed(produceResult.Get(ctx)));
                 producedOk.Set(ctx, ok);
                 lastDispatchOk.Set(ctx, ok);
                 UpdateCurrent(ctx, newState, currentDocId, currentDocJson, currentRound);
@@ -440,6 +444,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 // never resets it (.dev/bugs/repair-after-revise-breaks-supersession-chain.md).
                 var (newState, ok, _) = IngestDraft(
                     repairResult.Get(ctx), state, DocumentLifecycleHelper.DraftOrigin.Repair);
+                if (ok) draftProvider.Set(ctx, DocumentLifecycleHelper.ReadProviderUsed(repairResult.Get(ctx)));
                 lastDispatchOk.Set(ctx, ok);
                 UpdateCurrent(ctx, newState, currentDocId, currentDocJson, currentRound);
                 return DocumentLifecycleHelper.Serialize(newState);
@@ -490,6 +495,8 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 ["issueId"] = issueId.Get(ctx) ?? "",
                 ["correlationId"] = correlationId.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                // The reviewer avoids the provider that wrote this draft (Desktop #503).
+                ["avoidProvider"] = draftProvider.Get(ctx) ?? "",
                 ["acceptanceRulesJson"] = AcceptanceRulesJson.Serialize(
                     DocumentLifecycleHelper.Deserialize(stateJson.Get(ctx)).Rules.Rules),
             }),
@@ -591,6 +598,7 @@ public class DocumentLifecycleWorkflow : WorkflowBase
                 var state = DocumentLifecycleHelper.Deserialize(stateJson.Get(ctx));
                 var (newState, ok, _) = IngestDraft(
                     reviseResult.Get(ctx), state, DocumentLifecycleHelper.DraftOrigin.Revise);
+                if (ok) draftProvider.Set(ctx, DocumentLifecycleHelper.ReadProviderUsed(reviseResult.Get(ctx)));
                 lastDispatchOk.Set(ctx, ok);
                 UpdateCurrent(ctx, newState, currentDocId, currentDocJson, currentRound);
                 return DocumentLifecycleHelper.Serialize(newState);

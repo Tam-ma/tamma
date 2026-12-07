@@ -5,6 +5,7 @@ The hosted Tamma backend: a C#/.NET 8 Elsa server and the `Tamma.Api` minimal AP
 - [Workflows](Workflows): every Elsa workflow, who starts it, and its known gaps.
 - [Architecture](Architecture): how the parts fit together.
 - [How work documents are reviewed](Document-Lifecycle): the produce, review and accept model behind plans, tasks and other documents.
+- [Orchestrator Agent](Orchestrator-Agent): the tenant's agent that accepts work, answers escalations and guidance, and hands over when its model changes.
 - [GitHub integration](GitHub-Integration) and [other Git platforms](Multi-Git-Platform).
 - [Security](Security) and [Testing](Testing).
 - [Epics](Epics): the planning history.

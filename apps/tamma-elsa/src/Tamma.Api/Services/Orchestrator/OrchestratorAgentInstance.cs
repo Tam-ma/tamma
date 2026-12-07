@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using System.Threading.Channels;
 using Microsoft.Extensions.Logging;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Api.Endpoints;
@@ -54,6 +55,13 @@ public sealed class OrchestratorAgentInstance
     private readonly Func<Guid, GuidanceReply, CancellationToken, Task>? _onGuidanceReply;
 
     private readonly SemaphoreSlim _turnLock = new(1, 1);
+    private readonly SemaphoreSlim _acceptanceLock = new(1, 1);
+    private readonly object _spendGate = new();
+    private string? _modelKey;
+    private OrchestratorHandoff? _handoff;
+    private int _handoffVersion;
+    private readonly ConcurrentDictionary<Guid, int> _chatHandoffVersion = new();
+    private int _busyTurns;
     private readonly ConcurrentDictionary<Guid, List<ConversationMessage>> _userChatSessions = new();
     private DateOnly _spendDayUtc;
     private decimal _dailySpendUsd;
@@ -62,7 +70,8 @@ public sealed class OrchestratorAgentInstance
 
     public Guid TenantId => _tenantId;
     public OrchestratorSession Session { get; }
-    public DateTimeOffset LastActivityUtc => _lastActivityUtc;
+    /// <summary>Now while a turn runs (a long acceptance turn is not idle), else the last activity.</summary>
+    public DateTimeOffset LastActivityUtc => Volatile.Read(ref _busyTurns) > 0 ? _timeProvider.GetUtcNow() : _lastActivityUtc;
     public decimal DailySpendUsd => _dailySpendUsd;
 
     public OrchestratorAgentInstance(
@@ -115,6 +124,9 @@ public sealed class OrchestratorAgentInstance
         var hadHistory = await Session.RehydrateFromStreamAsync(_events, maxEvents: 40, ct).ConfigureAwait(false);
         _started = true;
         TouchActivity();
+        // The model the tenant's Orchestrator last ran on, so a model change made while this instance
+        // was evicted or the app restarted is still handed over on the first turn.
+        _modelKey = await LastModelKeyAsync().ConfigureAwait(false);
 
         await EmitSessionEventBestEffortAsync(
             hadHistory ? OrchestratorEvents.SessionRehydrated : OrchestratorEvents.SessionStarted,
@@ -122,6 +134,7 @@ public sealed class OrchestratorAgentInstance
             {
                 ["rehydrated"] = hadHistory,
                 ["bootstrapChars"] = Session.BootstrapContext?.Length ?? 0,
+                ["modelKey"] = _modelKey,
             }).ConfigureAwait(false);
     }
 
@@ -135,6 +148,25 @@ public sealed class OrchestratorAgentInstance
     {
         await StartOrRehydrateAsync(ct).ConfigureAwait(false);
 
+        // Item 1 (Orchestrator audit): acceptance turns run on one worker beside the loop, in arrival
+        // order, so escalations and guidance are not queued behind a long acceptance turn. RunAsync
+        // returns only after the worker stops, so the caller never disposes services under a running turn.
+        var acceptances = Channel.CreateUnbounded<(Guid ItemId, AcceptanceRequest Request)>(
+            new UnboundedChannelOptions { SingleReader = true, SingleWriter = true });
+        var worker = Task.Run(() => RunAcceptanceWorkerAsync(acceptances.Reader, ct), CancellationToken.None);
+        try
+        {
+            await ConsumeInboxAsync(acceptances.Writer, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            acceptances.Writer.TryComplete();
+            await worker.ConfigureAwait(false);
+        }
+    }
+
+    private async Task ConsumeInboxAsync(ChannelWriter<(Guid ItemId, AcceptanceRequest Request)> acceptances, CancellationToken ct)
+    {
         await foreach (var item in _inbox.SubscribeAsync(_tenantId, ct).ConfigureAwait(false))
         {
             if (item.TenantId != _tenantId)
@@ -145,13 +177,16 @@ public sealed class OrchestratorAgentInstance
                 continue;
             }
 
+            if (item.Message is AcceptanceRequested accepted)
+            {
+                acceptances.TryWrite((item.ItemId, accepted.Request));
+                continue;
+            }
+
             try
             {
                 switch (item.Message)
                 {
-                    case AcceptanceRequested acc:
-                        await HandleAcceptanceRequestAsync(acc.Request, ct).ConfigureAwait(false);
-                        break;
                     case EscalationRaised esc:
                         await HandleEscalationAsync(esc, ct).ConfigureAwait(false);
                         break;
@@ -184,6 +219,41 @@ public sealed class OrchestratorAgentInstance
         }
     }
 
+    private async Task RunAcceptanceWorkerAsync(ChannelReader<(Guid ItemId, AcceptanceRequest Request)> acceptances, CancellationToken ct)
+    {
+        try
+        {
+            await foreach (var (itemId, request) in acceptances.ReadAllAsync(ct).ConfigureAwait(false))
+            {
+                Interlocked.Increment(ref _busyTurns);
+                try
+                {
+                    await HandleAcceptanceRequestAsync(request, ct).ConfigureAwait(false);
+                    await _inbox.AckAsync(_tenantId, itemId, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                {
+                    return; // Shutting down: this item and the queued ones stay unacked for redelivery.
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex,
+                        "Orchestrator failed processing acceptance item {ItemId} for tenant {TenantId}; left unacked for redelivery.",
+                        itemId, _tenantId);
+                }
+                finally
+                {
+                    Interlocked.Decrement(ref _busyTurns);
+                    TouchActivity();
+                }
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Shutting down while waiting for the next acceptance.
+        }
+    }
+
     /// <summary>
     /// Story 39-17 (AC3 / D11) — single routing &amp; acceptance decision handler.
     /// Pre-gates deterministically, then runs one audited turn, clamps any
@@ -196,7 +266,12 @@ public sealed class OrchestratorAgentInstance
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        await _turnLock.WaitAsync(ct).ConfigureAwait(false);
+        // Item 1 (Orchestrator audit): an acceptance turn runs off the inbox loop and holds only the
+        // acceptance lock while the model works, so escalations and guidance are not queued behind it.
+        // The session is read (and handed off) and written back under the turn lock, briefly.
+        await _acceptanceLock.WaitAsync(ct).ConfigureAwait(false);
+        List<ConversationMessage>? turnMessages = null;
+        var baseCount = 0;
         try
         {
             TouchActivity();
@@ -244,8 +319,7 @@ public sealed class OrchestratorAgentInstance
             }
 
             // 2. Load tenant config & enforce daily spend cap.
-            var resolvedConfig = await ResolveConfigAsync(ct).ConfigureAwait(false);
-            var config = resolvedConfig.Config;
+            var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
 
             if (IsDailySpendExhausted(config))
             {
@@ -280,11 +354,25 @@ public sealed class OrchestratorAgentInstance
 
             // 4. Append request context (rules + autonomy level ride in the prompt;
             //    NO host-side `if (autonomy >= X)` branch).
-            Session.AppendUserTurn(ComposeAcceptancePrompt(request, reviewFacts));
-            Session.CompactIfNeeded(config.MaxSessionTokens, config.CompactAfterTurns);
+            await _turnLock.WaitAsync(ct).ConfigureAwait(false);
+            try
+            {
+                // Read again under the turn lock, as the other turns do: a model changed while this
+                // acceptance waited is handed over once, and this turn runs on the current model.
+                config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
+                await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
+                Session.CompactIfNeeded(config.MaxSessionTokens, config.CompactAfterTurns);
+                turnMessages = Session.Snapshot().ToList();
+            }
+            finally
+            {
+                _turnLock.Release();
+            }
+            baseCount = turnMessages.Count;
+            turnMessages.Add(new ConversationMessage { Role = "user", Content = ComposeAcceptancePrompt(request, reviewFacts) });
 
             var turnResult = await RunTurnAndTrackSpendAsync(
-                config, Session.Messages, registry, tools, correlationId, ct).ConfigureAwait(false);
+                config, turnMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
 
             var outcome = turnResult.Success
                 ? OrchestratorOutcomeParser.ParseAcceptanceOutcome(turnResult.ResponseText)
@@ -350,11 +438,11 @@ public sealed class OrchestratorAgentInstance
                     break;
                 }
 
-                Session.AppendUserTurn(
+                turnMessages.Add(new ConversationMessage { Role = "user", Content =
                     $"SERVER ASSIGNMENT REFUSED ({assignResult.Outcome}): {assignResult.RefusalReason}. " +
-                    "Re-route to a valid role with a non-empty eligible audience, or output a decide-self Escalate decision.");
+                    "Re-route to a valid role with a non-empty eligible audience, or output a decide-self Escalate decision." });
                 var retryTurn = await RunTurnAndTrackSpendAsync(
-                    config, Session.Messages, registry, tools, correlationId, ct).ConfigureAwait(false);
+                    config, turnMessages, registry, tools, correlationId, ct).ConfigureAwait(false);
                 outcome = retryTurn.Success
                     ? OrchestratorOutcomeParser.ParseAcceptanceOutcome(retryTurn.ResponseText)
                     : new OrchestratorTurnOutcome.DecideSelf(
@@ -407,6 +495,22 @@ public sealed class OrchestratorAgentInstance
         }
         finally
         {
+            if (turnMessages is not null)
+                await KeepAcceptanceTurnAsync(turnMessages, baseCount).ConfigureAwait(false);
+            _acceptanceLock.Release();
+        }
+    }
+
+    /// <summary>Writes an acceptance turn's messages back to the session, under the turn lock.</summary>
+    private async Task KeepAcceptanceTurnAsync(List<ConversationMessage> turnMessages, int baseCount)
+    {
+        await _turnLock.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        try
+        {
+            Session.AppendTurnMessages(turnMessages.Skip(baseCount));
+        }
+        finally
+        {
             _turnLock.Release();
         }
     }
@@ -426,6 +530,7 @@ public sealed class OrchestratorAgentInstance
         {
             TouchActivity();
             var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
+            await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
             var correlationId = $"escalation:{escalation.EscalationId}";
 
             var toolCtx = new OrchestratorToolContext(
@@ -525,6 +630,7 @@ public sealed class OrchestratorAgentInstance
         {
             TouchActivity();
             var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
+            await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
 
             var toolCtx = new OrchestratorToolContext(
                 TenantId: _tenantId,
@@ -599,6 +705,7 @@ public sealed class OrchestratorAgentInstance
                 await recorder.RecordReceivedAsync(_tenantId, userId, message, ct).ConfigureAwait(false);
 
             var config = (await ResolveConfigAsync(ct).ConfigureAwait(false)).Config;
+            await HandOffIfModelChangedAsync(config, ct).ConfigureAwait(false);
             var correlationId = $"chat:{message.ConversationId:D}";
 
             // Per-user attenuated tool context: tools enforce user X's 39-20 scope & write flag.
@@ -613,10 +720,9 @@ public sealed class OrchestratorAgentInstance
             var tools = OrchestratorToolCatalog.ToResolvedTools(registry);
 
             // Isolated per-user conversation transcript (never shared with another user's session).
-            var userMessages = _userChatSessions.GetOrAdd(userId, _ => new List<ConversationMessage>
-            {
-                new() { Role = "system", Content = OrchestratorSession.SystemPrompt },
-            });
+            // A new chat starts with the same stream bootstrap (and any handoff) as the session.
+            var userMessages = _userChatSessions.GetOrAdd(userId, _ => NewUserChat());
+            await ApplyChatHandoffAsync(userId, userMessages, ct).ConfigureAwait(false);
             userMessages.Add(new ConversationMessage { Role = "user", Content = message.Text });
 
             var turn = await RunTurnAndTrackSpendAsync(
@@ -687,8 +793,11 @@ public sealed class OrchestratorAgentInstance
 
         if (result.CostUsd > 0m)
         {
-            RollSpendDayIfNeeded();
-            _dailySpendUsd += result.CostUsd;
+            lock (_spendGate)
+            {
+                RollSpendDayIfNeeded();
+                _dailySpendUsd += result.CostUsd;
+            }
         }
 
         return result;
@@ -696,8 +805,117 @@ public sealed class OrchestratorAgentInstance
 
     private bool IsDailySpendExhausted(OrchestratorAgentConfig config)
     {
-        RollSpendDayIfNeeded();
-        return _dailySpendUsd >= config.MaxUsdPerDay;
+        lock (_spendGate)
+        {
+            RollSpendDayIfNeeded();
+            return _dailySpendUsd >= config.MaxUsdPerDay;
+        }
+    }
+
+    private List<ConversationMessage> NewUserChat()
+    {
+        var chat = new List<ConversationMessage> { new() { Role = "system", Content = OrchestratorSession.SystemPrompt } };
+        if (!string.IsNullOrWhiteSpace(Session.BootstrapContext))
+            chat.Add(new ConversationMessage { Role = "system", Content = Session.BootstrapContext });
+        return chat;
+    }
+
+    /// <summary>
+    /// Gives a user's chat the latest handoff once, built for that user: full entries only for open items
+    /// in repositories the user can read (the same check the chat's tools make). No evaluator: lines only.
+    /// </summary>
+    private async Task ApplyChatHandoffAsync(Guid userId, List<ConversationMessage> chat, CancellationToken ct)
+    {
+        if (_handoff is not { } handoff || _chatHandoffVersion.TryGetValue(userId, out var seen) && seen == _handoffVersion)
+            return;
+        var access = _toolDeps.RepoAccessEvaluator;
+        var text = await handoff.ForChatAsync(async repo => access is not null
+            && !string.IsNullOrEmpty(await access.GetEffectiveAccessLevelAsync(userId, _tenantId, null, repo, ct).ConfigureAwait(false)))
+            .ConfigureAwait(false);
+        OrchestratorSession.SetHandoff(chat, text);
+        _chatHandoffVersion[userId] = _handoffVersion;
+    }
+
+    /// <summary>
+    /// Item 3 (Orchestrator audit): when the configured provider or model differs from the one the last
+    /// turn used (a config update, or the resolver falling back), the new model is handed the context,
+    /// a fresh event snapshot and each open dispatched workflow and assignment with its initial task,
+    /// before its turn. The session and every user chat get it. Nothing is restarted. Call under the turn lock.
+    /// </summary>
+    private async Task HandOffIfModelChangedAsync(OrchestratorAgentConfig config, CancellationToken ct)
+    {
+        var key = $"{config.Provider}/{config.Model}";
+        var previous = _modelKey;
+        if (previous is null || string.Equals(previous, key, StringComparison.OrdinalIgnoreCase))
+        {
+            _modelKey = key;
+            return;
+        }
+
+        OrchestratorHandoff handoff;
+        try
+        {
+            handoff = await OrchestratorHandoff.BuildAsync(
+                _tenantId, Session.BootstrapContext, previous, key, _events, _toolDeps.Elsa,
+                maxChars: Math.Max(2000, config.MaxSessionTokens * 4 / 3), _timeProvider.GetUtcNow(), ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
+        {
+            // The key is not moved on, so the next turn tries again.
+            _logger.LogWarning(ex, "Orchestrator handoff from {From} to {To} could not be built for tenant {TenantId}", previous, key, _tenantId);
+            await EmitSessionEventBestEffortAsync(OrchestratorEvents.SessionHandoffFailed, new Dictionary<string, object?>
+            {
+                ["fromModel"] = previous,
+                ["toModel"] = key,
+                ["error"] = ex.GetType().Name,
+            }).ConfigureAwait(false);
+            return;
+        }
+
+        _modelKey = key;
+        _handoff = handoff;
+        _handoffVersion++;
+        Session.SetHandoff(handoff.Text);
+        // Each user chat gets its own version of it on its next turn (ApplyChatHandoffAsync).
+
+        await EmitSessionEventBestEffortAsync(OrchestratorEvents.SessionHandedOff, new Dictionary<string, object?>
+        {
+            ["fromModel"] = previous,
+            ["toModel"] = key,
+            ["openWorkflows"] = handoff.OpenWorkflows,
+            ["openAssignments"] = handoff.OpenAssignments,
+            ["userChats"] = _userChatSessions.Count,
+            ["chars"] = handoff.Text.Length,
+        }).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The model of the newest session event that names one: <c>toModel</c> of a handoff, or
+    /// <c>modelKey</c> of a start. Null when none does (the first turn then only records its model).
+    /// </summary>
+    private async Task<string?> LastModelKeyAsync()
+    {
+        try
+        {
+            var (rows, _) = await _events.QueryEventsAsync(
+                _tenantId, type: "ORCHESTRATOR.SESSION.", typeIsPrefix: true, correlationId: null, actor: null,
+                from: null, to: null, cursor: null, limit: 20, includeTotal: false).ConfigureAwait(false);
+            foreach (var row in rows ?? Array.Empty<DomainEvent>())
+            {
+                if (row.Type == OrchestratorEvents.SessionHandoffFailed) continue;
+                using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(row.Data) ? "{}" : row.Data);
+                var name = row.Type == OrchestratorEvents.SessionHandedOff ? "toModel" : "modelKey";
+                if (doc.RootElement.ValueKind == JsonValueKind.Object
+                    && doc.RootElement.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
+                    && !string.IsNullOrWhiteSpace(v.GetString()))
+                    return v.GetString();
+            }
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException)
+        {
+            _logger.LogWarning(ex, "Orchestrator for tenant {TenantId} could not read its last model; the first turn records it", _tenantId);
+        }
+        return null;
     }
 
     private void RollSpendDayIfNeeded()
