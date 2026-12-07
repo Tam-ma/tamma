@@ -155,7 +155,8 @@ public class ActionWirePinTests
             "agent.delegate",
             "agent.analyze",
             "agent.mode.switch",
-            "shell.opaque");
+            "shell.opaque",
+            "agent.ask.person");
     }
 
     [Test]

@@ -1,4 +1,4 @@
-# tamma-runner-version: 1.21.0
+# tamma-runner-version: 1.22.0
 #
 # Tamma coding-agent runner — the CI side of Tamma's dispatch → monitor → collect
 # contract (story 40-1; contract originally specified by story 19-1).
@@ -77,7 +77,7 @@ concurrency:
 env:
   # Bumped whenever this template's contract changes. Tamma reads it back to
   # detect a stale copy in a user repo; the scripts carry the same marker.
-  TAMMA_RUNNER_VERSION: '1.21.0'
+  TAMMA_RUNNER_VERSION: '1.22.0'
   # Installed location of the runner scripts inside the consuming repo.
   TAMMA_SCRIPTS_DIR: .github/tamma/scripts
   # Scratch dir. Never committed (except the repo's own config.json) — the prepare step adds it to .git/info/exclude.
@@ -709,6 +709,8 @@ jobs:
       # limit, model not available: .tamma/failure-kind) may have done useful
       # work: it is committed as partial and pushed, after the same secret
       # check, so the next run continues from it (port of tamma-desktop #539).
+      # So is a run that stopped to ask the person a question (waiting_on_person,
+      # tamma-desktop #578): the step runs again with the answer on this branch.
       # Any other agent failure commits nothing.
       - name: Commit and push
         id: push
@@ -732,7 +734,7 @@ jobs:
           if [ "$AGENT_OUTCOME" != "success" ]; then
             kind="$(tr -dc 'a-z_' 2>/dev/null < "$TAMMA_DIR/failure-kind" || true)"
             case "$kind" in
-              quota_exhausted|rate_limited|model_unavailable) PARTIAL="$kind" ;;
+              quota_exhausted|rate_limited|model_unavailable|waiting_on_person) PARTIAL="$kind" ;;
               *) echo "The agent did not finish, so nothing is committed or pushed."; exit 0 ;;
             esac
             if [ "$TASK" = "resolve-conflicts" ]; then

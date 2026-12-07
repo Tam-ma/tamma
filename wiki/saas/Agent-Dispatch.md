@@ -95,7 +95,7 @@ A plan can ask the agent to write `.tamma/report.json`. The runner passes it bac
 
 ## Why a run's agent stopped
 
-A failed run's `result.json` carries `failure_kind`: `quota_exhausted`, `rate_limited` or `model_unavailable` (a provider limit; the runner tries to push the work so far as a partial commit), `missing_tool` (the agent needed a program it could not install; nothing was pushed) or `agent_failed` (anything else; nothing was pushed). It is null when the agent succeeded, and an unknown word reads as null. `WaitForAgentRunActivity` exposes it as `FailureKind`. See [Git Commit Push](Workflow-Git-Commit-Push) for the partial commit (runner 1.10.0+).
+A failed run's `result.json` carries `failure_kind`: `quota_exhausted`, `rate_limited` or `model_unavailable` (a provider limit; the runner tries to push the work so far as a partial commit), `missing_tool` (the agent needed a program it could not install; nothing was pushed), `waiting_on_person` (the agent asked the person a question; the work so far is pushed as partial, runner 1.22.0+) or `agent_failed` (anything else; nothing was pushed). It is null when the agent succeeded, and an unknown word reads as null. `WaitForAgentRunActivity` exposes it as `FailureKind`. See [Git Commit Push](Workflow-Git-Commit-Push) for the partial commit (runner 1.10.0+).
 
 ### After a provider limit
 
@@ -123,6 +123,19 @@ The runner tells the agent to install a program it needs into the checkout first
 3. **Once.** A program missing again after the answer, whatever it is called, is not asked about: `AGENT_RUN.MISSING_TOOL.ESCALATED` (status `error`, `reason` = `missing_tool_after_answer`) and the activity takes `Received` with the failure.
 
 With no answer within 7 days, `AGENT_RUN.MISSING_TOOL.ESCALATED` (`reason` = `no_answer`) and the activity takes `Received` with the failure. The question and its answer belong to one task: a later task that needs the same program asks again. In the [Single Issue Cycle](Workflow-Single-Issue-Cycle), a task that ended on a missing program goes to the needs-human escalation, not to `tdd-with-debug-retry` (which would run the agent again and ask again).
+
+## The agent's question to a person
+
+The runner's agent asks with Claude Code's `AskUserQuestion` (runner 1.22.0+, port of tamma-desktop #578). Tamma doesn't guess, and the work runs until done, so the task waits for the answer; the wait holds no Actions job open and has no deadline that fails the run.
+
+1. **Asked.** The `PreToolUse` hook sends the question to the Orchestrator over the run's channel (`agent.question`, see [Runner Channel](Runner-Channel)), keeps it as one line (at most 2,000 characters, its header and options included) and stops the agent. The run ends cleanly: `failure_kind` `waiting_on_person`, error `waiting-on-person: <question>`, and the work so far committed as partial and pushed to the branch. With no channel or no answer from it, the run ends the same way: the question reaches Tamma in the run's result.
+2. **Parked.** `WaitForAgentRunActivity` routes it by rule (`agent_question`: an agent's question is the person's, as on Desktop) and parks on the re-run bookmark with no deadline. `AGENT_RUN.QUESTION.ASKED` (status `started`) records the `question`, the `routing` (`to: person`, `rule: agent_question`), the role and action, the `choices` (`reply`, `stop`) and `rerunBookmark`.
+3. **Answered.** The person answers with `POST /api/adl/agent-run/rerun` (`answer` `reply` with their words in `note`, or `stop`; a reply with no words is a 400). `AGENT_RUN.QUESTION.ANSWERED` records it.
+   - `reply`: the step runs again on the same branch, with every answer so far in the plan (`agentAnswers`: `{question, answer}`, the latest 20; an `agentAnswers` the incoming plan carries is removed). The runner puts them in the instructions as "The person's answers to your questions". A run that cannot be dispatched takes `Failed` and records `AGENT_RUN.QUESTION.ESCALATED` (`reason` = `not_dispatched`).
+   - `stop`: the activity takes `Received` with the failure, and the [Single Issue Cycle](Workflow-Single-Issue-Cycle) ends the task (no debug retry, which would run the agent again).
+4. **Again.** A later question in the same task is asked the same way; each answer is kept for the next run.
+
+Answering from the main chat, through the Orchestrator, comes next. The Orchestrator answering an agent's question itself comes with the port of Desktop #587.
 
 ## Red, then green
 

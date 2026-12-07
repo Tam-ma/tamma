@@ -415,13 +415,17 @@ public static class AgentFailureKinds
     public const string ModelUnavailable = "model_unavailable";
     /// <summary>The agent needed a program it could not install (<see cref="AgentDispatch.MissingTool"/>); nothing was pushed.</summary>
     public const string MissingTool = "missing_tool";
+    /// <summary>The agent asked a question the Orchestrator sent to a person
+    /// (<see cref="AgentDispatch.AgentQuestion"/>). Not a failure: the work so far is pushed
+    /// as partial, and the task waits for the answer.</summary>
+    public const string WaitingOnPerson = "waiting_on_person";
     /// <summary>Any other agent failure; nothing was pushed.</summary>
     public const string AgentFailed = "agent_failed";
 
     /// <summary>The known word, or null for anything else.</summary>
     public static string? Normalize(string? value) => value switch
     {
-        QuotaExhausted or RateLimited or ModelUnavailable or MissingTool or AgentFailed => value,
+        QuotaExhausted or RateLimited or ModelUnavailable or MissingTool or WaitingOnPerson or AgentFailed => value,
         _ => null,
     };
 

@@ -55,6 +55,13 @@ namespace Tamma.ElsaServer.Workflows;
 [ResumeBehavior(ResumeMode.Both, SuspendActivities = new[] { typeof(WaitForAgentRunActivity) })]
 public class SingleIssueCycleWorkflow : WorkflowBase
 {
+    /// <summary>
+    /// The run ended on a person's answer: a missing program (the person was asked once) or
+    /// the agent's question the person answered "stop". Not retried.
+    /// </summary>
+    internal static bool EndedByAPersonsAnswer(string? failureKind) =>
+        failureKind is AgentFailureKinds.MissingTool or AgentFailureKinds.WaitingOnPerson;
+
     protected override void Build(IWorkflowBuilder builder)
     {
         builder.Name = "Single Issue Cycle";
@@ -1332,11 +1339,11 @@ public class SingleIssueCycleWorkflow : WorkflowBase
         };
         tddResultOk.SetDisplayText("Agent Run Succeeded?");
 
-        // A run that stopped on a missing program already asked the person (port of
-        // tamma-desktop #538): their stop, no answer, or a second missing program ends the
-        // task. A debug retry would run the agent again and ask again.
+        // A run that stopped on a missing program (tamma-desktop #538) or on the agent's
+        // question (#578) already asked the person: their stop, no answer, or a second
+        // missing program ends the task. A debug retry would run the agent again and ask again.
         var tddStoppedOnMissingTool = new FlowDecision(ctx =>
-            tddAgentFailureKind.Get(ctx) == AgentFailureKinds.MissingTool)
+            EndedByAPersonsAnswer(tddAgentFailureKind.Get(ctx)))
         {
             Id = "TddStoppedOnMissingTool",
             Name = "Stopped on a Missing Program?",

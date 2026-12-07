@@ -915,6 +915,10 @@ public static partial class ActionCatalog
             "RunnerToolApprovalHandler — the runner agent's EnterPlanMode/ExitPlanMode, asked over the run's channel", min: 100),
         Effect(ExternalEffect.ShellOpaque, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command Tamma cannot read", "The agent runs a skill or slash command; what the skill's file runs is never seen. A person decides below the top of the dial.",
             "RunnerToolApprovalHandler — the runner agent's Skill/SlashCommand, asked over the run's channel", reversible: false, min: 100),
+        // The dial never answers an agent's question (an approval carries no answer): the
+        // Orchestrator routes it to a person by rule, so the level is the top of the dial.
+        Effect(ExternalEffect.AgentAskPerson, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Ask the person a question", "The agent asks the person a question (Claude Code's AskUserQuestion). The Orchestrator sends it to a person; the task waits for the answer.",
+            "RunnerAgentQuestionHandler — the runner agent's AskUserQuestion, sent to the Orchestrator over the run's channel", min: 100),
 
         // ── automation (27) — EscalatableToHuman=false for the whole plane ────
 

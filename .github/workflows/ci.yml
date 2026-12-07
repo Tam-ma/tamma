@@ -103,6 +103,9 @@ jobs:
       - name: Test the runner missing-program stop
         run: bash apps/tamma-elsa/runner/github-actions/tests/missing-tool.test.sh
 
+      - name: Test the runner agent's question to a person
+        run: bash apps/tamma-elsa/runner/github-actions/tests/agent-question.test.sh
+
       - name: Test the runner channel to Tamma
         # A fake server (OIDC, session, WebSocket) in Node 22; no network.
         run: bash apps/tamma-elsa/runner/github-actions/tests/channel.test.sh

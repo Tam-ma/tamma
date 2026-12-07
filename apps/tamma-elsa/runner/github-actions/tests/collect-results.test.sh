@@ -84,6 +84,16 @@ printf 'missing_tool\n' > "${TAMMA_DIR}/failure-kind"
   TAMMA_AGENT_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (missing_tool)"
 [ "$("$REAL_JQ" -r '.failure_kind' "$RESULT")" = "missing_tool" ] \
   || fail "failure_kind did not report missing_tool"
+# The agent asked the person (waiting_on_person): reported, and a failed push of its work is said.
+printf 'waiting_on_person\n' > "${TAMMA_DIR}/failure-kind"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=failure TAMMA_PUSH_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (waiting_on_person)"
+[ "$("$REAL_JQ" -r '.failure_kind' "$RESULT")" = "waiting_on_person" ] \
+  || fail "failure_kind did not report waiting_on_person"
+case "$("$REAL_JQ" -r '.error_message' "$RESULT")" in
+  *"The partial work was not pushed.") : ;;
+  *) fail "a failed push of the work before a question was not reported" ;;
+esac
 printf 'something_else' > "${TAMMA_DIR}/failure-kind"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
   TAMMA_AGENT_OUTCOME=failure bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (unknown kind)"

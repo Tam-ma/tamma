@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.21.0 to enable code review and security scan" with the upgrade
+runner to 1.22.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -733,9 +733,19 @@ agent asks Tamma before each tool call:
   `TAMMA_CLAUDE_EXTRA_ARGS` cannot pass `--setting-sources`. From 1.21.0 every
   Claude Code tool maps to a Tamma action and goes to the hook, including web
   reads, the to-do and task lists, plan mode, skills, tool search and subagents
-  (the levels are in the wiki's Runner-Channel page). Only `AskUserQuestion` is
-  turned off for the run, until the agent's questions go to the Orchestrator
-  over the channel.
+  (the levels are in the wiki's Runner-Channel page). From 1.22.0 no tool is
+  turned off: the agent's question (`AskUserQuestion`) goes to the Orchestrator
+  over the channel as `agent.question`.
+- The agent's question (1.22.0+). The hook keeps the question as one line in
+  `TAMMA_QUESTION_FILE` (in the private agent home) and stops the agent
+  (`continue: false`). The run then ends cleanly: failure kind
+  `waiting_on_person`, error `waiting-on-person: <question>`, and the work so
+  far is committed as partial and pushed. The task waits on a durable bookmark,
+  with no job held open and no deadline, until the person answers in the main
+  chat; the step then runs again on the same branch with every answer so far in
+  `plan.json` (`agentAnswers`), which the runner puts in the instructions. No
+  channel or no answer from it ends the run the same way: the question reaches
+  Tamma in the run's result. A review never asks.
 - A channel that is not connected when the agent starts stops the run (exit 70)
   before the agent runs.
 - A run without a channel keeps `bypassPermissions`, as before.

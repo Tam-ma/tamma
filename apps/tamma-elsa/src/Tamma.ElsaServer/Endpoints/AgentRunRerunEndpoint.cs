@@ -30,8 +30,9 @@ public static class AgentRunRerunEndpoint
         string? SessionId,
         // The person who asked, derived by Tamma.Api from the caller. Recorded, never trusted.
         string? RequestedBy,
-        // The answer to a missing-program question (skip | alternative | stop; Tamma.Api checks
-        // it), and the person's words for an alternative. A plain re-run sends neither.
+        // The answer to a missing-program question (skip | alternative | stop) or to the agent's
+        // question (reply | stop; Tamma.Api checks it), and the person's words for an
+        // alternative or a reply. A plain re-run sends neither.
         string? Answer = null,
         string? Note = null);
 

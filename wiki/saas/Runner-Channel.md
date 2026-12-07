@@ -53,7 +53,7 @@ The agent in the job asks the tenant's Orchestrator before every tool call, as a
   | `EnterPlanMode`, `ExitPlanMode` | `effect:agent.mode.switch` | 100 (Desktop: always a person) |
   | `Skill`, `SlashCommand` (what the skill's file runs is never seen) | `effect:shell.opaque` | 100 (Desktop: always a person) |
 
-  Two SaaS rules make the differences from Desktop: nothing runs on its own at dial 1, and nothing is always a person, so dial 100 automates everything. Only `AskUserQuestion` is turned off for the run until the agent's questions go to the Orchestrator over the channel. Any other tool is an unknown tool: refused, with no ask, since nothing a person allows could let it run. A channel that is not connected when the agent starts stops the run before the agent runs. A run without a channel keeps `bypassPermissions` (my call, so a server without `RunnerChannel:PublicUrl` behaves as before).
+  Two SaaS rules make the differences from Desktop: nothing runs on its own at dial 1, and nothing is always a person, so dial 100 automates everything. From runner 1.22.0 no tool is turned off: the agent's question (`AskUserQuestion`) goes to the Orchestrator as `agent.question` (below). Any other tool is an unknown tool: refused, with no ask, since nothing a person allows could let it run. A channel that is not connected when the agent starts stops the run before the agent runs. A run without a channel keeps `bypassPermissions` (my call, so a server without `RunnerChannel:PublicUrl` behaves as before).
 - **Orchestrator** (`RunnerToolApprovalHandler`), in the run's tenant:
   1. the tenant's own dial (its base acceptance rules, read for each ask) against the action's level from the policy snapshot, by rule: no model call and no database write before the answer (`decidedBy: rules`, or `break_glass` when the policy could not be read). Tool calls used to be decided at the shipped dial (70) whatever the tenant set; the runner's asks and the server's own tool loop now use the tenant's dial (the SaaS side of Tamma Desktop #595). A dial that cannot be read decides nothing automatically (`failed`);
   2. above the dial: a grant that covers this run (the Tamma session is the correlation id, so one "this run may use the shell" covers every later call) (`grant`);
@@ -65,6 +65,13 @@ The agent in the job asks the tenant's Orchestrator before every tool call, as a
 - **Recorded:** the tool, the action, the decision, who decided, the dial and how long it took (`decisionMs`). Never the tool's input, which can hold secrets. The gate's own events (`APPROVAL_REQUESTED`, `ANSWERED_FROM_MEMORY`, `BREAK_GLASS_BYPASS`) carry `seam: runner-channel` and the tenant.
 
 Judging an unclear action with the Orchestrator's model comes with the port of Desktop #587; until then an unclear action is asked of a person.
+
+## The agent's question (runner 1.22.0+)
+
+The agent's `AskUserQuestion` is not a tool approval. The hook sends `agent.question` `{questions: [{question, header?, options?: [{label}], multiSelect?}]}` (1 to 4 questions, each at most 2,000 characters; an option's description stays on the runner).
+
+- **Orchestrator** (`RunnerAgentQuestionHandler`): routes it at once, by rule. An agent's question is the person's (`agent_question`, as on Desktop): only the Orchestrator decides to involve a person. Answer: `answer {decision: person, routing: {to: person, rule: agent_question, kind: agent_question}, reason}`. A message with no question is `bad_request`. Recorded: the number of questions, the role and the routing, never the text (it reaches the person through the task's wait).
+- **Runner:** whatever the reply, or none, the hook keeps the question and stops the agent (`continue: false`); the run ends as `waiting_on_person` with the work pushed, and the task waits for the person (see [Agent Dispatch](Agent-Dispatch)). Short waits the Orchestrator answers at once stay on the socket; a person's answer never holds the job open.
 
 ## Events
 

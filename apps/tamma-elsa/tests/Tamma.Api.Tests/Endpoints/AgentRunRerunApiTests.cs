@@ -59,6 +59,7 @@ public class AgentRunRerunApiTests
     [TestCase("skip", "skip")]
     [TestCase("Alternative", "alternative")]
     [TestCase("stop", "stop")]
+    [TestCase("Reply", "reply")]
     public async Task The_answer_about_a_missing_program_is_forwarded(string answer, string forwarded)
     {
         var tenant = Guid.NewGuid();
@@ -70,6 +71,17 @@ public class AgentRunRerunApiTests
 
         StatusOf(result).Should().Be(StatusCodes.Status200OK);
         _elsa.Verify(s => s.RerunAgentRunAsync(tenant.ToString(), "acme/widgets", "tamma/issue-7", "adl-7-task-0", "alice@example.com", forwarded, "Use miniflare."), Times.Once);
+    }
+
+    [TestCase(null)]
+    [TestCase("   ")]
+    public async Task A_reply_to_the_agents_question_with_no_words_is_400(string? note)
+    {
+        var result = await AdlEndpoints.RerunAgentRun(
+            Request(answer: "reply", note: note), _elsa.Object, TenantContext(Guid.NewGuid()), Principal("a@b.c"), NullLoggerFactory.Instance);
+
+        StatusOf(result).Should().Be(StatusCodes.Status400BadRequest);
+        _elsa.VerifyNoOtherCalls();
     }
 
     [Test]

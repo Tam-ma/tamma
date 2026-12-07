@@ -19,7 +19,7 @@ public class ActionGroupMembershipTests
         ActionCatalog.ByGroup[group].Select(k => k.ToWire()).OrderBy(w => w, StringComparer.Ordinal).ToArray();
 
     [Test]
-    public void PlanningAndAnalysis_has_the_43_expected_members()
+    public void PlanningAndAnalysis_has_the_44_expected_members()
     {
         // 29 → 37 (Story 41-1a): + triage-tech-debt, triage-pr, manage-regression,
         // incident-rootcause, facilitate-retro, track-impediments, coordinate-release,
@@ -50,6 +50,8 @@ public class ActionGroupMembershipTests
             "agent-action:check-project-setup",
             // 41 → 43 (runner 1.21.0): the runner agent's planning lists and plan-mode switch.
             "effect:agent.analyze", "effect:agent.mode.switch",
+            // 43 → 44: the runner agent's question to the person.
+            "effect:agent.ask.person",
         });
     }
 
@@ -419,7 +421,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_318()
+    public void The_per_group_counts_sum_to_319()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -453,7 +455,7 @@ public class ActionGroupMembershipTests
             // 39 → 40 (hosting): + check-hosting.
             // 40 → 41 (project-setup): + check-project-setup.
             // 41 → 43 (runner 1.21.0): + agent.analyze, agent.mode.switch.
-            [ActionGroup.PlanningAndAnalysis] = 43,
+            [ActionGroup.PlanningAndAnalysis] = 44, // 43 → 44: + agent.ask.person
             // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
             [ActionGroup.Authoring] = 27,
             [ActionGroup.ReviewAndAcceptance] = 36, // 34 → 35 (db flow: + review-migration); 35 → 36 (+ review-prose)
@@ -534,7 +536,7 @@ public class ActionGroupMembershipTests
         // 310 → 311: platform-automation +1 (agent_run.rerun).
         // 311 → 312: platform-automation +1 (runner.channel.open).
         // 312 → 318: the runner agent's six Claude Code tool actions (runner 1.21.0).
-        counts.Values.Sum().Should().Be(318);
+        counts.Values.Sum().Should().Be(319); // 318 → 319: + agent.ask.person
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

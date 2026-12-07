@@ -394,6 +394,8 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.AgentAnalyze] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's TodoWrite/Task list/ToolSearch"),
             [ExternalEffect.AgentModeSwitch] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's EnterPlanMode/ExitPlanMode"),
             [ExternalEffect.ShellOpaque] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's Skill/SlashCommand"),
+            // The runner agent's question: routed in-process by RunnerAgentQuestionHandler.
+            [ExternalEffect.AgentAskPerson] = new(SiteKind.InProcess, null, "RunnerAgentQuestionHandler — the runner agent's AskUserQuestion"),
             [ExternalEffect.ProcessSpawn] = new(SiteKind.InProcess, null,
                 "ShellExecuteTool's ProcessStartInfo, inside the tool loop — invisible to any route sweep"),
             // Story 43-12 — the coarse deploy.promote-prod is retired; the shipped

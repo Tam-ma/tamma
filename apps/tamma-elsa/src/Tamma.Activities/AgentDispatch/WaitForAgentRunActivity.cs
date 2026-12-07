@@ -78,6 +78,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     private const string MissingProgramProperty = "Tamma:AgentRunMissingProgram";
     private const string MissingWhyProperty = "Tamma:AgentRunMissingWhy";
     private const string MissingAnswerProperty = "Tamma:AgentRunMissingToolAnswer";
+    private const string QuestionProperty = "Tamma:AgentRunQuestion";
+    private const string AnswersProperty = "Tamma:AgentRunAnswers";
 
     private readonly ILogger<WaitForAgentRunActivity>? _logger;
 
@@ -495,6 +497,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (!result.Success && result.FailureKind == AgentFailureKinds.MissingTool
             && TryAskAboutMissingTool(context, request, result, readable ? monitorResult.WorkflowRunId : null))
             return true;
+        if (!result.Success && result.FailureKind == AgentFailureKinds.WaitingOnPerson
+            && TryParkOnAgentQuestion(context, request, result, readable ? monitorResult.WorkflowRunId : null))
+            return true;
 
         SetResult(context, result);
         EmitEnd(context, result, Elapsed(context));
@@ -786,6 +791,113 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         await EndMissingToolAsync(context, request, message);
     }
 
+    /// <summary>
+    /// The agent asked a question the Orchestrator sent to a person (<see cref="AgentQuestion"/>,
+    /// port of tamma-desktop #578). The run ended cleanly with its work pushed; the task parks
+    /// on the re-run bookmark with no deadline (Tamma does not guess, and work runs until done)
+    /// until the person answers (<c>POST /api/adl/agent-run/rerun</c> with <c>answer</c> reply
+    /// and the reply in <c>note</c>, or stop). Every question is asked. Returns false when the
+    /// stop holds no question (the usual <c>Received</c> failure path).
+    /// </summary>
+    private bool TryParkOnAgentQuestion(
+        ActivityExecutionContext context, AgentExecutionRequest request, AgentExecutionResult result, long? runId)
+    {
+        if (!AgentQuestion.TryRead(result.ErrorMessage, out var question)) return false;
+
+        DropRunBookmarks(context);
+        if (runId is { } id) context.SetProperty(LimitRunIdProperty, id.ToString(CultureInfo.InvariantCulture));
+        context.SetProperty(QuestionProperty, question);
+
+        var rerunBookmark = LifecycleBookmarks.ForAgentRunRerun(
+            TenantId.GetOrDefault(context), Repository.Get(context), BranchName.Get(context), SessionId.Get(context));
+        context.CreateBookmark(new CreateBookmarkArgs
+        {
+            BookmarkName = rerunBookmark,
+            Callback = OnAgentQuestionAnswerAsync,
+            AutoBurn = true,
+            IncludeActivityInstanceId = false,
+        });
+
+        _logger?.LogInformation("The agent for session {SessionId} asked a person; the task waits for the answer", request.SessionId);
+        EmitWait(context, AgentQuestionEventTypes.Asked, new()
+        {
+            ["question"] = question,
+            ["routing"] = new Dictionary<string, object?>
+            {
+                ["to"] = "person",
+                ["rule"] = AgentQuestion.RuleAgentQuestion,
+                ["kind"] = AgentQuestion.RuleAgentQuestion,
+            },
+            ["role"] = request.Role,
+            ["action"] = request.Action,
+            ["choices"] = new[] { AgentQuestion.Reply, AgentQuestion.Stop },
+            ["rerunBookmark"] = rerunBookmark,
+            ["agentProvider"] = request.AgentProvider,
+        });
+        return true;
+    }
+
+    /// <summary>
+    /// The person answered the agent's question. Stop ends the task; a reply dispatches the
+    /// step again from the pushed work, with every answer so far in the plan
+    /// (<c>agentAnswers</c>), which the runner puts in the agent's instructions.
+    /// </summary>
+    private async ValueTask OnAgentQuestionAnswerAsync(ActivityExecutionContext context)
+    {
+        DropRunBookmarks(context);
+        var request = BuildRequest(context);
+        var question = context.GetProperty<object?>(QuestionProperty)?.ToString() ?? string.Empty;
+        var input = context.WorkflowInput;
+        var requestedBy = input.TryGetValue("requestedBy", out var by) ? by?.ToString() : null;
+        var answer = AgentQuestion.NormalizeAnswer(input.TryGetValue("answer", out var a) ? a?.ToString() : null)
+                     ?? AgentQuestion.Reply;
+        var reply = MissingTool.OneLine(input.TryGetValue("note", out var n) ? n?.ToString() : null, AgentQuestion.MaxAnswerChars);
+
+        EmitWait(context, AgentQuestionEventTypes.Answered, new()
+        {
+            ["answer"] = answer,
+            ["requestedBy"] = requestedBy,
+            ["agentProvider"] = request.AgentProvider,
+        });
+        _logger?.LogInformation("The agent's question for session {SessionId} was answered: {Answer} (by {RequestedBy})",
+            request.SessionId, answer, requestedBy ?? "<unknown>");
+
+        if (answer == AgentQuestion.Stop)
+        {
+            var stopped = AgentExecutionResult.Failed(
+                    "The person stopped the task when the agent asked a question.", request.AgentProvider, ExecutionModeNames.GitHubActions)
+                with { FailureKind = AgentFailureKinds.WaitingOnPerson };
+            SetResult(context, stopped);
+            EmitEnd(context, stopped, Elapsed(context));
+            await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
+            return;
+        }
+
+        var answers = ReadAnswers(context);
+        answers.Add(new JsonObject { ["question"] = question, ["answer"] = reply });
+        while (answers.Count > AgentQuestion.MaxAnswers) answers.RemoveAt(0);
+        context.SetProperty(AnswersProperty, answers.ToJsonString());
+
+        if (!await DispatchAndSuspendAsync(context, BuildRequest(context), DateTime.UtcNow)
+            && context.GetVariable<object?>("LastAgentExecutionResult") is AgentExecutionResult failed)
+        {
+            var reason = $"The task could not be dispatched again after the person answered the agent's question: {failed.ErrorMessage}";
+            EmitWait(context, AgentQuestionEventTypes.Escalated, new()
+            {
+                ["agentProvider"] = request.AgentProvider,
+                ["reason"] = MissingTool.NotDispatchedReason,
+            }, reason);
+        }
+    }
+
+    private static JsonArray ReadAnswers(ActivityExecutionContext context)
+    {
+        var raw = context.GetProperty<object?>(AnswersProperty)?.ToString();
+        if (string.IsNullOrEmpty(raw)) return new JsonArray();
+        try { return JsonNode.Parse(raw) as JsonArray ?? new JsonArray(); }
+        catch (JsonException) { return new JsonArray(); }
+    }
+
     private async ValueTask EndMissingToolAsync(ActivityExecutionContext context, AgentExecutionRequest request, string message)
     {
         var result = AgentExecutionResult.Failed(message, request.AgentProvider, ExecutionModeNames.GitHubActions)
@@ -797,21 +909,28 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
 
     /// <summary>
     /// The plan to dispatch: the input plan, with the person's answer about a missing program
-    /// (<c>missingTool</c>) once this activity has one. The input plan comes from an LLM that
-    /// read an untrusted issue, so a <c>missingTool</c> it carries is removed: only the
-    /// person's answer reaches the runner. A plan that is not a JSON object is sent as it is.
+    /// (<c>missingTool</c>) and the person's answers to the agent's questions
+    /// (<c>agentAnswers</c>) once this activity has them. The input plan comes from an LLM that
+    /// read an untrusted issue, so a <c>missingTool</c> or <c>agentAnswers</c> it carries is
+    /// removed: only the person's answers reach the runner. A plan that is not a JSON object is
+    /// sent as it is.
     /// </summary>
     private string PlanWithAnswer(ActivityExecutionContext context)
     {
         var plan = PlanJson.Get(context);
         var answer = context.GetProperty<object?>(MissingAnswerProperty)?.ToString();
-        if (string.IsNullOrWhiteSpace(plan) || !plan.Contains("missingTool", StringComparison.Ordinal) && string.IsNullOrEmpty(answer))
+        var answers = context.GetProperty<object?>(AnswersProperty)?.ToString();
+        if (string.IsNullOrWhiteSpace(plan)
+            || !plan.Contains("missingTool", StringComparison.Ordinal) && !plan.Contains("agentAnswers", StringComparison.Ordinal)
+               && string.IsNullOrEmpty(answer) && string.IsNullOrEmpty(answers))
             return plan;
         try
         {
             if (JsonNode.Parse(plan) is not JsonObject obj) return plan;
             obj.Remove("missingTool");
+            obj.Remove("agentAnswers");
             if (!string.IsNullOrEmpty(answer)) obj["missingTool"] = JsonNode.Parse(answer);
+            if (!string.IsNullOrEmpty(answers)) obj["agentAnswers"] = JsonNode.Parse(answers);
             return obj.ToJsonString();
         }
         catch (Exception ex) when (ex is JsonException or ArgumentException)
@@ -1041,6 +1160,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             EventType = type,
             Status = ProviderLimitEventTypes.All.Contains(type) ? ProviderLimitEventTypes.StatusFor(type)
                 : MissingToolEventTypes.All.Contains(type) ? MissingToolEventTypes.StatusFor(type)
+                : AgentQuestionEventTypes.All.Contains(type) ? AgentQuestionEventTypes.StatusFor(type)
                 : AgentRunWaitEventTypes.StatusFor(type),
             Error = error,
             Tags = tags,

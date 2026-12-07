@@ -88,6 +88,9 @@ internal static class ToolNameAliases
             ["ExitPlanMode"] = Effect(ExternalEffect.AgentModeSwitch),
             ["Skill"] = Effect(ExternalEffect.ShellOpaque),
             ["SlashCommand"] = Effect(ExternalEffect.ShellOpaque),
+            // The agent's question goes to the Orchestrator as agent.question, not as a tool
+            // approval (RunnerAgentQuestionHandler); this names its action.
+            ["AskUserQuestion"] = Effect(ExternalEffect.AgentAskPerson),
 
             // git_operations resolves PER SUBCOMMAND — see TryResolveGit. The
             // bare name (no parseable subcommand) resolves to the stricter
