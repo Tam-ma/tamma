@@ -261,7 +261,11 @@ public static class AgentResultArtifactParser
                         files.Add(new AgentExactFile(path, sha));
                 }
             var textSha = ReadString(x, "text_sha256");
-            var isReused = x.TryGetProperty("reused", out var reused) && reused.ValueKind == JsonValueKind.True;
+            // A kept verdict is one the runner may keep: proven or not proven, for a string with
+            // a hash and at least one file holding it. Anything else claiming reuse is not.
+            var isReused = x.TryGetProperty("reused", out var reused) && reused.ValueKind == JsonValueKind.True
+                && Tamma.Core.Acceptance.ExactStrings.Reusable.Contains(outcome)
+                && textSha is not null && Sha256Hex.IsMatch(textSha) && files.Count > 0 && runs.Count == 0;
             // Proven needs a run that caught the change, unless it is an earlier proof kept
             // because the files holding the string did not change: a check that ran nothing
             // new proved nothing new.

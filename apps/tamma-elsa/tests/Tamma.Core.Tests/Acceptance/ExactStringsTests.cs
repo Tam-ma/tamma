@@ -104,7 +104,6 @@ public class ExactStringsTests
 
     [TestCase("proven")]
     [TestCase("not_proven")]
-    [TestCase("no_literal")]
     public void AVerdictAboutTheCode_CanBeKept(string outcome)
     {
         var v = ExactStrings.ReadVerdict(VerdictData(outcome))!;
@@ -116,6 +115,8 @@ public class ExactStringsTests
     public void AVerdictThatCannotBeKept_IsNotRead()
     {
         ExactStrings.ReadVerdict(VerdictData("not_measured")).Should().BeNull("the tests could not run: that says nothing about the code");
+        ExactStrings.ReadVerdict(VerdictData("no_literal")).Should().BeNull("looking for the literal runs no test, so it is done again");
+        ExactStrings.ReadVerdict(VerdictData("proven", files: "[]")).Should().BeNull("no file holds the string: nothing to compare");
         ExactStrings.ReadVerdict(VerdictData("baseline_failing")).Should().BeNull();
         ExactStrings.ReadVerdict(VerdictData("proven", sha: "abc")).Should().BeNull();
         ExactStrings.ReadVerdict(VerdictData("proven", files: "null")).Should().BeNull("without the files there is nothing to compare");
@@ -138,6 +139,9 @@ public class ExactStringsTests
         strings[1].TryGetProperty("previous", out _).Should().BeFalse("only a recorded verdict is sent");
         ExactStrings.WithPrevious("""{"a":1}""", new[] { newest }).Should().Be("""{"a":1}""");
         ExactStrings.HasExactStrings(plan).Should().BeTrue();
+        ExactStrings.HasExactStrings("""{"\u0065xactStrings":[{"id":"ASK-2.1","text":"x"}]}""").Should().BeTrue("the runner's jq reads an escaped key too");
+        ExactStrings.WithPrevious("""{"exactStrings":[],"exactStrings":[]}""", new[] { newest })
+            .Should().Be("""{"exactStrings":[],"exactStrings":[]}""", "an ambiguous plan is left as it is");
         ExactStrings.HasExactStrings("""{"exactStrings":[]}""").Should().BeFalse();
         ExactStrings.HasExactStrings("not json").Should().BeFalse();
     }

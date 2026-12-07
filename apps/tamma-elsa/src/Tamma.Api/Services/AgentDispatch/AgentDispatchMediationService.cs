@@ -522,33 +522,44 @@ public sealed class AgentDispatchMediationService : IAgentDispatchMediationServi
     /// The plan with each exact string's last verdict on this repository and issue
     /// (<c>AGENT_RUN.EXACT_STRING.CHECKED</c>, this tenant only) added as <c>previous</c>. Any
     /// <c>previous</c> already in the plan is dropped, so only a recorded verdict can be kept.
-    /// A failed read keeps nothing: the runner measures every string again.
+    /// A failed read keeps nothing: the runner measures every string again. So does a plan that
+    /// would no longer fit GitHub's dispatch input limit with the verdicts in it.
     /// </summary>
     private async Task<string> WithLastExactVerdictsAsync(
         Guid? tenantId, string repo, IReadOnlyDictionary<string, string> inputs, string plan, CancellationToken ct)
     {
         var none = Array.Empty<Tamma.Core.Acceptance.ExactVerdict>();
+        var bare = Tamma.Core.Acceptance.ExactStrings.WithPrevious(plan, none);
         if (tenantId is not Guid tid || tid == Guid.Empty
-            || !inputs.TryGetValue("issue_number", out var issue) || string.IsNullOrWhiteSpace(issue))
-            return Tamma.Core.Acceptance.ExactStrings.WithPrevious(plan, none);
+            || !inputs.TryGetValue("issue_number", out var issue)
+            || !int.TryParse(issue.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var issueNumber))
+            return bare;
         try
         {
             ct.ThrowIfCancellationRequested();
-            var (rows, _) = await _events.QueryEventsAsync(tid, Tamma.Activities.AgentDispatch.Models.AgentRunTestEventTypes.ExactStringChecked, typeIsPrefix: false,
-                correlationId: null, actor: null, from: null, to: null, cursor: null, limit: MaxExactVerdictsRead).ConfigureAwait(false);
+            // This issue's verdicts only, so other issues' runs cannot push them out of the window.
+            var rows = await _events.QueryAsync(tid, Tamma.Activities.AgentDispatch.Models.AgentRunTestEventTypes.ExactStringChecked,
+                issueNumber, MaxExactVerdictsRead).ConfigureAwait(false);
             var verdicts = rows
                 .Where(e => TagIs(e.Tags, "repository", repo) && TagIs(e.Tags, "issueNumber", issue.Trim()))
                 .OrderByDescending(e => e.SequenceNumber)
                 .Select(e => Tamma.Core.Acceptance.ExactStrings.ReadVerdict(e.Data))
                 .OfType<Tamma.Core.Acceptance.ExactVerdict>()
                 .ToList();
-            return Tamma.Core.Acceptance.ExactStrings.WithPrevious(plan, verdicts);
+            var withPrevious = Tamma.Core.Acceptance.ExactStrings.WithPrevious(plan, verdicts);
+            var sized = new Dictionary<string, string>(inputs, StringComparer.Ordinal) { ["plan_json"] = withPrevious };
+            if (JsonSerializer.SerializeToUtf8Bytes(sized).Length > AgentRunRolePrompt.MaxInputsPayloadLength)
+            {
+                _logger.LogWarning("The exact-string verdicts for {Repository} do not fit the dispatch inputs; every string is measured again", repo);
+                return bare;
+            }
+            return withPrevious;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning("Could not read the last exact-string verdicts for {Repository}; every string is measured again ({ErrorType})",
                 repo, ex.GetType().Name);
-            return Tamma.Core.Acceptance.ExactStrings.WithPrevious(plan, none);
+            return bare;
         }
 
         static bool TagIs(string? tagsJson, string name, string value)

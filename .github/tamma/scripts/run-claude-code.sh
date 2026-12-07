@@ -611,8 +611,9 @@ restore_red_work() {
 # Reuse (runner 1.17.0+): each entry records the string's hash and every file
 # the change added or changed (tests included) that holds the string, with the
 # file's hash. Tamma sends the last verdict back as exactStrings[].previous; a
-# proven, not_proven or no_literal verdict is kept ("reused": true, no test run)
-# while the files holding the string are the same files with the same hashes.
+# proven or not_proven verdict is kept ("reused": true, no test run) while the
+# files holding the string are the same files with the same hashes. More than 50
+# holders, or holders that could not be read, are never kept.
 EXACT_CHECK_FILE="${TAMMA_EXACT_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-exact-check.json}}"
 MAX_EXACT_PLACES=3
 MAX_EXACT_NAMES=20
@@ -725,7 +726,9 @@ elif mode == "holders":
             continue
         if text and text in data.decode("utf-8", "surrogateescape"):
             held.append({"path": path, "sha256": hashlib.sha256(data).hexdigest()})
-    print(json.dumps(held[:50]))
+        if len(held) > 50:
+            break
+    print(json.dumps(held))
 PY
 }
 
@@ -772,9 +775,9 @@ exact_previous() {
   jq -r --argjson i "$1" --argjson now "$EXACT_HOLDERS" '
     .exactStrings[$i].previous
     | select(type == "object")
-    | select(.outcome == "proven" or .outcome == "not_proven" or .outcome == "no_literal")
-    | select((.files | type) == "array"
-        and ([.files[] | select(type == "object") | {path, sha256}] | sort_by(.path)) == ($now | sort_by(.path)))
+    | select(.outcome == "proven" or .outcome == "not_proven")
+    | select((.files | type) == "array" and (.files | length) > 0 and all(.files[]; type == "object")
+        and ([.files[] | {path, sha256}] | sort_by(.path)) == ($now | sort_by(.path)))
     | "\(.outcome) \(if (.places | type) == "number" and .places >= 0 and .places <= 3 then (.places | floor) else 0 end) \(.cap_hit == true)"
   ' "${TAMMA_DIR}/plan.json" 2>/dev/null || true
 }
@@ -837,9 +840,13 @@ exact_check() {
       exact_entry "$id" not_measured 0 false "$runs"
       continue
     fi
-    EXACT_HOLDERS="$(exact_helper holders "$textf" "$allf" 2>/dev/null)" || EXACT_HOLDERS='[]'
-    printf '%s' "$EXACT_HOLDERS" | jq -e 'type == "array"' >/dev/null 2>&1 || EXACT_HOLDERS='[]'
-    previous="$(exact_previous "$i")"
+    previous=""
+    if EXACT_HOLDERS="$(exact_helper holders "$textf" "$allf" 2>/dev/null)" \
+       && printf '%s' "$EXACT_HOLDERS" | jq -e 'type == "array" and length <= 50' >/dev/null 2>&1; then
+      previous="$(exact_previous "$i")"
+    else
+      EXACT_HOLDERS='[]'
+    fi
     if [ -n "$previous" ]; then
       read -r outcome tried cap <<< "$previous"
       echo "Exact strings: ${id} ${outcome} (kept: the files holding it did not change)." >> "$LOG"

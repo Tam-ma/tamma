@@ -520,6 +520,23 @@ public class RunnerContractTests
         check[1].Outcome.Should().Be("not_proven", "a new proof needs a run that caught the change");
     }
 
+    [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true}""")]
+    [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true,"text_sha256":"{{sha}}","files":[]}""")]
+    [TestCase("""{"id":"ASK-2.1","outcome":"proven","reused":true,"text_sha256":"{{sha}}","files":[{"path":"a.js","sha256":"{{sha}}"}],"runs":[{"caught":false}]}""")]
+    public void ExactCheck_AReuseClaimWithoutWhatItWasKeptFor_IsNotAProof(string entry)
+    {
+        var check = AgentResultArtifactParser.ParseExactCheckJson(
+            "{\"exact_check\":[" + entry.Replace("{{sha}}", new string('a', 64)) + "]}")!.Strings.Single();
+        check.Reused.Should().BeFalse();
+        check.Outcome.Should().Be("not_proven");
+    }
+
+    [Test]
+    public void ExactCheck_ANotMeasuredClaimingReuse_IsNotReused()
+        => AgentResultArtifactParser.ParseExactCheckJson($$"""
+            {"exact_check":[{"id":"ASK-2.1","outcome":"not_measured","reused":true,"text_sha256":"{{new string('a', 64)}}","files":[{"path":"a.js","sha256":"{{new string('a', 64)}}"}]}]}
+            """)!.Strings.Single().Reused.Should().BeFalse();
+
     [TestCase("""[{"id":"ASK-2.1","outcome":"proven","runs":[]}]""")]
     [TestCase("""[{"id":"ASK-2.1","outcome":"proven"}]""")]
     [TestCase("""[{"id":"ASK-2.1","outcome":"proven","runs":[{"place":1,"point":"first","caught":false}]}]""")]

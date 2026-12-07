@@ -192,6 +192,7 @@ public class AgentDispatchMediationServiceTests
         Type = Tamma.Activities.AgentDispatch.Models.AgentRunTestEventTypes.ExactStringChecked,
         TenantId = _tenant,
         SequenceNumber = sequence,
+        IssueNumber = issue,
         Tags = JsonSerializer.Serialize(new { repository = repo, issueNumber = issue.ToString() }),
         Data = JsonSerializer.Serialize(new
         {
@@ -228,6 +229,7 @@ public class AgentDispatchMediationServiceTests
 
         result.Success.Should().BeTrue();
         _events.QueriedTenants.Should().Equal(_tenant);
+        _events.QueriedIssues.Should().Equal(7);
         var strings = JsonDocument.Parse(_actions.DispatchCalls.Single().Request.Inputs["plan_json"]).RootElement.GetProperty("exactStrings");
         var previous = strings[0].GetProperty("previous");
         previous.GetProperty("outcome").GetString().Should().Be("proven", "the newest verdict about the code on this repository and issue");
@@ -247,6 +249,23 @@ public class AgentDispatchMediationServiceTests
         result.Success.Should().BeTrue();
         var strings = JsonDocument.Parse(_actions.DispatchCalls.Single().Request.Inputs["plan_json"]).RootElement.GetProperty("exactStrings");
         strings[0].TryGetProperty("previous", out _).Should().BeFalse("the runner measures every string again");
+    }
+
+    [Test]
+    public async Task Trigger_ReviewWithExactStrings_WhenTheVerdictsDoNotFitTheInputs_KeepsNoneAndStillDispatches()
+    {
+        Allow();
+        InstalledWorkflow($"# tamma-runner-version: {new Tamma.Api.Services.Runner.EmbeddedRunnerTemplate().Version}\n");
+        var many = Enumerable.Range(0, 400).Select(i => new { path = $"src/f{i:D4}/{new string('p', 120)}.js", sha256 = new string('a', 64) }).ToArray();
+        var big = ExactVerdict(7, "proven", 10);
+        big.Data = JsonSerializer.Serialize(new { id = "ASK-1.1", outcome = "proven", places = 1, capHit = false, textSha256 = MovedSha, files = many, reused = false });
+        _events.Stored.Add(big);
+
+        var result = await _sut.TriggerRunAsync(_tenant, Repo, ExactReviewBody());
+
+        result.Success.Should().BeTrue();
+        var strings = JsonDocument.Parse(_actions.DispatchCalls.Single().Request.Inputs["plan_json"]).RootElement.GetProperty("exactStrings");
+        strings[0].TryGetProperty("previous", out _).Should().BeFalse("a plan over GitHub's input limit would not dispatch");
     }
 
     [TestCase("# tamma-runner-version: 1.0.0\nname: Tamma Agent\n")]
@@ -1426,16 +1445,21 @@ public class AgentDispatchMediationServiceTests
         public List<Guid> QueriedTenants { get; } = new();
         public bool QueryFails { get; set; }
 
+        public List<int?> QueriedIssues { get; } = new();
+
         public Task<(IReadOnlyList<DomainEvent> Events, int? Total)> QueryEventsAsync(
             Guid tenantId, string? type, bool typeIsPrefix, string? correlationId, string? actor,
             DateTimeOffset? from, DateTimeOffset? to, long? cursor, int limit, bool includeTotal = false)
+            => Task.FromResult(((IReadOnlyList<DomainEvent>)Array.Empty<DomainEvent>(), (int?)null));
+
+        public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit)
         {
-            QueriedTenants.Add(tenantId);
+            QueriedTenants.Add(tenantId!.Value);
+            QueriedIssues.Add(issueNumber);
             if (QueryFails) throw new InvalidOperationException("the event store is down");
-            IReadOnlyList<DomainEvent> rows = Stored
-                .Where(e => e.TenantId == tenantId && e.Type == type)
-                .OrderByDescending(e => e.SequenceNumber).Take(limit).ToList();
-            return Task.FromResult((rows, (int?)null));
+            return Task.FromResult(Stored
+                .Where(e => e.TenantId == tenantId && e.Type == type && (issueNumber is null || e.IssueNumber == issueNumber))
+                .OrderByDescending(e => e.SequenceNumber).Take(limit).ToList());
         }
 
         public Task<DomainEvent> AppendAsync(DomainEvent evt)
@@ -1445,8 +1469,6 @@ public class AgentDispatchMediationServiceTests
         }
 
         public Task<DomainEvent?> GetByIdAsync(Guid id) => Task.FromResult<DomainEvent?>(null);
-        public Task<List<DomainEvent>> QueryAsync(Guid? tenantId, string? type, int? issueNumber, int limit)
-            => Task.FromResult(new List<DomainEvent>());
         public Task<DomainEvent?> GetLastByTypeAsync(Guid tenantId, string type) => Task.FromResult<DomainEvent?>(null);
         public Task ClearAsync(Guid tenantId) => Task.CompletedTask;
         public Task<(IReadOnlyList<DomainEvent> Events, int Total)> QueryWithPaginationAsync(

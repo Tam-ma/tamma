@@ -177,13 +177,16 @@ public static class ExactStrings
             .ToList();
     }
 
-    /// <summary>Whether the plan carries any exact string (a cheap check before reading verdicts).</summary>
+    /// <summary>Whether the plan carries any exact string (read as JSON, as the runner reads it).</summary>
     public static bool HasExactStrings(string? planJson)
     {
-        if (string.IsNullOrWhiteSpace(planJson) || !planJson.Contains("exactStrings", StringComparison.Ordinal)) return false;
+        if (string.IsNullOrWhiteSpace(planJson)) return false;
         try
         {
-            return JsonNode.Parse(planJson) is JsonObject root && root["exactStrings"] is JsonArray { Count: > 0 };
+            using var doc = JsonDocument.Parse(planJson);
+            return doc.RootElement.ValueKind == JsonValueKind.Object
+                && doc.RootElement.EnumerateObject().Any(p => p.Name == "exactStrings"
+                    && p.Value.ValueKind == JsonValueKind.Array && p.Value.GetArrayLength() > 0);
         }
         catch (JsonException)
         {
@@ -191,8 +194,11 @@ public static class ExactStrings
         }
     }
 
-    /// <summary>Outcomes that are about the code, so they can be kept while its files do not change.</summary>
-    public static readonly IReadOnlyList<string> Reusable = new[] { Proven, "not_proven", "no_literal" };
+    /// <summary>
+    /// Outcomes kept while the files holding the string do not change: the two that cost test
+    /// runs. <c>no_literal</c> runs no test, so it is simply looked up again.
+    /// </summary>
+    public static readonly IReadOnlyList<string> Reusable = new[] { Proven, "not_proven" };
 
     /// <summary>Lower-case hex SHA-256 of the string's UTF-8 bytes (the runner hashes the same bytes).</summary>
     public static string Sha256(string text)
@@ -200,7 +206,7 @@ public static class ExactStrings
 
     /// <summary>
     /// The verdict in one <c>AGENT_RUN.EXACT_STRING.CHECKED</c> event's data, or null when it
-    /// cannot be kept: an outcome that is not about the code, or no string hash or file list.
+    /// cannot be kept: an outcome that is not kept, no string hash, or no file holding the string.
     /// </summary>
     public static ExactVerdict? ReadVerdict(string? dataJson)
     {
@@ -223,6 +229,7 @@ public static class ExactStrings
                     return null;
                 files.Add((p.GetString()!, h.GetString()!));
             }
+            if (files.Count == 0) return null;
             var places = d.TryGetProperty("places", out var pl) && pl.ValueKind == JsonValueKind.Number && pl.TryGetInt32(out var n) && n is >= 0 and <= 3 ? n : 0;
             var cap = d.TryGetProperty("capHit", out var c) && c.ValueKind == JsonValueKind.True;
             return new ExactVerdict(t.GetString()!, o.GetString()!, places, cap, files);
@@ -262,7 +269,7 @@ public static class ExactStrings
             }
             return root.ToJsonString();
         }
-        catch (JsonException)
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException)
         {
             return planJson;
         }
