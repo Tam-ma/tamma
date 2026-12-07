@@ -307,6 +307,7 @@ public class RunnerToolApprovalTests
         public ShellJudgeVerdict Verdict { get; set; } = new("allowed", "fs.read", 30, new[] { new ShellJudgedAction(1, "fs.read", 30) });
         public List<int> PromptDials { get; } = new();
         public List<string> Replies { get; } = new();
+        public List<int> ReplyDials { get; } = new();
 
         public Task<ShellJudgePrompt> JudgePromptAsync(string command, ShellReadContext context, int dial, CancellationToken ct = default)
         {
@@ -317,6 +318,7 @@ public class RunnerToolApprovalTests
         public Task<ShellJudgeVerdict> JudgeReplyAsync(string command, ShellReadContext context, int dial, string reply, CancellationToken ct = default)
         {
             Replies.Add(reply);
+            ReplyDials.Add(dial);
             return Task.FromResult(Verdict);
         }
     }
@@ -354,6 +356,7 @@ public class RunnerToolApprovalTests
         _model.Asked.Should().Equal((Tenant, "JUDGE-PROMPT-TEXT"));
         _reader.PromptDials.Should().Equal(70);
         _reader.Replies.Should().Equal("MODEL-REPLY-TEXT");
+        _reader.ReplyDials.Should().Equal(70);
         record.Should().Contain("\"actionKey\":\"tool:shell_execute\"", "an allow restores the shell's own decision")
             .And.Contain("\"judge\":{\"outcome\":\"allowed\",\"modelCalled\":true,\"model\":\"anthropic/judge-model\"")
             .And.Contain("\"actions\":[{\"part\":1,\"action\":\"fs.read\",\"level\":30}]")

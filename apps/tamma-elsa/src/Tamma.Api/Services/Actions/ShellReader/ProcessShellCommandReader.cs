@@ -28,6 +28,23 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     /// <summary>The longest command sent; a longer one is <c>shell.oversize</c> (Desktop's limit).</summary>
     public const int MaxCommandBytes = 256 * 1024;
 
+    /// <summary>
+    /// The longest request line the reader takes (262144 bytes, the whole JSON line). A request
+    /// whose line would be longer is never sent: a read is <c>shell.oversize</c>, a judge request
+    /// <c>too_large</c>.
+    /// </summary>
+    public const int MaxLineBytes = 256 * 1024;
+
+    /// <summary>Room left in a line for the <c>id</c> the exchange adds (<c>,"id":"</c>, up to 20 digits, <c>"</c>).</summary>
+    private const int IdRoomBytes = 32;
+
+    /// <summary>The reader's protocol-1 <c>to_person</c> codes.</summary>
+    public static readonly IReadOnlySet<string> ToPersonCodes =
+        new HashSet<string>(StringComparer.Ordinal) { "not_unclear", "too_large", "withheld", "unseeable_value" };
+
+    private static readonly System.Text.RegularExpressions.Regex SemVer =
+        new(@"^[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]*)?$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
     public const int MaxParts = 256;
 
     private const int MaxAnswerChars = 1024 * 1024;
@@ -79,8 +96,10 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
         ArgumentNullException.ThrowIfNull(command);
         context ??= ShellReadContext.None;
         if (!IsConfigured) return Task.FromResult(ShellReading.Failed("not_configured"));
-        if (Encoding.UTF8.GetByteCount(command) > MaxCommandBytes)
-            return Task.FromResult(new ShellReading("shell.oversize", ShellReading.AlwaysAsk, Array.Empty<ShellReadPart>(), "always_ask", null));
+        // A dial the reader does not take (0 to 100) is never sent: the call is a person's.
+        if (dial is { } bad && !IsDial(bad)) return Task.FromResult(ShellReading.Failed("bad_dial"));
+        var oversize = new ShellReading("shell.oversize", ShellReading.AlwaysAsk, Array.Empty<ShellReadPart>(), "always_ask", null);
+        if (Encoding.UTF8.GetByteCount(command) > MaxCommandBytes) return Task.FromResult(oversize);
         var request = new JsonObject
         {
             ["op"] = "read",
@@ -88,7 +107,8 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             ["command"] = command,
             ["context"] = ContextJson(context),
         };
-        if (dial is { } d) request["dial"] = Math.Clamp(d, 0, 100);
+        if (dial is { } d) request["dial"] = d;
+        if (LineTooLarge(request)) return Task.FromResult(oversize);
         return ExchangeAsync(request, _options.BudgetMs,
             (line, id) => (ParseAnswer(line, id, out var e), e), Fail, ct);
     }
@@ -102,6 +122,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     {
         ArgumentNullException.ThrowIfNull(command);
         if (!IsConfigured) return Task.FromResult(ShellJudgePrompt.ToAPerson("not_configured"));
+        if (!IsDial(dial)) return Task.FromResult(ShellJudgePrompt.ToAPerson("bad_dial"));
         if (Encoding.UTF8.GetByteCount(command) > MaxCommandBytes) return Task.FromResult(ShellJudgePrompt.ToAPerson("too_large"));
         var request = new JsonObject
         {
@@ -111,6 +132,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             ["context"] = ContextJson(context ?? ShellReadContext.None),
             ["dial"] = dial,
         };
+        if (LineTooLarge(request)) return Task.FromResult(ShellJudgePrompt.ToAPerson("too_large"));
         return ExchangeAsync(request, _options.JudgeBudgetMs,
             (line, id) => (ParseJudgePrompt(line, id, out var e), e), code => ShellJudgePrompt.ToAPerson(ReaderCode(code)), ct);
     }
@@ -124,6 +146,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(reply);
         if (!IsConfigured) return Task.FromResult(ShellJudgeVerdict.NotJudged("not_configured"));
+        if (!IsDial(dial)) return Task.FromResult(ShellJudgeVerdict.NotJudged("bad_dial"));
         if (Encoding.UTF8.GetByteCount(command) > MaxCommandBytes) return Task.FromResult(ShellJudgeVerdict.NotJudged("too_large"));
         if (Encoding.UTF8.GetByteCount(reply) > MaxReplyBytes) return Task.FromResult(ShellJudgeVerdict.NotJudged("unreadable"));
         var request = new JsonObject
@@ -135,6 +158,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             ["dial"] = dial,
             ["reply"] = reply,
         };
+        if (LineTooLarge(request)) return Task.FromResult(ShellJudgeVerdict.NotJudged("too_large"));
         return ExchangeAsync(request, _options.JudgeBudgetMs,
             (line, id) => (ParseJudgeReply(line, id, out var e), e), code => ShellJudgeVerdict.NotJudged(ReaderCode(code)), ct);
     }
@@ -226,6 +250,12 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             _turn.Release();
         }
     }
+
+    private static bool IsDial(int dial) => dial is >= 0 and <= 100;
+
+    /// <summary>Whether the request's line, with the id the exchange adds, is past the reader's 262144 bytes.</summary>
+    private static bool LineTooLarge(JsonObject request) =>
+        Encoding.UTF8.GetByteCount(request.ToJsonString()) + IdRoomBytes > MaxLineBytes;
 
     /// <summary>A judge failure's code: <c>reader_</c> and the exchange's code, prefixed once.</summary>
     internal static string ReaderCode(string code) => code.StartsWith("reader_", StringComparison.Ordinal) ? code : "reader_" + code;
@@ -332,7 +362,10 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
                     || o["ready"] is not JsonValue r || !r.TryGetValue<bool>(out var isReady) || !isReady
                     || o["protocol"] is not JsonValue p || !p.TryGetValue<int>(out var protocol) || protocol != 1)
                     return "bad_start";
-                version = o["reader"] is JsonValue v && v.TryGetValue<string>(out var s) && ShellReading.IsName(s, 64) ? s : null;
+                // The reader's version is required, as semver (build metadata included).
+                if (o["reader"] is not JsonValue v || !v.TryGetValue<string>(out var s) || s.Length > 64 || !SemVer.IsMatch(s))
+                    return "bad_start";
+                version = s;
             }
             catch (JsonException) { return "bad_start"; }
 
@@ -392,6 +425,12 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
         if (ParseObject(line, id, out readerError) is not { } o) return null;
 
         if (!TryName(o["action_id"], out var actionId) || !TryLevel(o["level"], out var level)) return null;
+        // read_failed: the reader could not read it, fail closed (unknown at 101, nothing else).
+        if (!o.ContainsKey("parts") && !o.ContainsKey("routing_kind"))
+            return actionId == "unknown" && level == ShellReading.AlwaysAsk
+                ? new ShellReading(actionId, level, Array.Empty<ShellReadPart>(), null, null)
+                : null;
+        if (!o.ContainsKey("parts") || !o.ContainsKey("routing_kind")) return null;
 
         string? routing = null;
         if (o["routing_kind"] is JsonValue rk)
@@ -437,8 +476,11 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     internal static ShellJudgePrompt? ParseJudgePrompt(string line, string id, out string? readerError)
     {
         if (ParseObject(line, id, out readerError) is not { } o) return null;
-        if (o["to_person"] is not null)
-            return TryName(o["to_person"], out var why) && o["prompt"] is null ? ShellJudgePrompt.ToAPerson(why) : null;
+        if (o.ContainsKey("to_person") == o.ContainsKey("prompt")) return null;
+        if (o.ContainsKey("to_person"))
+            return o["to_person"] is JsonValue tv && tv.TryGetValue<string>(out var why) && ToPersonCodes.Contains(why)
+                ? ShellJudgePrompt.ToAPerson(why)
+                : null;
         return o["prompt"] is JsonValue pv && pv.TryGetValue<string>(out var prompt) && prompt.Length is > 0 and <= MaxPromptChars
             ? new ShellJudgePrompt(prompt, null)
             : null;
@@ -469,9 +511,10 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
                 actions.Add(new ShellJudgedAction(part, action, actionLevel));
             }
         }
-        else if (o["actions"] is not null) return null;
-        // "allowed" must name what it allowed.
-        if (outcome == ShellJudgeVerdict.Allowed && (actions.Count == 0 || actions.Any(x => x.Level > level))) return null;
+        else return null; // actions is required on every reply answer
+        // "allowed" must name what it allowed, its deciding action, and a level a dial reaches.
+        if (outcome == ShellJudgeVerdict.Allowed
+            && (actions.Count == 0 || actionId is null || level > 100 || actions.Any(x => x.Level > level))) return null;
         return new ShellJudgeVerdict(outcome, actionId, level, actions);
     }
 
@@ -487,7 +530,9 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             o = parsed;
         }
         catch (JsonException) { return null; }
-        if (o["id"] is not JsonValue idv || !idv.TryGetValue<string>(out var gotId) || gotId != id) return null;
+        if (o["id"] is not JsonValue idv || !idv.TryGetValue<string>(out var gotId)) return null;
+        // An error whose request id the reader could not read (a line too large) has an empty id.
+        if (gotId != id && !(gotId.Length == 0 && o["error"] is JsonValue)) return null;
         if (o["error"] is JsonValue ev)
         {
             readerError = ev.TryGetValue<string>(out var code) && ShellReading.IsName(code, 64) ? code : "unnamed";
