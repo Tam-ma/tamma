@@ -1333,7 +1333,7 @@ public sealed class ElsaBrainCellBridgeService : IBrainCellBridgeService
     private static object? Prop(WorkflowState state, string key)
         => state.Properties.TryGetValue(key, out var v) ? v : null;
 
-    private static string? PropString(WorkflowState state, string key) => Prop(state, key) switch
+    internal static string? PropString(WorkflowState state, string key) => Prop(state, key) switch
     {
         null => null,
         string s => s,
