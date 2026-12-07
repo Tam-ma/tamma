@@ -106,5 +106,18 @@ public static class BuiltInAlertRules
             EventType: "AUDIT.CHAIN.TAMPER_DETECTED",
             Predicate: """{"op":"always"}""",
             ThrottleSeconds: 300),
+
+        // GDPR audit B8 — a person viewed a secret's plaintext. Every reveal is
+        // worth a look; no throttle so none is hidden.
+        new BuiltInAlertRuleSpec(
+            BuiltInKey: "secret-revealed",
+            Name: "secret-revealed",
+            Description:
+                "A secret's value was revealed to a person ({secretRef}). " +
+                "Confirm the reveal was expected.",
+            Severity: AlertSeverity.Warning,
+            EventType: "SECRET.REVEAL",
+            Predicate: """{"op":"always"}""",
+            ThrottleSeconds: 0),
     };
 }
