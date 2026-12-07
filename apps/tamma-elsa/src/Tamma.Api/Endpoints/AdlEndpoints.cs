@@ -541,6 +541,60 @@ public static class AdlEndpoints
     }
 
     // ================================================================
+    // Agent-run re-run — POST /api/adl/agent-run/rerun. A task whose agent stopped because
+    // the model is not available to the key (and no other provider could take it) is held;
+    // once the person has fixed the key or the model, this dispatches it again from the work
+    // the stopped run pushed. Same RBAC (WorkflowsManage, at the route group) and IDOR guard
+    // as the clarify gate: the engine folds the caller's ambient tenant into the bookmark
+    // name, so another tenant's held run is a 404. The person who asked is derived from the
+    // caller (I2), never from the body.
+    // ================================================================
+
+    /// <summary>Which held run to re-run: the task's repository, branch and session, as on its
+    /// <c>AGENT_RUN.PROVIDER_LIMIT.ESCALATED</c> event.</summary>
+    public sealed record AgentRunRerunRequest(string Repository, string BranchName, string SessionId);
+
+    /// <summary>Route: <c>POST /api/adl/agent-run/rerun</c>.</summary>
+    public static async Task<IResult> RerunAgentRun(
+        [FromBody] AgentRunRerunRequest req,
+        [FromServices] IElsaWorkflowService elsa,
+        [FromServices] ITenantContext tenantContext,
+        ClaimsPrincipal principal,
+        [FromServices] ILoggerFactory loggerFactory)
+    {
+        var logger = loggerFactory.CreateLogger("Tamma.Api.AdlEndpoints");
+
+        if (string.IsNullOrWhiteSpace(req.Repository) || string.IsNullOrWhiteSpace(req.BranchName)
+            || string.IsNullOrWhiteSpace(req.SessionId))
+            return Results.BadRequest(new { error = "repository, branchName and sessionId are required" });
+
+        var tenantId = tenantContext.TenantId?.ToString();
+        var requestedBy = ResolveApprover(principal);
+
+        try
+        {
+            var result = await elsa.RerunAgentRunAsync(tenantId, req.Repository, req.BranchName, req.SessionId, requestedBy);
+            if (result.GateNotFound)
+                return Results.NotFound(new
+                {
+                    error = "run_not_held",
+                    detail = "No agent run is held for a re-run under this repository, branch and session.",
+                });
+
+            logger.LogInformation("Re-ran held agent run for session {SessionId} (requested by {RequestedBy})",
+                LogSanitizer.Clean(req.SessionId), LogSanitizer.Clean(requestedBy));
+            return Results.Ok(new { resumed = result.Resumed, workflowInstanceId = result.WorkflowInstanceId });
+        }
+        catch (Exception ex)
+        {
+            logger.LogError(ex, "Failed to re-run held agent run for session {SessionId}", LogSanitizer.Clean(req.SessionId));
+            return Results.Problem(
+                detail: "Failed to re-run the held agent run.",
+                statusCode: StatusCodes.Status502BadGateway);
+        }
+    }
+
+    // ================================================================
     // Design-proposal human review gate (Story 3.7) —
     // POST /api/adl/design/resume. Same RBAC (WorkflowsManage, enforced at the
     // route group) + I2 (server-derived reviewer) posture as the merge/deploy

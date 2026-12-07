@@ -362,6 +362,9 @@ public class MediationClientEffectSweepTests
             // db flow: a person answers a database step's approval wait (machinery member).
             [ExternalEffect.DbApprovalResume] = new(SiteKind.RouteOnly, null,
                 "POST /api/adl/db-approval/resume — a tenant owner/admin approves or rejects a database step (machinery member), no TammaApiClient method"),
+            // agent-run re-run: a person re-runs a run held after model_unavailable (machinery member).
+            [ExternalEffect.AgentRunRerun] = new(SiteKind.RouteOnly, null,
+                "POST /api/adl/agent-run/rerun — a tenant owner/admin re-runs a held agent run (machinery member), no TammaApiClient method"),
 
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),

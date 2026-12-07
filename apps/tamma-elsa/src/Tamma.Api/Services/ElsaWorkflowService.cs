@@ -3,6 +3,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Logging;
+using Tamma.Core.Logging;
 
 namespace Tamma.Api.Services;
 
@@ -526,6 +527,42 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
         {
             _logger.LogWarning(
                 "No clarify gate waiting for session {SessionId}", sessionId);
+            return new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null);
+        }
+
+        response.EnsureSuccessStatusCode();
+
+        var result = await response.Content.ReadFromJsonAsync<EngineResumeResponse>(JsonOptions);
+        return new MergeApprovalResumeResult(
+            Resumed: result?.Resumed ?? true,
+            GateNotFound: false,
+            WorkflowInstanceId: result?.WorkflowInstanceId);
+    }
+
+    /// <inheritdoc />
+    public async Task<MergeApprovalResumeResult> RerunAgentRunAsync(
+        string? tenantId, string repository, string branchName, string sessionId, string? requestedBy)
+    {
+        _logger.LogInformation("Re-running held agent run for session {SessionId}", LogSanitizer.Clean(sessionId));
+
+        await EnsureHealthyAsync();
+
+        var payload = new
+        {
+            // Tenant scopes the engine's bookmark lookup (folded into the name).
+            tenantId,
+            repository,
+            branchName,
+            sessionId,
+            // Server-derived acting identity, recorded on AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED.
+            requestedBy,
+        };
+
+        var response = await _httpClient.PostAsJsonAsync("/elsa/api/agent-runs/rerun", payload, JsonOptions);
+
+        if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            _logger.LogWarning("No held agent run for session {SessionId}", LogSanitizer.Clean(sessionId));
             return new MergeApprovalResumeResult(Resumed: false, GateNotFound: true, WorkflowInstanceId: null);
         }
 

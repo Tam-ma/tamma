@@ -103,13 +103,14 @@ A run that stopped at a provider limit does not end the task while another way e
 
 1. **Another provider.** If the runner can run another agent provider, the task is dispatched again on it at once. The runner has one provider today (`claude-code`), so this step has nothing to switch to yet.
 2. **Wait, then run again.** For `quota_exhausted` or `rate_limited`, the task waits and is then dispatched again on the same provider. The wait is the provider's reset time when known (not reported today), otherwise a backoff: 5, 10, 20, 40, then 60 minutes. The stopped run's deadline is removed during the wait; the next run gets its own.
-3. **A person.** For `model_unavailable` with no other provider, or a limit still in place after 7 days of waiting, the activity takes `Received` with the failure, as before.
+3. **A person.** For a limit still in place after 7 days of waiting, the activity takes `Received` with the failure.
+4. **Held for a re-run.** For `model_unavailable` with no other provider, waiting will not help, so the task is held. The person fixes the key or the model, then asks for a re-run with `POST /api/adl/agent-run/rerun` (`repository`, `branchName`, `sessionId`; tenant owner or admin). The task is dispatched again on the same provider, from the work the stopped run pushed. The request reaches only a held run in the caller's own tenant; another tenant's run, or one not held, is a 404. With no re-run within 7 days, the activity takes `Received` with the failure.
 
-A provider already stopped by a limit is not tried again until the task has waited, so two limited providers never hand the task back and forth. Every bookmark of the stopped run is removed, and a late copy of its completion is ignored. A re-dispatch that cannot be sent takes `Failed` and also records `AGENT_RUN.PROVIDER_LIMIT.ESCALATED`.
+A provider already stopped by a limit is not tried again until the task has waited, so two limited providers never hand the task back and forth. Every bookmark of the stopped run is removed, and a late copy of its completion is ignored (the next run's result bookmark stays armed). A re-dispatch that cannot be sent takes `Failed` and also records `AGENT_RUN.PROVIDER_LIMIT.ESCALATED`.
 
 `AGENT_RUN.RECEIVED` for the stopped run carries its `failureKind`; a provider limit there is not the end of the task when a `PROVIDER_LIMIT` event follows. `waits` and `waitedSeconds` on these events include the wait they describe.
 
-A new run uses the same branch and session, so it starts from the partial work the stopped run pushed. Each step is recorded on the task's stream: `AGENT_RUN.PROVIDER_LIMIT.WAITING` (`delaySeconds`, `basis`, `resumeAt`), `AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED` (`step` = `switch` or `wait`) and `AGENT_RUN.PROVIDER_LIMIT.ESCALATED` (status `error`).
+A new run uses the same branch and session, so it starts from the partial work the stopped run pushed. Each step is recorded on the task's stream: `AGENT_RUN.PROVIDER_LIMIT.WAITING` (`delaySeconds`, `basis`, `resumeAt`), `AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED` (`step` = `switch`, `wait` or `rerun`; a re-run carries `requestedBy`) and `AGENT_RUN.PROVIDER_LIMIT.ESCALATED` (status `error`; a held task adds `heldForRerun`, `rerunBookmark` and `holdUntil`).
 
 ## Red, then green
 

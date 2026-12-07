@@ -620,6 +620,9 @@ public enum ExternalEffect
     // ── db flow — a person answers a database step's approval wait (machinery) ──
     /// <summary><c>POST /api/adl/db-approval/resume</c> — <c>AdlEndpoints.ResumeDbApproval</c>.</summary>
     [Wire("db.approval.resume")] DbApprovalResume,
+    // ── agent-run re-run — a person re-runs a run held after model_unavailable (machinery) ──
+    /// <summary><c>POST /api/adl/agent-run/rerun</c> — <c>AdlEndpoints.RerunAgentRun</c>.</summary>
+    [Wire("agent_run.rerun")] AgentRunRerun,
 
     // ── project-setup flow — a person starts setup and answers its conventions wait (machinery) ──
     /// <summary><c>POST /api/project-setup/start</c> — <c>ProjectSetupEndpoints.Start</c>.</summary>

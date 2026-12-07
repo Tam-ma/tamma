@@ -18,7 +18,9 @@ public sealed record ProviderLimitStep(string Kind, string Provider, TimeSpan De
 ///   <item>None → wait until the limit resets (the provider's reset time, else a backoff) and
 ///     re-dispatch on the same provider, from the pushed partial work.</item>
 ///   <item>Only when no wait can help → a person: the model is not available to the key, or the
-///     limit has not reset after <see cref="MaxTotalWait"/>.</item>
+///     limit has not reset after <see cref="MaxTotalWait"/>. For the model, the task is held
+///     for up to <see cref="RerunHold"/>: the person fixes the key or the model, then asks for a
+///     re-run, which dispatches the task again from the pushed work.</item>
 /// </list>
 /// A re-dispatch keeps the branch, so the next run starts from the work the stopped run pushed.
 /// </summary>
@@ -27,6 +29,9 @@ public static class ProviderLimitRetry
     public const string Switch = "switch";
     public const string Wait = "wait";
     public const string Person = "person";
+
+    /// <summary>A person asked to run a held task again (<see cref="ProviderLimitEventTypes.Redispatched"/>'s step).</summary>
+    public const string Rerun = "rerun";
 
     /// <summary>First backoff; each later wait doubles, up to <see cref="MaxWait"/>.</summary>
     public static readonly TimeSpan FirstWait = TimeSpan.FromMinutes(5);
@@ -37,6 +42,12 @@ public static class ProviderLimitRetry
     /// longest usage window a provider resets on; a limit still in place after that is not a limit.
     /// </summary>
     public static readonly TimeSpan MaxTotalWait = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// How long a task stopped by <c>model_unavailable</c> waits for a person's re-run before
+    /// it ends as failed (my call, not the owner's: the same week as <see cref="MaxTotalWait"/>).
+    /// </summary>
+    public static readonly TimeSpan RerunHold = MaxTotalWait;
 
     /// <summary>
     /// The next step, or null when <paramref name="failureKind"/> is not a provider limit (the
@@ -58,7 +69,8 @@ public static class ProviderLimitRetry
 
         if (failureKind == AgentFailureKinds.ModelUnavailable)
             return new(Person, provider, TimeSpan.Zero, null,
-                $"The model is not available to the {provider} key and no other provider is set up; waiting will not change that.");
+                $"The model is not available to the {provider} key and no other provider is set up; waiting will not change that. "
+                + "Fix the key or the model, then ask for a re-run.");
 
         if (waited >= MaxTotalWait)
             return new(Person, provider, TimeSpan.Zero, null,
@@ -112,10 +124,14 @@ public static class ProviderLimitEventTypes
     /// <summary>No other provider can take over: the task waits before the same provider runs again.</summary>
     public const string Waiting = "AGENT_RUN.PROVIDER_LIMIT.WAITING";
 
-    /// <summary>The task was dispatched again from the pushed work: on another provider (switch) or after the wait.</summary>
+    /// <summary>The task was dispatched again from the pushed work: on another provider (switch), after the wait (wait), or on a person's request (rerun, with <c>requestedBy</c>).</summary>
     public const string Redispatched = "AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED";
 
-    /// <summary>No switch or wait can get past the limit; a person decides (<c>error</c> says why).</summary>
+    /// <summary>
+    /// No switch or wait can get past the limit; a person decides (<c>error</c> says why). For
+    /// <c>model_unavailable</c>, <c>data.heldForRerun</c> is true and the task waits for a re-run
+    /// until <c>data.holdUntil</c> (<c>data.rerunBookmark</c> names the wait).
+    /// </summary>
     public const string Escalated = "AGENT_RUN.PROVIDER_LIMIT.ESCALATED";
 
     public static readonly IReadOnlyList<string> All = new[] { Waiting, Redispatched, Escalated };
