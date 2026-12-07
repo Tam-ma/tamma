@@ -82,7 +82,7 @@ Common tags (not every event sets every tag):
 | `tenantId` | Tenant (defence-in-depth; the row column is authoritative) | Drain + services |
 | `userId` | Acting user (single-user / audit) | Auth + audit emitters |
 | `correlationId` | Groups every event of one workflow run (a.k.a. workflow-instance id) | Agent trail + workflows |
-| `workflowInstanceId` | Elsa workflow instance | Engine drain |
+| `workflowInstanceId` | Elsa workflow instance | Engine drain; Orchestrator tool calls and dispatches ([Orchestrator Agent](Orchestrator-Agent)) |
 | `activityId` / `activityName` | Emitting activity | Engine drain |
 | `status` | `started` / `success` / `error` / `partial` | Engine drain (from `TammaEvent.Status`) |
 | `emittedAt` | Engine emit time (ISO 8601) — store clock lives in `CreatedAt` | Engine drain |
@@ -271,6 +271,7 @@ The generic document lifecycle (`produce → validate → review → revise → 
 | Agent registry (inline) | `AGENT.CREATED.SUCCESS`, `AGENT.ARCHIVED.SUCCESS`, `AGENT_CONFIG.UPDATED.SUCCESS`, `AGENT.VERSION_PUBLISHED.SUCCESS`, `AGENT.DISPATCH.SUCCESS/FAILED` |
 | Brain cell (`DesktopEventLedger`, `BrainWaitEvents`) | `BRAIN.RUN.STARTED/CONTEXT_BOUND/AWAITING_HUMAN/RESUMED/HUMAN_WAIT_EXPIRED/FINISHED/CANCELLED`, `BRAIN.STAGE.CHANGED`, `BRAIN.ACTION.OUTCOME`; `BRAIN.STEP.WAITING` (a step or fan-out handed to the Desktop client) and `BRAIN.STEP.RECEIVED` (receipt, fan-in or expiry, with `outcome`). `RESUMED`, `HUMAN_WAIT_EXPIRED` and `STEP.RECEIVED` carry `waitedMs`, how long the wait lasted (absent for a wait that started before this was recorded). `STEP.RECEIVED` is a warning when the outcome is not a success, a revision or an approval request. A run cancelled mid-wait has no receipt: `RUN.CANCELLED` closes the open wait. The `BRAIN.STEP.*` events go to the tenant's event stream only; the run ledger Desktop reads is unchanged. |
 | `BillingModeEvents` | `LLM.CALL.SUCCESS`, `LLM.CALL.FAILED`, `BILLING.MODE.MISMATCH` |
+| `ReviewerProviderEvents` (`Tamma.Activities/LlmCall`) | `REVIEW.REVIEWER_PROVIDER.RECORDED`: which provider ran a document reviewer's `llm-call` against the author's provider (`independent`, `sameProviderFallback`). See [Document Lifecycle](Workflow-Document-Lifecycle#the-reviewer-avoids-the-authors-provider) |
 | LLM resolve (inline) | `LLM.PROMPT.RESOLVE`, `LLM.CONVENTIONS.RESOLVE`, `LLM.CONCURRENCY.CHECK` (+ `*.NO_ROW` / `*.REGISTRY_UNAVAILABLE` variants) |
 
 > **On "BYOK":** there is no `PRICING.BYOK.*` event type. BYOK is represented as the **`billing_mode` tag** (`byok` vs `platform`) on `LLM.CALL.*`, plus `PROVIDER_KEY.CHANGED.SUCCESS` when a tenant sets/clears its own key. Metering splits billable from non-billable off that tag with no join.

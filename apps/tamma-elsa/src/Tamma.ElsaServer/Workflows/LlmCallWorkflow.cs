@@ -68,6 +68,8 @@ public class LlmCallWorkflow : WorkflowBase
         var contextVar = builder.WithVariable<string>("Context", "").Persisted();
         var sessionIdVar = builder.WithVariable<string>("SessionId", "").Persisted();
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
+        // Reviews on another provider than the author (Desktop #503): the provider to try last.
+        var avoidProviderVar = builder.WithVariable<string>("AvoidProvider", "").Persisted();
 
         // Story 39-9 (D10) — additive/optional repair-ring inputs. Default empty ⇒
         // zero behaviour change for the 30+ existing dispatchers. documentType is the
@@ -130,6 +132,7 @@ public class LlmCallWorkflow : WorkflowBase
                 // New: role + action + variables pattern (from prompt registry)
                 var action = context.GetInput<string>("action") ?? "";
                 actionVar.Set(context, action);
+                avoidProviderVar.Set(context, context.GetInput<string>("avoidProvider") ?? "");
 
                 // Capture the legacy `.tamma/config.json` conventions string so
                 // ResolveConventionsActivity can use it for the empty-action
@@ -359,7 +362,8 @@ public class LlmCallWorkflow : WorkflowBase
                 var filtered = Helpers.LlmProviderChainHelper.Resolve(
                     input.ProviderChain, dbChain?.ToList(), configChain, allowlist);
 
-                return (object)filtered;
+                // A reviewer tries every other provider before the author's.
+                return (object)Helpers.LlmProviderChainHelper.PreferOtherThan(filtered, avoidProviderVar.Get(context));
             })
         };
         resolveChain.SetDisplayText("Resolve Provider Chain");
@@ -613,6 +617,18 @@ public class LlmCallWorkflow : WorkflowBase
             Name = "Set Outputs",
             Activities =
             {
+                // Reviews on another provider than the author: record which provider reviewed.
+                WithLabel(new Tamma.Activities.LlmCall.RecordReviewerProviderActivity
+                {
+                    Id = "RecordReviewerProvider",
+                    Name = "Record Reviewer Provider",
+                    AuthorProvider = new(context => avoidProviderVar.Get(context) ?? ""),
+                    ProviderUsed = new(context => SafeDeserialize<LlmCallWorkflowOutput>(workflowOutputVar.Get(context))?.SuccessfulProvider ?? ""),
+                    ProviderChain = new(context => providerChainVar.Get(context) is ICollection<string> c ? c.ToList() : new List<string>()),
+                    TenantId = new(context => tenantIdVar.Get(context) ?? ""),
+                    IssueId = new(context => issueIdVar.Get(context) ?? ""),
+                    Role = new(context => agentRoleVar.Get(context) ?? ""),
+                }, "Record Reviewer Provider"),
                 WithLabel(new SetOutput
                 {
                     Id = "OutputSuccess",

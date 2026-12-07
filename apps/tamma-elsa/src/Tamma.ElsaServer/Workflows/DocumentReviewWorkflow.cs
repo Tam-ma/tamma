@@ -49,6 +49,8 @@ public class DocumentReviewWorkflow : WorkflowBase
         var issueId = builder.WithVariable<string>("IssueId", "").Persisted();
         var correlationId = builder.WithVariable<string>("CorrelationId", "").Persisted();
         var tenantId = builder.WithVariable<string>("TenantId", "").Persisted();
+        // Reviews on another provider than the author (Desktop #503): the author's provider, passed down to the reviewer's llm-call.
+        var avoidProvider = builder.WithVariable<string>("AvoidProvider", "").Persisted();
         var acceptanceRulesJson = builder.WithVariable<string>("AcceptanceRulesJson", "").Persisted();
         var reviewerRole = builder.WithVariable<string>("ReviewerRole", "").Persisted();
         var subjectJson = builder.WithVariable<string>("SubjectJson", "").Persisted();
@@ -81,6 +83,7 @@ public class DocumentReviewWorkflow : WorkflowBase
                 var issue = ctx.GetInput<string>("issueId") ?? "";
                 var corr = ctx.GetInput<string>("correlationId") ?? "";
                 var tenant = ctx.GetInput<string>("tenantId") ?? "";
+                avoidProvider.Set(ctx, ctx.GetInput<string>("avoidProvider") ?? "");
                 var rulesInput = ctx.GetInput<string>("acceptanceRulesJson") ?? "";
                 var suppliedSubject = ctx.GetInput<string>("subjectJson");
                 var workItem = ctx.GetInput<string>("workItemJson") ?? "";
@@ -125,6 +128,7 @@ public class DocumentReviewWorkflow : WorkflowBase
                 ["issueId"] = issueId.Get(ctx) ?? "",
                 ["correlationId"] = correlationId.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                ["avoidProvider"] = avoidProvider.Get(ctx) ?? "",
                 ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",
             }),
             WaitForCompletion = new(true),
@@ -147,6 +151,7 @@ public class DocumentReviewWorkflow : WorkflowBase
                 ["issueId"] = issueId.Get(ctx) ?? "",
                 ["correlationId"] = correlationId.Get(ctx) ?? "",
                 ["tenantId"] = tenantId.Get(ctx) ?? "",
+                ["avoidProvider"] = avoidProvider.Get(ctx) ?? "",
                 ["acceptanceRulesJson"] = acceptanceRulesJson.Get(ctx) ?? "",
             }),
             WaitForCompletion = new(true),

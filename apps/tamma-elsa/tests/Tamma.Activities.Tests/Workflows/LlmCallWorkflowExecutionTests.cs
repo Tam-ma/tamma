@@ -16,6 +16,7 @@ using Microsoft.Extensions.Logging;
 using Moq;
 using NUnit.Framework;
 using Tamma.Activities.Context;
+using Tamma.Activities.Core;
 using Tamma.Activities.LlmCall;
 using Tamma.Activities.LlmCall.Models;
 using Tamma.Activities.Security;
@@ -52,6 +53,7 @@ public class LlmCallWorkflowExecutionTests
         output["tokensUsed"].Should().Be(15);
         api.CallsTo("anthropic").Should().Be(1);
         api.CallsTo("openai").Should().Be(0);
+        api.Event(ReviewerProviderEvents.Recorded).Should().BeNull("only a reviewer call, which names the author's provider, is recorded");
     }
 
     [TestCase(429)]
@@ -192,6 +194,35 @@ public class LlmCallWorkflowExecutionTests
         output["providerUsed"].Should().Be("openai");
     }
 
+    [Test]
+    public async Task AReviewer_TriesAnotherProvider_BeforeTheAuthors()
+    {
+        // Desktop #503: "a review never goes back to the provider that produced the work".
+        var api = new FakeLlmApi().Script("anthropic", Ok("from the author's provider")).Script("openai", Ok("reviewed"));
+
+        var output = await RunAsync(api, chain: ["anthropic", "openai"], avoidProvider: "anthropic");
+
+        output["providerUsed"].Should().Be("openai");
+        api.CallsTo("anthropic").Should().Be(0);
+        var recorded = api.Event(ReviewerProviderEvents.Recorded)!["data"]!;
+        recorded["authorProvider"]!.GetValue<string>().Should().Be("anthropic");
+        recorded["reviewerProvider"]!.GetValue<string>().Should().Be("openai");
+        recorded["independent"]!.GetValue<bool>().Should().BeTrue();
+    }
+
+    [Test]
+    public async Task AReviewer_FallsBackToTheAuthorsProvider_WhenNoOtherOneWorks()
+    {
+        var api = new FakeLlmApi().Script("anthropic", Ok("reviewed")).Script("openai", Fail(400));
+
+        var output = await RunAsync(api, chain: ["anthropic", "openai"], avoidProvider: "anthropic");
+
+        output["success"].Should().Be(true);
+        output["providerUsed"].Should().Be("anthropic", "a review on the same provider beats no review");
+        api.CallsTo("openai").Should().Be(1);
+        api.Event(ReviewerProviderEvents.Recorded)!["data"]!["sameProviderFallback"]!.GetValue<bool>().Should().BeTrue();
+    }
+
     // ── Harness ─────────────────────────────────────────────────────────────
 
     private static object Ok(string text) => new
@@ -214,7 +245,7 @@ public class LlmCallWorkflowExecutionTests
 
     private static object Raw(HttpStatusCode status) => status;
 
-    private static async Task<IDictionary<string, object>> RunAsync(FakeLlmApi api, string[] chain, decimal budgetCapUsd = 0m)
+    private static async Task<IDictionary<string, object>> RunAsync(FakeLlmApi api, string[] chain, decimal budgetCapUsd = 0m, string? avoidProvider = null)
     {
         var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string?>
         {
@@ -237,7 +268,8 @@ public class LlmCallWorkflowExecutionTests
             new HttpClient(api), sp.GetRequiredService<ILogger<TammaApiClient>>(), config));
         services.AddElsa(elsa => elsa
             .AddActivitiesFrom<CallLlmInlineActivity>()
-            .AddWorkflow<LlmCallWorkflow>());
+            .AddWorkflow<LlmCallWorkflow>()
+            .UseWorkflows(w => w.UseTammaEventPersistence()));
 
         await using var provider = services.BuildServiceProvider();
         using var scope = provider.CreateScope();
@@ -254,7 +286,12 @@ public class LlmCallWorkflowExecutionTests
 
         var run = await runner.RunAsync(
             new LlmCallWorkflow(),
-            new RunWorkflowOptions { Input = new Dictionary<string, object> { ["InputJson"] = inputJson } },
+            new RunWorkflowOptions
+            {
+                Input = avoidProvider is null
+                    ? new Dictionary<string, object> { ["InputJson"] = inputJson }
+                    : new Dictionary<string, object> { ["InputJson"] = inputJson, ["avoidProvider"] = avoidProvider },
+            },
             CancellationToken.None);
 
         run.WorkflowState.Status.Should().Be(WorkflowStatus.Finished,
@@ -280,8 +317,19 @@ public class LlmCallWorkflowExecutionTests
 
         public int CallsTo(string provider) => _calls.GetValueOrDefault(provider);
 
+        /// <summary>The engine events the workflow saved.</summary>
+        public List<JsonNode> Events { get; } = new();
+
+        public JsonNode? Event(string type) { lock (Events) return Events.LastOrDefault(e => e["eventType"]?.GetValue<string>() == type); }
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            if (request.Method == HttpMethod.Post && request.RequestUri?.AbsolutePath == "/api/engine/events")
+            {
+                var events = JsonNode.Parse(await request.Content!.ReadAsStringAsync(ct))!["events"]!.AsArray();
+                lock (Events) Events.AddRange(events.Select(e => e!.DeepClone()));
+                return new HttpResponseMessage(HttpStatusCode.Created) { Content = new StringContent("{\"ok\":true}") };
+            }
             if (request.Method != HttpMethod.Post || request.RequestUri?.AbsolutePath != "/api/v1/llm/call")
                 return new HttpResponseMessage(HttpStatusCode.NotFound);
 
