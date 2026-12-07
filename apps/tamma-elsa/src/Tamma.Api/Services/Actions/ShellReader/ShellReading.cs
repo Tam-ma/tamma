@@ -94,6 +94,46 @@ public interface IShellCommandReader
     bool IsConfigured { get; }
 
     Task<ShellReading> ReadAsync(string command, ShellReadContext context, CancellationToken ct = default);
+
+    /// <summary>#587: the judge's prompt for an unclear command at <paramref name="dial"/>, or why a person decides instead.</summary>
+    Task<ShellJudgePrompt> JudgePromptAsync(string command, ShellReadContext context, int dial, CancellationToken ct = default) =>
+        Task.FromResult(ShellJudgePrompt.ToAPerson("not_configured"));
+
+    /// <summary>#587: the engine's decision on the model's reply, by the levels of what it names.</summary>
+    Task<ShellJudgeVerdict> JudgeReplyAsync(string command, ShellReadContext context, int dial, string reply, CancellationToken ct = default) =>
+        Task.FromResult(ShellJudgeVerdict.NotJudged("not_configured"));
+}
+
+/// <summary>
+/// The reader's answer to <c>judge_prompt</c>: the prompt for the Orchestrator's model, or the
+/// code of why the call goes to a person with no model call (<c>unseeable_value</c>,
+/// <c>too_large</c>, <c>withheld</c>, <c>not_unclear</c>, …).
+/// </summary>
+public sealed record ShellJudgePrompt(string? Prompt, string? ToPerson)
+{
+    public static ShellJudgePrompt ToAPerson(string code) => new(null, code);
+}
+
+/// <summary>One action the judged reply named for a numbered part, with its level.</summary>
+public sealed record ShellJudgedAction(int Part, string ActionId, int Level);
+
+/// <summary>
+/// The reader's answer to <c>judge_reply</c> (Desktop #587): <c>allowed</c> when every action,
+/// path and host the model named is within the dial and allowed; otherwise why a person decides
+/// (<c>escalated</c>, <c>unmapped</c>, <c>unseeable_value</c>, <c>cannot_map</c>,
+/// <c>unreadable</c>). The model's word grants nothing: only the engine's levels do.
+/// </summary>
+public sealed record ShellJudgeVerdict(string Outcome, string? ActionId, int Level, IReadOnlyList<ShellJudgedAction> Actions)
+{
+    public const string Allowed = "allowed";
+
+    public static readonly IReadOnlySet<string> Outcomes = new HashSet<string>(StringComparer.Ordinal)
+    {
+        Allowed, "escalated", "unmapped", "unseeable_value", "cannot_map", "unreadable",
+    };
+
+    /// <summary>No verdict: a person decides, for <paramref name="code"/>.</summary>
+    public static ShellJudgeVerdict NotJudged(string code) => new(code, null, ShellReading.AlwaysAsk, Array.Empty<ShellJudgedAction>());
 }
 
 /// <summary>No reader pinned: nothing is read.</summary>
