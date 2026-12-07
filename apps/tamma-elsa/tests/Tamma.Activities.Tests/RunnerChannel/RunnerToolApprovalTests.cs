@@ -587,11 +587,6 @@ public class RunnerToolApprovalTests
         data.Should().NotContain("secret").And.NotContain("netrc");
     }
 
-    private void AnAskCanBeMinted() =>
-        _ledger.Setup(l => l.RequestAsync(Tenant, null, "sess-1", It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
-                It.IsAny<int?>(), It.IsAny<TimeSpan?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant });
-
     [Test]
     public async Task WithNoReaderPinned_OrANonShellCall_NothingIsRead()
     {
