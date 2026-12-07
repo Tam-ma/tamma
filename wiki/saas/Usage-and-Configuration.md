@@ -8,28 +8,31 @@ Related: [Installation & Setup](Installation) · [API Reference](API-Reference) 
 
 ## How Tamma runs
 
-The hosted Tamma is the `tamma-api` and Elsa engine containers (see [Installation](Installation)). There is one mode: every request belongs to a **tenant** (an organisation). Tenant roles are `tenant_owner`, `tenant_admin` and `member`; owners and admins change settings, members read them. Work starts from the GitHub App (issue assigned or labelled) or from the dashboard; there is no server-side CLI.
+The hosted Tamma is the `tamma-api` and Elsa engine containers plus the `tamma-engine` worker (see [Installation](Installation)). There is one mode: every request belongs to a **tenant** (an organisation). Tenant roles are `owner`, `admin` and `member`. What each role may change is set per area by the permission matrix (`Tamma.Api/Auth/Permissions.cs`): for example prompts, conventions, agents and platforms are editable by admins and owners, while `/api/config/*` settings are visible to admins and owners and editable by owners only. Work starts from the GitHub App (issue assigned or labelled) or from the dashboard; there is no server-side CLI.
 
 ## Per-repo config: `.tamma/config.json`
 
-Each repository customises Tamma via `.tamma/config.json` on its default branch. The engine reads it through `GET /api/engine/repo-config?repo=owner/name` (`EngineEndpoints.GetRepoConfig`), which fetches the file through the tenant's Git platform and returns `{}` when no platform is reachable. All fields are optional.
+Each repository can customise Tamma with a file in `.tamma/`. Two readers use it:
+
+- **The Elsa engine** reads it through `GET /api/engine/repo-config?repo=owner/name` (`EngineEndpoints.GetRepoConfig`). It fetches the file through the tenant's Git platform, trying `.tamma/config.yaml`, `.tamma/config.yml`, then `.tamma/config.json`, on the `main` branch unless a branch is passed (the conventions reader passes none, so a repo whose default branch is not `main` gets `{}`). It returns `{}` when the file is missing, invalid or no platform is reachable. The engine uses only `conventions`, `release` and `observability`.
+- **The `tamma-engine` worker** reads `.tamma/config.json` from its checkout and uses the other fields below, resolved as defaults → repo file → environment variables.
+
+All fields are optional.
 
 | Field | Type | Purpose |
 |-------|------|---------|
-| `engine` | object | `approvalMode` (`cli`\|`auto`), `pollIntervalMs`, `ciPollIntervalMs`, `ciMonitorTimeoutMs`. |
+| `engine` | object | `pollIntervalMs`, `ciPollIntervalMs`, `ciMonitorTimeoutMs`. (`approvalMode` is forced to `auto` on the server.) |
 | `roles` | `Record<roleName, IRepoRoleConfig>` | Per-role overrides (see below). |
 | `phaseRoleMap` | `Record<phase, roleName>` | Maps a workflow phase to an agent role. |
 | `security` | object | `sanitizeContent`, `validateUrls`, `gateActions`, `maxFetchSizeBytes`, `blockedCommandPatterns[]`. |
-| `conventions` | `string` | **Project coding conventions injected into every LLM prompt via `{{conventions}}`.** |
+| `conventions` | `string` | Project coding conventions (see below). |
 | `github` | object | `issueLabels[]`, `excludeLabels[]`, `botUsername`. |
 
 `IRepoRoleConfig` (per role): `provider` (required — a provider key such as `anthropic` or `openai`), `model?`, `allowedTools?[]`, `maxBudgetUsd?`, `systemPrompt?`, `providerPrompts?`.
 
-Values not set in the file fall back to the tenant's settings and then to system defaults.
-
 ### The `conventions` field and `{{conventions}}`
 
-The `conventions` string is rendered into every LLM prompt through the `{{conventions}}` template variable (the per-cell prompt files under `Tamma.Api/Prompts/` embed a `## Conventions\n{{conventions}}` block; `LlmCallWorkflow` supplies the resolved value). You typically start from a **convention template** (below), customise it, and paste it into `conventions`.
+Prompts render conventions through the `{{conventions}}` template variable (the per-cell prompt files under `Tamma.Api/Prompts/` embed a `## Conventions\n{{conventions}}` block; `LlmCallWorkflow` supplies the resolved value). When a step has an action, the value comes from the convention store (below) (tenant override → system default); the repo's `conventions` string is used only when no action is given (`ResolveConventionsActivity`). You typically start from a **convention template** (below), customise it, and save it as a tenant override or in the repo file.
 
 ## Convention templates
 
@@ -101,7 +104,7 @@ PUT/DELETE /api/prompts/system/{role}            # role-system-prompt override (
 POST /api/prompts/{role}/{action}/render         # render with variables
 ```
 
-RBAC: reads require `SettingsView`; writes require `PromptManage` (`tenant_owner`/`tenant_admin`; members get 403). There is **no** generic `GET /api/prompts/defaults/:action` (action-only) route — that tier was removed; resolution is override → system default → error.
+RBAC: reads require `SettingsView` and writes require `PromptManage`; both are granted to admins and owners, so members get 403. There is **no** generic `GET /api/prompts/defaults/:action` (action-only) route — that tier was removed; resolution is override → system default → error.
 
 ## Provider & platform configuration
 
