@@ -70,6 +70,8 @@ public class LlmCallWorkflow : WorkflowBase
         var tenantIdVar = builder.WithVariable<string>("TenantId", "").Persisted();
         // Reviews on another provider than the author (Desktop #503): the provider to try last.
         var avoidProviderVar = builder.WithVariable<string>("AvoidProvider", "").Persisted();
+        // The tenant's usable providers for a reviewer's call (a list of names), or null.
+        var usableProvidersVar = builder.WithVariable<object>("UsableProviders", null!).Persisted();
 
         // Story 39-9 (D10) — additive/optional repair-ring inputs. Default empty ⇒
         // zero behaviour change for the 30+ existing dispatchers. documentType is the
@@ -342,6 +344,16 @@ public class LlmCallWorkflow : WorkflowBase
         //    config-tier chain) is how the opt-in "scripted" provider becomes
         //    selectable for the engine-driven E2E — and how any self-hosted
         //    custom provider becomes selectable at all.
+        // 4a. A reviewer reads the providers the tenant can call (Desktop #503).
+        var readUsableProviders = WithLabel(new Tamma.Activities.LlmCall.ReadUsableProvidersActivity
+        {
+            Id = "ReadUsableProviders",
+            Name = "Read Usable Providers",
+            AvoidProvider = new(context => avoidProviderVar.Get(context) ?? ""),
+            TenantId = new(context => tenantIdVar.Get(context) ?? ""),
+            Result = new(usableProvidersVar),
+        }, "Read Usable Providers");
+
         var resolveChain = new SetVariable
         {
             Id = "ResolveChain",
@@ -362,8 +374,11 @@ public class LlmCallWorkflow : WorkflowBase
                 var filtered = Helpers.LlmProviderChainHelper.Resolve(
                     input.ProviderChain, dbChain?.ToList(), configChain, allowlist);
 
-                // A reviewer tries every other provider before the author's.
-                return (object)Helpers.LlmProviderChainHelper.PreferOtherThan(filtered, avoidProviderVar.Get(context));
+                // A reviewer tries the role's other providers, then the tenant's other usable ones,
+                // before the author's.
+                return (object)Helpers.LlmProviderChainHelper.PreferOtherThan(
+                    filtered, Helpers.LlmProviderChainHelper.AsNames(usableProvidersVar.Get(context)),
+                    avoidProviderVar.Get(context), allowlist);
             })
         };
         resolveChain.SetDisplayText("Resolve Provider Chain");
@@ -750,7 +765,7 @@ public class LlmCallWorkflow : WorkflowBase
             Activities =
             {
                 initInputs, resolveConventions, mergeConventionsIntoVariables,
-                resolvePrompt, setupBudget, resolveAgentConfig, resolveChain,
+                resolvePrompt, setupBudget, resolveAgentConfig, readUsableProviders, resolveChain,
                 checkConcurrency, concurrencyDelay,
                 forEachProviders, failureCheck, buildFailureOutput, setOutputs
             },
@@ -766,7 +781,8 @@ public class LlmCallWorkflow : WorkflowBase
                 Connect(setupBudget, resolveAgentConfig),
 
                 // Resolve Agent Config → Resolve Provider Chain
-                Connect(resolveAgentConfig, resolveChain),
+                Connect(resolveAgentConfig, readUsableProviders),
+                Connect(readUsableProviders, resolveChain),
 
                 // Resolve Provider Chain → Check Concurrency
                 Connect(resolveChain, checkConcurrency),
