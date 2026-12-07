@@ -146,6 +146,10 @@ export function registerKbRoutes(app: FastifyInstance, services: RegisteredServi
     return services.vectorDb.delete(body);
   });
   app.get('/kb/vector-db/collections', async () => services.vectorDb.listCollections());
+  app.delete('/kb/vector-db/collections/:name', async (req) => {
+    const { name } = req.params as { name: string };
+    return services.vectorDb.deleteCollection(name);
+  });
   app.get('/kb/vector-db/stats', async () => services.vectorDb.getStats());
 
   // ── RAG (4) ──

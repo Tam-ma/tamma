@@ -73,6 +73,11 @@ public static class TenantLifecycleEvents
 
     public const string DeletedSuccess = "TENANT.DELETED.SUCCESS";
 
+    /// <summary>GDPR audit B4 — every tenant store was purged (schema, role,
+    /// Elsa history, control-plane events, vector collection). Emitted by the
+    /// delete workflow's terminal step only on full success.</summary>
+    public const string PurgedSuccess = "TENANT.PURGED.SUCCESS";
+
     /// <summary>
     /// Terminal delete ABORT — emitted by the single terminal step when the
     /// run was cancelled before the destructive drop (an operator flipped the

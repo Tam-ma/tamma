@@ -879,6 +879,20 @@ public static class OrgEndpoints
         });
     }
 
+    /// <summary>
+    /// <c>DELETE /api/v1/orgs/{tenantId}</c> — owner-only, two calls.
+    /// <list type="number">
+    ///   <item>Without <c>?confirm</c>: nothing changes; returns 202 with a
+    ///     short-lived confirmation token.</item>
+    ///   <item>With a valid <c>?confirm=&lt;token&gt;</c>: removes every
+    ///     membership and invite (nobody can reach the org any more), flips the
+    ///     tenant to <c>deleting</c> and emits <c>TENANT.DELETE.REQUESTED</c>.
+    ///     <c>DeleteTenantWorkflow</c> then drops the schema and role and purges
+    ///     the tenant's Elsa history, control-plane events and vector collection;
+    ///     its terminal step emits <c>TENANT.PURGED.SUCCESS</c> only when all of
+    ///     that succeeded (GDPR audit B4). Returns 202.</item>
+    /// </list>
+    /// </summary>
     public static async Task<IResult> DeleteOrg(
         Guid tenantId,
         ControlPlaneDbContext db,
@@ -888,6 +902,9 @@ public static class OrgEndpoints
         IUserRepository userRepo,
         IDeleteConfirmationService confirmation,
         IPlatformEventPublisher publisher,
+        ITenantStatusCache statusCache,
+        ITenantConnectionResolver connectionResolver,
+        ITenantStatusInvalidationBus invalidationBus,
         ClaimsPrincipal principal,
         HttpContext httpContext,
         string? confirm)
@@ -910,13 +927,23 @@ public static class OrgEndpoints
                 new { error = "last_tenant", message = "Cannot delete your only organization. Create a replacement first." },
                 statusCode: StatusCodes.Status409Conflict);
 
-        // Phase 2 (hard-delete) — caller passed ?confirm=<token>.
-        if (!string.IsNullOrEmpty(confirm))
+        if (string.IsNullOrEmpty(confirm))
         {
-            if (!confirmation.Verify(confirm, tenantId, callerId.Value))
-                return Results.BadRequest(new { error = "confirmation_expired", message = "Invalid or expired confirmation token" });
+            var token = confirmation.Generate(tenantId, callerId.Value);
+            return Results.Json(new
+            {
+                message = "Confirm to delete the organization and all its data",
+                confirmationToken = token.Token,
+                expiresAt = token.ExpiresAt,
+            }, statusCode: StatusCodes.Status202Accepted);
+        }
 
-            await using var tx = await db.Database.BeginTransactionAsync();
+        if (!confirmation.Verify(confirm, tenantId, callerId.Value))
+            return Results.BadRequest(new { error = "confirmation_expired", message = "Invalid or expired confirmation token" });
+
+        var now = DateTime.UtcNow;
+        await using (var tx = await db.Database.BeginTransactionAsync())
+        {
             try
             {
                 var allMembers = await membershipRepo.ListAllByTenantAsync(tenantId);
@@ -926,7 +953,14 @@ public static class OrgEndpoints
                     await userRepo.SwitchActiveTenantAwayFromAsync(m.UserId, tenantId);
                 }
                 await inviteRepo.DeleteAllByTenantAsync(tenantId);
-                await tenantRepo.SoftDeleteAsync(tenantId);
+
+                // Same transition as the admin delete: the delete trigger picks
+                // up 'deleting' tenants after the cooling-off window.
+                var row = await db.Tenants.IgnoreQueryFilters().FirstAsync(t => t.Id == tenantId);
+                db.Entry(row).Property("Status").CurrentValue = "deleting";
+                db.Entry(row).Property("DeleteRequestedAt").CurrentValue = (DateTime?)now;
+                row.UpdatedAt = now;
+                await db.SaveChangesAsync();
                 await tx.CommitAsync();
             }
             catch
@@ -934,44 +968,26 @@ public static class OrgEndpoints
                 await tx.RollbackAsync();
                 throw;
             }
-
-            // Tenancy residual (post-#343): terminal lifecycle events live
-            // in the CONTROL-PLANE store, not the tenant's own schema — the
-            // tenant store is unreachable after the delete (DeletedAt filter
-            // in the resolver), which used to force an emit-BEFORE-delete
-            // ordering that recorded "PURGED" for purges that could still
-            // roll back. The CP store survives tenant deletion, so we emit
-            // AFTER the transaction commits: the event now means the purge
-            // actually happened.
-            await publisher.AppendAndPublishAsync(
-                BuildLifecycleEvent("TENANT.PURGED.SUCCESS", tenantId, callerId.Value, new Dictionary<string, object?>
-                {
-                    ["phase"] = "hard-delete",
-                }));
-
-            return Results.NoContent();
         }
 
-        // Phase 1 (soft-delete) — mint the HMAC confirmation token and return 202.
-        await tenantRepo.SoftDeleteAsync(tenantId);
-        await userRepo.SwitchActiveTenantAwayFromAsync(callerId.Value, tenantId);
+        statusCache.Invalidate(tenantId);
+        await connectionResolver.EvictAsync(tenantId);
+        await invalidationBus.PublishAsync(tenantId);
 
-        // Tenancy residual (post-#343): terminal lifecycle event goes to the
-        // CONTROL-PLANE store (see the PURGED emission above for rationale) —
-        // emitted AFTER the soft-delete so the audit record reflects reality.
+        // Control-plane store: survives the tenant. This is a request, not a
+        // purge — TENANT.PURGED.SUCCESS comes from the workflow when it is done.
         await publisher.AppendAndPublishAsync(
-            BuildLifecycleEvent("TENANT.DELETED.SUCCESS", tenantId, callerId.Value, new Dictionary<string, object?>
+            BuildLifecycleEvent("TENANT.DELETE.REQUESTED", tenantId, callerId.Value, new Dictionary<string, object?>
             {
-                ["phase"] = "soft-delete",
+                ["requestedAt"] = now,
+                ["source"] = "org-delete",
             }));
-
-        var token = confirmation.Generate(tenantId, callerId.Value);
 
         return Results.Json(new
         {
-            message = "Organization has been soft-deleted",
-            confirmationToken = token.Token,
-            expiresAt = token.ExpiresAt,
+            tenantId,
+            status = "deleting",
+            message = "Organization deletion started. All of its data is purged after a short cooling-off period.",
         }, statusCode: StatusCodes.Status202Accepted);
     }
 

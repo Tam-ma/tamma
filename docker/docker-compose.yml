@@ -181,6 +181,9 @@ services:
       OpenSearch__Url: ${OPENSEARCH_URL:-http://opensearch:9200}
       OpenSearch__Enabled: ${OPENSEARCH_ENABLED:-true}
       OpenSearch__IndexPrefix: tamma-elsa
+      # Tenant delete removes the tenant's knowledge-base collection.
+      IntelligenceServer__Url: http://intelligence-server:4100
+      IntelligenceServer__ServiceToken: ${INTELLIGENCE_SERVICE_TOKEN:-dev-only-intelligence-token}
     depends_on:
       postgres:
         condition: service_healthy

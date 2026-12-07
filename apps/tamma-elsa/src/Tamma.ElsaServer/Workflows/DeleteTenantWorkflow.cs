@@ -30,8 +30,10 @@ namespace Tamma.ElsaServer.Workflows;
 /// 'requires_manual_cleanup'</c>).</para>
 ///
 /// <para>Order: trigger → init → mark-deleting → evict pool → backup
-/// (gated) → cancellation guard → drop schema → drop role → CP relationship
-/// cleanup → terminal. Pool eviction precedes <c>DROP SCHEMA … CASCADE</c> so
+/// (gated) → cancellation guard → drop schema → drop role → purge Elsa
+/// history → purge control-plane domain_events → delete the vector
+/// collection → CP relationship cleanup → terminal (DELETED + PURGED on
+/// full success only). Pool eviction precedes <c>DROP SCHEMA … CASCADE</c> so
 /// the resolver releases its cached <c>NpgsqlDataSource</c> first; the backup
 /// precedes the drop; the cancellation guard re-reads <c>Status</c> as the
 /// LAST act before the irreversible drop (closing the
@@ -166,6 +168,29 @@ public class DeleteTenantWorkflow : WorkflowBase
             Attempt = new Input<int>(ctx => attempt.Get(ctx)),
         };
 
+        // ── Steps E–G (GDPR audit B5): tenant data outside the schema ────
+        var purgeElsaHistory = new PurgeTenantElsaHistoryActivity
+        {
+            Id = "PurgeTenantElsaHistory",
+            Name = "Purge Tenant Elsa History",
+            TenantId = new Input<Guid>(ctx => tenantId.Get(ctx)),
+            Attempt = new Input<int>(ctx => attempt.Get(ctx)),
+        };
+        var purgeCpEvents = new PurgeTenantControlPlaneEventsActivity
+        {
+            Id = "PurgeTenantControlPlaneEvents",
+            Name = "Purge Tenant Control-Plane Events",
+            TenantId = new Input<Guid>(ctx => tenantId.Get(ctx)),
+            Attempt = new Input<int>(ctx => attempt.Get(ctx)),
+        };
+        var deleteVectors = new DeleteTenantVectorCollectionActivity
+        {
+            Id = "DeleteTenantVectorCollection",
+            Name = "Delete Tenant Vector Collection",
+            TenantId = new Input<Guid>(ctx => tenantId.Get(ctx)),
+            Attempt = new Input<int>(ctx => attempt.Get(ctx)),
+        };
+
         // ── Step I: CP-side relationship cleanup (item #4) ──────────────
         var cleanupRelationships = new CleanupTenantRelationshipsActivity
         {
@@ -195,6 +220,9 @@ public class DeleteTenantWorkflow : WorkflowBase
                 guardDeleting,
                 dropSchema,
                 dropRole,
+                purgeElsaHistory,
+                purgeCpEvents,
+                deleteVectors,
                 cleanupRelationships,
                 terminal,
             },
