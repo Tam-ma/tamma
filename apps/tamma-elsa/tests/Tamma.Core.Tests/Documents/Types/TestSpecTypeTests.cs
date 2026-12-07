@@ -26,6 +26,37 @@ public class TestSpecTypeTests
     private static IEnumerable<string> Codes(DocumentValidationResult r) => r.Violations.Select(v => v.Code);
 
     [Test]
+    public void A_test_spec_over_the_prompt_bound_is_sent_back()
+    {
+        // Port of tamma-desktop #509: the test spec's reviewers get it whole.
+        var json = JsonSerializer.Serialize(new
+        {
+            testCases = Enumerable.Range(1, 60).Select(i => new
+            {
+                id = $"TC-{i}", taskId = "T-1", behavior = $"behaviour {i} " + new string('x', 1000),
+            }),
+        });
+
+        Codes(Validate(json)).Should().Contain(TestSpecDocumentType.TestSpecTooLarge);
+
+        // The path test case creation takes (with the plan's task ids) refuses it too.
+        using var doc = JsonDocument.Parse(json);
+        Type.ValidateWithContext(doc.RootElement, """{ "tasks": [ { "id": "T-1", "files": ["a.cs"], "testing": "unit" } ] }""")
+            .Violations.Select(v => v.Code).Should().Contain(TestSpecDocumentType.TestSpecTooLarge);
+    }
+
+    [Test]
+    public void A_test_spec_within_the_bound_passes()
+    {
+        var json = JsonSerializer.Serialize(new
+        {
+            testCases = Enumerable.Range(1, 30).Select(i => new { id = $"TC-{i}", taskId = "T-1", behavior = $"behaviour {i} " + new string('x', 1000) }),
+        });
+
+        Validate(json).IsValid.Should().BeTrue();
+    }
+
+    [Test]
     public void Valid_spec_passes()
     {
         var r = Validate(

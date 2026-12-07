@@ -47,6 +47,61 @@ EOF
 check "JUnit XML" "$(parse junit-xml "$F/junit.xml" /dev/null)" \
   '.source == "report" and .counts == {"passed":1,"failed":2,"skipped":1} and .passed == ["tests.test_app::test_add"]'
 
+# node --test's JUnit reporter names the file on each case: the name is
+# "<file> > <title>", like Jest's. A loop's titles arrive as run (Desktop #508:
+# `ac20 (${shape} file)` reports as "(array file)" and "({bookings} file)").
+cat > "$F/node.xml" <<'EOF'
+<testsuites>
+  <testcase name="ac20_old_data_file_still_works (array file)" classname="test" file="tests/loop.test.js"><failure message="x"/></testcase>
+  <testcase name="ac20_old_data_file_still_works ({bookings} file)" classname="test" file="tests/loop.test.js"><failure message="x"/></testcase>
+  <testcase name="keeps one" classname="test" file="tests/old.test.js"/>
+  <testsuite name="suite"><testcase name="skipped one" classname="test" file="tests/old.test.js"><skipped/></testcase></testsuite>
+</testsuites>
+EOF
+check "node --test JUnit" "$(parse junit-xml "$F/node.xml" /dev/null)" \
+  '.source == "report" and .counts == {"passed":1,"failed":2,"skipped":1}
+   and .failed == ["tests/loop.test.js > ac20_old_data_file_still_works (array file)", "tests/loop.test.js > ac20_old_data_file_still_works ({bookings} file)"]
+   and .passed == ["tests/old.test.js > keeps one"]'
+
+# node --test nests each describe() as a <testsuite>: two "works" in two
+# describes are two tests, not one overwritten by the other (review of #674).
+cat > "$F/node-describe.xml" <<'EOF'
+<testsuites>
+  <testsuite name="suite A"><testcase name="works" classname="test" file="tests/a.test.js"/></testsuite>
+  <testsuite name="suite B">
+    <testcase name="works" classname="test" file="tests/a.test.js"><failure message="x"/></testcase>
+    <testsuite name="inner"><testcase name="deep" classname="test" file="tests/a.test.js"/></testsuite>
+  </testsuite>
+</testsuites>
+EOF
+check "node --test describe() names" "$(parse junit-xml "$F/node-describe.xml" /dev/null)" \
+  '.counts == {"passed":2,"failed":1,"skipped":0}
+   and .failed == ["tests/a.test.js > suite B > works"]
+   and (.passed | sort) == ["tests/a.test.js > suite A > works", "tests/a.test.js > suite B > inner > deep"]'
+
+# pytest's xunit1 family names the file and the class: the class keeps the two
+# methods apart, as before.
+cat > "$F/xunit1.xml" <<'EOF'
+<testsuites><testsuite name="pytest">
+  <testcase classname="tests.test_app.TestA" name="test_x" file="tests/test_app.py"/>
+  <testcase classname="tests.test_app.TestB" name="test_x" file="tests/test_app.py"><failure message="x"/></testcase>
+</testsuite></testsuites>
+EOF
+check "pytest xunit1 keeps the class" "$(parse junit-xml "$F/xunit1.xml" /dev/null)" \
+  '.passed == ["tests.test_app.TestA::test_x"] and .failed == ["tests.test_app.TestB::test_x"]'
+
+# Node 22 names no file: "<describe> > ... > <title>". The same title in two
+# files is one name, and a failing one is never hidden by a passing one.
+cat > "$F/node22.xml" <<'EOF'
+<testsuites>
+  <testcase name="works" classname="test"><failure message="x"/></testcase>
+  <testcase name="works" classname="test"/>
+  <testsuite name="suite A"><testcase name="deep" classname="test"/></testsuite>
+</testsuites>
+EOF
+check "node 22 names, no file" "$(parse junit-xml "$F/node22.xml" /dev/null)" \
+  '.failed == ["works"] and .passed == ["suite A > deep"] and .counts.failed == 1'
+
 for d in a b; do
   cat > "$F/trx/$d/r.trx" <<EOF
 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
@@ -197,6 +252,42 @@ new_repo; echo '<Project/>' > "${WORK}/p/App.sln"; commit_all
 case "$(plan_in "${WORK}/p")" in "trx"$'\t'"dotnet test --logger trx"*) ;; *) fail "dotnet should be detected" ;; esac
 new_repo; echo '{}' > "${WORK}/p/package.json"; commit_all
 plan_in "${WORK}/p" >/dev/null && fail "a package.json with no test runner should give no plan"
+# node --test (Desktop #508's project): read through its JUnit reporter, with
+# the script's own paths kept; a script with shell operators is not guessed at.
+# shellcheck disable=SC2016  # the plan's text, expanded by the runner, not here
+NODE_REPORTERS='node --test --test-reporter=junit --test-reporter-destination="$TAMMA_TEST_REPORT" --test-reporter=spec --test-reporter-destination=stdout'
+new_repo; echo '{"scripts":{"test":"node --test"}}' > "${WORK}/p/package.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"$NODE_REPORTERS" ] || fail "node --test should be detected, got: $(plan_in "${WORK}/p")"
+new_repo; echo '{"scripts":{"test":"node --test tests/"}}' > "${WORK}/p/package.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"$NODE_REPORTERS tests/" ] || fail "node --test should keep its paths, got: $(plan_in "${WORK}/p")"
+new_repo; echo '{"scripts":{"test":"node --test && rm -rf /tmp/x"}}' > "${WORK}/p/package.json"; commit_all
+plan_in "${WORK}/p" >/dev/null && fail "a node --test script with shell operators should give no plan"
+new_repo
+# shellcheck disable=SC2016  # a literal substitution the plan must refuse
+echo '{"scripts":{"test":"node --test $(id)"}}' > "${WORK}/p/package.json"; commit_all
+plan_in "${WORK}/p" >/dev/null && fail "a node --test script with a substitution should give no plan"
+# Flags of node's own that break or never end the measured run, and anything
+# else the shell would read (#, ~, braces), give no plan (review of #674).
+for script in "node --test --test-reporter=spec" "node --test --test-reporter dot" "node --test --watch" \
+              "node --test tests/ # all" "node --test ~/x" "node --test {a,b}.js"; do
+  new_repo; jq -n --arg s "$script" '{scripts:{test:$s}}' > "${WORK}/p/package.json"; commit_all
+  plan_in "${WORK}/p" >/dev/null && fail "\"$script\" should give no plan, got: $(plan_in "${WORK}/p")"
+done
+new_repo; echo '{"scripts":{"test":"node --test --test-concurrency=1 tests/*.test.js"}}' > "${WORK}/p/package.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"$NODE_REPORTERS --test-concurrency=1 tests/*.test.js" ] || fail "node --test flags and globs should be kept, got: $(plan_in "${WORK}/p")"
+# A package.json the commit does not have (a greenfield branch's exact-string
+# check measures at the merge base) is read from the working tree.
+new_repo; echo x > "${WORK}/p/README"; commit_all
+echo '{"devDependencies":{"jest":"^29"}}' > "${WORK}/p/package.json"
+case "$(plan_in "${WORK}/p")" in "jest-json"$'\t'*jest*) ;; *) fail "a package.json the commit lacks should be read from the working tree, got: $(plan_in "${WORK}/p")" ;; esac
+new_repo; echo '{"scripts":{"test":"node --testing"}}' > "${WORK}/p/package.json"; commit_all
+plan_in "${WORK}/p" >/dev/null && fail "node --testing is not node --test"
+new_repo; echo '{"scripts":{"test":"node --test"},"devDependencies":{"vitest":"^2"}}' > "${WORK}/p/package.json"; commit_all
+case "$(plan_in "${WORK}/p")" in "jest-json"$'\t'*vitest*) ;; *) fail "vitest should win over a node --test script, got: $(plan_in "${WORK}/p")" ;; esac
+# The package.json is read from the commit too: the agent cannot change which command measures it.
+new_repo; echo '{"devDependencies":{"jest":"^29"}}' > "${WORK}/p/package.json"; commit_all
+echo '{"scripts":{"test":"node --test"}}' > "${WORK}/p/package.json"
+case "$(plan_in "${WORK}/p")" in "jest-json"$'\t'*jest*) ;; *) fail "an uncommitted package.json change should be ignored, got: $(plan_in "${WORK}/p")" ;; esac
 new_repo; echo '{}' > "${WORK}/p/package.json"; echo 'module ex' > "${WORK}/p/go.mod"; commit_all
 case "$(plan_in "${WORK}/p")" in "go-json"$'\t'*) ;; *) fail "a tooling package.json should not hide go, got: $(plan_in "${WORK}/p")" ;; esac
 new_repo; echo '[pytest]' > "${WORK}/p/pytest.ini"; commit_all
