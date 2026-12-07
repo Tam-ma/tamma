@@ -660,6 +660,28 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
                 ["skipped"] = t.Skipped,
                 ["tail"] = t.Tail,
             });
+        // The runner's red and green checks: one row, an error when red was refused or green
+        // failed, partial when nothing could be measured (never a quiet success).
+        if (result.TestCheck is { } check)
+        {
+            var row = BuildWaitEvent(
+                AgentRunTestEventTypes.Checked,
+                SessionId.Get(context),
+                IssueNumber.Get(context),
+                Repository.Get(context),
+                BranchName.Get(context),
+                DocumentEvents.ParseTenantId(TenantId.GetOrDefault(context)),
+                TaskIndex.GetOrDefault(context),
+                TaskId.GetOrDefault(context),
+                new Dictionary<string, object?>
+                {
+                    ["workflowRunId"] = workflowRunId,
+                    ["red"] = check.Red,
+                    ["green"] = check.Green,
+                });
+            row.Status = AgentRunTestEventTypes.StatusFor(check);
+            TammaEventEmitter.Emit(context, this, _logger, row);
+        }
     }
 
     /// <summary>Story 40-6 — emit one <see cref="AgentRunWaitEventTypes"/> row for this wait.</summary>

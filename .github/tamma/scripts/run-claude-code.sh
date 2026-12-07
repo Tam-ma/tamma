@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.14.0
+# tamma-runner-version: 1.15.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -102,6 +102,18 @@ red_test_hashes() {
   done | LC_ALL=C sort -k2 -u
 }
 
+# Red's tests after its second turn, from "<hash>  <path>" lines on stdin (the
+# test files changed now): the ones red's first turn wrote ($1, its hashes) and
+# the ones that changed after the tests ran ($2, the hashes then).
+red_retry_tests() {
+  awk 'function path(l) { return substr(l, index(l, "  ") + 2) }
+       function hash(l) { return substr(l, 1, index(l, "  ") - 1) }
+       FILENAME == ARGV[1] { if ($0 != "") first[path($0)] = 1; next }
+       FILENAME == ARGV[2] { if ($0 != "") ran[path($0)] = hash($0); next }
+       $0 != "" { p = path($0); if ((p in first) || !(p in ran) || ran[p] != hash($0)) print }' \
+    <(printf '%s\n' "$1") <(printf '%s\n' "$2") -
+}
+
 # The guarded paths green changed, comma-separated (empty when none did).
 # $1 = the hashes, $2 = the commit red started from.
 red_tests_edited() {
@@ -151,12 +163,13 @@ TESTS_FILE="${TAMMA_TESTS_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-tests.jsonl}
 TEST_LINES=""
 
 # Measure phase $1 and rewrite TESTS_FILE from memory (so a file the agent
-# wrote during a turn is replaced). $2 = the commit whose config is read.
+# wrote during a turn is replaced). $2 = the commit whose config is read,
+# $3 = the key of the full result (default: the phase).
 record_tests() {
-  [ -n "$TESTS_FILE" ] || return 0
   local line
-  line="$(measure_tests "$1" "$2")" || line=""
+  line="$(measure_tests "$1" "$2" "${3:-$1}")" || line=""
   [ -z "$line" ] || TEST_LINES="${TEST_LINES}${line}"$'\n'
+  [ -n "$TESTS_FILE" ] || return 0
   { rm -rf "$TESTS_FILE" && printf '%s' "$TEST_LINES" > "$TESTS_FILE"; } 2>/dev/null || true
 }
 
@@ -205,15 +218,16 @@ test_plan() {
 # {"source":"report"|"lines"|"none","reason":null|<why none>,"counts":{...},"passed":[...],"failed":[...],"skipped":[...]}.
 # A "none" phase says why (no_test_command, parser_unavailable, parser_failed,
 # nothing_readable) and never counts as a pass.
-# $1 = format, $2 = the report (file or trx folder), $3 = the command's output.
+# $1 = format, $2 = the report (file or trx folder), $3 = the command's output,
+# $4 = most names per list (default MAX_TEST_NAMES).
 # A report that is missing or unreadable falls back to the output's lines.
 parse_test_report() {
   command -v python3 >/dev/null 2>&1 || { printf '{"source":"none","reason":"parser_unavailable","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'; return 0; }
-  python3 -I - "$1" "$2" "$3" "$MAX_TEST_NAMES" <<'PY'
+  python3 -I - "$1" "$2" "$3" "${4:-$MAX_TEST_NAMES}" "${5:-200}" <<'PY'
 import glob, json, os, re, sys
 import xml.etree.ElementTree as ET
 
-fmt, report, log, cap = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+fmt, report, log, cap, name_chars = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5])
 # Each test's last result, by its full name (a retried test counts once).
 results = {}
 
@@ -274,7 +288,15 @@ def trx(folder):
     if not files:
         raise FileNotFoundError(folder)
     for f in files:
-        for r in ET.parse(f).getroot().iter():
+        root = ET.parse(f).getroot()
+        # NUnit and MSTest put only the method in testName; the class is in the definitions.
+        classes = {}
+        for d in root.iter():
+            if local(d.tag) == "UnitTest":
+                for m in d:
+                    if local(m.tag) == "TestMethod" and m.get("className"):
+                        classes[d.get("id")] = m.get("className")
+        for r in root.iter():
             if local(r.tag) != "UnitTestResult":
                 continue
             # A data-driven test wraps its rows: the rows are counted, not the wrapper.
@@ -282,6 +304,9 @@ def trx(folder):
                 continue
             outcome = (r.get("outcome") or "").lower()
             name = r.get("testName")
+            cls = classes.get(r.get("testId"))
+            if name and cls and not name.startswith(cls + "."):
+                name = "%s.%s" % (cls, name)
             add("passed" if outcome == "passed" else "failed" if outcome in TRX_FAILED else "skipped", name)
 
 def go(path):
@@ -326,25 +351,29 @@ def lines(path):
                 break
 
 source = "report"
+read = False
 try:
     if fmt == "lines":
         raise ValueError("no report")
     {"jest-json": jest, "junit-xml": junit, "trx": trx, "go-json": go, "libtest-json": libtest}[fmt](report)
-    if not results:
-        raise ValueError("empty report")
+    read = True
 except Exception:
     results.clear()
+if not results:
     source = "lines"
     try:
         lines(log)
     except OSError:
         pass
     if not results:
-        source = "none"
+        # A report that was read and lists no tests is a measured zero.
+        source = "report" if read else "none"
 
-# Counted by full name; the lists hold at most `cap` names of 200 characters.
+# Counted by full name; the lists hold at most `cap` names of `name_chars`
+# characters (0: whole names).
 def names(kind):
-    return list(dict.fromkeys(n[:200] for n, k in results.items() if k == kind))[:cap]
+    cut = (lambda n: n[:name_chars]) if name_chars > 0 else (lambda n: n)
+    return list(dict.fromkeys(cut(n) for n, k in results.items() if k == kind))[:cap]
 
 counts = {kind: sum(1 for k in results.values() if k == kind) for kind in ("passed", "failed", "skipped")}
 print(json.dumps({
@@ -356,25 +385,29 @@ print(json.dumps({
 PY
 }
 
-# Run the project's tests and print one JSON line for phase $1.
+# Run the project's tests and print one JSON line for phase $1 (names capped).
+# The full, uncapped result is kept in $AGENT_HOME/tests-<key>.full.json for the
+# red and green checks. $3 = the key (default: the phase).
 # $2 = the commit whose config is read. Secrets are not passed to the tests:
 # every variable whose name says it is a secret is removed (the same rule as
 # the result's redaction). Best effort: a measurement never fails the run.
 measure_tests() {
-  local phase="$1" plan fmt cmd out log tailf scrub=() name code=0 timed_out=false parsed
+  local phase="$1" key="${3:-$1}" plan fmt cmd out log tailf scrub=() name code=0 timed_out=false parsed full
+  full="${AGENT_HOME}/tests-${key}.full.json"
   if ! plan="$(test_plan "$2")"; then
     echo "Tests (${phase}): no test command found or configured; not measured." >> "$LOG"
     jq -cn --arg phase "$phase" '{phase: $phase, source: "none", reason: "no_test_command", format: null, exit_code: null, timed_out: false,
-      counts: {passed: 0, failed: 0, skipped: 0}, passed: [], failed: [], skipped: [], tail: "No test command found or configured."}'
+      counts: {passed: 0, failed: 0, skipped: 0}, passed: [], failed: [], skipped: [], tail: "No test command found or configured."}' \
+      | tee "$full"
 
     return 0
   fi
   fmt="${plan%%$'\t'*}"
   cmd="${plan#*$'\t'}"
-  out="${AGENT_HOME}/tests-${phase}.report"
-  log="${AGENT_HOME}/tests-${phase}.log"
-  tailf="${AGENT_HOME}/tests-${phase}.tail"
-  rm -rf "$out" "$log" "$tailf"
+  out="${AGENT_HOME}/tests-${key}.report"
+  log="${AGENT_HOME}/tests-${key}.log"
+  tailf="${AGENT_HOME}/tests-${key}.tail"
+  rm -rf "$out" "$log" "$tailf" "$full"
   [ "$fmt" != trx ] || mkdir -p "$out"
   while IFS= read -r name; do
     case "$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')" in
@@ -394,14 +427,155 @@ measure_tests() {
   fi
   set -e
   tail -c "$MAX_TEST_TAIL_CHARS" "$log" > "$tailf" 2>/dev/null || : > "$tailf"
-  parsed="$(parse_test_report "$fmt" "$out" "$log" 2>/dev/null)" || parsed=""
+  parsed="$(parse_test_report "$fmt" "$out" "$log" 1000000 0 2>/dev/null)" || parsed=""
   printf '%s' "$parsed" | jq -e 'type == "object"' >/dev/null 2>&1 \
     || parsed='{"source":"none","reason":"parser_failed","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'
   printf '%s' "$parsed" | jq -c --arg phase "$phase" --arg format "$fmt" --argjson code "$code" \
       --argjson timed_out "$timed_out" --rawfile tail "$tailf" \
       '{phase: $phase, source, reason, format: $format, exit_code: $code, timed_out: $timed_out, counts, passed, failed, skipped, tail: $tail}' \
-    || true
+      > "$full" 2>/dev/null || printf '{}' > "$full"
+  jq -c --argjson cap "$MAX_TEST_NAMES" 'def names: [.[0:$cap][] | .[0:200]]; .passed |= names | .failed |= names | .skipped |= names' "$full" || true
   echo "Tests (${phase}): $(printf '%s' "$parsed" | jq -r '"\(.counts.passed) passed, \(.counts.failed) failed, \(.counts.skipped) skipped (\(.source))"' 2>/dev/null)." >> "$LOG"
+}
+
+# ── Red and green checks (port of tamma-desktop #553/#574) ─────────────────
+# The runner judges red and green from its own measurements, never from what
+# the agent says. Red's measurement is compared with a baseline: the tests run
+# at the commit the run started from, with red's work set aside.
+#   - new_failing: tests red added that fail. At least one that is not a guard
+#     must exist, or red wrote no failing test.
+#   - broken: tests that passed at the baseline and fail after red. Red may
+#     change tests and the smallest stubs only, so this refuses red.
+#   - environment: tests that fail at the baseline too. Not red's fault: they
+#     are recorded, never refused.
+#   - already_passing: new tests that pass before the code exists, so they do
+#     not test the change. Refused, unless the test is a guard.
+#   - guards: new tests with "[guard]" in their name. They check a constraint
+#     that is already true and must stay true, so they may pass at red.
+# A refused red gets one more red turn with a note saying why; refused again,
+# the run fails and nothing is pushed. After green, every test red added (new
+# failing tests and guards) must pass, or the run fails. A phase with nothing
+# measured (source "none") makes the check "unverified", never "passed".
+# The result goes to TEST_CHECK_FILE for collect-results.sh ("test_check").
+TEST_CHECK_FILE="${TAMMA_TEST_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-test-check.json}}"
+TEST_CHECK='{"red":null,"green":null}'
+MAX_NOTE_NAMES=20
+
+# Rewrite TEST_CHECK_FILE from memory.
+write_test_check() {
+  [ -n "$TEST_CHECK_FILE" ] || return 0
+  { rm -f "$TEST_CHECK_FILE" && printf '%s\n' "$TEST_CHECK" > "$TEST_CHECK_FILE"; } 2>/dev/null || true
+}
+
+# Red's verdict. $1 = the baseline's full result, $2 = red's, $3 = the attempt.
+red_verdict() {
+  # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+  jq -cn --slurpfile b "$1" --slurpfile r "$2" --argjson attempt "$3" '
+    ($b[0] // {}) as $b | ($r[0] // {}) as $r |
+    def guard: test("\\[guard\\]"; "i");
+    def set(xs): reduce (xs // [])[] as $x ({}; .[$x] = true);
+    # A test that was skipped (or absent) at the baseline is new: red may turn on a skipped test.
+    set(($b.passed // []) + ($b.failed // [])) as $ran |
+    set($b.passed) as $was_passing | set($b.failed) as $was_failing |
+    [($r.failed // [])[] | select($ran[.] | not)] as $new_failing |
+    [($r.failed // [])[] | select($was_passing[.])] as $broken |
+    [($r.failed // [])[] | select($was_failing[.])] as $environment |
+    [($r.passed // [])[] | select($ran[.] | not)] as $new_passing |
+    [$new_passing[] | select(guard)] as $guards |
+    [$new_passing[] | select(guard | not)] as $already_passing |
+    (($b.source // "none") == "none" or ($r.source // "none") == "none") as $unmeasured |
+    [ (if $unmeasured then "not_measured" else empty end),
+      (if $unmeasured or ([$new_failing[] | select(guard | not)] | length) > 0 then empty else "no_failing_test" end),
+      (if $unmeasured or ($broken | length) == 0 then empty else "broke_old_tests" end),
+      (if $unmeasured or ($already_passing | length) == 0 then empty else "already_passing" end) ] as $reasons |
+    { outcome: (if $unmeasured then "unverified" elif ($reasons | length) == 0 then "passed" else "refused" end),
+      attempts: $attempt, reasons: $reasons, new_failing: $new_failing, broken: $broken,
+      environment: $environment, already_passing: $already_passing, guards: $guards }'
+}
+
+# Green's verdict. $1 = red's verdict (a file), $2 = green's full result.
+# After a red that passed (so the tests could be measured), a green with
+# nothing readable (a build failure) leaves red's tests not passing: failed.
+green_verdict() {
+  # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+  jq -cn --slurpfile red "$1" --slurpfile g "$2" '
+    $red[0] as $red | ($g[0] // {}) as $g |
+    (reduce ($g.passed // [])[] as $x ({}; .[$x] = true)) as $passing |
+    [($red.new_failing + $red.guards)[] | select($passing[.] | not)] as $failing |
+    if $red.outcome != "passed" then {outcome: "unverified", failing: []}
+    elif ($failing | length) > 0 then {outcome: "failed", failing: $failing}
+    else {outcome: "passed", failing: []} end'
+}
+
+# Set one side of TEST_CHECK from a verdict file, with its lists capped like
+# the measurements, and rewrite TEST_CHECK_FILE. $1 = red or green, $2 = file.
+set_test_check() {
+  # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+  TEST_CHECK="$(printf '%s' "$TEST_CHECK" | jq -c --arg side "$1" --slurpfile v "$2" --argjson cap "$MAX_TEST_NAMES" '
+    .[$side] = ($v[0] | with_entries(if (.value | type) == "array" then .value |= [.[0:$cap][] | if type == "string" then .[0:200] else . end] else . end))')"
+  write_test_check
+}
+
+# "a, b, c and 3 more" from a JSON list of names.
+note_names() {
+  printf '%s' "$1" | jq -r --argjson n "$MAX_NOTE_NAMES" \
+    '(.[0:$n] | join(", ")) + (if length > $n then " and \(length - $n) more" else "" end)'
+}
+
+# Why red was refused, for the agent (the retry) and the run's error.
+red_refusal_note() {
+  local v="$1" r
+  for r in $(printf '%s' "$v" | jq -r '.reasons[]'); do
+    case "$r" in
+      no_failing_test) echo "- No new test fails. Write at least one test that fails now because the behaviour it checks is missing." ;;
+      broke_old_tests) echo "- These tests passed before step 1 and fail now: $(note_names "$(printf '%s' "$v" | jq -c .broken)"). Step 1 may change tests and the smallest stubs only: put the code back." ;;
+      already_passing) echo "- These new tests already pass, so they do not test the missing behaviour: $(note_names "$(printf '%s' "$v" | jq -c .already_passing)"). Make them check what is missing. A test for something that is already true and must stay true (a constraint) may pass now: put [guard] in its name." ;;
+    esac
+  done
+}
+
+# Measure the tests at the commit the run started from, with red's work set
+# aside, as the baseline. $1 = that commit. Red's work comes back as it was;
+# if it cannot, the run fails (nothing is pushed).
+measure_baseline() {
+  local before after
+  if [ "$(jq -r '.source // "none"' "${AGENT_HOME}/tests-red-1.full.json" 2>/dev/null)" = none ]; then
+    # Nothing was read at red, so the check is unverified; no baseline run.
+    cp "${AGENT_HOME}/tests-red-1.full.json" "${AGENT_HOME}/tests-baseline.full.json" 2>/dev/null \
+      || printf '{"source":"none"}' > "${AGENT_HOME}/tests-baseline.full.json"
+    return 0
+  fi
+  if [ "$(git rev-parse HEAD 2>/dev/null)" != "$1" ]; then
+    echo "Tests (baseline): red committed, so the start commit cannot be measured apart from it." >> "$LOG"
+    jq -cn '{phase: "baseline", source: "none", reason: "nothing_readable", passed: [], failed: [], skipped: []}' \
+      > "${AGENT_HOME}/tests-baseline.full.json"
+    return 0
+  fi
+  before="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
+  # Untracked files are set aside too; ignored ones (the runner's scratch folder,
+  # dependencies) stay, so the baseline runs with the same dependencies.
+  git stash push -u -q -m "tamma-red-baseline" >/dev/null 2>&1 \
+    || fail 70 "The runner could not set red's work aside to measure the tests at the start commit."
+  after="$(git rev-parse -q --verify refs/stash 2>/dev/null || true)"
+  [ "$after" = "$before" ] || BASELINE_STASH="$after"
+  if [ "$after" = "$before" ]; then
+    # Red changed nothing: the baseline is red's own measurement.
+    cp "${AGENT_HOME}/tests-red-1.full.json" "${AGENT_HOME}/tests-baseline.full.json"
+    return 0
+  fi
+  record_tests baseline "$1" baseline
+  restore_red_work || fail 70 "The runner could not put red's work back after measuring the tests at the start commit."
+}
+
+# Put red's work back after the baseline run: the start commit exactly (a test
+# run may have changed or staged files), then red's stash. Also run on exit,
+# so a run stopped during the baseline leaves red's work in place, not a stash.
+BASELINE_STASH=""
+restore_red_work() {
+  [ -n "$BASELINE_STASH" ] || return 0
+  [ "$(git rev-parse -q --verify refs/stash 2>/dev/null)" = "$BASELINE_STASH" ] || return 1
+  { git reset -q --hard && git clean -fdq -e "/${TAMMA_DIR}/" && git stash pop -q; } >/dev/null 2>&1 || return 1
+  BASELINE_STASH=""
 }
 
 # Test seams (tests/test-reports.test.sh):
@@ -674,6 +848,12 @@ chmod 700 "$AGENT_HOME"
 # so a run killed mid-agent (step timeout, cancel) still logs it.
 AGENT_STDERR_UNLOGGED=""
 on_exit() {
+  # A red/green run: red's work back if the baseline run was cut short, and the
+  # check file from memory (whatever an agent turn wrote there is replaced).
+  if [ "${TEST_CHECK_ACTIVE:-false}" = true ]; then
+    restore_red_work || true
+    write_test_check
+  fi
   if [ -n "$AGENT_STDERR_UNLOGGED" ] && [ -f "$AGENT_STDERR_UNLOGGED" ]; then
     cat "$AGENT_STDERR_UNLOGGED" >> "$LOG" 2>/dev/null || true
   fi
@@ -826,6 +1006,8 @@ stop_if_turn_failed() {
 if runs_red_then_green; then
   RED_START="$(git rev-parse HEAD 2>/dev/null)" || fail 70 "The runner cannot read HEAD, so it cannot tell which tests red writes."
   [ -z "$TESTS_FILE" ] || rm -f "$TESTS_FILE" 2>/dev/null || true
+  [ -z "$TEST_CHECK_FILE" ] || rm -f "$TEST_CHECK_FILE" 2>/dev/null || true
+  TEST_CHECK_ACTIVE=true
   RED_PROMPT="${AGENT_HOME}/red.md"
   {
     cat "${TAMMA_DIR}/INSTRUCTIONS.md"
@@ -835,6 +1017,8 @@ if runs_red_then_green; then
     echo "Write the tests for the plan slice first, before any code: tests that fail now because the behaviour they check is missing."
     echo "Change tests only, plus the smallest stubs the tests need to compile. Do not implement the change in this step."
     echo "Run the new tests and leave them failing. End with a short report: the test files you wrote and how each one fails."
+    echo "A test for something that is already true and must stay true (a constraint) may pass now: put [guard] in its name."
+    echo "The runner runs the tests after this step: at least one new test must fail, and tests that passed before must still pass."
   } > "$RED_PROMPT"
   echo "Step 1 of 2: red." >> "$LOG"
   run_turn "$RED_PROMPT"
@@ -844,12 +1028,58 @@ if runs_red_then_green; then
   # Red's tests are listed and hashed before the tests run, so files a test
   # run writes are not taken for red's tests.
   RED_FILES="${AGENT_HOME}/red-files"
-  red_changed_tests "$RED_START" > "$RED_FILES" \
-    || fail 70 "The runner could not list the test files red wrote (or one has a line break in its name), so it cannot protect them."
+  RED_LIST_FAILED="The runner could not list the test files red wrote (or one has a line break in its name), so it cannot protect them."
+  red_changed_tests "$RED_START" > "$RED_FILES" || fail 70 "$RED_LIST_FAILED"
   RED_TESTS="$(red_test_hashes < "$RED_FILES")"
-  RED_LIST="$(tr '\0' '\n' < "$RED_FILES" | sed 's/^/- /')"
-  echo "Red wrote $(tr -cd '\0' < "$RED_FILES" | wc -c | tr -d ' ') test file(s); green may not change them." >> "$LOG"
-  record_tests red "$RED_START"
+  record_tests red "$RED_START" red-1
+  measure_baseline "$RED_START"
+  # Verdicts go between jq calls as files: their name lists can be long.
+  RED_VERDICT_FILE="${AGENT_HOME}/red-verdict.json"
+  UNVERIFIED='{"outcome":"unverified","attempts":1,"reasons":["not_measured"],"new_failing":[],"broken":[],"environment":[],"already_passing":[],"guards":[]}'
+  red_verdict "${AGENT_HOME}/tests-baseline.full.json" "${AGENT_HOME}/tests-red-1.full.json" 1 > "$RED_VERDICT_FILE" 2>/dev/null \
+    || printf '%s' "$UNVERIFIED" > "$RED_VERDICT_FILE"
+  RED_VERDICT="$(cat "$RED_VERDICT_FILE")"
+  set_test_check red "$RED_VERDICT_FILE"
+  if [ "$(printf '%s' "$RED_VERDICT" | jq -r .outcome)" = refused ]; then
+    RED_NOTE="$(red_refusal_note "$RED_VERDICT")"
+    echo "Step 1 (red) refused by the runner's check; one more red turn." >> "$LOG"
+    RED_RETRY_PROMPT="${AGENT_HOME}/red-again.md"
+    {
+      [ -n "$RED_SESSION" ] || { cat "$RED_PROMPT"; echo; }
+      echo "## Step 1 of 2: red, again"
+      echo
+      echo "The runner ran the tests after your step 1 and refused it:"
+      echo "$RED_NOTE"
+      echo
+      echo "Fix this, still in step 1: change tests and the smallest stubs only, and leave the new tests failing."
+    } > "$RED_RETRY_PROMPT"
+    # What the test runs left in test folders is not red's, unless red's next
+    # turn changes it.
+    red_changed_tests "$RED_START" > "$RED_FILES" || fail 70 "$RED_LIST_FAILED"
+    AFTER_TEST_RUNS="$(red_test_hashes < "$RED_FILES")"
+    run_turn "$RED_RETRY_PROMPT" "$RED_SESSION"
+    stop_if_turn_failed
+    RED_SESSION="$(jq -r '.session_id // empty' "$OUTPUT_JSON" 2>/dev/null || true)"
+    red_changed_tests "$RED_START" > "$RED_FILES" || fail 70 "$RED_LIST_FAILED"
+    RED_TESTS="$(red_test_hashes < "$RED_FILES" | red_retry_tests "$RED_TESTS" "$AFTER_TEST_RUNS")"
+    record_tests red "$RED_START" red-2
+    # A second red that cannot be measured (the baseline and the first red
+    # were) stays refused, for the first attempt's reasons.
+    if red_verdict "${AGENT_HOME}/tests-baseline.full.json" "${AGENT_HOME}/tests-red-2.full.json" 2 > "${RED_VERDICT_FILE}.2" 2>/dev/null \
+        && [ "$(jq -r .outcome "${RED_VERDICT_FILE}.2")" != unverified ]; then
+      mv "${RED_VERDICT_FILE}.2" "$RED_VERDICT_FILE"
+    else
+      printf '%s' "$RED_VERDICT" | jq -c '.attempts = 2' > "$RED_VERDICT_FILE"
+    fi
+    RED_VERDICT="$(cat "$RED_VERDICT_FILE")"
+    set_test_check red "$RED_VERDICT_FILE"
+  fi
+  if [ "$(printf '%s' "$RED_VERDICT" | jq -r .outcome)" = refused ]; then
+    fail 70 "red-refused: $(printf '%s' "$RED_VERDICT" | jq -r '.reasons | join(", ")'). $(red_refusal_note "$RED_VERDICT" | tr '\n' ' ')"
+  fi
+
+  RED_LIST="$(printf '%s\n' "$RED_TESTS" | sed -n 's/^[^ ]*  /- /p')"
+  echo "Red wrote $(printf '%s' "$RED_LIST" | grep -c '^- ' || true) test file(s); green may not change them." >> "$LOG"
 
   GREEN_PROMPT="${AGENT_HOME}/green.md"
   {
@@ -880,6 +1110,14 @@ if runs_red_then_green; then
   fi
   stop_if_turn_failed
   record_tests green "$RED_START"
+  GREEN_VERDICT_FILE="${AGENT_HOME}/green-verdict.json"
+  green_verdict "$RED_VERDICT_FILE" "${AGENT_HOME}/tests-green.full.json" > "$GREEN_VERDICT_FILE" 2>/dev/null \
+    || printf '{"outcome":"unverified","failing":[]}' > "$GREEN_VERDICT_FILE"
+  GREEN_VERDICT="$(cat "$GREEN_VERDICT_FILE")"
+  set_test_check green "$GREEN_VERDICT_FILE"
+  if [ "$(printf '%s' "$GREEN_VERDICT" | jq -r .outcome)" = failed ]; then
+    fail 70 "green-tests-failing: $(note_names "$(printf '%s' "$GREEN_VERDICT" | jq -c .failing)"). The tests written in step 1 must pass after step 2."
+  fi
 else
   run_turn "${TAMMA_DIR}/INSTRUCTIONS.md"
   stop_if_turn_failed

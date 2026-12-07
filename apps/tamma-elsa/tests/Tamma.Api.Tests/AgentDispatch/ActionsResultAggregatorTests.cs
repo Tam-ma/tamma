@@ -279,14 +279,28 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
-    public async Task Aggregate_DropsTheMeasuredTests_OfAnotherSessionsResult()
+    public async Task Aggregate_CarriesTheTestCheck()
+    {
+        SeedResultArtifact(@"{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""test_check"": { ""red"": { ""outcome"": ""refused"", ""attempts"": 2, ""reasons"": [""broke_old_tests""],
+            ""new_failing"": [], ""broken"": [""Old.Test""], ""environment"": [], ""already_passing"": [], ""guards"": [] }, ""green"": null } }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.TestCheck!.Red!.Broken.Should().Equal("Old.Test");
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"testCheck\":{\"red\":{\"outcome\":\"refused\",\"attempts\":2,\"reasons\":[\"broke_old_tests\"]");
+    }
+
+    [Test]
+    public async Task Aggregate_DropsTheMeasuredTestsAndCheck_OfAnotherSessionsResult()
     {
         SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_other"",
             ""commit_sha"": ""abc"", ""tests"": [{ ""phase"": ""green"", ""source"": ""report"", ""counts"": { ""passed"": 1 },
-            ""passed"": [""A.B""], ""tail"": """" }] }");
+            ""passed"": [""A.B""], ""tail"": """" }],
+            ""test_check"": { ""red"": { ""outcome"": ""passed"", ""attempts"": 1 }, ""green"": { ""outcome"": ""passed"", ""failing"": [] } } }");
         var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
         result.AgentSuccess.Should().BeFalse();
         result.Tests.Should().BeNull("another session's measurements must not be recorded under this one");
+        result.TestCheck.Should().BeNull("another session's checks must not be recorded under this one");
     }
 
     [Test]

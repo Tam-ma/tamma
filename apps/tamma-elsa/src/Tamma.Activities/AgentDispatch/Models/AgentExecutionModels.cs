@@ -104,7 +104,9 @@ public sealed record AgentExecutionResult(
     // The model that did the work (result.json agent_model); null when not reported.
     string? AgentModel = null,
     // The tests the runner measured after red and after green; null when not reported.
-    IReadOnlyList<AgentTestMeasurement>? Tests = null)
+    IReadOnlyList<AgentTestMeasurement>? Tests = null,
+    // The runner's red and green checks; null when not reported.
+    AgentTestCheck? TestCheck = null)
 {
     /// <summary>
     /// Factory for a failed result with minimal context (used when dispatch
@@ -221,7 +223,9 @@ public sealed record AgentResultArtifact(
     // The model that did the work (result.json agent_model, runner 1.12.0+); null when unknown.
     string? AgentModel = null,
     // The tests the runner measured after red and after green (result.json tests, runner 1.14.0+).
-    IReadOnlyList<AgentTestMeasurement>? Tests = null);
+    IReadOnlyList<AgentTestMeasurement>? Tests = null,
+    // The runner's red and green checks (result.json test_check, runner 1.15.0+).
+    AgentTestCheck? TestCheck = null);
 
 /// <summary>
 /// One phase of a coding run's tests as the runner measured them (result.json <c>tests</c>,
@@ -262,8 +266,46 @@ public sealed record AgentTestMeasurement(
     /// <summary>Longest output tail kept (the end of the output).</summary>
     public const int MaxTailChars = 2000;
 
-    /// <summary>Most phases kept per run.</summary>
-    public const int MaxPhases = 3;
+    /// <summary>Most phases kept per run: red, baseline, a second red, green.</summary>
+    public const int MaxPhases = 4;
+}
+
+/// <summary>
+/// The runner's red and green checks (result.json <c>test_check</c>, runner 1.15.0+, port of
+/// tamma-desktop #553/#574), from its own measurements compared with a baseline at the start
+/// commit. Never from what the agent says.
+/// </summary>
+public sealed record AgentTestCheck(
+    [property: System.Text.Json.Serialization.JsonPropertyName("red")] AgentRedCheck? Red,
+    [property: System.Text.Json.Serialization.JsonPropertyName("green")] AgentGreenCheck? Green);
+
+/// <summary>
+/// Red's check. <see cref="Outcome"/>: <c>passed</c>; <c>refused</c> (<see cref="Reasons"/>:
+/// <c>no_failing_test</c>, <c>broke_old_tests</c>, <c>already_passing</c>), after one more red
+/// turn; or <c>unverified</c> (<c>not_measured</c>), which is never a pass.
+/// <see cref="Environment"/> lists tests that fail at the baseline too: not red's fault.
+/// <see cref="Guards"/> are new tests tagged <c>[guard]</c>, which may pass at red.
+/// </summary>
+public sealed record AgentRedCheck(
+    [property: System.Text.Json.Serialization.JsonPropertyName("outcome")] string Outcome,
+    [property: System.Text.Json.Serialization.JsonPropertyName("attempts")] int? Attempts,
+    [property: System.Text.Json.Serialization.JsonPropertyName("reasons")] IReadOnlyList<string> Reasons,
+    [property: System.Text.Json.Serialization.JsonPropertyName("newFailing")] IReadOnlyList<string> NewFailing,
+    [property: System.Text.Json.Serialization.JsonPropertyName("broken")] IReadOnlyList<string> Broken,
+    [property: System.Text.Json.Serialization.JsonPropertyName("environment")] IReadOnlyList<string> Environment,
+    [property: System.Text.Json.Serialization.JsonPropertyName("alreadyPassing")] IReadOnlyList<string> AlreadyPassing,
+    [property: System.Text.Json.Serialization.JsonPropertyName("guards")] IReadOnlyList<string> Guards)
+{
+    public static readonly IReadOnlyList<string> Outcomes = new[] { "passed", "refused", "unverified" };
+    public static readonly IReadOnlyList<string> ReasonWords = new[] { "not_measured", "no_failing_test", "broke_old_tests", "already_passing" };
+}
+
+/// <summary>Green's check: every test red added must pass (<c>failed</c> names those that do not).</summary>
+public sealed record AgentGreenCheck(
+    [property: System.Text.Json.Serialization.JsonPropertyName("outcome")] string Outcome,
+    [property: System.Text.Json.Serialization.JsonPropertyName("failing")] IReadOnlyList<string> Failing)
+{
+    public static readonly IReadOnlyList<string> Outcomes = new[] { "passed", "failed", "unverified" };
 }
 
 /// <summary>

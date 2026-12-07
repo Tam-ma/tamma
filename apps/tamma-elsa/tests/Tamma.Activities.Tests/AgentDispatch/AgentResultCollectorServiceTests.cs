@@ -167,6 +167,18 @@ public class AgentResultCollectorServiceTests
     }
 
     [Test]
+    public void TestCheck_TravelsOnTheWire_AndReachesTheResult()
+    {
+        var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(
+            """{"success":true,"agentSuccess":false,"testCheck":{"red":{"outcome":"refused","attempts":2,"reasons":["no_failing_test"],"newFailing":[],"broken":[],"environment":["e"],"alreadyPassing":["p"],"guards":[]},"green":null}}""");
+        var result = AgentResultCollectorService.MapResponse(parsed!, "claude-code");
+        result.TestCheck!.Red!.Outcome.Should().Be("refused");
+        result.TestCheck.Red.Environment.Should().Equal("e");
+        result.TestCheck.Red.AlreadyPassing.Should().Equal("p");
+        result.TestCheck.Green.Should().BeNull();
+    }
+
+    [Test]
     public void FailureKind_TravelsOnTheWireUnderItsCamelCaseName()
     {
         var parsed = System.Text.Json.JsonSerializer.Deserialize<AgentRunResultsApiResponse>(

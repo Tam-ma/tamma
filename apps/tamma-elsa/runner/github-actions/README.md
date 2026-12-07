@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.14.0 to enable code review and security scan" with the upgrade
+runner to 1.15.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -508,6 +508,43 @@ details are withheld. The engine records each entry as an
 `AGENT_RUN.TESTS.MEASURED` event. The agent's code runs inside the tests and the
 agent can write the runner temp folder, so this is evidence, not a trusted
 verdict.
+
+## Red and green checks (runner 1.15.0+)
+
+The runner judges red and green from the tests it measured, never from what the
+agent says (port of tamma-desktop #553/#574). After red it measures a
+**baseline**: red's work is set aside (`git stash -u`; ignored files such as
+dependencies stay), the tests run at the commit the run started from, and red's
+work is put back (the start commit exactly, then red's stash; a run stopped
+during the baseline puts it back on exit). If it cannot be put back, the run
+fails. Red's tests are then sorted. A test skipped (or absent) at the baseline
+counts as new, so red may turn on a skipped test. A report that lists no tests
+is a measured zero, so a project's first test is checked too:
+
+| List | Meaning | Effect |
+|---|---|---|
+| `new_failing` | new tests that fail | at least one that is not a guard is required |
+| `broken` | passed at the baseline, fail after red | refuses red: red changes tests and stubs only |
+| `environment` | fail at the baseline too | recorded; not red's fault |
+| `already_passing` | new tests that pass before the code exists | refuses red, unless a guard |
+| `guards` | new tests with `[guard]` in their name | may pass at red: they check a constraint that is already true |
+
+A refused red gets one more red turn (the same session) with a note naming the
+tests. Refused again, the run fails with `red-refused: <reasons>` and nothing is
+pushed. After green, every test red added (new failing tests and guards) must
+pass, or the run fails with `green-tests-failing: <tests>`. When red's phase
+read nothing (`source: "none"`), the check is `unverified`: it is never a pass,
+and the run goes on without a refusal. Once red was measured, a later phase
+that reads nothing (a build failure) does not make it unverified: a second red
+stays refused, and a green leaves red's tests failing.
+
+`result.json` `test_check` carries `red` (`outcome`, `attempts`, `reasons` and
+the lists above) and `green` (`outcome`, `failing`), at most 100 names per
+list. The runner writes it from memory after every verdict and on exit, so a
+file an agent turn wrote there is replaced. The engine records it as one
+`AGENT_RUN.TESTS.CHECKED` event: status `error` for a refused red or a failed
+green, `success` only when both passed, and `partial` otherwise (unverified, or
+a run that stopped before green was checked). TRX names carry the test's class.
 
 ## History
 

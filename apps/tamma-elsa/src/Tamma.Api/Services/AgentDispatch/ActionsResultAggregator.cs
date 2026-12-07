@@ -193,8 +193,9 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             FailureKind = agentSuccess ? null : artifact?.FailureKind,
             Phases = artifact?.Phases,
             AgentModel = artifact?.AgentModel,
-            // Another session's (or an unusable) result's measurements are not this run's.
+            // Another session's (or an unusable) result's measurements and checks are not this run's.
             Tests = unusable is null ? artifact?.Tests : null,
+            TestCheck = unusable is null ? artifact?.TestCheck : null,
             CorrelationId = request.CorrelationId,
         };
     }

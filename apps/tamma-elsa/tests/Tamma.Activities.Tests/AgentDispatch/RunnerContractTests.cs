@@ -336,14 +336,14 @@ public class RunnerContractTests
     {
         var names = string.Join(",", Enumerable.Range(0, 150).Select(i => $"\"t{i}\""));
         var tail = new string('x', 2500) + " token=ghp_abcdefghijklmnopqrstuvwxyz0123456789";
-        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$", $$"""
-            "tests": [
+        var json = ExampleWith("tests", $$"""
+            [
               {"phase":"other","source":"report"},
               {"phase":"green","source":"made-up","reason":"because","format":"rm -rf","exit_code":"0","timed_out":"yes",
                "counts":{"passed":-1,"failed":2.5},"passed":[{{names}}],"failed":[1,"x"],"tail":"{{tail}}"},
               "not an object"
-            ]}
-            """, RegexOptions.Singleline);
+            ]
+            """);
         json.Should().Contain("made-up");
 
         var t = AgentResultArtifactParser.ParseResultJson(json)!.Tests!.Single();
@@ -363,20 +363,16 @@ public class RunnerContractTests
     [Test]
     public void Tests_ANonePhase_SaysWhy()
     {
-        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$", """
-            "tests": [{"phase":"red","source":"none","reason":"parser_unavailable","format":"trx","exit_code":0,"timed_out":false,
-              "counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[],"tail":""}]}
-            """, RegexOptions.Singleline);
+        var json = ExampleWith("tests", """
+            [{"phase":"red","source":"none","reason":"parser_unavailable","format":"trx","exit_code":0,"timed_out":false,
+              "counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[],"tail":""}]
+            """);
         var t = AgentResultArtifactParser.ParseResultJson(json)!.Tests!.Single();
         (t.Source, t.Reason).Should().Be(("none", "parser_unavailable"));
     }
 
     private static AgentTestMeasurement ReadOneTest(string phaseJson)
-    {
-        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$",
-            $"\"tests\": [{phaseJson}]}}", RegexOptions.Singleline);
-        return AgentResultArtifactParser.ParseResultJson(json)!.Tests!.Single();
-    }
+        => AgentResultArtifactParser.ParseResultJson(ExampleWith("tests", $"[{phaseJson}]"))!.Tests!.Single();
 
     [Test]
     public void Tests_AReadPhase_HasNoReason()
@@ -415,10 +411,61 @@ public class RunnerContractTests
     [TestCase("[{\"phase\":\"tests\"}]")]
     public void Tests_ThatAreNotReadable_AreNull(string tests)
     {
-        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$",
-            $"\"tests\": {tests}}}", RegexOptions.Singleline);
-        json.Should().Contain($"\"tests\": {tests}");
-        AgentResultArtifactParser.ParseResultJson(json)!.Tests.Should().BeNull();
+        AgentResultArtifactParser.ParseResultJson(ExampleWith("tests", tests))!.Tests.Should().BeNull();
+    }
+
+    [Test]
+    public void Tests_KeepAtMostFourPhases()
+    {
+        var phase = """{"phase":"red","source":"report","counts":{"passed":1,"failed":0,"skipped":0},"passed":["a"],"failed":[],"skipped":[],"tail":""}""";
+        var json = ExampleWith("tests", "[" + string.Join(",", Enumerable.Repeat(phase, 6)) + "]");
+        AgentResultArtifactParser.ParseResultJson(json)!.Tests.Should().HaveCount(AgentTestMeasurement.MaxPhases).And.HaveCount(4);
+    }
+
+    // ── Desktop #553/#574: the runner's red and green checks ──
+
+    [Test]
+    public void TestCheck_IsRead()
+    {
+        var check = AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.TestCheck;
+        check.Should().NotBeNull();
+        check!.Red!.Outcome.Should().Be("passed");
+        check.Red.Attempts.Should().Be(1);
+        check.Red.NewFailing.Should().Equal("src/auth/login.test.ts > login rejects a wrong password");
+        check.Green!.Outcome.Should().Be("passed");
+        check.Green.Failing.Should().BeEmpty();
+    }
+
+    [Test]
+    public void TestCheck_KeepsOnlyTheKnownShape()
+    {
+        var names = string.Join(",", Enumerable.Range(0, 150).Select(i => $"\"t{i}\""));
+        var check = AgentResultArtifactParser.ParseResultJson(ExampleWith("test_check", $$$"""
+            {"red":{"outcome":"refused","attempts":2,"reasons":["already_passing","made_up",7],
+                    "new_failing":[],"broken":[{{{names}}}],"environment":"x","already_passing":["a token=ghp_abcdefghijklmnopqrstuvwxyz0123456789"],"guards":[]},
+             "green":{"outcome":"sort of","failing":["b"]}}
+            """))!.TestCheck!;
+        check.Red!.Outcome.Should().Be("refused");
+        check.Red.Reasons.Should().Equal("already_passing");
+        check.Red.Broken.Should().HaveCount(AgentTestMeasurement.MaxNames);
+        check.Red.Environment.Should().BeEmpty();
+        check.Red.AlreadyPassing.Single().Should().NotContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+        check.Green.Should().BeNull("an unknown outcome is not read");
+    }
+
+    [TestCase("null")]
+    [TestCase("\"passed\"")]
+    [TestCase("{}")]
+    [TestCase("{\"red\":{\"outcome\":\"maybe\"},\"green\":null}")]
+    public void TestCheck_ThatIsNotReadable_IsNull(string value)
+        => AgentResultArtifactParser.ParseResultJson(ExampleWith("test_check", value))!.TestCheck.Should().BeNull();
+
+    /// <summary>The golden example with one top-level key set to <paramref name="valueJson"/>.</summary>
+    private static string ExampleWith(string key, string valueJson)
+    {
+        var root = System.Text.Json.Nodes.JsonNode.Parse(ReadRunnerFile("result.example.json"))!.AsObject();
+        root[key] = System.Text.Json.Nodes.JsonNode.Parse(valueJson);
+        return root.ToJsonString();
     }
 
     // ── Desktop #503: the model a run used, and the model a review is asked to use ──
