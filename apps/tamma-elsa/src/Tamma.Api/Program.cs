@@ -3454,6 +3454,9 @@ engine.MapPost("/platform-events", EngineEndpoints.AppendPlatformEvents)
 // not a POST registration call. The previous wiring as POST silently drifted
 // from the TS contract.
 engine.MapGet("/agent-available", EngineEndpoints.AgentAvailable);
+// Port of Desktop #503 — the providers the acting tenant can call (names only), read by a
+// document reviewer's llm-call. Engine-only, like /events; tenant from X-Tenant-Id.
+engine.MapGet("/llm/usable-providers", EngineEndpoints.UsableProviders).RequireAuthorization("EngineServiceOnly");
 
 // ── Story 39-11: engine→API document store write seam (D6) ──
 // The lifecycle engine (Tamma.ElsaServer) registers no repository, so it persists

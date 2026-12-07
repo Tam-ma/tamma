@@ -74,6 +74,9 @@ public static class ProviderCredentialServiceCollectionExtensions
                 sp.GetRequiredService<ILogger<DefaultProviderCredentialResolver>>(),
                 sp.GetService<TimeProvider>()));
 
+        // Which providers a tenant can call (metadata only; scoped like ISecretQueryService).
+        services.TryAddScoped<ITenantProviderAvailability, TenantProviderAvailability>();
+
         // Cache invalidator (SECRET.ROTATE.ACTIVATED handler + mutation hook).
         services.TryAddSingleton<ProviderCredentialCacheInvalidator>();
 

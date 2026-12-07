@@ -286,7 +286,8 @@ jobs:
   #
   # Now: Tamma.Api.Tests is split by test CLASS into API_SHARDS balanced shards
   # (.github/scripts/dotnet-test-shard.py, weights in dotnet-test-weights.json),
-  # and every other project runs in one more slice. Target: each slice's tests
+  # and every other project runs in one more slice (two Tamma.Activities.Tests
+  # suites have their own: workflow-exec and cycle-reentry). Target: each slice's tests
   # take under ~2 min, so a whole job (~2.5 min of setup + tests) stays under 5. When a slice grows
   # past that, raise API_SHARDS (and the matrix list) or regenerate the weights.
   # Coverage collection (COVERAGE=1) adds ~25-40% to test time on these 2-core
@@ -294,14 +295,15 @@ jobs:
   dotnet-tests-slice:
     name: .NET Tests (${{ matrix.slice }})
     runs-on: ubuntu-latest
-    # Hang guard, not the target: a healthy slice finishes in ~5 min.
-    timeout-minutes: 12
+    # Hang guard, not the target: a healthy slice finishes in ~5 min. cycle-reentry is
+    # one fixture that cannot be split (~6 min of tests, ~8 with coverage), so it gets more.
+    timeout-minutes: ${{ matrix.slice == 'cycle-reentry' && 20 || 12 }}
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        slice: [other, workflow-exec, api-1, api-2, api-3, api-4, api-5, api-6, api-7, api-8, api-9, api-10, api-11, api-12, api-13, api-14, api-15, api-16]
+        slice: [other, workflow-exec, cycle-reentry, api-1, api-2, api-3, api-4, api-5, api-6, api-7, api-8, api-9, api-10, api-11, api-12, api-13, api-14, api-15, api-16]
     env:
       API_SHARDS: 16  # keep in sync with the matrix list above
     defaults:
@@ -339,7 +341,7 @@ jobs:
         run: |
           if [ "${{ matrix.slice }}" = "other" ]; then
             dotnet restore Tamma.sln
-          elif [ "${{ matrix.slice }}" = "workflow-exec" ]; then
+          elif [ "${{ matrix.slice }}" = "workflow-exec" ] || [ "${{ matrix.slice }}" = "cycle-reentry" ]; then
             dotnet restore tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj
           else
             dotnet restore tests/Tamma.Api.Tests/Tamma.Api.Tests.csproj
@@ -349,7 +351,7 @@ jobs:
         run: |
           if [ "${{ matrix.slice }}" = "other" ]; then
             dotnet build Tamma.sln --no-restore -c Release
-          elif [ "${{ matrix.slice }}" = "workflow-exec" ]; then
+          elif [ "${{ matrix.slice }}" = "workflow-exec" ] || [ "${{ matrix.slice }}" = "cycle-reentry" ]; then
             dotnet build tests/Tamma.Activities.Tests/Tamma.Activities.Tests.csproj --no-restore -c Release
           else
             dotnet build tests/Tamma.Api.Tests/Tamma.Api.Tests.csproj --no-restore -c Release
@@ -360,7 +362,7 @@ jobs:
           COVERAGE: '1'
         run: |
           slice="${{ matrix.slice }}"
-          if [ "$slice" = "other" ] || [ "$slice" = "workflow-exec" ]; then
+          if [ "$slice" = "other" ] || [ "$slice" = "workflow-exec" ] || [ "$slice" = "cycle-reentry" ]; then
             ../../.github/scripts/dotnet-test-run.sh "$slice"
           else
             ../../.github/scripts/dotnet-test-run.sh api "${slice#api-}" "$API_SHARDS"
@@ -437,7 +439,7 @@ jobs:
         env:
           SLICES_RESULT: ${{ needs.dotnet-tests-slice.result }}
         run: |
-          expected=18  # one per dotnet-tests-slice matrix entry (other + workflow-exec + api-1..16) — keep in sync
+          expected=19  # one per dotnet-tests-slice matrix entry (other + workflow-exec + cycle-reentry + api-1..16) — keep in sync
           got=$(find coverage-in -mindepth 1 -maxdepth 1 -type d -name 'coverage-*' | wc -l)
           {
             python3 .github/scripts/coverage-summary.py coverage-report/Summary.json \
