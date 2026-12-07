@@ -279,6 +279,18 @@ public class ActionsResultAggregatorTests
     }
 
     [Test]
+    public async Task Aggregate_CarriesTheTestCheck()
+    {
+        SeedResultArtifact(@"{ ""success"": false, ""task"": ""implement"", ""tamma_session_id"": ""sess_abc"",
+            ""commit_sha"": ""abc"", ""test_check"": { ""red"": { ""outcome"": ""refused"", ""attempts"": 2, ""reasons"": [""broke_old_tests""],
+            ""new_failing"": [], ""broken"": [""Old.Test""], ""environment"": [], ""already_passing"": [], ""guards"": [] }, ""green"": null } }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.TestCheck!.Red!.Broken.Should().Equal("Old.Test");
+        System.Text.Json.JsonSerializer.Serialize(result, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web))
+            .Should().Contain("\"testCheck\":{\"red\":{\"outcome\":\"refused\",\"attempts\":2,\"reasons\":[\"broke_old_tests\"]");
+    }
+
+    [Test]
     public async Task Aggregate_RemovesCredentialShapes_FromTheReview_ButKeepsTheReportExact()
     {
         const string fakeToken = "ghp_FAKE0123456789abcdefFAKE";

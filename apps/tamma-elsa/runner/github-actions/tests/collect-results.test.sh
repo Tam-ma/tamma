@@ -147,6 +147,23 @@ rm -f "$TESTS"
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (no tests)"
 [ "$("$REAL_JQ" -r '.tests' "$RESULT")" = "null" ] || fail "no measured tests must be null"
 
+# test_check: the red and green verdicts pass through in a fixed shape; unknown
+# words are dropped, a side with an unknown outcome is null, names are redacted.
+CHECK="${WORK}/tamma-test-check.json"
+printf '{"red":{"outcome":"refused","attempts":2,"reasons":["already_passing","rm -rf",3],"new_failing":[],"broken":["b"],"environment":"x","already_passing":["k=sk-collect-secret-123"],"guards":[],"extra":1},"green":{"outcome":"meh","failing":[]}}' > "$CHECK"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TEST_CHECK_FILE="$CHECK" \
+  ANTHROPIC_API_KEY=sk-collect-secret-123 TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) \
+  || fail "collect-results.sh exited non-zero (test check)"
+"$REAL_JQ" -e '.test_check | .red.outcome == "refused" and .red.attempts == 2 and .red.reasons == ["already_passing"]
+    and .red.broken == ["b"] and .red.environment == [] and .red.already_passing == ["k=[redacted]"]
+    and (.red | has("extra") | not) and .green == null' "$RESULT" >/dev/null \
+  || fail "the test check should pass through in shape: $("$REAL_JQ" -c '.test_check' "$RESULT")"
+printf '"passed"' > "$CHECK"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TEST_CHECK_FILE="$CHECK" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (bad test check)"
+[ "$("$REAL_JQ" -r '.test_check' "$RESULT")" = "null" ] || fail "an unreadable test check must be null"
+rm -f "$CHECK"
+
 # agent_model: the model run-claude-code.sh recorded; null when absent or not a
 # model id, so the field can carry no other text.
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \

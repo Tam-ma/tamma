@@ -125,7 +125,8 @@ public sealed class AgentResultCollectorService : IAgentResultCollectorService
             FailureKind: response.AgentSuccess ? null : AgentFailureKinds.Normalize(response.FailureKind),
             Phases: response.Phases,
             AgentModel: ModelIds.IsModelId(response.AgentModel) ? response.AgentModel : null,
-            Tests: response.Tests);
+            Tests: response.Tests,
+            TestCheck: response.TestCheck);
     }
 
     private static bool TryParseRepository(string? repository)

@@ -45,5 +45,11 @@
       "counts": { "passed": 12, "failed": 0, "skipped": 0 },
       "passed": ["src/auth/login.test.ts > login rejects a wrong password", "src/auth/session.test.ts > session expires"],
       "failed": [], "skipped": [], "tail": "Tests: 12 passed, 12 total" }
-  ]
+  ],
+  "test_check": {
+    "red": { "outcome": "passed", "attempts": 1, "reasons": [],
+      "new_failing": ["src/auth/login.test.ts > login rejects a wrong password"], "broken": [], "environment": [],
+      "already_passing": [], "guards": [] },
+    "green": { "outcome": "passed", "failing": [] }
+  }
 }

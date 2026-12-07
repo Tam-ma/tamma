@@ -123,6 +123,9 @@ public sealed record AgentRunResultsResult : IAgentDispatchResult
     /// <summary>The tests the runner measured after red and after green (runner 1.14.0+); null when not reported.</summary>
     public IReadOnlyList<Tamma.Activities.AgentDispatch.Models.AgentTestMeasurement>? Tests { get; init; }
 
+    /// <summary>The runner's red and green checks (runner 1.15.0+); null when not reported.</summary>
+    public Tamma.Activities.AgentDispatch.Models.AgentTestCheck? TestCheck { get; init; }
+
     public string? FailureCode { get; init; }
     public string? FailureReason { get; init; }
     public int? PlatformStatusCode { get; init; }

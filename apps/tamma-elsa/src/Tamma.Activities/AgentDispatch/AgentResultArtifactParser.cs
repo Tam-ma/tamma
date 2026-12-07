@@ -89,7 +89,8 @@ public static class AgentResultArtifactParser
                 FailureKind: AgentFailureKinds.Normalize(ReadString(root, "failure_kind")),
                 Phases: ReadPhases(root),
                 AgentModel: ReadModelId(root, "agent_model"),
-                Tests: ReadTests(root));
+                Tests: ReadTests(root),
+                TestCheck: ReadTestCheck(root));
         }
         catch (JsonException)
         {
@@ -149,7 +150,7 @@ public static class AgentResultArtifactParser
                 t.TryGetProperty("exit_code", out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var code) ? code : null,
                 t.TryGetProperty("timed_out", out var to) && to.ValueKind == JsonValueKind.True,
                 Count(counts, "passed"), Count(counts, "failed"), Count(counts, "skipped"),
-                Names(t, "passed"), Names(t, "failed"), Names(t, "skipped"),
+                TestNames(t, "passed"), TestNames(t, "failed"), TestNames(t, "skipped"),
                 Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(tail) ?? "",
                 ReadString(t, "reason") is { } reason && AgentTestMeasurement.NoneReasons.Contains(reason) ? reason : null));
         }
@@ -158,20 +159,50 @@ public static class AgentResultArtifactParser
         static int Count(JsonElement counts, string name)
             => counts.ValueKind == JsonValueKind.Object && counts.TryGetProperty(name, out var n)
                 && n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out var v) && v >= 0 ? v : 0;
+    }
 
-        static IReadOnlyList<string> Names(JsonElement t, string name)
+    /// <summary>
+    /// The <c>test_check</c> object: red and green each with a known outcome, known reason words,
+    /// and capped, redacted name lists. A side with an unknown outcome is null; null when both are.
+    /// </summary>
+    internal static AgentTestCheck? ReadTestCheck(JsonElement root)
+    {
+        if (!root.TryGetProperty("test_check", out var c) || c.ValueKind != JsonValueKind.Object) return null;
+        AgentRedCheck? red = null;
+        if (c.TryGetProperty("red", out var r) && r.ValueKind == JsonValueKind.Object
+            && ReadString(r, "outcome") is { } ro && AgentRedCheck.Outcomes.Contains(ro))
         {
-            var names = new List<string>();
-            if (!t.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Array) return names;
-            foreach (var n in a.EnumerateArray())
-            {
-                if (names.Count >= AgentTestMeasurement.MaxNames) break;
-                if (n.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(n.GetString())) continue;
-                names.Add(Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(
-                    Clamp(n.GetString(), AgentTestMeasurement.MaxNameChars))!);
-            }
-            return names;
+            var reasons = new List<string>();
+            if (r.TryGetProperty("reasons", out var rs) && rs.ValueKind == JsonValueKind.Array)
+                foreach (var x in rs.EnumerateArray())
+                    if (x.ValueKind == JsonValueKind.String && x.GetString() is { } w
+                        && AgentRedCheck.ReasonWords.Contains(w) && !reasons.Contains(w))
+                        reasons.Add(w);
+            red = new AgentRedCheck(ro,
+                r.TryGetProperty("attempts", out var a) && a.ValueKind == JsonValueKind.Number && a.TryGetInt32(out var n) && n is 1 or 2 ? n : null,
+                reasons, TestNames(r, "new_failing"), TestNames(r, "broken"), TestNames(r, "environment"),
+                TestNames(r, "already_passing"), TestNames(r, "guards"));
         }
+        AgentGreenCheck? green = null;
+        if (c.TryGetProperty("green", out var g) && g.ValueKind == JsonValueKind.Object
+            && ReadString(g, "outcome") is { } go && AgentGreenCheck.Outcomes.Contains(go))
+            green = new AgentGreenCheck(go, TestNames(g, "failing"));
+        return red is null && green is null ? null : new AgentTestCheck(red, green);
+    }
+
+    /// <summary>At most <see cref="AgentTestMeasurement.MaxNames"/> test names, each capped and redacted.</summary>
+    private static IReadOnlyList<string> TestNames(JsonElement obj, string name)
+    {
+        var names = new List<string>();
+        if (!obj.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Array) return names;
+        foreach (var n in a.EnumerateArray())
+        {
+            if (names.Count >= AgentTestMeasurement.MaxNames) break;
+            if (n.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(n.GetString())) continue;
+            names.Add(Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(
+                Clamp(n.GetString(), AgentTestMeasurement.MaxNameChars))!);
+        }
+        return names;
     }
 
     /// <summary>

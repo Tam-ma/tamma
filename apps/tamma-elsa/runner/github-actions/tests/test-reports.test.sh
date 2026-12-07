@@ -163,12 +163,14 @@ new_repo
   # A test command that writes a jest-shaped report: "two" fails until the code has it.
   cat > run-tests.sh <<'EOF'
 echo "key=${ANTHROPIC_API_KEY:-unset} db=${TAMMA_DB_CREDENTIAL:-unset} path=${PATH:+set}"
+if [ ! -f tests/two.test.js ]; then printf '{"testResults":[]}' > "$TAMMA_TEST_REPORT"; exit 0; fi
 if grep -q two src/app.js; then s=passed; else s=failed; fi
 printf '{"testResults":[{"name":"tests/two.test.js","status":"%s","assertionResults":[{"fullName":"two","status":"%s"}]}]}' "$s" "$s" > "$TAMMA_TEST_REPORT"
 [ "$s" = passed ]
 EOF
   echo '{"testCommand":"bash run-tests.sh","testReport":"jest-json"}' > .tamma/config.json
   git add -A && git commit -qm base
+  printf '/.tamma/\n!/.tamma/config.json\n' >> .git/info/exclude
   echo "Do the task." > .tamma/INSTRUCTIONS.md
   echo '{}' > .tamma/plan.json
 )
@@ -176,10 +178,12 @@ EOF
   ANTHROPIC_API_KEY=sk-test-secret-value TAMMA_DB_CREDENTIAL=postgres://u:pw@h/db TAMMA_TASK=implement \
   bash "$RUN" >/dev/null 2>&1) || fail "the red/green run should pass, got: $(cat "${WORK}/p/.tamma/agent-error.txt" 2>/dev/null)"
 T="${WORK}/tmp/tamma-tests.jsonl"
-[ "$(wc -l < "$T" 2>/dev/null | tr -d ' ')" = "2" ] || fail "two phases should be recorded, got: $(cat "$T" 2>/dev/null)"
+[ "$(cut -c1-20 "$T" | sed 's/.*"phase":"\([a-z]*\)".*/\1/' | tr '\n' ' ')" = "red baseline green " ] \
+  || fail "red, baseline and green should be recorded, got: $(cat "$T" 2>/dev/null)"
 check "red phase" "$(sed -n 1p "$T")" \
   '.phase == "red" and .source == "report" and .format == "jest-json" and .exit_code == 1 and .failed == ["tests/two.test.js > two"]'
-check "green phase" "$(sed -n 2p "$T")" \
+check "baseline phase" "$(sed -n 2p "$T")" '.phase == "baseline" and .counts == {"passed":0,"failed":0,"skipped":0}'
+check "green phase" "$(sed -n 3p "$T")" \
   '.phase == "green" and .exit_code == 0 and .counts == {"passed":1,"failed":0,"skipped":0}'
 check "secrets are not passed to the tests" "$(sed -n 1p "$T")" \
   '(.tail | contains("key=unset db=unset path=set")) and (.tail | contains("sk-test") | not)'

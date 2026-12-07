@@ -332,6 +332,36 @@ public class WaitForAgentRunActivityTests
         events[0].GetProperty("tags").GetProperty("correlationId").GetString().Should().NotBeNullOrEmpty();
     }
 
+    [TestCase("refused", null, "error")]
+    [TestCase("passed", "failed", "error")]
+    [TestCase("passed", "passed", "success")]
+    [TestCase("unverified", "unverified", "partial")]
+    public async Task TheTestCheck_IsRecordedAsOneEvent_AnErrorWhenRefused(string red, string? green, string status)
+    {
+        _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) => Collected(r, m) with
+            {
+                TestCheck = new AgentTestCheck(
+                    new AgentRedCheck(red, 1, red == "refused" ? new[] { "no_failing_test" } : Array.Empty<string>(),
+                        new[] { "a > new" }, Array.Empty<string>(), new[] { "a > env" }, Array.Empty<string>(), Array.Empty<string>()),
+                    green is null ? null : new AgentGreenCheck(green, green == "failed" ? new[] { "a > new" } : Array.Empty<string>())),
+            });
+        await using var sp = BuildProvider("github_actions");
+        var (suspended, wf) = await RunAsync(sp);
+
+        await ResumeAsync(sp, wf, suspended.WorkflowState, ResultBookmarkId(suspended), Completion(401, "success"));
+
+        var row = _capture.Bodies
+            .SelectMany(b => JsonDocument.Parse(b).RootElement.GetProperty("events").EnumerateArray())
+            .Single(e => e.GetProperty("eventType").GetString() == AgentRunTestEventTypes.Checked);
+        row.GetProperty("status").GetString().Should().Be(status);
+        var data = row.GetProperty("data");
+        data.GetProperty("red").GetProperty("outcome").GetString().Should().Be(red);
+        data.GetProperty("red").GetProperty("environment").EnumerateArray().Select(x => x.GetString()).Should().Equal("a > env");
+        data.GetProperty("workflowRunId").GetInt64().Should().Be(401);
+        row.GetProperty("tags").GetProperty("correlationId").GetString().Should().NotBeNullOrEmpty();
+    }
+
     // ── Provider limit: wait, then re-dispatch from the pushed work ──────
 
     private void CollectFailureKindOnFailure(string failureKind)

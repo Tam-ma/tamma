@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.14.0
+# tamma-runner-version: 1.15.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -29,7 +29,7 @@ mkdir -p "$TAMMA_DIR"
 
 # tamma-result-keys: the exact key set AgentResultArtifactParser reads. Keep in
 # lockstep with result.schema.json — RunnerContractTests asserts all three agree.
-TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests"
+TAMMA_RESULT_KEYS="success task issue_number branch_name tamma_session_id files_changed pr_number commit_sha error_message agent_log_summary tokens_used duration_seconds agent_provider agent_version review security_scan report hygiene failure_kind phases agent_model tests test_check"
 
 # Parser caps (AgentResultArtifactParser). Exceeding them is not an error on the
 # C# side — it silently truncates — but truncating here keeps the artifact small
@@ -353,10 +353,40 @@ tests_json() {
           counts: { passed: ((.counts // {}).passed | count), failed: ((.counts // {}).failed | count), skipped: ((.counts // {}).skipped | count) },
           passed: (.passed | names), failed: (.failed | names), skipped: (.skipped | names),
           tail: (if (.tail | type) == "string" then .tail[-2000:] else "" end) } ]
-    | .[0:3] | if length == 0 then null else . end'
+    | .[0:4] | if length == 0 then null else . end'
 }
 TESTS_JSON="$(tests_json 2>/dev/null)" || TESTS_JSON=null
 case "$TESTS_JSON" in null|'['*']') ;; *) TESTS_JSON=null ;; esac
+
+# ── Red and green checks (run-claude-code.sh) ─────────────────────────────
+# $RUNNER_TEMP/tamma-test-check.json: {red, green}, each an outcome word and
+# lists of test names. Only the known words and at most 100 names of at most
+# 200 characters per list get through; anything else is null. Withheld with
+# the workspace details. Advisory, like the measurements it is built from.
+TEST_CHECK_FILE="${TAMMA_TEST_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-test-check.json}}"
+test_check_json() {
+  [ "$REPORT_WORKSPACE_DETAILS" = true ] && [ -n "$TEST_CHECK_FILE" ] && [ -f "$TEST_CHECK_FILE" ] && [ ! -L "$TEST_CHECK_FILE" ] \
+    || { printf 'null'; return; }
+  # shellcheck disable=SC2016  # a jq program: its $vars must not expand in the shell
+  head -c 1048576 "$TEST_CHECK_FILE" | jq -c '
+    def names: if type == "array" then [.[] | strings | .[0:200]][0:100] else [] end;
+    def word($allowed): . as $v | if type == "string" and any($allowed[]; . == $v) then . else null end;
+    if type != "object" then null else
+      { red: (if (.red | type) == "object" then (.red | {
+            outcome: (.outcome | word(["passed", "refused", "unverified"])),
+            attempts: (if .attempts == 1 or .attempts == 2 then .attempts else null end),
+            reasons: [(.reasons // [])[]? | word(["not_measured", "no_failing_test", "broke_old_tests", "already_passing"]) | select(. != null)],
+            new_failing: (.new_failing | names), broken: (.broken | names), environment: (.environment | names),
+            already_passing: (.already_passing | names), guards: (.guards | names) }
+            | if .outcome == null then null else . end) else null end),
+        green: (if (.green | type) == "object" then (.green | {
+            outcome: (.outcome | word(["passed", "failed", "unverified"])), failing: (.failing | names) }
+            | if .outcome == null then null else . end) else null end) }
+      | if .red == null and .green == null then null else . end
+    end'
+}
+TEST_CHECK_JSON="$(test_check_json 2>/dev/null)" || TEST_CHECK_JSON=null
+case "$TEST_CHECK_JSON" in null|'{'*'}') ;; *) TEST_CHECK_JSON=null ;; esac
 
 # ── Emit ───────────────────────────────────────────────────────────────────
 if command -v jq >/dev/null 2>&1; then
@@ -387,6 +417,7 @@ if command -v jq >/dev/null 2>&1; then
     --rawfile failure_kind "${INPUT_DIR}/failure_kind" \
     --argjson phases "$PHASES_JSON" \
     --argjson tests "$TESTS_JSON" \
+    --argjson test_check "$TEST_CHECK_JSON" \
     --rawfile agent_model "${INPUT_DIR}/agent_model" \
     '{
       success: $success,
@@ -420,7 +451,8 @@ if command -v jq >/dev/null 2>&1; then
       failure_kind: (if $failure_kind == "" then null else $failure_kind end),
       phases: $phases,
       agent_model: (if $agent_model == "" then null else $agent_model end),
-      tests: $tests
+      tests: $tests,
+      test_check: $test_check
     }' > "${RESULT_PATH}.raw"
 
   # ── Redaction ────────────────────────────────────────────────────────────
@@ -508,7 +540,8 @@ else
   "failure_kind": ${failure_kind_json},
   "phases": ${PHASES_JSON},
   "agent_model": ${agent_model_json},
-  "tests": null
+  "tests": null,
+  "test_check": null
 }
 EOF
 fi

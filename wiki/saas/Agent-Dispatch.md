@@ -117,6 +117,14 @@ A coding run (`implement`, `implement-feature` action) is two agent turns on the
 
 After red and after green, the runner runs the project's tests itself (runner 1.14.0+). It reads the results from the test runner's own report: jest/vitest JSON, pytest JUnit XML, dotnet TRX, `go test -json`, or nextest's libtest JSON. Reading the output lines is only a recorded fallback. The command is detected from the project, or set in the repository's `.tamma/config.json` (`testCommand`, `testReport`), read from the commit the run started from. The tests run without the agent keys. `result.json` `tests` carries each phase: source, format, exit code, counts, capped names and a redacted output tail. A phase where nothing was read is `source: none` with a `reason` (`no_test_command`, `parser_unavailable`, `parser_failed`, `nothing_readable`) and never counts as a pass. `WaitForAgentRunActivity` records each phase as an `AGENT_RUN.TESTS.MEASURED` event, tagged like the run's other events (`correlationId`, `issueNumber`, `repository`, `branchName`, `tenantId`). This is evidence for the issue cycle's next checks, not a trusted verdict: the agent's code runs inside the tests. See the runner README, "Measured tests".
 
+The runner then judges red and green from those measurements (runner 1.15.0+). After red it runs the tests at the start commit with red's work set aside (the baseline) and sorts red's tests:
+- **New tests that fail.** At least one that isn't a guard is required.
+- **Old tests red broke** (passed at the baseline, fail after red). These refuse red.
+- **Environment failures** (fail at the baseline too). These are recorded, and they aren't red's fault.
+- **New tests that already pass.** These refuse red, unless they are `[guard]` tests that check a constraint.
+
+A refused red gets one more red turn with a note. If red is refused again, the run fails with `red-refused` and nothing is pushed. After green, every test red added must pass, or the run fails with `green-tests-failing`. A phase where nothing was read makes the check `unverified`, which is never a pass. `result.json` `test_check` carries the verdicts, and the engine records them as one `AGENT_RUN.TESTS.CHECKED` event. Its status is `error` when red is refused or green fails, and `partial` when the check is unverified.
+
 ## Where a run's time went
 
 The runner reports how long each phase took (`result.json` `phases`, runner 1.11.0+): `setup` (checkout and the install check), `prepare`, `agent` (the agent works and runs the tests), `scan`, `push` and `collect`, each in milliseconds and in order. A skipped step has no entry. `AGENT_RUN.RECEIVED` records `phases`, `durationSeconds`, `agentProvider` and `agentVersion` (the CLI's own `--version` answer), so every run's timing and agent CLI are in the tenant's event stream. The agent can write the runner's temp folder, so the timings are advisory; only the six names and whole numbers get through.

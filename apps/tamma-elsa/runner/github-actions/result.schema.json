@@ -27,7 +27,8 @@
     "failure_kind",
     "phases",
     "agent_model",
-    "tests"
+    "tests",
+    "test_check"
   ],
   "properties": {
     "success": {
@@ -108,8 +109,8 @@
     },
     "tests": {
       "type": ["array", "null"],
-      "maxItems": 3,
-      "description": "The project's tests as the runner measured them after red and after green in a coding run (runner 1.14.0+): read from the test runner's own report (source report), or from its output lines as a fallback (lines); none when nothing could be read. Counts are whole; at most 100 names of at most 200 characters per list; tail is the end of the test output, redacted. The agent's code runs inside the tests and it can write the runner temp folder, so this is evidence, not a trusted verdict. Null for other runs, when nothing was measured, or when the workspace details are withheld.",
+      "maxItems": 4,
+      "description": "The project's tests as the runner measured them after red (and after a second red turn), at the baseline, and after green in a coding run (runner 1.14.0+): read from the test runner's own report (source report), or from its output lines as a fallback (lines); none when nothing could be read. Counts are whole; at most 100 names of at most 200 characters per list; tail is the end of the test output, redacted. The agent's code runs inside the tests and it can write the runner temp folder, so this is evidence, not a trusted verdict. Null for other runs, when nothing was measured, or when the workspace details are withheld.",
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -135,6 +136,38 @@
           "failed": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
           "skipped": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
           "tail": { "type": "string", "maxLength": 2000 }
+        }
+      }
+    },
+    "test_check": {
+      "type": ["object", "null"],
+      "additionalProperties": false,
+      "required": ["red", "green"],
+      "description": "The runner's red and green checks (runner 1.15.0+), from its own measurements compared with a baseline at the start commit. red: passed, refused (no new non-guard test fails, a test that passed before fails, or a new non-guard test already passes) or unverified (nothing measured; never a pass). green: every test red added must pass. Null for other runs or when the workspace details are withheld.",
+      "properties": {
+        "red": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["outcome", "attempts", "reasons", "new_failing", "broken", "environment", "already_passing", "guards"],
+          "properties": {
+            "outcome": { "type": "string", "enum": ["passed", "refused", "unverified"] },
+            "attempts": { "type": ["integer", "null"], "minimum": 1, "maximum": 2 },
+            "reasons": { "type": "array", "items": { "type": "string", "enum": ["not_measured", "no_failing_test", "broke_old_tests", "already_passing"] } },
+            "new_failing": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+            "broken": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+            "environment": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+            "already_passing": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } },
+            "guards": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } }
+          }
+        },
+        "green": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["outcome", "failing"],
+          "properties": {
+            "outcome": { "type": "string", "enum": ["passed", "failed", "unverified"] },
+            "failing": { "type": "array", "maxItems": 100, "items": { "type": "string", "maxLength": 200 } }
+          }
         }
       }
     },

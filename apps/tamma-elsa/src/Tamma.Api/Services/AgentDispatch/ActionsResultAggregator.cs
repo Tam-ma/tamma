@@ -194,6 +194,7 @@ public sealed class ActionsResultAggregator : IActionsResultAggregator
             Phases = artifact?.Phases,
             AgentModel = artifact?.AgentModel,
             Tests = artifact?.Tests,
+            TestCheck = artifact?.TestCheck,
             CorrelationId = request.CorrelationId,
         };
     }
