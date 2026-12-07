@@ -35,6 +35,8 @@ edit() {
   case "$1" in
     red-test) mkdir -p tests && printf 'test("new", () => { expect(two).toBe(2); });\n' > tests/new.test.js ;;
     red-none) ;;
+    red-build) edit red-test; mkdir -p tests/__pycache__ tests/App.Tests/obj && echo 1 > tests/__pycache__/new.pyc && echo 1 > tests/App.Tests/obj/out.json ;;
+    rebuild) edit code; echo 2 > tests/__pycache__/new.pyc && echo 2 > tests/App.Tests/obj/out.json ;;
     red-newline) mkdir -p tests && printf 'test("x", () => {});\n' > "tests/a
 .test.js" ;;
     code) printf 'export const two = 2;\n' >> src/app.js ;;
@@ -170,6 +172,12 @@ run_agent edit-red 0 fix red-none || fail "a fix run should pass, got: $(error_t
 new_checkout '{"tammaAction":"implement-infrastructure"}'
 run_agent code || fail "an infrastructure run should pass, got: $(error_text)"
 [ "$(steps)" = "single " ] || fail "an infrastructure run should be one turn, got: $(steps)"
+
+# 13. Build and cache output under a test folder (a test run rewrites it) is
+#     not a red test.
+new_checkout
+run_agent rebuild 0 implement red-build || fail "rewriting build output in a test folder should pass, got: $(error_text)"
+grep -q 'new.pyc\|obj/out.json' "${WORK}/turns.green" 2>/dev/null && fail "the green prompt should not list build output"
 
 # 12. A red test whose name holds a line break cannot be guarded: the run
 #     fails before green.

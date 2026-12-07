@@ -46,11 +46,12 @@ fail() {
 # a later task can extend them in its own red step.
 #
 # A test file is named by the common test layouts (folders and file names below).
-# Jest snapshots are not guarded: the tests' own run rewrites them.
+# Not guarded: Jest snapshots and build or cache output (bin/, obj/,
+# __pycache__/, TestResults/ ...), which the tests' own run rewrites.
 is_test_path() {
   local path="/$1" base="${1##*/}"
   case "$path" in
-    */__snapshots__/*) return 1 ;;
+    */__snapshots__/*|*/__pycache__/*|*.pyc|*/.pytest_cache/*|*/bin/*|*/obj/*|*/TestResults/*|*/node_modules/*|*/coverage/*|*/target/*) return 1 ;;
     */test/*|*/tests/*|*/Test/*|*/Tests/*|*/UnitTests/*|*/__tests__/*|*/spec/*|*/e2e/*|*/testdata/*|*/__mocks__/*|*/__fixtures__/*) return 0 ;;
     *.Tests/*|*.Test/*|*.UnitTests/*|*.IntegrationTests/*|*.Specs/*) return 0 ;;
   esac

@@ -441,7 +441,9 @@ layouts (`test/`, `tests/`, `Tests/`, `__tests__/`, `spec/`, `e2e/`,
 `testdata/`, `__mocks__/`, `__fixtures__/`, `Foo.Tests/`; `*.test.*`,
 `*.spec.*`, `*_test.*`, `*_spec.*`, `*.cy.*`, `test_*.py`, `conftest.py`,
 `*Test(s).cs/java/kt/swift`, `*Test.js/ts/php`, `*Spec.scala/kt`). Jest
-`__snapshots__` are not guarded, since a test run rewrites them. The hashes stay
+`__snapshots__` and build or cache output (`bin/`, `obj/`, `__pycache__/`,
+`TestResults/`, `coverage/`, `target/` ...) are not guarded, since a test run
+rewrites them. The hashes stay
 in the script's memory, so the agent cannot rewrite them.
 
 After green, the runner checks each one: the working tree, the file as HEAD
