@@ -107,6 +107,10 @@ jobs:
         # A fake server (OIDC, session, WebSocket) in Node 22; no network.
         run: bash apps/tamma-elsa/runner/github-actions/tests/channel.test.sh
 
+      - name: Test the agent's tool approvals over the channel
+        # The PreToolUse hook against a fake Tamma, and run-claude-code.sh's permission mode.
+        run: bash apps/tamma-elsa/runner/github-actions/tests/approvals.test.sh
+
       - name: Lint GitHub Actions workflows
         # actionlint also shellchecks the `run:` blocks embedded in the workflow
         # files, which plain shellcheck cannot see.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.19.0
+# tamma-runner-version: 1.20.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -1508,6 +1508,49 @@ if [ "$IS_REVIEW" = true ]; then
   REQUESTED_MODEL="$(review_model_from_plan "${TAMMA_DIR}/plan.json")" \
     || fail 64 "The review plan names a model that is not a model id."
   [ -z "$REQUESTED_MODEL" ] || CLAUDE_ARGS+=(--model "$REQUESTED_MODEL")
+fi
+
+# Tool approvals go to the tenant's Orchestrator (runner 1.20.0+). When Tamma sent
+# this run a channel, the agent runs in the default permission mode with a
+# PreToolUse hook (tamma-channel.sh hook) instead of bypassPermissions: every tool
+# call is asked over the channel and runs only on Tamma's allow. Tamma answers by
+# its rules, a grant for the run or a remembered answer, and otherwise asks a
+# person. No answer, or no channel, is a deny (fail closed). A channel that is not
+# connected stops the run here rather than run tools unasked. Without a channel
+# (the server has none set) the run keeps the mode above.
+CHANNEL_SCRIPT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/tamma-channel.sh"
+CHANNEL_STATE="${TAMMA_CHANNEL_DIR:-${RUNNER_TEMP:-${TMPDIR:-/tmp}}/tamma-channel}/state"
+if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-config.json" >/dev/null 2>&1; then
+  channel_state="$(cat "$CHANNEL_STATE" 2>/dev/null || true)"
+  case "$channel_state" in
+    connected|reconnecting) ;;
+    *) fail 70 "Tamma answers this run's tool approvals over its live channel, and the channel is not connected (${channel_state:-not started}). The run stops rather than run tools unasked." ;;
+  esac
+  ask_seconds=$(( ${TAMMA_ASK_TIMEOUT_MS:-30000} / 1000 + 10 ))
+  HOOKS_JSON="$(jq -cn --arg cmd "$(printf '%q' "$CHANNEL_SCRIPT") hook" --argjson t "$ask_seconds" \
+    '{PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $cmd, timeout: $t}]}]}')"
+  hooked=()
+  has_settings=false
+  i=0
+  while [ "$i" -lt "${#CLAUDE_ARGS[@]}" ]; do
+    arg="${CLAUDE_ARGS[$i]}"
+    if [ "$arg" = "--permission-mode" ]; then
+      hooked+=(--permission-mode default)
+      i=$((i + 2))
+      continue
+    fi
+    if [ "$arg" = "--settings" ]; then
+      hooked+=(--settings "$(jq -c --argjson h "$HOOKS_JSON" '. + {hooks: $h}' <<< "${CLAUDE_ARGS[$((i + 1))]}")")
+      has_settings=true
+      i=$((i + 2))
+      continue
+    fi
+    hooked+=("$arg")
+    i=$((i + 1))
+  done
+  [ "$has_settings" = true ] || hooked+=(--settings "$(jq -cn --argjson h "$HOOKS_JSON" '{hooks: $h}')")
+  CLAUDE_ARGS=("${hooked[@]}")
+  echo "Tool approvals: asked of Tamma over the run's channel." >> "$LOG"
 fi
 
 OUTPUT_JSON="${TAMMA_DIR}/agent-output.json"

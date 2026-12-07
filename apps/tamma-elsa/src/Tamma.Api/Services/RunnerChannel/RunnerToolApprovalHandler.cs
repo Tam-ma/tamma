@@ -1,0 +1,155 @@
+using System.Diagnostics;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Tamma.Api.Services.Actions;
+using Tamma.Api.Services.Agents;
+using Tamma.Core.Actions;
+using Tamma.Data;
+
+namespace Tamma.Api.Services.RunnerChannel;
+
+/// <summary>
+/// <c>tool.approval</c> → <c>decision</c>: the runner's agent (Claude Code, through its
+/// PreToolUse hook) asks before each tool call, and the tenant's Orchestrator answers with the
+/// same steps a server-side agent's tool call goes through (<see cref="InlineToolLoopRunner"/>):
+/// <list type="number">
+///   <item><description>the tenant's dial and the action's level, by rule from the policy
+///   snapshot (no model call, no database write before the answer);</description></item>
+///   <item><description>above the dial: a grant that covers this run (<c>correlationId</c> = the
+///   Tamma session id, so one "this run may use the shell" covers every later call);</description></item>
+///   <item><description>then a person's remembered answer for the same request shape;</description></item>
+///   <item><description>otherwise the call is refused and one pending ask is minted for the run
+///   (idempotent), which reaches a person through the Orchestrator's approval flow.</description></item>
+/// </list>
+/// The answer is <c>{decision: allow|deny, decidedBy, reason?, authorizationId?}</c>. A
+/// failure answers <c>deny</c> (fail closed). The received event records the tool, the action,
+/// the decision, who decided and how long it took; never the tool's input, which can hold
+/// secrets.
+/// </summary>
+public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogger<RunnerToolApprovalHandler> logger)
+    : IRunnerMessageHandler
+{
+    public const string MessageType = "tool.approval";
+
+    // One APPROVAL.REQUESTED event per pending ask, however many calls of a run join it.
+    private readonly HashSet<Guid> _recordedAsks = new();
+    private readonly object _recordedGate = new();
+
+    private bool FirstRecord(Guid id)
+    {
+        lock (_recordedGate)
+        {
+            if (_recordedAsks.Count > 10_000) _recordedAsks.Clear();
+            return _recordedAsks.Add(id);
+        }
+    }
+
+    public string Type => MessageType;
+
+    public async Task<RunnerHandled> HandleAsync(RunnerChannelSession session, RunnerMessage message, CancellationToken ct)
+    {
+        var watch = Stopwatch.StartNew();
+        var tool = message.Data["tool"] is JsonValue t && t.GetValueKind() == JsonValueKind.String ? t.GetValue<string>() : null;
+        if (string.IsNullOrWhiteSpace(tool) || tool.Length > 200)
+            return new RunnerHandled(RunnerMessage.Error(message, "bad_request", "tool is required."));
+        var input = message.Data["input"] is JsonObject o ? o.ToJsonString() : "{}";
+        var turn = message.Data["turn"] is JsonValue tv && tv.TryGetValue<int>(out var n) ? n : 0;
+        var role = message.Data["role"] is JsonValue rv && rv.GetValueKind() == JsonValueKind.String ? rv.GetValue<string>() : null;
+
+        Answer answer;
+        try
+        {
+            answer = await DecideAsync(session, tool, input, role, turn, ct).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogError(ex, "A runner tool approval could not be decided (tenant {TenantId}, session {SessionId}); refused.",
+                session.TenantId, session.SessionId);
+            answer = new Answer("deny", "failed", null,
+                $"Tool call refused: Tamma could not decide on '{tool}' just now. Continue without it.", null);
+        }
+
+        var ms = Math.Round(watch.Elapsed.TotalMilliseconds, 3);
+        return new RunnerHandled(
+            RunnerMessage.Reply(message, "decision", new
+            {
+                decision = answer.Decision,
+                decidedBy = answer.DecidedBy,
+                reason = answer.Reason,
+                authorizationId = answer.AuthorizationId,
+            }),
+            new { tool, actionKey = answer.ActionKey, decision = answer.Decision, decidedBy = answer.DecidedBy, decisionMs = ms });
+    }
+
+    private async Task<Answer> DecideAsync(
+        RunnerChannelSession session, string tool, string input, string? role, int turn, CancellationToken ct)
+    {
+        await using var scope = scopes.CreateAsyncScope();
+        var services = scope.ServiceProvider;
+        services.GetRequiredService<ITenantContext>().SetTenantId(session.TenantId);
+        var gate = services.GetRequiredService<IToolLoopAutonomyGate>();
+        var broker = services.GetService<ToolLoopAuthorizationBroker>();
+        var gateEvents = services.GetService<ActionGateEventsService>();
+        var correlation = session.SessionId;
+
+        var decision = gate.Evaluate(tool, input);
+        var actionKey = decision.ActionKey?.ToWire();
+        if (decision.BreakGlass is { } breakGlass && gateEvents is not null)
+        {
+            await gateEvents.EmitBreakGlassBypassAsync(
+                actionKey ?? tool, actionGroupWire: null, breakGlass, seam: "runner-channel",
+                outcome: decision.IsDenied ? "denied" : "automated", autonomyLevel: decision.Dial,
+                effectiveMinAutonomy: decision.MinAutonomy, correlationId: correlation,
+                degradedReason: AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable).ConfigureAwait(false);
+        }
+        if (!decision.IsDenied)
+            return new Answer("allow", decision.BreakGlass is null ? "rules" : "break_glass", actionKey, null, null);
+
+        // Above the dial. An unknown tool has nothing a grant or a memory could let through.
+        var known = actionKey is not null && decision.Reason != CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool;
+        if (known && broker is not null)
+        {
+            var grant = await broker.TryCoverAsync(actionKey!, correlation, ct).ConfigureAwait(false);
+            if (grant is not null)
+            {
+                if (gateEvents is not null)
+                    await gateEvents.EmitAuthorizedAsync(grant.TenantId, grant.UserId, actionKey!, correlation, grant.Id).ConfigureAwait(false);
+                return new Answer("allow", "grant", actionKey, null, grant.Id);
+            }
+        }
+
+        // A remembered answer, only where it can be recorded and the tenant's policy was read.
+        var shape = known && decision.BreakGlass is null ? ApprovalShape.For(actionKey!, tool, input, decision.Reason) : null;
+        if (broker is not null && gateEvents is not null && shape?.Key is { } shapeKey)
+        {
+            var remembered = await broker.RecallAsync(shapeKey, ct).ConfigureAwait(false);
+            if (remembered is not null)
+            {
+                await gateEvents.EmitAnsweredFromMemoryAsync(remembered, actionKey!, correlation, tool, role, turn).ConfigureAwait(false);
+                return remembered.Decision == "allow"
+                    ? new Answer("allow", "memory", actionKey, null, null)
+                    : new Answer("deny", "memory", actionKey,
+                        $"Tool call refused: a person chose to always refuse '{remembered.ShapeDisplay}' for this team. Continue without it.", null);
+            }
+        }
+
+        var reason = InlineToolLoopRunner.ComposeDenialMessage(tool, decision);
+        if (broker is null || actionKey is null)
+            return new Answer("deny", "refused", actionKey, reason, null);
+
+        var ask = new ToolApprovalAsk(actionKey, correlation, decision.Dial, decision.MinAutonomy, decision.Reason, tool,
+            ToolApprovalAsk.ShownCommand(tool, input), role, turn)
+        {
+            ShapeKey = shape?.Key,
+            ShapeDisplay = shape?.Display,
+        };
+        var pending = await broker.EnsurePendingAsync(ask, ct).ConfigureAwait(false);
+        if (gateEvents is not null && (pending is null || FirstRecord(pending.Id)))
+            await gateEvents.EmitApprovalRequestedAsync(pending?.TenantId ?? session.TenantId, pending?.UserId, pending?.Id, ask).ConfigureAwait(false);
+        return new Answer("deny", "asked", actionKey,
+            reason + (pending is null ? string.Empty : " A person has been asked; once they allow it, the same call will go through."),
+            pending?.Id);
+    }
+
+    private sealed record Answer(string Decision, string DecidedBy, string? ActionKey, string? Reason, Guid? AuthorizationId);
+}

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.19.0
+# tamma-runner-version: 1.20.0
 #
 # Tamma runner — the shared secret-file check (step `hygiene-check` of the
 # `git-commit-push` workflow in tamma-desktop docs/spec/REPO-HYGIENE-CONTRACT.md).

@@ -509,6 +509,7 @@ builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelEven
 builder.Services.AddScoped<Tamma.Api.Services.RunnerChannel.RunnerChannelSessionService>();
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerPingHandler>();
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerProgressHandler>();
+builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerToolApprovalHandler>();
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelSocketHost>();
 builder.Services.AddSingleton<Tamma.Api.Services.Orchestrator.IOrchestratorInbox>(sp =>
     sp.GetRequiredService<Tamma.Api.Services.Channels.PersistedOrchestratorInbox>());

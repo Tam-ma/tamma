@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.19.0
+# tamma-runner-version: 1.20.0
 #
 # The runner's live channel to the tenant's Orchestrator on Tamma's server: one
 # WebSocket, opened from the agent's job only (outbound), kept open for the run.
@@ -22,6 +22,11 @@
 #       A caller that needs an answer fails closed on 3 and 4.
 #   tamma-channel.sh stop
 #       Closes the channel.
+#   tamma-channel.sh hook
+#       Claude Code's PreToolUse hook (runner 1.20.0+): reads the tool call on
+#       stdin, asks the tenant's Orchestrator over the channel (tool.approval) and
+#       prints the hook's allow or deny. No answer within TAMMA_ASK_TIMEOUT_MS
+#       (default 30000), or no channel, is a deny: the call never runs unasked.
 #
 # The channel is off when agent-config.json has no "channel" (the server has no
 # public URL set): open and start then do nothing and request answers "unreachable".
@@ -91,6 +96,46 @@ async function request([type, json, timeoutArg]) {
     try { result = JSON.parse(buffer.slice(0, end)); } catch { result = { ok: false, error: 'unreachable', detail: 'The local channel sent a bad answer.' }; }
     done(result);
   });
+}
+
+// ── hook: Claude Code's PreToolUse permission hook ──────────────────────
+async function hook() {
+  const answer = (decision, reason) => {
+    process.stdout.write(`${JSON.stringify({ hookSpecificOutput: {
+      hookEventName: 'PreToolUse', permissionDecision: decision, permissionDecisionReason: reason } })}\n`);
+    process.exit(0);
+  };
+  let input = '';
+  for await (const chunk of process.stdin) input += chunk;
+  let call;
+  try { call = JSON.parse(input); } catch { call = null; }
+  if (!call || typeof call.tool_name !== 'string') answer('deny', 'Tool call refused: the hook could not read the call.');
+  const toolInput = call.tool_input && typeof call.tool_input === 'object' && !Array.isArray(call.tool_input) ? call.tool_input : {};
+  const timeoutMs = Math.min(Math.max(Number(process.env.TAMMA_ASK_TIMEOUT_MS) || 30000, 100), 600000);
+  const result = await new Promise((resolve) => {
+    const client = net.createConnection(SOCK);
+    const guard = setTimeout(() => resolve({ ok: false, error: 'unreachable' }), timeoutMs + 5000);
+    let buffer = '';
+    client.on('error', () => { clearTimeout(guard); resolve({ ok: false, error: 'unreachable' }); });
+    client.on('connect', () => client.write(`${JSON.stringify({ op: 'request', type: 'tool.approval', data: { tool: call.tool_name, input: toolInput }, timeoutMs })}\n`));
+    client.on('data', (chunk) => {
+      buffer += chunk;
+      const end = buffer.indexOf('\n');
+      if (end < 0) return;
+      clearTimeout(guard);
+      try { resolve(JSON.parse(buffer.slice(0, end))); } catch { resolve({ ok: false, error: 'unreachable' }); }
+    });
+  });
+  if (!result.ok) {
+    answer('deny', result.error === 'timeout'
+      ? `Tool call refused: Tamma did not answer within ${timeoutMs} ms, so '${call.tool_name}' does not run. Try again later or continue without it.`
+      : `Tool call refused: Tamma cannot be reached, so '${call.tool_name}' does not run (fail closed). Continue without it.`);
+  }
+  const reply = result.reply ?? {};
+  if (reply.type === 'decision' && reply.data?.decision === 'allow') answer('allow', `Allowed by Tamma (${reply.data.decidedBy ?? 'orchestrator'}).`);
+  answer('deny', typeof reply.data?.reason === 'string' && reply.data.reason
+    ? reply.data.reason
+    : `Tool call refused by Tamma: '${call.tool_name}'. Continue without it.`);
 }
 
 // ── local control: stop ─────────────────────────────────────────────────
@@ -244,6 +289,7 @@ const [command, ...rest] = process.argv.slice(2);
 if (command === 'serve') await serve();
 else if (command === 'request') await request(rest);
 else if (command === 'stop') control('stop');
+else if (command === 'hook') await hook();
 else { process.stderr.write('usage: channel.mjs serve|request|stop\n'); process.exit(2); }
 JS
 }
@@ -352,12 +398,20 @@ case "$command" in
     [ -f "$CHANNEL_JS" ] || unreachable "The channel is not running."
     TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" request "$@"
     ;;
+  hook)
+    if [ ! -f "$CHANNEL_JS" ]; then
+      jq -cn '{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+        permissionDecisionReason: "Tool call refused: the channel to Tamma is not running, so nothing runs unasked (fail closed)."}}'
+      exit 0
+    fi
+    TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" hook
+    ;;
   stop)
     [ -f "$CHANNEL_JS" ] || exit 0
     TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" stop || true
     ;;
   *)
-    echo "usage: tamma-channel.sh open | start | request TYPE JSON [TIMEOUT_MS] | stop" >&2
+    echo "usage: tamma-channel.sh open | start | request TYPE JSON [TIMEOUT_MS] | hook | stop" >&2
     exit 2
     ;;
 esac
