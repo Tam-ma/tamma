@@ -1276,13 +1276,14 @@ public class ManagedAgentTests
 
     private sealed class RecordingEventRepository : IEventRepository
     {
-        public ConcurrentBag<DomainEvent> Appended { get; } = new();
+        // A queue, not a bag, so a test can check the order events were appended in.
+        public ConcurrentQueue<DomainEvent> Appended { get; } = new();
 
         public int TypeCount(string type) => Appended.Count(e => e.Type == type);
 
         public Task<DomainEvent> AppendAsync(DomainEvent evt)
         {
-            Appended.Add(evt);
+            Appended.Enqueue(evt);
             return Task.FromResult(evt);
         }
 
