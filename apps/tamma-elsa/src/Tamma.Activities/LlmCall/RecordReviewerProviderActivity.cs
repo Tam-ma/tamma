@@ -60,7 +60,8 @@ public class RecordReviewerProviderActivity : CodeActivity
         var failed = string.IsNullOrWhiteSpace(used);
         // Port of Desktop #540: independence is never bought with a weak model. The check comes
         // before the provider comparison, so a weak model on another provider is not independent.
-        var weak = !failed && !string.IsNullOrWhiteSpace(modelUsed) && Tamma.Core.Providers.ModelStanding.IsWeak(used, modelUsed);
+        // An unreported model on a local provider is weak too (fails closed).
+        var weak = !failed && Tamma.Core.Providers.ModelStanding.IsWeak(used, modelUsed);
         var independent = !failed && !same && !weak;
         var independence = failed ? "review_failed" : weak ? "weak_fallback" : same ? "same_provider" : "cross_provider";
         var tags = new Dictionary<string, object?> { ["role"] = role };

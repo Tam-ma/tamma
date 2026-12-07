@@ -26,6 +26,10 @@ public class ModelStandingTests
     [TestCase("lmstudio", "local-model")]
     [TestCase("openrouter", "ollama/llama3")]
     [TestCase("ollama", "")]
+    // A model family's org on a local runner is still local (review of #675).
+    [TestCase("lmstudio", "mistralai/mistral-nemo-instruct")]
+    [TestCase("ollama", "qwen/qwen2.5-coder")]
+    [TestCase("vllm", "microsoft/phi-4")]
     public void A_small_or_possibly_local_model_is_weak(string provider, string model)
         => ModelStanding.IsWeak(provider, model).Should().BeTrue();
 
@@ -40,6 +44,13 @@ public class ModelStandingTests
     [TestCase("ollama", "anthropic/claude-sonnet-4")]
     [TestCase("openai", "gpt-6.2-sol")]
     [TestCase("openrouter", "moonshotai/kimi-k2")]
+    // A context length ("1m") is not a size; experts multiply; total parameters govern (review of #675).
+    [TestCase("openrouter", "qwen/qwen2.5-72b-instruct-1m")]
+    [TestCase("openai", "gpt-4.1-1m")]
+    [TestCase("openrouter", "llama-4-scout-17b-16e-10m")]
+    [TestCase("openrouter", "mistralai/mixtral-8x7b-instruct")]
+    [TestCase("openrouter", "qwen/qwen3-30b-a3b")]
+    [TestCase("openrouter", "qwen/qwen3-next-80b-a3b")]
     public void A_hosted_or_large_model_is_not_weak(string provider, string model)
         => ModelStanding.IsWeak(provider, model).Should().BeFalse();
 
@@ -55,6 +66,10 @@ public class ModelStandingTests
     [TestCase("ollama", "llama3.3:70b", 8_192)]
     [TestCase("lmstudio", "anything", 8_192)]
     [TestCase("anthropic", "kimi-k3.1-pro", 262_144)]
+    [TestCase("vllm", "meta-llama/llama-3.3-70b-instruct", 8_192)]
+    [TestCase("lmstudio", "qwen/qwen2.5-72b", 8_192)]
+    [TestCase("moonshot", "kimi-k3", 131_072)]
+    [TestCase("anthropic-claude", "some-model", 200_000)]
     public void Each_model_has_the_smallest_window_Tamma_knows(string provider, string model, int window)
         => ModelStanding.WindowOf(provider, model).Should().Be(window);
 

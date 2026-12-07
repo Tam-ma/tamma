@@ -8,7 +8,8 @@ namespace Tamma.Core.Providers;
 ///
 /// <para><b>Weak.</b> A model is weak when it is small by name (14B parameters or fewer, or
 /// counted in millions: <c>qwen2.5:7b</c>, <c>mistral7b</c>, <c>gemma3n:e4b</c>,
-/// <c>smollm2:135m</c>), or when it may run locally and its size is not known. This fails
+/// <c>smollm2:135m</c>; the largest count in the name is the size, so <c>30b-a3b</c> is 30B and
+/// <c>8x7b</c> is 56B), or when it may run locally and its size is not known. This fails
 /// closed: on a local provider (<c>ollama</c>, <c>lmstudio</c>, …) a model counts as weak
 /// unless its prefix names a hosted service (<c>anthropic/</c>, <c>openai/</c>, …). A model
 /// in <see cref="KnownWindows"/> is never weak.</para>
@@ -42,11 +43,13 @@ public static class ModelStanding
         "ollama", "lmstudio", "lm-studio", "local", "local-llm", "jan", "llama.cpp", "localai", "vllm", "mlx",
     };
 
+    // Hosted services only. A model family's org ("qwen/", "meta-llama/", "mistralai/") is not
+    // here: local runners name models by it too, so it says nothing about where a model runs.
     private static readonly HashSet<string> HostedPrefixes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "anthropic", "openai", "google", "vertex", "gemini", "moonshotai", "kimi", "mistralai",
-        "meta-llama", "deepseek", "x-ai", "xai", "cohere", "qwen", "z-ai", "zai", "amazon", "microsoft",
-        "nvidia", "perplexity", "azure", "bedrock", "groq", "together", "fireworks",
+        "anthropic", "openai", "google", "vertex", "gemini", "moonshotai", "moonshot", "kimi",
+        "x-ai", "xai", "cohere", "z-ai", "zai", "amazon", "perplexity", "azure", "bedrock", "groq",
+        "together", "fireworks",
     };
 
     /// <summary>Seeded windows by model name prefix (lower case). Owner to confirm.</summary>
@@ -59,9 +62,10 @@ public static class ModelStanding
         ("kimi-k3.1-pro", 262_144), ("kimi-k2", 131_072),
     };
 
-    // A parameter count in the name: "7b", "e4b", "1.5b", "135m" — not a version ("4o", "3.5").
+    // A parameter count in the name: "7b", "e4b", "1.5b", "135m", "8x7b" (experts × size) — not
+    // a version ("4o", "3.5").
     private static readonly Regex SizePattern = new(
-        @"(?<![0-9.])(?<n>[0-9]+(?:\.[0-9]+)?)(?<u>[bm])(?![a-z0-9])",
+        @"(?<![0-9.])(?:(?<mult>[0-9]+)x)?(?<n>[0-9]+(?:\.[0-9]+)?)(?<u>[bm])(?![a-z0-9])",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromMilliseconds(100));
 
     /// <summary>True when <paramref name="model"/> on <paramref name="provider"/> is weak.</summary>
@@ -84,9 +88,10 @@ public static class ModelStanding
         var (prefix, name) = Split(model);
         if (!string.IsNullOrWhiteSpace(name) && Seeded(name) is { } seeded) return seeded;
 
+        if (IsLocal(provider, prefix) && !(prefix is not null && HostedPrefixes.Contains(prefix)))
+            return LocalWindow;
         if (prefix is not null && HostedPrefixes.Contains(prefix))
             return VendorWindow(prefix);
-        if (IsLocal(provider, prefix)) return LocalWindow;
         return VendorWindow(provider);
     }
 
@@ -108,9 +113,9 @@ public static class ModelStanding
 
     private static int VendorWindow(string? vendor) => vendor?.ToLowerInvariant() switch
     {
-        "anthropic" or "claude" => 200_000,
+        "anthropic" or "anthropic-claude" or "claude" => 200_000,
         "google" or "vertex" or "gemini" or "antigravity" => 1_048_576,
-        "moonshotai" or "kimi" => 131_072,
+        "moonshotai" or "moonshot" or "kimi" => 131_072,
         _ => 128_000,
     };
 
@@ -126,17 +131,25 @@ public static class ModelStanding
         return null;
     }
 
+    // The model's total size: the largest count in its name. "30b-a3b" is 30B with 3B active,
+    // and "72b-instruct-1m" is 72B with a 1M context, so the largest count is the size. A count
+    // in millions under 50 ("1m", "10m") is a context length, not a size.
     private static decimal? ParamsInBillions(string name)
     {
-        decimal? smallest = null;
+        decimal? largest = null;
         foreach (Match m in SizePattern.Matches(name))
         {
             if (!decimal.TryParse(m.Groups["n"].Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var n)) continue;
-            var billions = m.Groups["u"].Value.Equals("m", StringComparison.OrdinalIgnoreCase) ? n / 1000m : n;
+            var millions = m.Groups["u"].Value.Equals("m", StringComparison.OrdinalIgnoreCase);
+            if (millions && n < 50) continue;
+            var billions = millions ? n / 1000m : n;
+            if (m.Groups["mult"].Success
+                && decimal.TryParse(m.Groups["mult"].Value, NumberStyles.Number, CultureInfo.InvariantCulture, out var experts))
+                billions *= experts;
             if (billions <= 0) continue;
-            smallest = smallest is null ? billions : Math.Min(smallest.Value, billions);
+            largest = largest is null ? billions : Math.Max(largest.Value, billions);
         }
-        return smallest;
+        return largest;
     }
 
     /// <summary>"ollama/qwen2.5:7b" → ("ollama", "qwen2.5:7b"); "gpt-4o" → (null, "gpt-4o").</summary>

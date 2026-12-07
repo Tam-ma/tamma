@@ -1002,8 +1002,9 @@ public class ManagedAgentTests
         run.HttpStatusCode.Should().Be(422, "non-transient, so the workflow moves to its next provider");
         _gate.VerifyNoOtherCalls();
         _events.TypeCount(AgentRunEventTypes.Failed).Should().Be(1);
-        System.Text.Json.JsonDocument.Parse(_events.Appended.Single(e => e.Type == AgentRunEventTypes.Failed).Data!)
-            .RootElement.GetRawText().Should().Contain(Tamma.Core.Providers.ModelStanding.WeakerModelOnly);
+        var failedTags = System.Text.Json.JsonDocument.Parse(_events.Appended.Single(e => e.Type == AgentRunEventTypes.Failed).Tags!).RootElement;
+        failedTags.GetProperty("failureCode").GetString().Should().Be(Tamma.Core.Providers.ModelStanding.WeakerModelOnly);
+        failedTags.TryGetProperty("tenantId", out _).Should().BeTrue();
     }
 
     [Test]
@@ -1032,6 +1033,31 @@ public class ManagedAgentTests
     }
 
     [Test]
+    public async Task AWeakModelTheTenantsOwnAgentNames_Runs()
+    {
+        // Review of #675: a tenant's private agent config is the person's choice too.
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "qwen2.5:7b", source: "tenant-private");
+        SetupGateDeny();
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.FailureCode.Should().Be(AgentRunFailureCodes.SaasProviderNotAllowed, "the tenant's own agent names it");
+    }
+
+    [Test]
+    public async Task ALocalProviderWithNoModelOfItsOwn_IsRefused_NotRunOnAnotherProvidersModel()
+    {
+        // Review of #675: the workflow moved to ollama, which has no default; the role's Claude
+        // model is not ollama's, so ollama counts as having no model and is refused.
+        SetupResolve(Guid.NewGuid(), provider: "anthropic", model: "claude-sonnet-4-20250514");
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer") with { Provider = "ollama" });
+
+        run.FailureCode.Should().Be(Tamma.Core.Providers.ModelStanding.WeakerModelOnly);
+        _gate.VerifyNoOtherCalls();
+    }
+
+    [Test]
     public async Task APromptLargerThanTheModelsWindow_IsRefused()
     {
         SetupResolve(Guid.NewGuid(), provider: "ollama", model: "llama3.3:70b");
@@ -1053,7 +1079,7 @@ public class ManagedAgentTests
         Params = new LlmCallParams { MaxTokens = 4096, Temperature = 0.7 },
     };
 
-    private void SetupResolve(Guid agentId, string provider, string model)
+    private void SetupResolve(Guid agentId, string provider, string model, string source = "system-public")
     {
         _resolver
             .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
@@ -1069,7 +1095,7 @@ public class ManagedAgentTests
                 SystemPrompt = "You are a developer.",
                 AgentId = agentId,
                 AgentVersion = 7,
-                Source = "system-public",
+                Source = source,
             });
     }
 

@@ -55,6 +55,16 @@ public class ReviewerProviderTests
     }
 
     [Test]
+    public void AReviewOnALocalProviderThatReportsNoModel_IsWeakFallback()
+    {
+        // Review of #675: an unreported model on a local provider fails closed.
+        var evt = RecordReviewerProviderActivity.Build("anthropic", "ollama", new[] { "ollama" }, null, null, "architect", modelUsed: "");
+
+        evt.Data["independence"].Should().Be("weak_fallback");
+        evt.Data["independent"].Should().Be(false);
+    }
+
+    [Test]
     public void AReviewOnAWeakModel_IsRecordedAsWeakFallback_EvenOnAnotherProvider()
     {
         // Port of Desktop #540: independence is never bought with a weak model.
