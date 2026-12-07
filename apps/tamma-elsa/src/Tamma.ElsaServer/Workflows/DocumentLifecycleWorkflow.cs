@@ -829,7 +829,11 @@ public class DocumentLifecycleWorkflow : WorkflowBase
         // never returned a parseable payload → validation exhausted). Nothing to
         // persist there; gate the escalate persist on a present envelope so the
         // fail-loud "non-empty EnvelopeJson" guard is not tripped on empty state.
-        var escalateHasDocumentGate = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(currentDocJson.Get(ctx)))
+        // A draft that never passed validation is not persisted either: the store validates
+        // every write and refuses it, which would fault the workflow instead of escalating
+        // (review of #677 — an oversized plan the repair loop could not shrink).
+        var escalateHasDocumentGate = new FlowDecision(ctx => !string.IsNullOrWhiteSpace(currentDocJson.Get(ctx))
+            && escalateOutcome.Get(ctx) != DocumentLifecycleOutcome.ValidationExhausted.ToWire())
         { Id = "EscalateHasDocumentGate", Name = "Escalated Document To Persist?" };
         escalateHasDocumentGate.SetDisplayText("Escalated Document To Persist?");
 
