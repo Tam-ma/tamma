@@ -267,6 +267,10 @@ public class AssessmentFamilyLifecycleExecutionTests
         });
         await ElsaRuntimeHarness.WaitAsync(
             client, st => publisher.Last is not null || ElsaRuntimeHarness.IsFinished(st), "accept gate");
+        // The request is published before the gate's bookmark is stored: wait for the gate
+        // itself, so a caller that resumes it at once finds it waiting.
+        if (publisher.Last is { } request)
+            await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, request.DecisionSessionId);
         return (response.WorkflowInstanceId, publisher.Last);
     }
 
@@ -491,10 +495,13 @@ public class AssessmentFamilyLifecycleExecutionTests
         private readonly ConcurrentQueue<AcceptanceRequest> _requests = new();
         public AcceptanceRequest? Last => _requests.LastOrDefault();
         public int Count => _requests.Count;
-        public Task PublishAsync(AcceptanceRequest request, CancellationToken ct)
+        // The request reaches its reader before the gate's bookmark is stored. Holding the
+        // workflow here for a moment makes that gap certain, so a test that resumes the gate
+        // as soon as the request shows up fails every time instead of now and then.
+        public async Task PublishAsync(AcceptanceRequest request, CancellationToken ct)
         {
             _requests.Enqueue(request);
-            return Task.CompletedTask;
+            await Task.Delay(TimeSpan.FromMilliseconds(300), ct);
         }
     }
 
