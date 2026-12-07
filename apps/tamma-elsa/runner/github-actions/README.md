@@ -723,7 +723,9 @@ agent asks Tamma before each tool call:
   `tool.approval` (`tool`, `input`) and lets the call run only on Tamma's
   `allow`. A `deny`, no answer within `TAMMA_ASK_TIMEOUT_MS` (default 30 s), or
   an unreachable channel refuses the call with the reason, and the agent goes on
-  without it. Nothing falls back to `bypassPermissions`.
+  without it. Nothing falls back to `bypassPermissions`. Claude Code's tools
+  that no Tamma action covers yet (`Task`, `TodoWrite`, `ExitPlanMode`,
+  `WebFetch`, `WebSearch`) are turned off for the run.
 - A channel that is not connected when the agent starts stops the run (exit 70)
   before the agent runs.
 - A run without a channel keeps `bypassPermissions`, as before.

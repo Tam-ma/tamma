@@ -143,11 +143,14 @@ settings="$(arg_after --settings)"
 [ "$(jq -r '.hooks.PreToolUse[0].matcher' <<< "$settings")" = '*' ] \
   && [[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' <<< "$settings")" == *"tamma-channel.sh hook" ]] \
   && pass "every tool call goes through Tamma's hook" || fail "settings: ${settings}"
+[ "$(jq -c '.permissions.deny' <<< "$settings")" = '["ExitPlanMode","Task","TodoWrite","WebFetch","WebSearch"]' ] \
+  && pass "tools with no Tamma action are turned off" || fail "deny: ${settings}"
 
 run_agent review
 settings="$(arg_after --settings)"
 [ "$(jq -r '.permissions.blockReadsOutsideWorkingDirectories' <<< "$settings")" = true ] \
   && [ "$(jq -r '.hooks.PreToolUse | length' <<< "$settings")" = 1 ] \
+  && [ "$(jq -r '.permissions.deny | index("WebFetch") != null' <<< "$settings")" = true ] \
   && pass "a review keeps its read limits and gets the hook" || fail "review settings: ${settings}"
 
 TAMMA_CHANNEL_DIR="$CHANNEL_DIR" bash "${SCRIPTS}/tamma-channel.sh" stop >/dev/null

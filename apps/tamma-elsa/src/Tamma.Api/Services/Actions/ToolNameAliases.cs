@@ -59,6 +59,16 @@ internal static class ToolNameAliases
             ["Grep"] = Key(ToolAction.SearchCode),
             ["Glob"] = Key(ToolAction.SearchCode),
 
+            // Claude Code's other built-in tools, as the runner's agent asks about them over
+            // the run's channel (runner 1.20.0+): the same effect as the names above.
+            ["MultiEdit"] = Key(ToolAction.FileWrite),
+            ["NotebookEdit"] = Key(ToolAction.FileWrite),
+            ["LS"] = Key(ToolAction.FileRead),
+            ["NotebookRead"] = Key(ToolAction.FileRead),
+            ["BashOutput"] = Key(ToolAction.ShellExecute),
+            ["KillShell"] = Key(ToolAction.ShellExecute),
+            ["KillBash"] = Key(ToolAction.ShellExecute),
+
             // git_operations resolves PER SUBCOMMAND — see TryResolveGit. The
             // bare name (no parseable subcommand) resolves to the stricter
             // write member: fail-safe, stated in the TryResolveGit doc.

@@ -1529,6 +1529,12 @@ if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-confi
   ask_seconds=$(( ${TAMMA_ASK_TIMEOUT_MS:-30000} / 1000 + 10 ))
   HOOKS_JSON="$(jq -cn --arg cmd "$(printf '%q' "$CHANNEL_SCRIPT") hook" --argjson t "$ask_seconds" \
     '{PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $cmd, timeout: $t}]}]}')"
+  # Tools with no Tamma action are turned off rather than asked about on every
+  # call: subagents, the to-do list, plan mode, and web reads (every command maps
+  # to an action; these have none yet). Any other tool still goes to the hook.
+  NO_ACTION_TOOLS='["Task","TodoWrite","ExitPlanMode","WebFetch","WebSearch"]'
+  with_hooks() { jq -c --argjson h "$HOOKS_JSON" --argjson off "$NO_ACTION_TOOLS" \
+    '. + {hooks: $h} | .permissions = ((.permissions // {}) | .deny = (((.deny // []) + $off) | unique))'; }
   hooked=()
   has_settings=false
   i=0
@@ -1540,7 +1546,7 @@ if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-confi
       continue
     fi
     if [ "$arg" = "--settings" ]; then
-      hooked+=(--settings "$(jq -c --argjson h "$HOOKS_JSON" '. + {hooks: $h}' <<< "${CLAUDE_ARGS[$((i + 1))]}")")
+      hooked+=(--settings "$(with_hooks <<< "${CLAUDE_ARGS[$((i + 1))]}")")
       has_settings=true
       i=$((i + 2))
       continue
@@ -1548,7 +1554,7 @@ if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-confi
     hooked+=("$arg")
     i=$((i + 1))
   done
-  [ "$has_settings" = true ] || hooked+=(--settings "$(jq -cn --argjson h "$HOOKS_JSON" '{hooks: $h}')")
+  [ "$has_settings" = true ] || hooked+=(--settings "$(with_hooks <<< '{}')")
   CLAUDE_ARGS=("${hooked[@]}")
   echo "Tool approvals: asked of Tamma over the run's channel." >> "$LOG"
 fi
