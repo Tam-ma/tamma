@@ -36,4 +36,23 @@ public static class OrchestratorEvents
 
     /// <summary>Emitted on a successful <c>DELETE /api/orchestrator/config</c> reset-to-defaults mutation.</summary>
     public const string ConfigDeleted = "ORCHESTRATOR.CONFIG.DELETED.SUCCESS";
+
+    /// <summary>
+    /// The Orchestrator started a workflow (<c>workflow_control</c> dispatch). Tagged with
+    /// <c>workflowInstanceId</c>; data carries <c>workflowName</c> and <c>initialTask</c> (the input it was
+    /// started with, bounded), so a model that takes over can find each open workflow and what it was for.
+    /// </summary>
+    public const string WorkflowDispatched = "ORCHESTRATOR.WORKFLOW.DISPATCHED";
+
+    /// <summary>
+    /// The Orchestrator's model changed (config update or fallback) and the new model was handed the
+    /// context, a fresh event snapshot and each open dispatched workflow and assignment before its next turn.
+    /// </summary>
+    public const string SessionHandedOff = "ORCHESTRATOR.SESSION.HANDED_OFF";
+
+    /// <summary>
+    /// The model changed but the handoff could not be built (an event or status read failed); the turn ran
+    /// without it, and the next turn tries again.
+    /// </summary>
+    public const string SessionHandoffFailed = "ORCHESTRATOR.SESSION.HANDOFF_FAILED";
 }
