@@ -72,6 +72,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     private const string LimitWaitedSecondsProperty = "Tamma:AgentRunLimitWaitedSeconds";
     private const string LimitTriedProperty = "Tamma:AgentRunLimitTried";
     private const string LimitRunIdProperty = "Tamma:AgentRunLimitRunId";
+    private const string HoldReasonProperty = "Tamma:AgentRunHoldReason";
 
     private readonly ILogger<WaitForAgentRunActivity>? _logger;
 
@@ -342,12 +343,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         // same task (same session id ⇒ same bookmark name) is dropped, never consumed below.
         buffer?.Arm(bookmarkName, new DateTimeOffset(startedAt, TimeSpan.Zero));
 
-        // Reconcile 1 — a signal that raced ahead of this activity.
+        // Reconcile 1 — a signal that raced ahead of this activity. A late copy of a stopped
+        // run is ignored, and the wait below is still armed.
         if (buffer is not null && buffer.TryConsume(bookmarkName, out var early))
         {
             _logger?.LogInformation("Agent-run completion for {Bookmark} arrived before the wait registered — completing", bookmarkName);
-            await CompleteFromSignalAsync(context, early);
-            return true;
+            if (await CompleteFromSignalAsync(context, early)) return true;
         }
 
         context.CreateBookmark(new CreateBookmarkArgs
@@ -361,12 +362,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (buffer is not null)
             context.DelayFor(TimeSpan.FromSeconds(ReconcileDelaySeconds), OnReconcileAsync);
 
-        // Reconcile 2 — a signal that arrived while the bookmarks were being created.
+        // Reconcile 2 — a signal that arrived while the bookmarks were being created. The
+        // bookmarks are already armed, so an ignored late copy just goes on waiting.
         if (buffer is not null && buffer.TryConsume(bookmarkName, out var late))
         {
             _logger?.LogInformation("Agent-run completion for {Bookmark} arrived while the wait was registering — completing", bookmarkName);
-            await CompleteFromSignalAsync(context, late);
-            return true;
+            if (await CompleteFromSignalAsync(context, late)) return true;
         }
 
         EmitWait(context, AgentRunWaitEventTypes.WaitSuspended, new()
@@ -383,7 +384,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
 
     /// <summary>Result-bookmark resume: the 40-3 signal delivered the run-completion payload.</summary>
     private async ValueTask OnResumeAsync(ActivityExecutionContext context)
-        => await CompleteFromSignalAsync(context, context.WorkflowInput);
+        => await CompleteFromSignalAsync(context, context.WorkflowInput, viaResultBookmark: true);
 
     /// <summary>
     /// Reconcile 3 — fires after the suspended state is committed. A buffered signal completes
@@ -424,7 +425,9 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     /// Read the completion payload (fail-closed), collect, set outputs, take <c>Received</c>.
     /// Reads only — the input dictionary is never mutated.
     /// </summary>
-    private async ValueTask CompleteFromSignalAsync(ActivityExecutionContext context, IDictionary<string, object>? input)
+    /// <returns>False when the signal was a late copy of a stopped run and was ignored.</returns>
+    private async ValueTask<bool> CompleteFromSignalAsync(
+        ActivityExecutionContext context, IDictionary<string, object>? input, bool viaResultBookmark = false)
     {
         var request = BuildRequest(context);
         AgentExecutionResult result;
@@ -437,7 +440,16 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             // A late copy of the run that stopped at the limit; the re-dispatched run is still going.
             _logger?.LogInformation("Ignoring a repeated completion of run {RunId} for session {SessionId}",
                 monitorResult.WorkflowRunId, request.SessionId);
-            return;
+            // The late copy burned the result bookmark the next run's completion needs: arm it again.
+            if (viaResultBookmark)
+                context.CreateBookmark(new CreateBookmarkArgs
+                {
+                    BookmarkName = ComputeBookmarkName(context),
+                    Callback = OnResumeAsync,
+                    AutoBurn = true,
+                    IncludeActivityInstanceId = false,
+                });
+            return false;
         }
         if (!readable)
         {
@@ -474,11 +486,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             readable ? monitorResult.WorkflowRunId : null, readable ? monitorResult.Conclusion : null);
         if (!result.Success
             && await TryContinueAfterProviderLimitAsync(context, request, result, readable ? monitorResult.WorkflowRunId : null))
-            return;
+            return true;
 
         SetResult(context, result);
         EmitEnd(context, result, Elapsed(context));
         await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
+        return true;
     }
 
     /// <summary>
@@ -511,6 +524,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             ["waitedSeconds"] = (long)waited.TotalSeconds,
             ["reason"] = step.Reason,
         };
+
+        if (step.Kind == ProviderLimitRetry.Person && result.FailureKind == AgentFailureKinds.ModelUnavailable)
+        {
+            HoldForRerun(context, request, runId, data, step.Reason);
+            return true;
+        }
 
         if (step.Kind == ProviderLimitRetry.Person)
         {
@@ -552,6 +571,84 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         EmitWait(context, ProviderLimitEventTypes.Waiting, data);
         context.DelayFor(step.Delay, OnLimitWaitOverAsync);
         return true;
+    }
+
+    /// <summary>
+    /// The model is not available to the key and no other provider can take the task: waiting
+    /// will not help, so the task is held for a person (the Desktop's held step, run again by
+    /// the person). The person fixes the key or the model, then asks for a re-run
+    /// (<c>POST /api/adl/agent-run/rerun</c> → the <see cref="LifecycleBookmarks.ForAgentRunRerun"/>
+    /// bookmark). With no re-run within <see cref="ProviderLimitRetry.RerunHold"/>, the task
+    /// ends as failed, as it did before the hold existed.
+    /// </summary>
+    private void HoldForRerun(
+        ActivityExecutionContext context, AgentExecutionRequest request, long? runId,
+        Dictionary<string, object?> data, string reason)
+    {
+        DropRunBookmarks(context);
+        if (runId is { } id) context.SetProperty(LimitRunIdProperty, id.ToString(CultureInfo.InvariantCulture));
+        context.SetProperty(HoldReasonProperty, reason);
+
+        // The task's own branch, as on its events (tags.branchName), so the person re-runs it
+        // with what the ESCALATED event shows. A re-run is never matched against a platform
+        // run's ref, so the dispatch ref (WorkflowRef) plays no part.
+        var rerunBookmark = LifecycleBookmarks.ForAgentRunRerun(
+            TenantId.GetOrDefault(context), Repository.Get(context), BranchName.Get(context), SessionId.Get(context));
+        var holdUntil = DateTimeOffset.UtcNow + ProviderLimitRetry.RerunHold;
+        data["heldForRerun"] = true;
+        data["rerunBookmark"] = rerunBookmark;
+        data["holdUntil"] = holdUntil.ToString("O", CultureInfo.InvariantCulture);
+
+        context.CreateBookmark(new CreateBookmarkArgs
+        {
+            BookmarkName = rerunBookmark,
+            Callback = OnRerunAsync,
+            AutoBurn = true,
+            IncludeActivityInstanceId = false,
+        });
+        context.DelayFor(ProviderLimitRetry.RerunHold, OnRerunDeadlineAsync);
+
+        _logger?.LogWarning("Provider limit for session {SessionId}: {Reason} Held for a re-run until {HoldUntil}",
+            request.SessionId, reason, holdUntil);
+        EmitWait(context, ProviderLimitEventTypes.Escalated, data, reason);
+    }
+
+    /// <summary>A person asked for a re-run: dispatch the task again on the same provider, from the pushed work.</summary>
+    private async ValueTask OnRerunAsync(ActivityExecutionContext context)
+    {
+        DropRunBookmarks(context);
+        context.SetProperty(LimitTriedProperty, "");
+        var request = BuildRequest(context);
+        var requestedBy = context.WorkflowInput.TryGetValue("requestedBy", out var by) ? by?.ToString() : null;
+        EmitWait(context, ProviderLimitEventTypes.Redispatched, new()
+        {
+            ["step"] = ProviderLimitRetry.Rerun,
+            ["failureKind"] = AgentFailureKinds.ModelUnavailable,
+            ["agentProvider"] = request.AgentProvider,
+            ["nextProvider"] = request.AgentProvider,
+            ["requestedBy"] = requestedBy,
+            ["waits"] = ReadInt(context, LimitWaitsProperty),
+            ["waitedSeconds"] = ReadInt(context, LimitWaitedSecondsProperty),
+        });
+        _logger?.LogInformation("Re-run of held session {SessionId} requested by {RequestedBy}",
+            request.SessionId, requestedBy ?? "<unknown>");
+        await RedispatchAsync(context);
+    }
+
+    /// <summary>No re-run within <see cref="ProviderLimitRetry.RerunHold"/>: the task ends as failed (<c>Received</c>).</summary>
+    private async ValueTask OnRerunDeadlineAsync(ActivityExecutionContext context)
+    {
+        DropRunBookmarks(context);
+        var request = BuildRequest(context);
+        var reason = context.GetProperty<object?>(HoldReasonProperty)?.ToString()
+                     ?? "The model is not available to the key.";
+        var result = AgentExecutionResult.Failed(
+                $"{reason} No re-run was asked for within {ProviderLimitRetry.RerunHold.TotalDays:0} days.",
+                request.AgentProvider, ExecutionModeNames.GitHubActions)
+            with { FailureKind = AgentFailureKinds.ModelUnavailable };
+        SetResult(context, result);
+        EmitEnd(context, result, Elapsed(context));
+        await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
     }
 
     /// <summary>The provider-limit wait is over: re-dispatch on the same provider from the pushed work.</summary>

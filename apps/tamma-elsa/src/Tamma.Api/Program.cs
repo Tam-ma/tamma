@@ -3575,6 +3575,12 @@ adl.MapPost("/blocker/resume", AdlEndpoints.ResumeBlocker);
 // resolver derived server-side (I2). IDOR guard: the engine folds the caller's ambient
 // tenant id into the bookmark name, so a cross-tenant/unknown session → 404.
 adl.MapPost("/clarify/resume", AdlEndpoints.ResumeClarify);
+// Agent-run re-run: a task held after its agent stopped because the model is not available
+// to the key (no other provider could take it) is dispatched again once the person has fixed
+// the key or the model. Resumes the tenant-folded agent-rerun-{tenant}-{repo}-{branch}-{session}
+// bookmark; WorkflowsManage = tenant owner/admin; the person who asked is derived server-side.
+adl.MapPost("/agent-run/rerun", AdlEndpoints.RerunAgentRun)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentRunRerun.ToWire()));
 // Design-proposal review gate (Story 3.7). Resumes the tenant+session-scoped
 // design-approval-{tenant}-{session} bookmark with the reviewer's approve/reject
 // decision so the workflow can finalise (approved → implementation, rejected →

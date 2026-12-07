@@ -138,6 +138,17 @@ public interface IElsaWorkflowService
         Guid sessionId, string? tenantId, string answers, string? resolver);
 
     /// <summary>
+    /// Re-run an agent run held after a <c>model_unavailable</c> stop. Forwards to the
+    /// engine's <c>/elsa/api/agent-runs/rerun</c>, which recomputes the
+    /// <c>agent-rerun-{tenant}-{repo}-{branch}-{session}</c> bookmark (the caller's own tenant
+    /// folded in, so another tenant's held run is not found) and dispatches the task again.
+    /// A 404 (nothing held) is <see cref="MergeApprovalResumeResult.GateNotFound"/>.
+    /// <paramref name="requestedBy"/> is the server-derived caller, recorded on the event.
+    /// </summary>
+    Task<MergeApprovalResumeResult> RerunAgentRunAsync(
+        string? tenantId, string repository, string branchName, string sessionId, string? requestedBy);
+
+    /// <summary>
     /// Story 3.7 — resume the design-proposal workflow's human review gate. Forwards to the
     /// engine's in-process resume endpoint (which owns <c>IBookmarkStore</c>/
     /// <c>IWorkflowRuntime</c>), which looks up the tenant+session-scoped

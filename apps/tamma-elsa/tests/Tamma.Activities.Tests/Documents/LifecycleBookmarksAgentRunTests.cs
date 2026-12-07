@@ -28,6 +28,17 @@ public class LifecycleBookmarksAgentRunTests
     }
 
     [Test]
+    public void ForAgentRunRerun_IsItsOwnGate_AndNeverMatchesTheAgentRunPrefix()
+    {
+        var name = LifecycleBookmarks.ForAgentRunRerun("T-1", "Acme/Widgets", "tamma/issue-42", "adl-42-task-0");
+        name.Should().Be("agent-rerun-t_1-acme_widgets-tamma_issue_42-adl_42_task_0");
+        name.Should().NotStartWith(LifecycleBookmarks.AgentRunGate + "-",
+            "the buffered-completion reconcile matches agent-run- names; a held re-run is not one");
+        LifecycleBookmarks.ForAgentRunRerun("tenant-a", "acme/w", "b", "s")
+            .Should().NotBe(LifecycleBookmarks.ForAgentRunRerun("tenant-b", "acme/w", "b", "s"));
+    }
+
+    [Test]
     public void ForAgentRun_DifferentTenants_DisjointNames()
     {
         LifecycleBookmarks.ForAgentRun("tenant-a", "acme/w", "b", "s")

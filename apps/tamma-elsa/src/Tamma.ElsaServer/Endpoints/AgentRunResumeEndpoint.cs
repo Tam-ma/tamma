@@ -169,13 +169,23 @@ public static class AgentRunResumeEndpoint
             throw;
         }
 
+        // The instance may still be waiting under the same name: it ignored a late copy of a
+        // stopped run, or it dispatched the task again (a provider switch). Then the wait row
+        // must stay pending for the run it now waits on, so say so.
+        var waiting = (await bookmarkStore
+                .FindManyAsync(new BookmarkFilter { Name = name }, ct)
+                .ConfigureAwait(false))
+            .Any(b => b.Id != bookmark.Id
+                      && string.Equals(b.WorkflowInstanceId, bookmark.WorkflowInstanceId, StringComparison.Ordinal));
+
         logger.LogInformation(
-            "Resumed agent-run wait {Bookmark} (instance {InstanceId}) with run {RunId} conclusion {Conclusion}",
-            name, bookmark.WorkflowInstanceId, request.WorkflowRunId, request.Conclusion ?? "<none>");
+            "Resumed agent-run wait {Bookmark} (instance {InstanceId}) with run {RunId} conclusion {Conclusion}; still waiting: {Waiting}",
+            name, bookmark.WorkflowInstanceId, request.WorkflowRunId, request.Conclusion ?? "<none>", waiting);
 
         return Results.Ok(new
         {
             resumed = true,
+            waiting,
             bookmark = name,
             workflowInstanceId = bookmark.WorkflowInstanceId,
             workflowRunId = request.WorkflowRunId,

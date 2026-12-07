@@ -330,7 +330,10 @@ internal static class KnownUngovernedEndpoints
     // Approval memory — 286 → 287: DELETE /api/actions/approval-memory/{id:guid} is a NEW
     // in-scope mutating endpoint, BORN .Governs-BOUND to machinery member
     // effect:governance.approval-memory.remove — PinnedCount and PinHistory are unmodified.
-    internal const int PinnedInScopeCount = 287;
+    // Agent-run re-run — 287 → 288: POST /api/adl/agent-run/rerun is a NEW in-scope mutating
+    // endpoint, BORN .Governs-BOUND to machinery member effect:agent_run.rerun — PinnedCount
+    // and PinHistory are unmodified.
+    internal const int PinnedInScopeCount = 288;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set
