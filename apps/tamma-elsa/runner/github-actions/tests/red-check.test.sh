@@ -276,7 +276,7 @@ if command -v node >/dev/null 2>&1; then
     && git add -A && git commit -qm node)
   run_agent node-loop none code || fail "a node --test red and green should pass, got: $(error_text)"
   check "node loop titles" '.red.outcome == "passed" and .red.attempts == 1 and .red.broken == []
-    and .red.new_failing == ["tests/loop.test.js > ac20_old_data_file_still_works (array file)", "tests/loop.test.js > ac20_old_data_file_still_works ({bookings} file)"]
+    and (.red.new_failing | map(sub("^tests/loop.test.js > "; ""))) == ["ac20_old_data_file_still_works (array file)", "ac20_old_data_file_still_works ({bookings} file)"]
     and .green.outcome == "passed"'
 else
   echo "skip 19: node is not installed"

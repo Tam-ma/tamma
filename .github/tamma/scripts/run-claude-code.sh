@@ -294,21 +294,30 @@ def jest(path):
 
 def junit(path):
     # node --test puts each describe() or parent test around its cases as a
-    # <testsuite>, and names the file on each case with classname "test": its
-    # name is "<file> > <suite> > ... > <title>", like Jest. Any other case
-    # (pytest, jest-junit) keeps "<classname>::<name>".
+    # <testsuite> and marks its cases with classname "test": the name is
+    # "<file> > <suite> > ... > <title>", like Jest. Node 22 does not name the
+    # file, so there it is "<suite> > ... > <title>". Any other case (pytest,
+    # jest-junit) keeps "<classname>::<name>". A name the report holds twice
+    # keeps its worse result, so a collision never hides a failing test.
+    rank = {"passed": 0, "skipped": 1, "failed": 2}
+    seen = {}
     def walk(el, suites):
         tag = local(el.tag)
         if tag == "testcase":
             cls = el.get("classname") or ""
             if el.get("file") and cls in ("", "test"):
                 name = " > ".join([rel(el.get("file"))] + suites + [el.get("name") or ""])
+            elif cls == "test":
+                name = " > ".join(suites + [el.get("name") or ""])
             else:
                 name = "::".join(x for x in (cls, el.get("name")) if x)
             kids = {local(k.tag) for k in el}
-            if kids & {"failure", "error"}: add("failed", name)
-            elif "skipped" in kids: add("skipped", name)
-            else: add("passed", name)
+            kind = "failed" if kids & {"failure", "error"} else "skipped" if "skipped" in kids else "passed"
+            key = " ".join(name.split())
+            if key in seen and rank[seen[key]] >= rank[kind]:
+                return
+            seen[key] = kind
+            add(kind, name)
             return
         inner = suites + [el.get("name")] if tag == "testsuite" and el.get("name") else suites
         for child in el:
