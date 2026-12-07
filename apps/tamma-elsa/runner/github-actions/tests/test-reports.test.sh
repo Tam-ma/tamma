@@ -1,0 +1,259 @@
+#!/usr/bin/env bash
+# Tests for the measured tests in scripts/run-claude-code.sh (port of
+# tamma-desktop #553/#574): after red and after green the runner runs the
+# project's tests and reads the results from the test runner's own report.
+#
+#   bash apps/tamma-elsa/runner/github-actions/tests/test-reports.test.sh
+
+set -uo pipefail
+
+HERE="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+RUN="$(cd -- "${HERE}/../scripts" && pwd)/run-claude-code.sh"
+WORK="$(mktemp -d)"
+trap 'rm -rf "$WORK"' EXIT
+
+failures=0
+fail() { echo "FAIL: $*"; failures=$((failures + 1)); }
+
+parse() { bash "$RUN" --parse-tests "$@"; }
+check() { # $1 = name, $2 = parsed JSON, $3 = jq expression that must be true
+  printf '%s' "$2" | jq -e "$3" >/dev/null 2>&1 || fail "$1: got $2"
+}
+
+F="${WORK}/fixtures"
+mkdir -p "$F/trx/a" "$F/trx/b"
+
+# ── 1. Each report format ──────────────────────────────────────────────────
+cat > "$F/jest.json" <<'EOF'
+{"testResults":[
+  {"name":"tests/app.test.js","status":"failed","assertionResults":[
+    {"fullName":"app adds","status":"passed"},
+    {"fullName":"app subtracts","status":"failed"},
+    {"fullName":"app later","status":"pending"}]},
+  {"name":"tests/broken.test.js","status":"failed","message":"Cannot find module","assertionResults":[]}]}
+EOF
+check "jest JSON" "$(parse jest-json "$F/jest.json" /dev/null)" \
+  '.source == "report" and .counts == {"passed":1,"failed":2,"skipped":1}
+   and .failed == ["tests/app.test.js > app subtracts", "tests/broken.test.js"]'
+
+cat > "$F/junit.xml" <<'EOF'
+<testsuites><testsuite name="pytest">
+  <testcase classname="tests.test_app" name="test_add"/>
+  <testcase classname="tests.test_app" name="test_sub"><failure message="boom"/></testcase>
+  <testcase classname="tests.test_app" name="test_err"><error message="x"/></testcase>
+  <testcase classname="tests.test_app" name="test_skip"><skipped/></testcase>
+</testsuite></testsuites>
+EOF
+check "JUnit XML" "$(parse junit-xml "$F/junit.xml" /dev/null)" \
+  '.source == "report" and .counts == {"passed":1,"failed":2,"skipped":1} and .passed == ["tests.test_app::test_add"]'
+
+for d in a b; do
+  cat > "$F/trx/$d/r.trx" <<EOF
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
+  <UnitTestResult testName="App.Tests.${d}_passes" outcome="Passed"/>
+  <UnitTestResult testName="App.Tests.${d}_fails" outcome="Failed"/>
+  <UnitTestResult testName="App.Tests.${d}_skipped" outcome="NotExecuted"/>
+</Results></TestRun>
+EOF
+done
+check "TRX folder" "$(parse trx "$F/trx" /dev/null)" \
+  '.source == "report" and .counts == {"passed":2,"failed":2,"skipped":2}'
+
+cat > "$F/go.json" <<'EOF'
+{"Action":"run","Package":"ex/app","Test":"TestAdd"}
+{"Action":"pass","Package":"ex/app","Test":"TestAdd"}
+{"Action":"fail","Package":"ex/app","Test":"TestSub"}
+{"Action":"skip","Package":"ex/app","Test":"TestLater"}
+{"Action":"fail","Package":"ex/app"}
+{"Action":"fail","Package":"ex/broken"}
+EOF
+check "go test -json" "$(parse go-json "$F/go.json" /dev/null)" \
+  '.source == "report" and .counts == {"passed":1,"failed":2,"skipped":1} and .failed == ["ex/app.TestSub", "ex/broken"]'
+
+cat > "$F/libtest.json" <<'EOF'
+{"type":"suite","event":"started","test_count":3}
+{"type":"test","event":"ok","name":"app::adds"}
+{"type":"test","event":"failed","name":"app::subtracts"}
+{"type":"test","event":"ignored","name":"app::later"}
+EOF
+check "libtest JSON" "$(parse libtest-json "$F/libtest.json" /dev/null)" \
+  '.source == "report" and .counts == {"passed":1,"failed":1,"skipped":1}'
+
+cat > "$F/cargo.log" <<'EOF'
+running 2 tests
+test app::adds ... ok
+test app::subtracts ... FAILED
+EOF
+check "lines (no report)" "$(parse lines /nonexistent "$F/cargo.log")" \
+  '.source == "lines" and .passed == ["app::adds"] and .failed == ["app::subtracts"]'
+check "a missing report falls back to lines" "$(parse jest-json /nonexistent "$F/cargo.log")" \
+  '.source == "lines" and .counts.failed == 1'
+printf 'not json' > "$F/garbage.json"
+check "nothing readable" "$(parse jest-json "$F/garbage.json" /dev/null)" \
+  '.source == "none" and .reason == "nothing_readable" and .counts == {"passed":0,"failed":0,"skipped":0}'
+check "a report is read with no reason" "$(parse junit-xml "$F/junit.xml" /dev/null)" '.reason == null'
+mkdir -p "${WORK}/nopython"
+for d in /bin /usr/bin; do
+  for tool in "$d"/*; do
+    case "${tool##*/}" in python*) continue ;; esac
+    [ -e "${WORK}/nopython/${tool##*/}" ] || ln -s "$tool" "${WORK}/nopython/${tool##*/}"
+  done
+done
+check "no python 3" "$(PATH="${WORK}/nopython" bash "$RUN" --parse-tests junit-xml "$F/junit.xml" /dev/null)" \
+  '.source == "none" and .reason == "parser_unavailable"'
+
+seq 1 300 | sed 's/.*/test t& ... ok/' > "$F/many.log"
+check "names are capped, counts are not" "$(parse lines /nonexistent "$F/many.log")" \
+  '.counts.passed == 300 and (.passed | length) == 100'
+
+# A suite that failed outside its tests (a failing hook) counts one failure.
+cat > "$F/jest-hook.json" <<'EOF'
+{"testResults":[{"name":"tests/hook.test.js","status":"failed","assertionResults":[{"fullName":"a","status":"passed"}]}]}
+EOF
+check "a failed suite with passing tests" "$(parse jest-json "$F/jest-hook.json" /dev/null)" \
+  '.counts == {"passed":1,"failed":1,"skipped":0} and .failed == ["tests/hook.test.js"]'
+
+# TRX: data rows are counted once (the inner results, not their wrapper); a
+# test that could not run is a failure; a result with no name is not a test.
+cat > "$F/trx-inner.trx" <<'EOF'
+<TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
+  <UnitTestResult testName="Rows" outcome="Failed"><InnerResults>
+    <UnitTestResult testName="Rows (1)" outcome="Passed"/>
+    <UnitTestResult testName="Rows (2)" outcome="Failed"/>
+  </InnerResults></UnitTestResult>
+  <UnitTestResult testName="Broken" outcome="NotRunnable"/>
+  <UnitTestResult outcome="Passed"/>
+</Results></TestRun>
+EOF
+check "TRX inner results" "$(parse trx "$F/trx-inner.trx" /dev/null)" \
+  '.counts == {"passed":1,"failed":2,"skipped":0} and .failed == ["Rows (2)", "Broken"]'
+
+# JSON streams: a line that is JSON but not an object is skipped, and a retried
+# test counts once, by its last result.
+cat > "$F/libtest-retry.json" <<'EOF'
+42
+"ok"
+{"type":"test","event":"failed","name":"app::flaky"}
+{"type":"test","event":"ok","name":"app::flaky"}
+{"type":"test","event":"ok","name":"app::adds"}
+EOF
+check "libtest retry and stray lines" "$(parse libtest-json "$F/libtest-retry.json" /dev/null)" \
+  '.source == "report" and .counts == {"passed":2,"failed":0,"skipped":0} and .failed == []'
+printf '[]\n{"Action":"pass","Package":"ex/app","Test":"TestAdd"}\n' > "$F/go-stray.json"
+check "go stray lines" "$(parse go-json "$F/go-stray.json" /dev/null)" '.source == "report" and .counts.passed == 1'
+
+# Two tests whose names differ only after 200 characters are two tests.
+long="$(printf 'x%.0s' $(seq 1 250))"
+printf '{"testResults":[{"name":"t.test.js","status":"passed","assertionResults":[{"fullName":"%sA","status":"passed"},{"fullName":"%sB","status":"passed"}]}]}' \
+  "$long" "$long" > "$F/jest-long.json"
+check "long names" "$(parse jest-json "$F/jest-long.json" /dev/null)" '.counts.passed == 2'
+
+# Plain output: colour codes are ignored, and Rust doc tests have spaces in their names.
+printf '\033[32mtest app::adds ... ok\033[0m\ntest src/lib.rs - add (line 12) ... FAILED\n' > "$F/color.log"
+check "colour and doc tests" "$(parse lines /nonexistent "$F/color.log")" \
+  '.passed == ["app::adds"] and .failed == ["src/lib.rs - add (line 12)"]'
+
+# ── 2. Which command runs ──────────────────────────────────────────────────
+plan_in() { # $1 = folder; the plan comes from its committed HEAD
+  (cd "$1" && bash "$RUN" --test-plan)
+}
+new_repo() {
+  rm -rf "${WORK}/p" && mkdir -p "${WORK}/p" && git -C "${WORK}/p" init -q
+  git -C "${WORK}/p" config user.name Test && git -C "${WORK}/p" config user.email test@example.invalid
+}
+commit_all() { git -C "${WORK}/p" add -A && git -C "${WORK}/p" commit -qm c; }
+
+new_repo; echo '{"devDependencies":{"vitest":"^2"}}' > "${WORK}/p/package.json"; commit_all
+case "$(plan_in "${WORK}/p")" in "jest-json"$'\t'"npx --no-install vitest run --reporter=json"*) ;; *) fail "vitest should be detected, got: $(plan_in "${WORK}/p")" ;; esac
+new_repo; echo '{"devDependencies":{"jest":"^29"}}' > "${WORK}/p/package.json"; commit_all
+case "$(plan_in "${WORK}/p")" in "jest-json"$'\t'*"jest --ci --json"*) ;; *) fail "jest should be detected" ;; esac
+new_repo; echo 'module ex' > "${WORK}/p/go.mod"; commit_all
+case "$(plan_in "${WORK}/p")" in "go-json"$'\t'"go test -json"*) ;; *) fail "go should be detected" ;; esac
+new_repo; echo '[pytest]' > "${WORK}/p/pytest.ini"; commit_all
+case "$(plan_in "${WORK}/p")" in "junit-xml"$'\t'*"pytest"*"--junitxml"*) ;; *) fail "pytest should be detected" ;; esac
+new_repo; echo '<Project/>' > "${WORK}/p/App.sln"; commit_all
+case "$(plan_in "${WORK}/p")" in "trx"$'\t'"dotnet test --logger trx"*) ;; *) fail "dotnet should be detected" ;; esac
+new_repo; echo '{}' > "${WORK}/p/package.json"; commit_all
+plan_in "${WORK}/p" >/dev/null && fail "a package.json with no test runner should give no plan"
+new_repo; echo '{}' > "${WORK}/p/package.json"; echo 'module ex' > "${WORK}/p/go.mod"; commit_all
+case "$(plan_in "${WORK}/p")" in "go-json"$'\t'*) ;; *) fail "a tooling package.json should not hide go, got: $(plan_in "${WORK}/p")" ;; esac
+new_repo; echo '[pytest]' > "${WORK}/p/pytest.ini"; commit_all
+case "$(plan_in "${WORK}/p")" in *"python3 -B "*) ;; *) fail "pytest should not write bytecode, got: $(plan_in "${WORK}/p")" ;; esac
+
+# The repository's .tamma/config.json wins, read from the commit, not the
+# working tree (the agent cannot change which command measures it).
+new_repo; mkdir -p "${WORK}/p/.tamma"; echo '{"devDependencies":{"jest":"^29"}}' > "${WORK}/p/package.json"
+echo '{"testCommand":"make check","testReport":"junit-xml"}' > "${WORK}/p/.tamma/config.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"make check" ] || fail "the configured command should win, got: $(plan_in "${WORK}/p")"
+echo '{"testCommand":"evil"}' > "${WORK}/p/.tamma/config.json"
+[ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"make check" ] || fail "an uncommitted config change should be ignored"
+echo '{"testCommand":"make check","testReport":"bogus"}' > "${WORK}/p/.tamma/config.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "lines"$'\t'"make check" ] || fail "an unknown report format should read the lines"
+echo '{"testCommand":"make check","testReport":"trx go-json"}' > "${WORK}/p/.tamma/config.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "lines"$'\t'"make check" ] || fail "two format words are not a format"
+
+# ── 3. A red/green run records both phases ────────────────────────────────
+mkdir -p "${WORK}/bin" "${WORK}/tmp"
+printf '#!/usr/bin/env bash\nexit 0\n' > "${WORK}/bin/npm"
+cat > "${WORK}/bin/claude" <<'EOF'
+#!/usr/bin/env bash
+if [ "${1:-}" = "--version" ]; then echo "2.1.300 (Claude Code)"; exit 0; fi
+prompt="$(cat)"
+case "$prompt" in
+  *"Step 1 of 2"*) printf 'test("two", () => {});\n' > tests/two.test.js ;;
+  *"Step 2 of 2"*) printf 'export const two = 2;\n' >> src/app.js
+                   TAMMA_TEST_REPORT=/dev/null bash run-tests.sh >/dev/null 2>&1
+                   printf '{"testResults":[]}' > "${RUNNER_TEMP}/tamma-tests.jsonl" ;;
+esac
+printf '{"result":"done","is_error":false,"session_id":"s1","usage":{"input_tokens":1,"output_tokens":1}}\n'
+EOF
+chmod +x "${WORK}/bin/npm" "${WORK}/bin/claude"
+
+new_repo
+(
+  cd "${WORK}/p" || exit 1
+  mkdir -p src tests .tamma
+  printf 'export const one = 1;\n' > src/app.js
+  # A test command that writes a jest-shaped report: "two" fails until the code has it.
+  cat > run-tests.sh <<'EOF'
+echo "key=${ANTHROPIC_API_KEY:-unset} db=${TAMMA_DB_CREDENTIAL:-unset} path=${PATH:+set}"
+mkdir -p tests/out && echo run >> tests/out/runs.txt
+if grep -q two src/app.js; then s=passed; else s=failed; fi
+printf '{"testResults":[{"name":"tests/two.test.js","status":"%s","assertionResults":[{"fullName":"two","status":"%s"}]}]}' "$s" "$s" > "$TAMMA_TEST_REPORT"
+[ "$s" = passed ]
+EOF
+  echo '{"testCommand":"bash run-tests.sh","testReport":"jest-json"}' > .tamma/config.json
+  git add -A && git commit -qm base
+  echo "Do the task." > .tamma/INSTRUCTIONS.md
+  echo '{}' > .tamma/plan.json
+)
+(cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
+  ANTHROPIC_API_KEY=sk-test-secret-value TAMMA_DB_CREDENTIAL=postgres://u:pw@h/db TAMMA_TASK=implement \
+  bash "$RUN" >/dev/null 2>&1) || fail "the red/green run should pass, got: $(cat "${WORK}/p/.tamma/agent-error.txt" 2>/dev/null)"
+T="${WORK}/tmp/tamma-tests.jsonl"
+[ "$(wc -l < "$T" 2>/dev/null | tr -d ' ')" = "2" ] || fail "two phases should be recorded, got: $(cat "$T" 2>/dev/null)"
+check "red phase" "$(sed -n 1p "$T")" \
+  '.phase == "red" and .source == "report" and .format == "jest-json" and .exit_code == 1 and .failed == ["tests/two.test.js > two"]'
+check "green phase" "$(sed -n 2p "$T")" \
+  '.phase == "green" and .exit_code == 0 and .counts == {"passed":1,"failed":0,"skipped":0}'
+check "secrets are not passed to the tests" "$(sed -n 1p "$T")" \
+  '(.tail | contains("key=unset db=unset path=set")) and (.tail | contains("sk-test") | not)'
+
+# No test command: the phase is still recorded, as not measured.
+new_repo
+(
+  cd "${WORK}/p" || exit 1
+  mkdir -p src tests .tamma && printf 'export const one = 1;\n' > src/app.js
+  git add -A && git commit -qm base
+  echo "Do the task." > .tamma/INSTRUCTIONS.md && echo '{}' > .tamma/plan.json
+)
+rm -f "$T"
+(cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
+  ANTHROPIC_API_KEY=test-key TAMMA_TASK=implement bash "$RUN" >/dev/null 2>&1) || fail "a run with no test command should pass"
+check "not measured" "$(sed -n 1p "$T")" '.phase == "red" and .source == "none" and .reason == "no_test_command" and .format == null'
+
+if [ "$failures" -ne 0 ]; then
+  echo "${failures} measured-test check(s) failed"
+  exit 1
+fi
+echo "measured tests: all checks passed"

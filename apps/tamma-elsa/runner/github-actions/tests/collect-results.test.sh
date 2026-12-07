@@ -118,6 +118,50 @@ chmod +x "${WORK}/bin-noawk/awk"
 [ "$("$REAL_JQ" -r '.success' "$RESULT")" = "true" ] || fail "a failing awk must not break the result"
 rm -f "$PHASES"
 
+# tests: run-claude-code.sh's measured phases pass through in a fixed shape;
+# unknown phases and extra keys are dropped, names are capped, and the output
+# tail is redacted with every other string. Unreadable input is null.
+TESTS="${WORK}/tamma-tests.jsonl"
+TESTS_MARKER="TESTS-TAIL-MARKER-2d71"
+long_names="$("$REAL_JQ" -cn '[range(0; 150) | "t\(.)"]')"
+{
+  printf '{"phase":"red","source":"report","reason":"parser_failed","format":"jest-json","exit_code":1,"timed_out":false,"counts":{"passed":0,"failed":1,"skipped":0},"passed":[],"failed":["a > b"],"skipped":[],"tail":"key=sk-collect-secret-123 %s","extra":"dropped"}\n' "$TESTS_MARKER"
+  printf '{"phase":"green","source":"made-up","reason":"rm -rf","format":"rm -rf","exit_code":0,"counts":{"passed":-3,"failed":1.5},"passed":%s,"failed":[1,"x"],"tail":7}\n' "$long_names"
+  printf '{"phase":"other","source":"report"}\n'
+  printf '{"phase":"baseline","source":"report","counts":"bad"}\n'
+} > "$TESTS"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TESTS_FILE="$TESTS" \
+  ANTHROPIC_API_KEY=sk-collect-secret-123 TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) \
+  || fail "collect-results.sh exited non-zero (tests)"
+# shellcheck disable=SC2016  # a jq program: $m is jq's
+"$REAL_JQ" -e --arg m "$TESTS_MARKER" '.tests | length == 3 and .[0].phase == "red" and .[0].failed == ["a > b"] and (.[0] | has("extra") | not)
+    and .[0].tail == "key=[redacted] \($m)" and .[0].reason == null
+    and .[2].phase == "baseline" and .[2].counts == {"passed":0,"failed":0,"skipped":0}' "$RESULT" >/dev/null \
+  || fail "the red phase should pass through, redacted: $("$REAL_JQ" -c '.tests[0]' "$RESULT")"
+"$REAL_JQ" -e '.tests[1] | .source == "none" and .reason == null and .format == null and .counts == {"passed":0,"failed":0,"skipped":0}
+    and (.passed | length) == 100 and .failed == ["x"] and .skipped == [] and .tail == ""' "$RESULT" >/dev/null \
+  || fail "a malformed phase should be normalised: $("$REAL_JQ" -c '.tests[1]' "$RESULT")"
+# When redaction cannot run, the measured tests (raw test output) are not sent.
+mkdir -p "${WORK}/bin-noredact"
+cat > "${WORK}/bin-noredact/jq" <<EOF
+#!/usr/bin/env bash
+for a in "\$@"; do case "\$a" in *"def redact"*) exit 5 ;; esac; done
+exec '${REAL_JQ}' "\$@"
+EOF
+chmod +x "${WORK}/bin-noredact/jq"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin-noredact:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TESTS_FILE="$TESTS" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (no redaction)"
+[ "$("$REAL_JQ" -r '.tests' "$RESULT")" = "null" ] || fail "tests must be dropped when redaction cannot run"
+printf 'not json\n' > "$TESTS"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TESTS_FILE="$TESTS" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (bad tests)"
+[ "$("$REAL_JQ" -r '.tests' "$RESULT")" = "null" ] || fail "unreadable tests must be null"
+[ "$("$REAL_JQ" -r '.success' "$RESULT")" = "true" ] || fail "unreadable tests must not break the result"
+rm -f "$TESTS"
+(cd "${WORK}/run" && env -u GH_TOKEN -u RUNNER_TEMP PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (no tests)"
+[ "$("$REAL_JQ" -r '.tests' "$RESULT")" = "null" ] || fail "no measured tests must be null"
+
 # agent_model: the model run-claude-code.sh recorded; null when absent or not a
 # model id, so the field can carry no other text.
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" \
@@ -134,7 +178,7 @@ printf 'opus", "success": true\n' > "${TAMMA_DIR}/agent-model"
 rm -f "${TAMMA_DIR}/agent-model"
 
 # No agent output in any jq argv, and no text passed with --arg.
-for marker in "$LOG_MARKER" "$ERROR_MARKER" "$REPORT_MARKER" "$SESSION_MARKER"; do
+for marker in "$LOG_MARKER" "$ERROR_MARKER" "$REPORT_MARKER" "$SESSION_MARKER" "$TESTS_MARKER"; do
   grep -qF -- "$marker" "$ARGV_LOG" && fail "${marker} appeared in jq's argv"
 done
 grep -qxF -- "--arg" "$ARGV_LOG" && fail "a value was passed to jq with --arg"

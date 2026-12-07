@@ -34,5 +34,16 @@
     { "phase": "agent", "ms": 384100 },
     { "phase": "push", "ms": 3900 },
     { "phase": "collect", "ms": 1200 }
+  ],
+  "tests": [
+    { "phase": "red", "source": "report", "reason": null, "format": "jest-json", "exit_code": 1, "timed_out": false,
+      "counts": { "passed": 11, "failed": 1, "skipped": 0 },
+      "passed": ["src/auth/session.test.ts > session expires"],
+      "failed": ["src/auth/login.test.ts > login rejects a wrong password"],
+      "skipped": [], "tail": "Tests: 1 failed, 11 passed, 12 total" },
+    { "phase": "green", "source": "report", "reason": null, "format": "jest-json", "exit_code": 0, "timed_out": false,
+      "counts": { "passed": 12, "failed": 0, "skipped": 0 },
+      "passed": ["src/auth/login.test.ts > login rejects a wrong password", "src/auth/session.test.ts > session expires"],
+      "failed": [], "skipped": [], "tail": "Tests: 12 passed, 12 total" }
   ]
 }

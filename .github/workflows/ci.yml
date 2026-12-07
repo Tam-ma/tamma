@@ -91,6 +91,9 @@ jobs:
       - name: Test the runner red, then green
         run: bash apps/tamma-elsa/runner/github-actions/tests/red-tests.test.sh
 
+      - name: Test the runner measured tests
+        run: bash apps/tamma-elsa/runner/github-actions/tests/test-reports.test.sh
+
       - name: Lint GitHub Actions workflows
         # actionlint also shellchecks the `run:` blocks embedded in the workflow
         # files, which plain shellcheck cannot see.

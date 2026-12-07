@@ -88,7 +88,8 @@ public static class AgentResultArtifactParser
                 Hygiene: ReadHygiene(root),
                 FailureKind: AgentFailureKinds.Normalize(ReadString(root, "failure_kind")),
                 Phases: ReadPhases(root),
-                AgentModel: ReadModelId(root, "agent_model"));
+                AgentModel: ReadModelId(root, "agent_model"),
+                Tests: ReadTests(root));
         }
         catch (JsonException)
         {
@@ -113,6 +114,66 @@ public static class AgentResultArtifactParser
     {
         var value = ReadString(root, name);
         return value is not null && ModelIds.IsModelId(value) ? value : null;
+    }
+
+    /// <summary>
+    /// The <c>tests</c> list: each entry with a known phase, in the known shape. Unknown
+    /// words become <c>none</c> / null, counts that are not whole and non-negative become 0,
+    /// names are capped and the output tail is cut to its end; names and tail have
+    /// credential shapes removed. Null when absent or when no entry has a known phase.
+    /// </summary>
+    internal static IReadOnlyList<AgentTestMeasurement>? ReadTests(JsonElement root)
+    {
+        if (!root.TryGetProperty("tests", out var ts) || ts.ValueKind != JsonValueKind.Array) return null;
+        var tests = new List<AgentTestMeasurement>();
+        foreach (var t in ts.EnumerateArray())
+        {
+            if (tests.Count >= AgentTestMeasurement.MaxPhases) break;
+            if (t.ValueKind != JsonValueKind.Object) continue;
+            var phase = ReadString(t, "phase");
+            if (phase is null || !AgentTestMeasurement.Phases.Contains(phase)) continue;
+            var source = ReadString(t, "source");
+            var format = ReadString(t, "format");
+            var counts = t.TryGetProperty("counts", out var c) && c.ValueKind == JsonValueKind.Object ? c : default;
+            // Redacted before it is cut, so a cut cannot split a credential out of its shape.
+            var tail = Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(ReadString(t, "tail") ?? "") ?? "";
+            if (tail.Length > AgentTestMeasurement.MaxTailChars)
+            {
+                var start = tail.Length - AgentTestMeasurement.MaxTailChars;
+                if (char.IsLowSurrogate(tail[start])) start++;
+                tail = tail[start..];
+            }
+            source = source is not null && AgentTestMeasurement.Sources.Contains(source) ? source : "none";
+            tests.Add(new AgentTestMeasurement(
+                phase,
+                source,
+                format is not null && AgentTestMeasurement.Formats.Contains(format) ? format : null,
+                t.TryGetProperty("exit_code", out var e) && e.ValueKind == JsonValueKind.Number && e.TryGetInt32(out var code) ? code : null,
+                t.TryGetProperty("timed_out", out var to) && to.ValueKind == JsonValueKind.True,
+                Count(counts, "passed"), Count(counts, "failed"), Count(counts, "skipped"),
+                Names(t, "passed"), Names(t, "failed"), Names(t, "skipped"),
+                tail,
+                source == "none" && ReadString(t, "reason") is { } reason && AgentTestMeasurement.NoneReasons.Contains(reason) ? reason : null));
+        }
+        return tests.Count == 0 ? null : tests;
+
+        static int Count(JsonElement counts, string name)
+            => counts.ValueKind == JsonValueKind.Object && counts.TryGetProperty(name, out var n)
+                && n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out var v) && v >= 0 ? v : 0;
+
+        static IReadOnlyList<string> Names(JsonElement t, string name)
+        {
+            var names = new List<string>();
+            if (!t.TryGetProperty(name, out var a) || a.ValueKind != JsonValueKind.Array) return names;
+            foreach (var n in a.EnumerateArray())
+            {
+                if (names.Count >= AgentTestMeasurement.MaxNames) break;
+                if (n.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(n.GetString())) continue;
+                names.Add(Clamp(Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(n.GetString()),
+                    AgentTestMeasurement.MaxNameChars)!);
+            }
+            return names;
+        }
     }
 
     /// <summary>
@@ -200,11 +261,14 @@ public static class AgentResultArtifactParser
             SecretCount: Math.Max(0, secrets));
     }
 
+    /// <summary>At most <paramref name="maxChars"/> characters, never ending in half of a surrogate pair.</summary>
     public static string? Clamp(string? value, int maxChars)
     {
         if (value is null) return null;
         if (value.Length <= maxChars) return value;
-        return value.Substring(0, maxChars);
+        var cut = maxChars;
+        if (cut > 0 && char.IsHighSurrogate(value[cut - 1])) cut--;
+        return value.Substring(0, cut);
     }
 
     private static string? ReadString(JsonElement el, string name) =>

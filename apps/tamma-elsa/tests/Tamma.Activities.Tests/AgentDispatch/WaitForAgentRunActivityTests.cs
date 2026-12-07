@@ -293,6 +293,45 @@ public class WaitForAgentRunActivityTests
         Output(result, "agentModel").Should().Be("claude-opus-5-5");
     }
 
+    [Test]
+    public async Task EachMeasuredTestPhase_IsRecordedAsAnEvent_WithTheRunsTags()
+    {
+        _collector.Setup(c => c.CollectAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<AgentMonitorResult>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AgentExecutionRequest r, AgentMonitorResult m, CancellationToken _) => Collected(r, m) with
+            {
+                Tests = new[]
+                {
+                    new AgentTestMeasurement("red", "report", "jest-json", 1, false, 2, 1, 0,
+                        new[] { "a > old" , "a > other" }, new[] { "a > new" }, Array.Empty<string>(), "1 failed"),
+                    new AgentTestMeasurement("green", "none", null, 0, false, 0, 0, 0,
+                        Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), "", "parser_unavailable"),
+                },
+            });
+        await using var sp = BuildProvider("github_actions");
+        var (suspended, wf) = await RunAsync(sp);
+
+        await ResumeAsync(sp, wf, suspended.WorkflowState, ResultBookmarkId(suspended), Completion(401, "success"));
+
+        var events = _capture.Bodies
+            .SelectMany(b => JsonDocument.Parse(b).RootElement.GetProperty("events").EnumerateArray())
+            .Where(e => e.GetProperty("eventType").GetString() == AgentRunTestEventTypes.Measured)
+            .ToList();
+        events.Should().HaveCount(2);
+        var red = events[0].GetProperty("data");
+        red.GetProperty("phase").GetString().Should().Be("red");
+        red.GetProperty("source").GetString().Should().Be("report");
+        red.GetProperty("format").GetString().Should().Be("jest-json");
+        red.GetProperty("exitCode").GetInt32().Should().Be(1);
+        red.GetProperty("failedCount").GetInt32().Should().Be(1);
+        red.GetProperty("failed").EnumerateArray().Select(x => x.GetString()).Should().Equal("a > new");
+        red.GetProperty("workflowRunId").GetInt64().Should().Be(401);
+        red.GetProperty("tail").GetString().Should().Be("1 failed");
+        events[1].GetProperty("data").GetProperty("phase").GetString().Should().Be("green");
+        events[1].GetProperty("data").GetProperty("reason").GetString().Should().Be("parser_unavailable");
+        events[0].GetProperty("status").GetString().Should().Be("success");
+        events[0].GetProperty("tags").GetProperty("correlationId").GetString().Should().NotBeNullOrEmpty();
+    }
+
     // ── Provider limit: wait, then re-dispatch from the pushed work ──────
 
     private void CollectFailureKindOnFailure(string failureKind)

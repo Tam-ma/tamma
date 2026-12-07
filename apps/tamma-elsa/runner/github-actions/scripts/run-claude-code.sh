@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.13.0
+# tamma-runner-version: 1.14.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -131,6 +131,290 @@ runs_red_then_green() {
   action="$(jq -r '.tammaAction // "implement-feature"' "${TAMMA_DIR}/plan.json" 2>/dev/null || echo implement-feature)"
   [ "$action" = "implement-feature" ]
 }
+
+# ── Measured tests (port of tamma-desktop #553/#574) ───────────────────────
+# After red and after green the runner runs the project's tests itself and reads
+# which tests ran, passed, failed and were skipped from the test runner's own
+# machine-readable report (jest/vitest JSON, pytest JUnit XML, dotnet TRX,
+# `go test -json`, libtest JSON from cargo-nextest). No reader of test sources.
+# Reading the plain output is a recorded fallback (source "lines") for a
+# runner with no report. Each phase is one JSON line in TESTS_FILE, which
+# collect-results.sh passes on as result.json "tests". The agent can write the
+# runner temp folder and its code runs inside the tests, so the measurement is
+# evidence for the engine, never a trusted verdict.
+TEST_TIMEOUT_SECONDS="${TAMMA_TEST_TIMEOUT_SECONDS:-900}"
+case "$TEST_TIMEOUT_SECONDS" in (''|*[!0-9]*) TEST_TIMEOUT_SECONDS=900 ;; esac
+[ "$TEST_TIMEOUT_SECONDS" -gt 0 ] 2>/dev/null || TEST_TIMEOUT_SECONDS=900
+MAX_TEST_NAMES=100
+MAX_TEST_TAIL_CHARS=2000
+TESTS_FILE="${TAMMA_TESTS_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-tests.jsonl}}"
+TEST_LINES=""
+
+# Measure phase $1 and rewrite TESTS_FILE from memory (so a file the agent
+# wrote during a turn is replaced). $2 = the commit whose config is read.
+record_tests() {
+  [ -n "$TESTS_FILE" ] || return 0
+  local line
+  line="$(measure_tests "$1" "$2")" || line=""
+  [ -z "$line" ] || TEST_LINES="${TEST_LINES}${line}"$'\n'
+  { rm -rf "$TESTS_FILE" && printf '%s' "$TEST_LINES" > "$TESTS_FILE"; } 2>/dev/null || true
+}
+
+# The test command and its report format, as "<format>\t<command>". The command
+# writes its report to $TAMMA_TEST_REPORT (a file; a folder for trx).
+# $1 = the commit whose .tamma/config.json is read (the run's start, so the
+# agent cannot change it): "testCommand" plus "testReport" (jest-json,
+# junit-xml, trx, go-json, libtest-json or lines; "lines" when absent or
+# unknown). Otherwise the project type is detected.
+test_plan() {
+  local config cmd fmt
+  config="$(git show "${1}:${TAMMA_DIR}/config.json" 2>/dev/null || true)"
+  cmd="$(printf '%s' "$config" | jq -r '.testCommand // empty | strings' 2>/dev/null || true)"
+  if [ -n "$cmd" ]; then
+    fmt="$(printf '%s' "$config" | jq -r '.testReport // "lines" | strings' 2>/dev/null || echo lines)"
+    case "$fmt" in jest-json|junit-xml|trx|go-json|libtest-json|lines) ;; *) fmt=lines ;; esac
+    case "$cmd" in *$'\n'*|*$'\t'*) return 1 ;; esac
+    printf '%s\t%s\n' "$fmt" "$cmd"
+    return 0
+  fi
+  # shellcheck disable=SC2016  # $TAMMA_TEST_REPORT expands when the command runs
+  # A package.json without vitest or jest (tooling only) does not stop the
+  # other checks.
+  if [ -f package.json ] && jq -e '(.devDependencies.vitest // .dependencies.vitest) != null' package.json >/dev/null 2>&1; then
+    printf 'jest-json\t%s\n' 'npx --no-install vitest run --reporter=json --outputFile="$TAMMA_TEST_REPORT"'
+  elif [ -f package.json ] && jq -e '(.devDependencies.jest // .dependencies.jest) != null' package.json >/dev/null 2>&1; then
+    printf 'jest-json\t%s\n' 'npx --no-install jest --ci --json --outputFile="$TAMMA_TEST_REPORT"'
+  elif [ -f go.mod ]; then
+    printf 'go-json\t%s\n' 'go test -json ./... > "$TAMMA_TEST_REPORT"'
+  elif [ -f Cargo.toml ]; then
+    if cargo nextest --version >/dev/null 2>&1; then
+      printf 'libtest-json\t%s\n' 'NEXTEST_EXPERIMENTAL_LIBTEST_JSON=1 cargo nextest run --no-fail-fast --message-format libtest-json > "$TAMMA_TEST_REPORT"'
+    else
+      printf 'lines\t%s\n' 'cargo test --no-fail-fast'
+    fi
+  elif [ -f pytest.ini ] || [ -f conftest.py ] || grep -qs pytest pyproject.toml setup.cfg tox.ini; then
+    printf 'junit-xml\t%s\n' 'python3 -B -m pytest -q -p no:cacheprovider --junitxml="$TAMMA_TEST_REPORT"'
+  elif compgen -G '*.sln' >/dev/null || compgen -G '*.slnx' >/dev/null || compgen -G '*.csproj' >/dev/null; then
+    printf 'trx\t%s\n' 'dotnet test --logger trx --results-directory "$TAMMA_TEST_REPORT"'
+  else
+    return 1
+  fi
+}
+
+# Which tests passed, failed and were skipped, as one JSON object:
+# {"source":"report"|"lines"|"none","reason":null|<why none>,"counts":{...},"passed":[...],"failed":[...],"skipped":[...]}.
+# A "none" phase says why (no_test_command, parser_unavailable, parser_failed,
+# nothing_readable) and never counts as a pass.
+# $1 = format, $2 = the report (file or trx folder), $3 = the command's output.
+# A report that is missing or unreadable falls back to the output's lines.
+parse_test_report() {
+  command -v python3 >/dev/null 2>&1 || { printf '{"source":"none","reason":"parser_unavailable","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'; return 0; }
+  python3 -I - "$1" "$2" "$3" "$MAX_TEST_NAMES" <<'PY'
+import glob, json, os, re, sys
+import xml.etree.ElementTree as ET
+
+fmt, report, log, cap = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+# Each test's last result, by its full name (a retried test counts once).
+results = {}
+
+def add(kind, name):
+    if not name:
+        return
+    name = " ".join(str(name).split())
+    if name:
+        results.pop(name, None)
+        results[name] = kind
+
+def local(tag):
+    return tag.rsplit("}", 1)[-1]
+
+def rel(path):
+    try:
+        return os.path.relpath(path) if os.path.isabs(path) else path
+    except ValueError:
+        return path
+
+def objects(path):
+    for line in open(path, encoding="utf-8", errors="replace"):
+        try:
+            e = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(e, dict):
+            yield e
+
+def jest(path):
+    data = json.load(open(path, encoding="utf-8", errors="replace"))
+    for suite in data.get("testResults") or []:
+        file = rel(suite.get("name") or suite.get("testFilePath") or "")
+        results_ = suite.get("assertionResults") or suite.get("testResults") or []
+        for a in results_:
+            name = "%s > %s" % (file, a.get("fullName") or a.get("title") or "")
+            status = a.get("status")
+            add("passed" if status == "passed" else "failed" if status == "failed" else "skipped", name)
+        # A file that failed outside its tests (it did not load, or a hook
+        # failed) counts as one failed test named by the file.
+        if suite.get("status") == "failed" and not any(a.get("status") == "failed" for a in results_):
+            add("failed", file)
+
+def junit(path):
+    for case in ET.parse(path).getroot().iter():
+        if local(case.tag) != "testcase":
+            continue
+        name = "::".join(x for x in (case.get("classname"), case.get("name")) if x)
+        kids = {local(k.tag) for k in case}
+        if kids & {"failure", "error"}: add("failed", name)
+        elif "skipped" in kids: add("skipped", name)
+        else: add("passed", name)
+
+TRX_FAILED = ("failed", "error", "timeout", "aborted", "notrunnable", "passedbutrunaborted", "disconnected")
+
+def trx(folder):
+    files = sorted(glob.glob(os.path.join(folder, "**", "*.trx"), recursive=True)) if os.path.isdir(folder) else [folder]
+    if not files:
+        raise FileNotFoundError(folder)
+    for f in files:
+        for r in ET.parse(f).getroot().iter():
+            if local(r.tag) != "UnitTestResult":
+                continue
+            # A data-driven test wraps its rows: the rows are counted, not the wrapper.
+            if any(local(k.tag) == "InnerResults" for k in r):
+                continue
+            outcome = (r.get("outcome") or "").lower()
+            name = r.get("testName")
+            add("passed" if outcome == "passed" else "failed" if outcome in TRX_FAILED else "skipped", name)
+
+def go(path):
+    packages, failed_pkgs = {}, set()
+    for e in objects(path):
+        action, test, pkg = e.get("Action"), e.get("Test"), e.get("Package") or ""
+        if action not in ("pass", "fail", "skip"):
+            continue
+        if test:
+            add({"pass": "passed", "fail": "failed", "skip": "skipped"}[action], "%s.%s" % (pkg, test))
+            if action == "fail":
+                failed_pkgs.add(pkg)
+        else:
+            packages[pkg] = action
+    # A package that fails with no failed test (a build failure) counts as one failed test.
+    for pkg, action in packages.items():
+        if action == "fail" and pkg not in failed_pkgs:
+            add("failed", pkg)
+
+def libtest(path):
+    for e in objects(path):
+        if e.get("type") != "test":
+            continue
+        kind = {"ok": "passed", "failed": "failed", "ignored": "skipped"}.get(e.get("event"))
+        if kind:
+            add(kind, e.get("name"))
+
+COLOUR = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+LINES = [
+    (re.compile(r"^test (.+?) \.\.\. (ok|FAILED|ignored)\b"), 1, 2, {"ok": "passed", "FAILED": "failed", "ignored": "skipped"}),
+    (re.compile(r"^\s*--- (PASS|FAIL|SKIP): (\S+)"), 2, 1, {"PASS": "passed", "FAIL": "failed", "SKIP": "skipped"}),
+    (re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED) (\S+)"), 2, 1, {"PASSED": "passed", "FAILED": "failed", "ERROR": "failed", "SKIPPED": "skipped"}),
+]
+
+def lines(path):
+    for line in open(path, encoding="utf-8", errors="replace"):
+        line = COLOUR.sub("", line)
+        for rx, name_group, word_group, kinds in LINES:
+            m = rx.match(line)
+            if m:
+                add(kinds[m.group(word_group)], m.group(name_group))
+                break
+
+source = "report"
+try:
+    if fmt == "lines":
+        raise ValueError("no report")
+    {"jest-json": jest, "junit-xml": junit, "trx": trx, "go-json": go, "libtest-json": libtest}[fmt](report)
+    if not results:
+        raise ValueError("empty report")
+except Exception:
+    results.clear()
+    source = "lines"
+    try:
+        lines(log)
+    except OSError:
+        pass
+    if not results:
+        source = "none"
+
+# Counted by full name; the lists hold at most `cap` names of 200 characters.
+def names(kind):
+    return list(dict.fromkeys(n[:200] for n, k in results.items() if k == kind))[:cap]
+
+counts = {kind: sum(1 for k in results.values() if k == kind) for kind in ("passed", "failed", "skipped")}
+print(json.dumps({
+    "source": source,
+    "reason": "nothing_readable" if source == "none" else None,
+    "counts": counts,
+    "passed": names("passed"), "failed": names("failed"), "skipped": names("skipped"),
+}))
+PY
+}
+
+# Run the project's tests and print one JSON line for phase $1.
+# $2 = the commit whose config is read. Secrets are not passed to the tests:
+# every variable whose name says it is a secret is removed (the same rule as
+# the result's redaction). Best effort: a measurement never fails the run.
+measure_tests() {
+  local phase="$1" plan fmt cmd out log tailf scrub=() name code=0 timed_out=false parsed
+  if ! plan="$(test_plan "$2")"; then
+    echo "Tests (${phase}): no test command found or configured; not measured." >> "$LOG"
+    jq -cn --arg phase "$phase" '{phase: $phase, source: "none", reason: "no_test_command", format: null, exit_code: null, timed_out: false,
+      counts: {passed: 0, failed: 0, skipped: 0}, passed: [], failed: [], skipped: [], tail: "No test command found or configured."}'
+
+    return 0
+  fi
+  fmt="${plan%%$'\t'*}"
+  cmd="${plan#*$'\t'}"
+  out="${AGENT_HOME}/tests-${phase}.report"
+  log="${AGENT_HOME}/tests-${phase}.log"
+  tailf="${AGENT_HOME}/tests-${phase}.tail"
+  rm -rf "$out" "$log" "$tailf"
+  [ "$fmt" != trx ] || mkdir -p "$out"
+  while IFS= read -r name; do
+    case "$(printf '%s' "$name" | tr '[:lower:]' '[:upper:]')" in
+      *KEY*|*TOKEN*|*SECRET*|*PASSWORD*|*PASSWD*|*CREDENTIAL*) scrub+=(-u "$name") ;;
+    esac
+  done < <(compgen -e)
+  echo "Tests (${phase}): running the project's tests (${fmt})." >> "$LOG"
+  set +e
+  # A test run that ignores the stop signal is killed 10 seconds later.
+  if command -v timeout >/dev/null 2>&1; then
+    env ${scrub[@]+"${scrub[@]}"} TAMMA_TEST_REPORT="$out" timeout -k 10 "$TEST_TIMEOUT_SECONDS" bash -c -- "$cmd" > "$log" 2>&1 < /dev/null
+    code=$?
+    case "$code" in 124|137) timed_out=true ;; esac
+  else
+    env ${scrub[@]+"${scrub[@]}"} TAMMA_TEST_REPORT="$out" bash -c -- "$cmd" > "$log" 2>&1 < /dev/null
+    code=$?
+  fi
+  set -e
+  tail -c "$MAX_TEST_TAIL_CHARS" "$log" > "$tailf" 2>/dev/null || : > "$tailf"
+  parsed="$(parse_test_report "$fmt" "$out" "$log" 2>/dev/null)" || parsed=""
+  printf '%s' "$parsed" | jq -e 'type == "object"' >/dev/null 2>&1 \
+    || parsed='{"source":"none","reason":"parser_failed","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'
+  printf '%s' "$parsed" | jq -c --arg phase "$phase" --arg format "$fmt" --argjson code "$code" \
+      --argjson timed_out "$timed_out" --rawfile tail "$tailf" \
+      '{phase: $phase, source, reason, format: $format, exit_code: $code, timed_out: $timed_out, counts, passed, failed, skipped, tail: $tail}' \
+    || true
+  echo "Tests (${phase}): $(printf '%s' "$parsed" | jq -r '"\(.counts.passed) passed, \(.counts.failed) failed, \(.counts.skipped) skipped (\(.source))"' 2>/dev/null)." >> "$LOG"
+}
+
+# Test seams (tests/test-reports.test.sh):
+#   run-claude-code.sh --test-plan                         (in a checkout: "<format>\t<command>" from HEAD)
+#   run-claude-code.sh --parse-tests <format> <report> <output>
+if [ "${1:-}" = "--test-plan" ]; then
+  test_plan HEAD
+  exit $?
+fi
+if [ "${1:-}" = "--parse-tests" ]; then
+  parse_test_report "${2:-}" "${3:-}" "${4:-}"
+  exit 0
+fi
 
 # ── Review verdict ─────────────────────────────────────────────────────────
 # ONE contract, shared with the senior_developer/code-review prompt and the
@@ -541,6 +825,7 @@ stop_if_turn_failed() {
 
 if runs_red_then_green; then
   RED_START="$(git rev-parse HEAD 2>/dev/null)" || fail 70 "The runner cannot read HEAD, so it cannot tell which tests red writes."
+  [ -z "$TESTS_FILE" ] || rm -f "$TESTS_FILE" 2>/dev/null || true
   RED_PROMPT="${AGENT_HOME}/red.md"
   {
     cat "${TAMMA_DIR}/INSTRUCTIONS.md"
@@ -556,12 +841,15 @@ if runs_red_then_green; then
   stop_if_turn_failed
   RED_SESSION="$(jq -r '.session_id // empty' "$OUTPUT_JSON" 2>/dev/null || true)"
 
+  # Red's tests are listed and hashed before the tests run, so files a test
+  # run writes are not taken for red's tests.
   RED_FILES="${AGENT_HOME}/red-files"
   red_changed_tests "$RED_START" > "$RED_FILES" \
     || fail 70 "The runner could not list the test files red wrote (or one has a line break in its name), so it cannot protect them."
   RED_TESTS="$(red_test_hashes < "$RED_FILES")"
   RED_LIST="$(tr '\0' '\n' < "$RED_FILES" | sed 's/^/- /')"
   echo "Red wrote $(tr -cd '\0' < "$RED_FILES" | wc -c | tr -d ' ') test file(s); green may not change them." >> "$LOG"
+  record_tests red "$RED_START"
 
   GREEN_PROMPT="${AGENT_HOME}/green.md"
   {
@@ -591,6 +879,7 @@ if runs_red_then_green; then
     [ -z "$RED_EDITED" ] || fail 70 "red-tests-edited: ${RED_EDITED}. The tests written in the red step define done and must not change. Change the code instead; if a test is wrong, stop and say which one and why."
   fi
   stop_if_turn_failed
+  record_tests green "$RED_START"
 else
   run_turn "${TAMMA_DIR}/INSTRUCTIONS.md"
   stop_if_turn_failed

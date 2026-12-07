@@ -311,6 +311,116 @@ public class RunnerContractTests
         AgentResultArtifactParser.ParseResultJson(json)!.Phases.Should().BeNull();
     }
 
+    // ── Desktop #553/#574: the tests the runner measured after red and after green ──
+
+    [Test]
+    public void Tests_AreRead_PerPhase()
+    {
+        var tests = AgentResultArtifactParser.ParseResultJson(ReadRunnerFile("result.example.json"))!.Tests;
+        tests.Should().NotBeNull();
+        tests!.Select(t => t.Phase).Should().Equal("red", "green");
+        var red = tests[0];
+        red.Source.Should().Be("report");
+        red.Reason.Should().BeNull();
+        red.Format.Should().Be("jest-json");
+        red.ExitCode.Should().Be(1);
+        red.TimedOut.Should().BeFalse();
+        (red.PassedCount, red.FailedCount, red.SkippedCount).Should().Be((11, 1, 0));
+        red.Failed.Should().Equal("src/auth/login.test.ts > login rejects a wrong password");
+        red.Tail.Should().Be("Tests: 1 failed, 11 passed, 12 total");
+        tests[1].PassedCount.Should().Be(12);
+    }
+
+    [Test]
+    public void Tests_KeepOnlyTheKnownShape()
+    {
+        var names = string.Join(",", Enumerable.Range(0, 150).Select(i => $"\"t{i}\""));
+        var tail = new string('x', 2500) + " token=ghp_abcdefghijklmnopqrstuvwxyz0123456789";
+        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$", $$"""
+            "tests": [
+              {"phase":"other","source":"report"},
+              {"phase":"green","source":"made-up","reason":"because","format":"rm -rf","exit_code":"0","timed_out":"yes",
+               "counts":{"passed":-1,"failed":2.5},"passed":[{{names}}],"failed":[1,"x"],"tail":"{{tail}}"},
+              "not an object"
+            ]}
+            """, RegexOptions.Singleline);
+        json.Should().Contain("made-up");
+
+        var t = AgentResultArtifactParser.ParseResultJson(json)!.Tests!.Single();
+        t.Phase.Should().Be("green");
+        t.Source.Should().Be("none");
+        t.Reason.Should().BeNull();
+        t.Format.Should().BeNull();
+        t.ExitCode.Should().BeNull();
+        t.TimedOut.Should().BeFalse();
+        (t.PassedCount, t.FailedCount, t.SkippedCount).Should().Be((0, 0, 0));
+        t.Passed.Should().HaveCount(AgentTestMeasurement.MaxNames);
+        t.Failed.Should().Equal("x");
+        t.Tail.Length.Should().BeLessThanOrEqualTo(AgentTestMeasurement.MaxTailChars);
+        t.Tail.Should().NotContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    }
+
+    [Test]
+    public void Tests_ANonePhase_SaysWhy()
+    {
+        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$", """
+            "tests": [{"phase":"red","source":"none","reason":"parser_unavailable","format":"trx","exit_code":0,"timed_out":false,
+              "counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[],"tail":""}]}
+            """, RegexOptions.Singleline);
+        var t = AgentResultArtifactParser.ParseResultJson(json)!.Tests!.Single();
+        (t.Source, t.Reason).Should().Be(("none", "parser_unavailable"));
+    }
+
+    private static AgentTestMeasurement ReadOneTest(string phaseJson)
+    {
+        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$",
+            $"\"tests\": [{phaseJson}]}}", RegexOptions.Singleline);
+        return AgentResultArtifactParser.ParseResultJson(json)!.Tests!.Single();
+    }
+
+    [Test]
+    public void Tests_AReadPhase_HasNoReason()
+    {
+        var t = ReadOneTest("""{"phase":"red","source":"report","reason":"parser_failed","counts":{},"tail":""}""");
+        (t.Source, t.Reason).Should().Be(("report", (string?)null));
+    }
+
+    [Test]
+    public void Tests_AreRedactedBeforeTheyAreCut()
+    {
+        // A credential that straddles the point where the tail is cut is still removed: the
+        // cut falls after "https://", which cutting first would leave as "user:<password>@...".
+        var tail = new string('a', 600) + " https://user:supersecretvalue@db.internal/x " + new string('b', 1965);
+        var name = new string('n', 180) + " https://user:supersecretvalue@db.internal";
+        var t = ReadOneTest($$"""{"phase":"red","source":"report","counts":{},"failed":["{{name}}"],"tail":"{{tail}}"}""");
+        t.Tail.Should().NotContain("supersecr");
+        t.Tail.Length.Should().BeLessThanOrEqualTo(AgentTestMeasurement.MaxTailChars);
+        t.Failed.Single().Should().NotContain("supersecr");
+        t.Failed.Single().Length.Should().BeLessThanOrEqualTo(AgentTestMeasurement.MaxNameChars);
+    }
+
+    [Test]
+    public void Tests_NamesAreNeverCutInsideACharacter()
+    {
+        // An emoji (two UTF-16 units) across the 200-character cap is dropped whole: half of
+        // it cannot be stored in Postgres.
+        var name = new string('x', 199) + "\uD83D\uDE00 more";
+        var t = ReadOneTest($$"""{"phase":"red","source":"report","counts":{},"failed":["{{name}}"],"tail":""}""");
+        t.Failed.Single().Should().Be(new string('x', 199));
+    }
+
+    [TestCase("[]")]
+    [TestCase("null")]
+    [TestCase("\"red\"")]
+    [TestCase("[{\"phase\":\"tests\"}]")]
+    public void Tests_ThatAreNotReadable_AreNull(string tests)
+    {
+        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$",
+            $"\"tests\": {tests}}}", RegexOptions.Singleline);
+        json.Should().Contain($"\"tests\": {tests}");
+        AgentResultArtifactParser.ParseResultJson(json)!.Tests.Should().BeNull();
+    }
+
     // ── Desktop #503: the model a run used, and the model a review is asked to use ──
 
     [Test]
