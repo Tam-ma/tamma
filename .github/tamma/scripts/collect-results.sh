@@ -346,6 +346,7 @@ tests_json() {
     [ .[] | select(type == "object" and (.phase | word(["baseline", "red", "green"])) != null)
       | { phase,
           source: ((.source | word(["report", "lines", "none"])) // "none"),
+          reason: (.reason | word(["no_test_command", "parser_unavailable", "parser_failed", "nothing_readable"])),
           format: (.format | word(["jest-json", "junit-xml", "trx", "go-json", "libtest-json", "lines"])),
           exit_code: (if (.exit_code | type) == "number" then (.exit_code | floor) else null end),
           timed_out: (.timed_out == true),

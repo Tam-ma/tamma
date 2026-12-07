@@ -228,7 +228,8 @@ public sealed record AgentResultArtifact(
 /// runner 1.14.0+, port of tamma-desktop #553/#574). After red and after green the runner runs
 /// the project's tests and reads the results from the test runner's own report
 /// (<see cref="Source"/> <c>report</c>), or from its output lines as a recorded fallback
-/// (<c>lines</c>); <c>none</c> means nothing could be read. The agent's code runs inside the
+/// (<c>lines</c>); <c>none</c> means nothing could be read (<see cref="Reason"/> says why) and is
+/// never a pass. The agent's code runs inside the
 /// tests, so this is evidence, not a trusted verdict.
 /// </summary>
 public sealed record AgentTestMeasurement(
@@ -243,9 +244,12 @@ public sealed record AgentTestMeasurement(
     [property: System.Text.Json.Serialization.JsonPropertyName("passed")] IReadOnlyList<string> Passed,
     [property: System.Text.Json.Serialization.JsonPropertyName("failed")] IReadOnlyList<string> Failed,
     [property: System.Text.Json.Serialization.JsonPropertyName("skipped")] IReadOnlyList<string> Skipped,
-    [property: System.Text.Json.Serialization.JsonPropertyName("tail")] string Tail)
+    [property: System.Text.Json.Serialization.JsonPropertyName("tail")] string Tail,
+    // Why nothing was read, for Source "none" (NoneReasons); null otherwise. A "none" phase is never a pass.
+    [property: System.Text.Json.Serialization.JsonPropertyName("reason")] string? Reason = null)
 {
     public static readonly IReadOnlyList<string> Phases = new[] { "baseline", "red", "green" };
+    public static readonly IReadOnlyList<string> NoneReasons = new[] { "no_test_command", "parser_unavailable", "parser_failed", "nothing_readable" };
     public static readonly IReadOnlyList<string> Sources = new[] { "report", "lines", "none" };
     public static readonly IReadOnlyList<string> Formats = new[] { "jest-json", "junit-xml", "trx", "go-json", "libtest-json", "lines" };
 

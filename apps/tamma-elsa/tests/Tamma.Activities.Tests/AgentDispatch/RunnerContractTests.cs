@@ -321,6 +321,7 @@ public class RunnerContractTests
         tests!.Select(t => t.Phase).Should().Equal("red", "green");
         var red = tests[0];
         red.Source.Should().Be("report");
+        red.Reason.Should().BeNull();
         red.Format.Should().Be("jest-json");
         red.ExitCode.Should().Be(1);
         red.TimedOut.Should().BeFalse();
@@ -338,7 +339,7 @@ public class RunnerContractTests
         var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$", $$"""
             "tests": [
               {"phase":"other","source":"report"},
-              {"phase":"green","source":"made-up","format":"rm -rf","exit_code":"0","timed_out":"yes",
+              {"phase":"green","source":"made-up","reason":"because","format":"rm -rf","exit_code":"0","timed_out":"yes",
                "counts":{"passed":-1,"failed":2.5},"passed":[{{names}}],"failed":[1,"x"],"tail":"{{tail}}"},
               "not an object"
             ]}
@@ -348,6 +349,7 @@ public class RunnerContractTests
         var t = AgentResultArtifactParser.ParseResultJson(json)!.Tests!.Single();
         t.Phase.Should().Be("green");
         t.Source.Should().Be("none");
+        t.Reason.Should().BeNull();
         t.Format.Should().BeNull();
         t.ExitCode.Should().BeNull();
         t.TimedOut.Should().BeFalse();
@@ -356,6 +358,17 @@ public class RunnerContractTests
         t.Failed.Should().Equal("x");
         t.Tail.Length.Should().BeLessThanOrEqualTo(AgentTestMeasurement.MaxTailChars);
         t.Tail.Should().NotContain("ghp_abcdefghijklmnopqrstuvwxyz0123456789");
+    }
+
+    [Test]
+    public void Tests_ANonePhase_SaysWhy()
+    {
+        var json = Regex.Replace(ReadRunnerFile("result.example.json"), @"""tests"": \[.*\]\s*\}\s*$", """
+            "tests": [{"phase":"red","source":"none","reason":"parser_unavailable","format":"trx","exit_code":0,"timed_out":false,
+              "counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[],"tail":""}]}
+            """, RegexOptions.Singleline);
+        var t = AgentResultArtifactParser.ParseResultJson(json)!.Tests!.Single();
+        (t.Source, t.Reason).Should().Be(("none", "parser_unavailable"));
     }
 
     [TestCase("[]")]

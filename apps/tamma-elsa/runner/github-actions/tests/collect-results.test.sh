@@ -125,7 +125,7 @@ TESTS="${WORK}/tamma-tests.jsonl"
 long_names="$("$REAL_JQ" -cn '[range(0; 150) | "t\(.)"]')"
 {
   printf '{"phase":"red","source":"report","format":"jest-json","exit_code":1,"timed_out":false,"counts":{"passed":0,"failed":1,"skipped":0},"passed":[],"failed":["a > b"],"skipped":[],"tail":"key=sk-collect-secret-123 done","extra":"dropped"}\n'
-  printf '{"phase":"green","source":"made-up","format":"rm -rf","exit_code":0,"counts":{"passed":-3,"failed":1.5},"passed":%s,"failed":[1,"x"],"tail":7}\n' "$long_names"
+  printf '{"phase":"green","source":"made-up","reason":"rm -rf","format":"rm -rf","exit_code":0,"counts":{"passed":-3,"failed":1.5},"passed":%s,"failed":[1,"x"],"tail":7}\n' "$long_names"
   printf '{"phase":"other","source":"report"}\n'
 } > "$TESTS"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_TESTS_FILE="$TESTS" \
@@ -134,7 +134,7 @@ long_names="$("$REAL_JQ" -cn '[range(0; 150) | "t\(.)"]')"
 "$REAL_JQ" -e '.tests | length == 2 and .[0].phase == "red" and .[0].failed == ["a > b"] and (.[0] | has("extra") | not)
     and .[0].tail == "key=[redacted] done"' "$RESULT" >/dev/null \
   || fail "the red phase should pass through, redacted: $("$REAL_JQ" -c '.tests[0]' "$RESULT")"
-"$REAL_JQ" -e '.tests[1] | .source == "none" and .format == null and .counts == {"passed":0,"failed":0,"skipped":0}
+"$REAL_JQ" -e '.tests[1] | .source == "none" and .reason == null and .format == null and .counts == {"passed":0,"failed":0,"skipped":0}
     and (.passed | length) == 100 and .failed == ["x"] and .skipped == [] and .tail == ""' "$RESULT" >/dev/null \
   || fail "a malformed phase should be normalised: $("$REAL_JQ" -c '.tests[1]' "$RESULT")"
 printf 'not json\n' > "$TESTS"

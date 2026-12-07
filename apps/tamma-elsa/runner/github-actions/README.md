@@ -485,8 +485,10 @@ The command writes its report to `$TAMMA_TEST_REPORT` (a folder for `trx`).
 The config is read from the commit the run started from, so the agent cannot
 change which command measures it. Reading the output lines (`cargo test`,
 `go test -v`, `pytest -rA` shapes) is only a fallback, recorded as `source:
-"lines"`. A report that is missing or unreadable falls back to the lines, and
-nothing readable is `source: "none"`.
+"lines"`. A report that is missing or unreadable falls back to the lines. When nothing
+is read, the phase is `source: "none"` with a `reason` (`no_test_command`,
+`parser_unavailable` when there is no Python 3, `parser_failed`,
+`nothing_readable`), and it never counts as a pass.
 
 The tests run without the agent keys: every environment variable whose name
 says it is a secret is removed first. A run is limited to

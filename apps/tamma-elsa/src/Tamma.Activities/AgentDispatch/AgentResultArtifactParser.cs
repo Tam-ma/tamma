@@ -150,7 +150,8 @@ public static class AgentResultArtifactParser
                 t.TryGetProperty("timed_out", out var to) && to.ValueKind == JsonValueKind.True,
                 Count(counts, "passed"), Count(counts, "failed"), Count(counts, "skipped"),
                 Names(t, "passed"), Names(t, "failed"), Names(t, "skipped"),
-                Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(tail) ?? ""));
+                Tamma.Core.Redaction.CredentialRedactor.RedactKeepLines(tail) ?? "",
+                ReadString(t, "reason") is { } reason && AgentTestMeasurement.NoneReasons.Contains(reason) ? reason : null));
         }
         return tests.Count == 0 ? null : tests;
 

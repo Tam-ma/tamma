@@ -303,8 +303,8 @@ public class WaitForAgentRunActivityTests
                 {
                     new AgentTestMeasurement("red", "report", "jest-json", 1, false, 2, 1, 0,
                         new[] { "a > old" , "a > other" }, new[] { "a > new" }, Array.Empty<string>(), "1 failed"),
-                    new AgentTestMeasurement("green", "lines", "lines", 0, false, 3, 0, 0,
-                        new[] { "a > old", "a > other", "a > new" }, Array.Empty<string>(), Array.Empty<string>(), "3 passed"),
+                    new AgentTestMeasurement("green", "none", null, 0, false, 0, 0, 0,
+                        Array.Empty<string>(), Array.Empty<string>(), Array.Empty<string>(), "", "parser_unavailable"),
                 },
             });
         await using var sp = BuildProvider("github_actions");
@@ -327,6 +327,7 @@ public class WaitForAgentRunActivityTests
         red.GetProperty("workflowRunId").GetInt64().Should().Be(401);
         red.GetProperty("tail").GetString().Should().Be("1 failed");
         events[1].GetProperty("data").GetProperty("phase").GetString().Should().Be("green");
+        events[1].GetProperty("data").GetProperty("reason").GetString().Should().Be("parser_unavailable");
         events[0].GetProperty("status").GetString().Should().Be("success");
         events[0].GetProperty("tags").GetProperty("correlationId").GetString().Should().NotBeNullOrEmpty();
     }

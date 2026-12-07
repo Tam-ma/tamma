@@ -90,7 +90,17 @@ check "a missing report falls back to lines" "$(parse jest-json /nonexistent "$F
   '.source == "lines" and .counts.failed == 1'
 printf 'not json' > "$F/garbage.json"
 check "nothing readable" "$(parse jest-json "$F/garbage.json" /dev/null)" \
-  '.source == "none" and .counts == {"passed":0,"failed":0,"skipped":0}'
+  '.source == "none" and .reason == "nothing_readable" and .counts == {"passed":0,"failed":0,"skipped":0}'
+check "a report is read with no reason" "$(parse junit-xml "$F/junit.xml" /dev/null)" '.reason == null'
+mkdir -p "${WORK}/nopython"
+for d in /bin /usr/bin; do
+  for tool in "$d"/*; do
+    case "${tool##*/}" in python*) continue ;; esac
+    [ -e "${WORK}/nopython/${tool##*/}" ] || ln -s "$tool" "${WORK}/nopython/${tool##*/}"
+  done
+done
+check "no python 3" "$(PATH="${WORK}/nopython" bash "$RUN" --parse-tests junit-xml "$F/junit.xml" /dev/null)" \
+  '.source == "none" and .reason == "parser_unavailable"'
 
 seq 1 300 | sed 's/.*/test t& ... ok/' > "$F/many.log"
 check "names are capped, counts are not" "$(parse lines /nonexistent "$F/many.log")" \
@@ -185,7 +195,7 @@ new_repo
 rm -f "$T"
 (cd "${WORK}/p" && env PATH="${WORK}/bin:${PATH}" RUNNER_TEMP="${WORK}/tmp" TAMMA_DIR=.tamma \
   ANTHROPIC_API_KEY=test-key TAMMA_TASK=implement bash "$RUN" >/dev/null 2>&1) || fail "a run with no test command should pass"
-check "not measured" "$(sed -n 1p "$T")" '.phase == "red" and .source == "none" and .format == null'
+check "not measured" "$(sed -n 1p "$T")" '.phase == "red" and .source == "none" and .reason == "no_test_command" and .format == null'
 
 if [ "$failures" -ne 0 ]; then
   echo "${failures} measured-test check(s) failed"

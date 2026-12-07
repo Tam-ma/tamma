@@ -648,6 +648,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
                 ["workflowRunId"] = workflowRunId,
                 ["phase"] = t.Phase,
                 ["source"] = t.Source,
+                ["reason"] = t.Reason,
                 ["format"] = t.Format,
                 ["exitCode"] = t.ExitCode,
                 ["timedOut"] = t.TimedOut,

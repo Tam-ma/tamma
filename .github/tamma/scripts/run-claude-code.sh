@@ -201,11 +201,13 @@ test_plan() {
 }
 
 # Which tests passed, failed and were skipped, as one JSON object:
-# {"source":"report"|"lines"|"none","counts":{...},"passed":[...],"failed":[...],"skipped":[...]}.
+# {"source":"report"|"lines"|"none","reason":null|<why none>,"counts":{...},"passed":[...],"failed":[...],"skipped":[...]}.
+# A "none" phase says why (no_test_command, parser_unavailable, parser_failed,
+# nothing_readable) and never counts as a pass.
 # $1 = format, $2 = the report (file or trx folder), $3 = the command's output.
 # A report that is missing or unreadable falls back to the output's lines.
 parse_test_report() {
-  command -v python3 >/dev/null 2>&1 || { printf '{"source":"none","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'; return 0; }
+  command -v python3 >/dev/null 2>&1 || { printf '{"source":"none","reason":"parser_unavailable","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'; return 0; }
   python3 -I - "$1" "$2" "$3" "$MAX_TEST_NAMES" <<'PY'
 import glob, json, os, re, sys
 import xml.etree.ElementTree as ET
@@ -341,6 +343,7 @@ def unique(xs):
 passed, failed, skipped = unique(passed), unique(failed), unique(skipped)
 print(json.dumps({
     "source": source,
+    "reason": "nothing_readable" if source == "none" else None,
     "counts": {"passed": len(passed), "failed": len(failed), "skipped": len(skipped)},
     "passed": passed[:cap], "failed": failed[:cap], "skipped": skipped[:cap],
 }))
@@ -355,7 +358,7 @@ measure_tests() {
   local phase="$1" plan fmt cmd out log scrub=() name code=0 timed_out=false parsed
   if ! plan="$(test_plan "$2")"; then
     echo "Tests (${phase}): no test command found or configured; not measured." >> "$LOG"
-    jq -cn --arg phase "$phase" '{phase: $phase, source: "none", format: null, exit_code: null, timed_out: false,
+    jq -cn --arg phase "$phase" '{phase: $phase, source: "none", reason: "no_test_command", format: null, exit_code: null, timed_out: false,
       counts: {passed: 0, failed: 0, skipped: 0}, passed: [], failed: [], skipped: [], tail: "No test command found or configured."}'
 
     return 0
@@ -383,10 +386,10 @@ measure_tests() {
   [ "$code" -ne 124 ] || timed_out=true
   parsed="$(parse_test_report "$fmt" "$out" "$log" 2>/dev/null)" || parsed=""
   printf '%s' "$parsed" | jq -e 'type == "object"' >/dev/null 2>&1 \
-    || parsed='{"source":"none","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'
+    || parsed='{"source":"none","reason":"parser_failed","counts":{"passed":0,"failed":0,"skipped":0},"passed":[],"failed":[],"skipped":[]}'
   printf '%s' "$parsed" | jq -c --arg phase "$phase" --arg format "$fmt" --argjson code "$code" \
       --argjson timed_out "$timed_out" --arg tail "$(tail -c "$MAX_TEST_TAIL_CHARS" "$log" 2>/dev/null)" \
-      '{phase: $phase, source, format: $format, exit_code: $code, timed_out: $timed_out, counts, passed, failed, skipped, tail: $tail}' \
+      '{phase: $phase, source, reason, format: $format, exit_code: $code, timed_out: $timed_out, counts, passed, failed, skipped, tail: $tail}' \
     || true
   echo "Tests (${phase}): $(printf '%s' "$parsed" | jq -r '"\(.counts.passed) passed, \(.counts.failed) failed, \(.counts.skipped) skipped (\(.source))"' 2>/dev/null)." >> "$LOG"
 }

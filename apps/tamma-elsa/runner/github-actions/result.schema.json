@@ -113,10 +113,11 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["phase", "source", "format", "exit_code", "timed_out", "counts", "passed", "failed", "skipped", "tail"],
+        "required": ["phase", "source", "reason", "format", "exit_code", "timed_out", "counts", "passed", "failed", "skipped", "tail"],
         "properties": {
           "phase": { "type": "string", "enum": ["baseline", "red", "green"] },
           "source": { "type": "string", "enum": ["report", "lines", "none"] },
+          "reason": { "type": ["string", "null"], "enum": ["no_test_command", "parser_unavailable", "parser_failed", "nothing_readable", null], "description": "Why nothing was read, for source none (never a pass); null otherwise." },
           "format": { "type": ["string", "null"], "enum": ["jest-json", "junit-xml", "trx", "go-json", "libtest-json", "lines", null] },
           "exit_code": { "type": ["integer", "null"] },
           "timed_out": { "type": "boolean" },
