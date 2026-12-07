@@ -255,6 +255,38 @@ public class ToolLoopAutonomyGateTests
             .Outcome.Should().Be(ToolLoopGateOutcome.Allowed);
     }
 
+    // Claude Code's other built-in tools, graded like Tamma Desktop's. At the shipped dial (70)
+    // web reads, planning lists and subagents run on their own; a plan-mode switch and a skill
+    // (whose file's commands are never seen) go to a person below the top of the dial.
+    [TestCase("WebFetch", "web.fetch")]
+    [TestCase("WebSearch", "web.search")]
+    [TestCase("Agent", "agent.delegate")]
+    [TestCase("Task", "agent.delegate")]
+    [TestCase("TodoWrite", "agent.analyze")]
+    [TestCase("ToolSearch", "agent.analyze")]
+    public void The_runner_agents_reads_lists_and_subagents_run_at_the_shipped_dial(string toolName, string effect)
+    {
+        var decision = new CatalogDefaultToolLoopAutonomyGate().Evaluate(toolName, "{}");
+
+        decision.Outcome.Should().Be(ToolLoopGateOutcome.Allowed);
+        decision.ActionKey.Should().Be(new ActionKey(ActionNamespace.Effect, effect));
+    }
+
+    [TestCase("EnterPlanMode")]
+    [TestCase("ExitPlanMode")]
+    [TestCase("Skill")]
+    [TestCase("SlashCommand")]
+    public void A_plan_mode_switch_or_a_skill_goes_to_a_person_below_the_top_of_the_dial(string toolName)
+    {
+        var decision = new CatalogDefaultToolLoopAutonomyGate(99).Evaluate(toolName, "{}");
+
+        decision.Outcome.Should().Be(ToolLoopGateOutcome.Denied);
+        decision.MinAutonomy.Should().Be(100);
+        decision.Reason.Should().NotBe(CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool);
+        new CatalogDefaultToolLoopAutonomyGate(AutonomyDial.Max).Evaluate(toolName, "{}")
+            .Outcome.Should().Be(ToolLoopGateOutcome.Allowed, "at 100 everything is automated (43-11 M6)");
+    }
+
     [Test]
     public void Git_operations_is_graded_by_subcommand()
     {

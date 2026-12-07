@@ -897,6 +897,25 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.GovernanceApprovalMemoryRemove, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Remove a remembered approval answer", "Stop a remembered answer to a tool approval from answering (policy administration — machinery, never dial-governed).",
             "DELETE /api/actions/approval-memory/{id:guid} — ActionAuthorizationEndpoints.RemoveApprovalMemory", machinery: true),
 
+        // The runner agent's other Claude Code tools (runner 1.21.0+), graded like Tamma
+        // Desktop's action matrix, with two SaaS rules on top: no shipped descriptor is
+        // AlwaysHuman (43-11 M6), so Desktop's 101 for a mode switch and a skill is 100; and
+        // nothing runs on its own at dial 1, so Desktop's level 1 for agent.analyze is 5, as
+        // for a file read. The site is the runner's PreToolUse hook, asked over the run's
+        // channel and decided by RunnerToolApprovalHandler under the tenant's dial.
+        Effect(ExternalEffect.WebFetch, ActionGroup.CodeRead, ActionRisk.ReadOnly, "Read a web page", "The agent reads a public web page (Claude Code's WebFetch).",
+            "RunnerToolApprovalHandler — the runner agent's WebFetch, asked over the run's channel", min: 30),
+        Effect(ExternalEffect.WebSearch, ActionGroup.CodeRead, ActionRisk.ReadOnly, "Search the web", "The agent searches the web (Claude Code's WebSearch).",
+            "RunnerToolApprovalHandler — the runner agent's WebSearch, asked over the run's channel", min: 15),
+        Effect(ExternalEffect.AgentDelegate, ActionGroup.ModelInvocation, ActionRisk.Mutating, "Start a subagent", "The agent starts a subagent (Claude Code's Agent or Task). The subagent's own tool calls are each asked about.",
+            "RunnerToolApprovalHandler — the runner agent's Agent/Task, asked over the run's channel", min: 35),
+        Effect(ExternalEffect.AgentAnalyze, ActionGroup.PlanningAndAnalysis, ActionRisk.ReadOnly, "Update the agent's plan", "The agent updates its own to-do or task list, or loads a tool's definition (TodoWrite, the Task list tools, ToolSearch).",
+            "RunnerToolApprovalHandler — the runner agent's TodoWrite/Task list/ToolSearch, asked over the run's channel", min: 5),
+        Effect(ExternalEffect.AgentModeSwitch, ActionGroup.PlanningAndAnalysis, ActionRisk.Mutating, "Switch the agent's mode", "The agent enters or leaves plan mode (EnterPlanMode, ExitPlanMode). A person decides below the top of the dial.",
+            "RunnerToolApprovalHandler — the runner agent's EnterPlanMode/ExitPlanMode, asked over the run's channel", min: 100),
+        Effect(ExternalEffect.ShellOpaque, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command Tamma cannot read", "The agent runs a skill or slash command; what the skill's file runs is never seen. A person decides below the top of the dial.",
+            "RunnerToolApprovalHandler — the runner agent's Skill/SlashCommand, asked over the run's channel", reversible: false, min: 100),
+
         // ── automation (27) — EscalatableToHuman=false for the whole plane ────
 
         Automation(BackgroundActor.HourlyAnalyticsRollupScheduler, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Hourly analytics rollup", "Rolls up analytics hourly.",

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.20.0
+# tamma-runner-version: 1.21.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -1545,11 +1545,11 @@ if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-confi
   hook_cmd="bash ${quoted_script} hook || { echo 'Tool call refused: the Tamma hook failed (fail closed).' >&2; exit 2; }"
   HOOKS_JSON="$(jq -cn --arg cmd "$hook_cmd" --argjson t "$ask_seconds" \
     '{PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $cmd, timeout: $t}]}]}')"
-  # Tools with no Tamma action are turned off rather than asked about on every
-  # call: subagents, the to-do and task lists, plan mode, questions to a person
-  # (they go through Tamma), skills, tool search and web reads (every command
-  # maps to an action; these have none yet). Any other tool still goes to the hook.
-  NO_ACTION_TOOLS='["Agent","Task","TodoWrite","TaskCreate","TaskUpdate","TaskList","TaskGet","TaskOutput","TaskStop","EnterPlanMode","ExitPlanMode","AskUserQuestion","Skill","SlashCommand","ToolSearch","WebFetch","WebSearch"]'
+  # Every Claude Code tool maps to a Tamma action and goes to the hook: web reads,
+  # the to-do and task lists, plan mode, skills, tool search and subagents too
+  # (1.21.0). Only a question to a person is turned off here; it goes to the
+  # Orchestrator over the channel next.
+  NO_ACTION_TOOLS='["AskUserQuestion"]'
   # disableAllHooks: false here outranks the repository's own .claude settings, so
   # a checked-in (or agent-written) settings file cannot switch the hook off.
   with_hooks() { jq -c --argjson h "$HOOKS_JSON" --argjson off "$NO_ACTION_TOOLS" \

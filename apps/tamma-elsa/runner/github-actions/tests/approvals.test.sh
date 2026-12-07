@@ -172,8 +172,10 @@ settings="$(arg_after --settings)"
 [ "$(jq -r '.hooks.PreToolUse[0].matcher' <<< "$settings")" = '*' ] \
   && [[ "$(jq -r '.hooks.PreToolUse[0].hooks[0].command' <<< "$settings")" == "bash '"*"/tamma-channel.sh' hook || "* ]] \
   && pass "every tool call goes through Tamma's hook" || fail "settings: ${settings}"
-[ "$(jq -c '.permissions.deny' <<< "$settings")" = '["Agent","AskUserQuestion","EnterPlanMode","ExitPlanMode","Skill","SlashCommand","Task","TaskCreate","TaskGet","TaskList","TaskOutput","TaskStop","TaskUpdate","TodoWrite","ToolSearch","WebFetch","WebSearch"]' ] \
-  && pass "tools with no Tamma action are turned off" || fail "deny: ${settings}"
+# Every other Claude Code tool maps to a Tamma action and goes to the hook; only a question
+# to a person is turned off until it goes to the Orchestrator over the channel.
+[ "$(jq -c '.permissions.deny' <<< "$settings")" = '["AskUserQuestion"]' ] \
+  && pass "only AskUserQuestion is turned off; web reads, lists, plan mode, skills and subagents go to Tamma" || fail "deny: ${settings}"
 [ "$(jq -r '.disableAllHooks' <<< "$settings")" = false ] \
   && pass "the repository's settings cannot switch the hook off" || fail "disableAllHooks: ${settings}"
 [ "$(jq -r '.hooks.PreToolUse[0].hooks[0].timeout' <<< "$settings")" = 60 ] \
@@ -197,8 +199,8 @@ run_agent review
 settings="$(arg_after --settings)"
 [ "$(jq -r '.permissions.blockReadsOutsideWorkingDirectories' <<< "$settings")" = true ] \
   && [ "$(jq -r '.hooks.PreToolUse | length' <<< "$settings")" = 1 ] \
-  && [ "$(jq -r '.permissions.deny | index("WebFetch") != null' <<< "$settings")" = true ] \
-  && pass "a review keeps its read limits and gets the hook" || fail "review settings: ${settings}"
+  && [[ ",$(arg_after --disallowedTools)," == *",WebFetch,"* ]] \
+  && pass "a review keeps its read limits (no web reads) and gets the hook" || fail "review settings: ${settings} / $(arg_after --disallowedTools)"
 
 TAMMA_CHANNEL_DIR="$CHANNEL_DIR" bash "${SCRIPTS}/tamma-channel.sh" stop >/dev/null
 run_agent investigate; code=$?

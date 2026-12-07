@@ -14,18 +14,18 @@ Turn the dial down and more things need approval. Turn it up and Tamma acts more
 
 ## What is in the catalog
 
-**219 catalogued members** across six planes:
+**318 catalogued members** across six planes:
 
 | Plane | What it covers |
 |---|---|
-| `agent-action:*` | The 96 things an agent role can be asked to do (write a design, triage an issue, …) |
+| `agent-action:*` | The 110 things an agent role can be asked to do (write a design, triage an issue, …) |
 | `document-type:*` | The 17 typed documents the system produces |
-| `tool:*` | The 8 tools an agent can call in its tool loop |
-| `effect:*` | The **61** consequential side effects on the outside world — merge a PR, deploy, send mail, read a secret |
-| `automation:*` | The 29 background workers |
-| `platform-task:*` | The 8 platform task kinds |
+| `tool:*` | The 17 tools an agent can call in its tool loop (`git_operations` counts twice: read and write) |
+| `effect:*` | The **125** consequential side effects — merge a PR, deploy, send mail, read a secret, and the runner agent's web reads, subagents, plan lists, plan-mode switches and skills |
+| `automation:*` | The 38 background workers |
+| `platform-task:*` | The 11 platform task kinds |
 
-Of these, **177 are "dial rows"** — rows the dial actually governs. The rest are *machinery*: internal plumbing that is off the dial entirely (see below).
+Of these, **231 are "dial rows"** — rows the dial actually governs. The rest are *machinery*: internal plumbing that is off the dial entirely (see below).
 
 The catalog is not documentation that drifts. It is enforced: startup refuses to boot if a catalogued member has no descriptor, and test sweeps walk the **running** application to check that what the catalog claims matches the routes that actually exist.
 
@@ -59,7 +59,7 @@ Most catalogued actions sit **below** 70. The dial's expressive range is therefo
 
 Not everything Tamma does is a judgement call. Sweepers, outbox drains, event appends and similar plumbing are marked **machinery** and never consult the dial. Gating them would mean a control-plane hiccup could stop the platform's own housekeeping — which is not a safety property, just an outage.
 
-This is why the catalog is bigger than the set of dial rows: 219 members, 177 of them governed.
+This is why the catalog is bigger than the set of dial rows: 318 members, 231 of them governed.
 
 ## Who is asking? (caller kinds)
 

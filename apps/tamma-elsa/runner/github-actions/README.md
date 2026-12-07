@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.20.0 to enable code review and security scan" with the upgrade
+runner to 1.21.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -730,11 +730,12 @@ agent asks Tamma before each tool call:
   `bypassPermissions`. The hook's timeout is 30 s past the wait, so Claude Code
   never kills it first. The run's settings set `disableAllHooks: false`, which
   outranks the repository's own `.claude` settings, and
-  `TAMMA_CLAUDE_EXTRA_ARGS` cannot pass `--setting-sources`. Claude Code's tools
-  that no Tamma action covers yet (`Agent`/`Task`, `TodoWrite` and the `Task*`
-  list tools, `EnterPlanMode`/`ExitPlanMode`, `AskUserQuestion`, `Skill`,
-  `SlashCommand`, `ToolSearch`, `WebFetch`, `WebSearch`) are turned off for the
-  run.
+  `TAMMA_CLAUDE_EXTRA_ARGS` cannot pass `--setting-sources`. From 1.21.0 every
+  Claude Code tool maps to a Tamma action and goes to the hook, including web
+  reads, the to-do and task lists, plan mode, skills, tool search and subagents
+  (the levels are in the wiki's Runner-Channel page). Only `AskUserQuestion` is
+  turned off for the run, until the agent's questions go to the Orchestrator
+  over the channel.
 - A channel that is not connected when the agent starts stops the run (exit 70)
   before the agent runs.
 - A run without a channel keeps `bypassPermissions`, as before.

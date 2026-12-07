@@ -19,7 +19,7 @@ public class ActionGroupMembershipTests
         ActionCatalog.ByGroup[group].Select(k => k.ToWire()).OrderBy(w => w, StringComparer.Ordinal).ToArray();
 
     [Test]
-    public void PlanningAndAnalysis_has_the_41_expected_members()
+    public void PlanningAndAnalysis_has_the_43_expected_members()
     {
         // 29 → 37 (Story 41-1a): + triage-tech-debt, triage-pr, manage-regression,
         // incident-rootcause, facilitate-retro, track-impediments, coordinate-release,
@@ -48,6 +48,8 @@ public class ActionGroupMembershipTests
             "agent-action:check-hosting",
             // 40 → 41 (project-setup): + check-project-setup.
             "agent-action:check-project-setup",
+            // 41 → 43 (runner 1.21.0): the runner agent's planning lists and plan-mode switch.
+            "effect:agent.analyze", "effect:agent.mode.switch",
         });
     }
 
@@ -127,7 +129,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CodeRead_has_the_10_expected_members()
+    public void CodeRead_has_the_12_expected_members()
     {
         WiresIn(ActionGroup.CodeRead).Should().BeEquivalentTo(new[]
         {
@@ -135,6 +137,8 @@ public class ActionGroupMembershipTests
             // Story 39-17: orchestrator read-only context tools.
             "tool:event_store_query", "tool:log_search", "tool:document_get",
             "tool:document_lineage", "tool:kb_search", "tool:rag_query", "tool:issue_read",
+            // 10 → 12 (runner 1.21.0): the runner agent's web reads.
+            "effect:web.fetch", "effect:web.search",
         });
     }
 
@@ -145,7 +149,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CommandExecution_has_the_7_expected_members()
+    public void CommandExecution_has_the_8_expected_members()
     {
         WiresIn(ActionGroup.CommandExecution).Should().BeEquivalentTo(new[]
         {
@@ -155,6 +159,8 @@ public class ActionGroupMembershipTests
             // 3 → 7 (access flows): the server shell gate and run, the user-data gate and run.
             "effect:shell.open", "agent-action:access-server",
             "effect:user-data.access", "agent-action:access-user-data",
+            // 7 → 8 (runner 1.21.0): a skill or slash command Tamma cannot read.
+            "effect:shell.opaque",
         });
     }
 
@@ -289,7 +295,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void ModelInvocation_has_the_8_expected_members()
+    public void ModelInvocation_has_the_9_expected_members()
     {
         // 3 -> 7 (Story 43-8, 2026-07-30): the four mentorship-session lifecycle
         // effects. The 43-3 D1 partition rule is KIND OF CONSEQUENCE AT COMPLETION,
@@ -308,6 +314,8 @@ public class ActionGroupMembershipTests
             // ENABLE TOOLS, so it belongs on this plane beside effect:llm.call
             // rather than being treated as a bookkeeping callback.
             "effect:llm.task.execute",
+            // 8 → 9 (runner 1.21.0): the runner agent starts a subagent.
+            "effect:agent.delegate",
         });
     }
 
@@ -411,7 +419,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_312()
+    public void The_per_group_counts_sum_to_318()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -444,14 +452,15 @@ public class ActionGroupMembershipTests
             // 37 → 38 (debug flows): + collect-telemetry; 38 → 39 (logging flows): + plan-observability.
             // 39 → 40 (hosting): + check-hosting.
             // 40 → 41 (project-setup): + check-project-setup.
-            [ActionGroup.PlanningAndAnalysis] = 41,
+            // 41 → 43 (runner 1.21.0): + agent.analyze, agent.mode.switch.
+            [ActionGroup.PlanningAndAnalysis] = 43,
             // 24 → 25 (debug flows); 25 → 26 (db flow: + write-migration); 26 → 27 (logging flows: + add-observability).
             [ActionGroup.Authoring] = 27,
             [ActionGroup.ReviewAndAcceptance] = 36, // 34 → 35 (db flow: + review-migration); 35 → 36 (+ review-prose)
             [ActionGroup.Docs] = 13,
-            [ActionGroup.CodeRead] = 10,
+            [ActionGroup.CodeRead] = 12, // 10 → 12 (runner 1.21.0: + web.fetch, web.search)
             [ActionGroup.CodeWrite] = 1,
-            [ActionGroup.CommandExecution] = 7, // 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
+            [ActionGroup.CommandExecution] = 8, // 7 → 8 (runner 1.21.0: + shell.opaque); 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
             [ActionGroup.CiAndTest] = 5, // 4 → 5 (desktop-coding: + verify-change)
             [ActionGroup.SourceControlRead] = 2,
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
@@ -461,7 +470,7 @@ public class ActionGroupMembershipTests
             // 9 → 18 (db flow: + 9 db keys); 18 → 19 (prod-logging-setup: + effect:observability.setup); 19 → 20 (hosting: + effect:hosting.change).
             [ActionGroup.DeployControl] = 20,
             [ActionGroup.ExternalComms] = 2,
-            [ActionGroup.ModelInvocation] = 8,
+            [ActionGroup.ModelInvocation] = 9, // 8 → 9 (runner 1.21.0: + agent.delegate)
             [ActionGroup.Secrets] = 5,
             // 47 → 49 (2026-08-18: + AdlLoopWatchdogService and OrphanedCycleRecoveryService, the autonomous-loop watchdog and the orphaned-cycle sweeper — both IHostedService classes in Tamma.ElsaServer, and every hosted service is catalogued.)
             // 49 → 50 (Story 40-3b, 2026-11-07: + AgentRunWaitReconciler (Tamma.Api), the agent-run wait reconciler — an IHostedService, so automation machinery like every hosted service.)
@@ -524,7 +533,8 @@ public class ActionGroupMembershipTests
         // 309 → 310: platform-automation +1 (governance.approval-memory.remove).
         // 310 → 311: platform-automation +1 (agent_run.rerun).
         // 311 → 312: platform-automation +1 (runner.channel.open).
-        counts.Values.Sum().Should().Be(312);
+        // 312 → 318: the runner agent's six Claude Code tool actions (runner 1.21.0).
+        counts.Values.Sum().Should().Be(318);
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }
