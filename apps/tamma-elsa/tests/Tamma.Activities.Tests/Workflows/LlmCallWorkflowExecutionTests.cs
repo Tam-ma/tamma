@@ -137,6 +137,24 @@ public class LlmCallWorkflowExecutionTests
     }
 
     [Test]
+    public async Task EveryProviderFails_AndOneRefusedItsModel_TheFailureSaysWhyAndHowToUseIt()
+    {
+        // Port of Desktop #540 (review of #675): callers that read only the top-level message
+        // still see the refusal and how to name the model.
+        var api = new FakeLlmApi()
+            .Script("ollama", Fail(422, failureCode: "WEAKER_MODEL_ONLY", reason: "name it in the provider settings"))
+            .Script("openai", Fail(400));
+
+        var output = await RunAsync(api, chain: ["ollama", "openai"]);
+
+        var workflowOutput = JsonSerializer.Deserialize<LlmCallWorkflowOutput>((string)output["workflowOutput"])!;
+        workflowOutput.ErrorMessage.Should().StartWith("All providers in the chain failed. ")
+            .And.Contain("name it in the provider settings");
+        workflowOutput.Diagnostics.Should().Contain(d => d.FailureCode == DiagnosticFailureCodes.ModelRefused);
+        api.CallsTo("ollama").Should().Be(1, "a refusal is not retried");
+    }
+
+    [Test]
     public async Task SuccessAfterFailover_KeepsTheFailedAttemptsInTheDiagnostics()
     {
         var api = new FakeLlmApi()
@@ -294,13 +312,13 @@ public class LlmCallWorkflowExecutionTests
         modelReported = "test-model",
     };
 
-    private static object Fail(int status, int promptTokens = 0) => new
+    private static object Fail(int status, int promptTokens = 0, string failureCode = "UPSTREAM", string? reason = null) => new
     {
         success = false,
         httpStatusCode = status,
         usage = new { promptTokens, completionTokens = 0, totalTokens = promptTokens },
-        failureCode = "UPSTREAM",
-        failureReason = $"upstream said {status}",
+        failureCode,
+        failureReason = reason ?? $"upstream said {status}",
     };
 
     private static object Raw(HttpStatusCode status) => status;

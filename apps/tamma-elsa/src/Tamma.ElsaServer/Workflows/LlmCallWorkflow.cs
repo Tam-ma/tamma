@@ -613,10 +613,15 @@ public class LlmCallWorkflow : WorkflowBase
             Variable = workflowOutputVar,
             Value = new(context => {
                 var diagnostics = DeserializeList<ProviderAttemptDiagnostic>(diagnosticsListVar.Get(context));
+                // Port of Desktop #540: a model Tamma refused says why and how to use it anyway.
+                var refused = diagnostics.FirstOrDefault(d => d.FailureCode == DiagnosticFailureCodes.ModelRefused
+                                                              && !string.IsNullOrWhiteSpace(d.ErrorMessage));
                 var output = new LlmCallWorkflowOutput
                 {
                     Success = false,
-                    ErrorMessage = "All providers in the chain failed",
+                    ErrorMessage = refused is null
+                        ? "All providers in the chain failed"
+                        : $"All providers in the chain failed. {refused.ErrorMessage}",
                     TotalDurationMs = diagnostics.Sum(d => d.DurationMs),
                     Diagnostics = diagnostics
                 };
@@ -639,6 +644,8 @@ public class LlmCallWorkflow : WorkflowBase
                     Name = "Record Reviewer Provider",
                     AuthorProvider = new(context => avoidProviderVar.Get(context) ?? ""),
                     ProviderUsed = new(context => SafeDeserialize<LlmCallWorkflowOutput>(workflowOutputVar.Get(context))?.SuccessfulProvider ?? ""),
+                    ModelUsed = new(context => SafeDeserialize<LlmCallWorkflowOutput>(workflowOutputVar.Get(context)) is { } o
+                        ? (!string.IsNullOrWhiteSpace(o.ModelUsed) ? o.ModelUsed : o.ModelResolved ?? "") : ""),
                     ProviderChain = new(context => providerChainVar.Get(context) is ICollection<string> c ? c.ToList() : new List<string>()),
                     TenantId = new(context => tenantIdVar.Get(context) ?? ""),
                     IssueId = new(context => issueIdVar.Get(context) ?? ""),

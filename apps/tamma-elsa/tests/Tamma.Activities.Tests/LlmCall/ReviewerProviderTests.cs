@@ -55,6 +55,41 @@ public class ReviewerProviderTests
     }
 
     [Test]
+    public void AReviewOnALocalProviderThatReportsNoModel_IsWeakFallback()
+    {
+        // Review of #675: an unreported model on a local provider fails closed.
+        var evt = RecordReviewerProviderActivity.Build("anthropic", "ollama", new[] { "ollama" }, null, null, "architect", modelUsed: "");
+
+        evt.Data["independence"].Should().Be("weak_fallback");
+        evt.Data["independent"].Should().Be(false);
+    }
+
+    [Test]
+    public void AReviewOnAWeakModel_IsRecordedAsWeakFallback_EvenOnAnotherProvider()
+    {
+        // Port of Desktop #540: independence is never bought with a weak model.
+        var evt = RecordReviewerProviderActivity.Build("anthropic", "ollama", new[] { "ollama", "anthropic" },
+            null, null, "architect", modelUsed: "qwen2.5:7b");
+
+        evt.Data["independence"].Should().Be("weak_fallback");
+        evt.Data["weakModel"].Should().Be(true);
+        evt.Data["independent"].Should().Be(false);
+        evt.Data["reviewerModel"].Should().Be("qwen2.5:7b");
+        evt.Status.Should().Be("warning");
+    }
+
+    [Test]
+    public void EachReviewRecordsItsIndependenceClass()
+    {
+        RecordReviewerProviderActivity.Build("anthropic", "openai", new[] { "openai" }, null, null, "architect", "gpt-4o")
+            .Data["independence"].Should().Be("cross_provider");
+        RecordReviewerProviderActivity.Build("anthropic", "anthropic", new[] { "anthropic" }, null, null, "architect", "claude-sonnet-4")
+            .Data["independence"].Should().Be("same_provider");
+        RecordReviewerProviderActivity.Build("anthropic", "", new[] { "anthropic" }, null, null, "architect")
+            .Data["independence"].Should().Be("review_failed");
+    }
+
+    [Test]
     public void AReviewOnTheAuthorsProvider_IsRecordedAsSameProviderFallback()
     {
         var onlyOne = RecordReviewerProviderActivity.Build("anthropic", "anthropic", new[] { "anthropic" }, null, null, "architect");
