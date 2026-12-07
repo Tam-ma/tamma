@@ -51,6 +51,5 @@
       "new_failing": ["src/auth/login.test.ts > login rejects a wrong password"], "broken": [], "environment": [],
       "already_passing": [], "guards": [] },
     "green": { "outcome": "passed", "failing": [] }
-  },
-  "exact_check": null
+  }
 }

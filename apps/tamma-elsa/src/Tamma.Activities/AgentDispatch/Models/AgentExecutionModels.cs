@@ -227,9 +227,14 @@ public sealed record AgentResultArtifact(
     // The tests the runner measured after red and after green (result.json tests, runner 1.14.0+).
     IReadOnlyList<AgentTestMeasurement>? Tests = null,
     // The runner's red and green checks (result.json test_check, runner 1.15.0+).
-    AgentTestCheck? TestCheck = null,
-    // Whether each exact string was shown at runtime (result.json exact_check, runner 1.16.0+).
-    IReadOnlyList<AgentExactCheck>? ExactCheck = null);
+    AgentTestCheck? TestCheck = null);
+
+/// <summary>
+/// A review run's exact-string check (runner 1.16.0+): its own artifact
+/// (<c>tamma-exact-check</c>), uploaded after the result because the check runs the branch's
+/// code. <see cref="Ms"/> is how long the check took; null when not reported.
+/// </summary>
+public sealed record AgentExactCheckReport(IReadOnlyList<AgentExactCheck> Strings, long? Ms);
 
 /// <summary>
 /// One phase of a coding run's tests as the runner measured them (result.json <c>tests</c>,
@@ -367,7 +372,10 @@ public sealed record AgentRunPhase(
     [property: System.Text.Json.Serialization.JsonPropertyName("phase")] string Phase,
     [property: System.Text.Json.Serialization.JsonPropertyName("ms")] long Ms)
 {
-    public static readonly IReadOnlyList<string> Names = new[] { "setup", "prepare", "agent", "exact", "scan", "push", "collect" };
+    /// <summary>A review's exact-string check, timed after the result is collected.</summary>
+    public const string Exact = "exact";
+
+    public static readonly IReadOnlyList<string> Names = new[] { "setup", "prepare", "agent", "scan", "push", "collect", Exact };
 }
 
 /// <summary>

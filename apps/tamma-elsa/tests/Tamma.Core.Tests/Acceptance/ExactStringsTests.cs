@@ -53,6 +53,32 @@ public class ExactStringsTests
     }
 
     [Test]
+    public void AnAskedItemsString_IsReadAsThePersonWroteIt_NotInsideTheVerifiersFraming()
+    {
+        const string criteria = """{"criteria":[{"id":"AC-1","form":"checklist","statement":"A booking can be moved.","verifiable":true}]}""";
+        var workItem = JsonSerializer.Serialize(new { title = "Move", body = "- After a move the page must show \"Moved to 10:00\"." });
+
+        // The verifier's line wraps the item in quotes of its own, which hide the string.
+        ExactStrings.FromCheckList(FinalAcceptance.CheckList(criteria, workItem, null)).Should().BeEmpty();
+        ExactStrings.FromCheckList(FinalAcceptance.CheckListAsWritten(criteria, workItem, null))
+            .Should().Equal(new ExactString("ASK-1.1", "ASK-1", "Moved to 10:00"));
+    }
+
+    [Test]
+    public void AQuoteWrappedOntoTwoLines_IsOneLine()
+        => ExactStrings.FromCheckList(new[] { ("AC-1", "The page shows \"Moved to\n  10:00\" after a move.") })
+            .Should().Equal(new ExactString("AC-1.1", "AC-1", "Moved to 10:00"));
+
+    [Test]
+    public void AtMostFiftyStrings_AreSent_AndOnlyFromEntriesTheResultCanName()
+    {
+        var list = Enumerable.Range(1, 60).Select(i => ($"AC-{i}", $"Show \"S{i}\".")).Prepend(("odd id", "Show \"X\".")).ToList();
+        var strings = ExactStrings.FromCheckList(list);
+        strings.Should().HaveCount(ExactStrings.MaxStrings);
+        strings[0].Id.Should().Be("AC-1.1");
+    }
+
+    [Test]
     public void ThePlan_CarriesTheStrings_ForTheRunner()
     {
         var plan = ExactStrings.PlanWith("""{"baseBranch":"main","model":"m"}""",

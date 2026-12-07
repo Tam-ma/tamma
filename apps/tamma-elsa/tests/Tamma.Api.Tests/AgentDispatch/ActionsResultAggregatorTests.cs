@@ -67,12 +67,12 @@ public class ActionsResultAggregatorTests
         CorrelationId = "sess_abc",
     };
 
-    private static byte[] BuildArtifactZip(string resultJson)
+    private static byte[] BuildArtifactZip(string resultJson, string entryName = "result.json")
     {
         using var ms = new MemoryStream();
         using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, leaveOpen: true))
         {
-            var entry = zip.CreateEntry("result.json");
+            var entry = zip.CreateEntry(entryName);
             using var writer = new StreamWriter(entry.Open(), Encoding.UTF8);
             writer.Write(resultJson);
         }
@@ -84,6 +84,20 @@ public class ActionsResultAggregatorTests
         _actions.OnListArtifacts = _ => PlatformResult<IReadOnlyList<Artifact>>.FromOk(
             new[] { new Artifact("500", "tamma-result", 100, "https://ci/artifact/500") });
         _actions.ArtifactBytes["500"] = BuildArtifactZip(resultJson);
+    }
+
+    // A review's result plus the exact-string check it uploads after it (runner 1.16.0+).
+    private void SeedReviewWithExactCheck(string session, string exactJson)
+    {
+        _actions.OnListArtifacts = _ => PlatformResult<IReadOnlyList<Artifact>>.FromOk(new[]
+        {
+            new Artifact("500", "tamma-result", 100, "https://ci/artifact/500"),
+            new Artifact("501", "tamma-exact-check", 100, "https://ci/artifact/501"),
+        });
+        _actions.ArtifactBytes["500"] = BuildArtifactZip($@"{{ ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""{session}"",
+            ""commit_sha"": ""abc"", ""review"": {{ ""decision"": ""approve"", ""summary"": ""fine"", ""comments"": [] }},
+            ""phases"": [{{ ""phase"": ""setup"", ""ms"": 10 }}, {{ ""phase"": ""collect"", ""ms"": 5 }}] }}");
+        _actions.ArtifactBytes["501"] = BuildArtifactZip(exactJson, "tamma-exact-check.json");
     }
 
     private static PullRequest Pr(int number, string url) => new(
@@ -296,13 +310,41 @@ public class ActionsResultAggregatorTests
         SeedResultArtifact(@"{ ""success"": true, ""task"": ""implement"", ""tamma_session_id"": ""sess_other"",
             ""commit_sha"": ""abc"", ""tests"": [{ ""phase"": ""green"", ""source"": ""report"", ""counts"": { ""passed"": 1 },
             ""passed"": [""A.B""], ""tail"": """" }],
-            ""test_check"": { ""red"": { ""outcome"": ""passed"", ""attempts"": 1 }, ""green"": { ""outcome"": ""passed"", ""failing"": [] } },
-            ""exact_check"": [{ ""id"": ""ASK-1.1"", ""outcome"": ""proven"", ""places"": 1, ""cap_hit"": false, ""runs"": [] }] }");
+            ""test_check"": { ""red"": { ""outcome"": ""passed"", ""attempts"": 1 }, ""green"": { ""outcome"": ""passed"", ""failing"": [] } } }");
         var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
         result.AgentSuccess.Should().BeFalse();
         result.Tests.Should().BeNull("another session's measurements must not be recorded under this one");
         result.TestCheck.Should().BeNull("another session's checks must not be recorded under this one");
+    }
+
+    private const string ProvenCheck = @"{ ""ms"": 4200, ""exact_check"": [{ ""id"": ""ASK-1.1"", ""outcome"": ""proven"", ""places"": 1, ""cap_hit"": false,
+        ""runs"": [{ ""place"": 1, ""point"": ""first"", ""caught"": true, ""failing_count"": 1, ""failing"": [""a > b""], ""ms"": 40 }] }] }";
+
+    [Test]
+    public async Task Aggregate_ReadsTheReviewsExactCheck_FromItsOwnArtifact_AndTimesItLast()
+    {
+        SeedReviewWithExactCheck("sess_abc", ProvenCheck);
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.ExactCheck!.Single().Outcome.Should().Be("proven");
+        result.Phases!.Select(p => (p.Phase, p.Ms)).Should().Equal(("setup", 10L), ("collect", 5L), ("exact", 4200L));
+    }
+
+    [Test]
+    public async Task Aggregate_DropsTheExactCheck_OfAnotherSessionsReview()
+    {
+        SeedReviewWithExactCheck("sess_other", ProvenCheck);
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
         result.ExactCheck.Should().BeNull("another session's exact-string check must not prove this one's strings");
+    }
+
+    [Test]
+    public async Task Aggregate_WithoutAnExactCheckArtifact_ReportsNone()
+    {
+        SeedResultArtifact(@"{ ""success"": true, ""task"": ""review"", ""tamma_session_id"": ""sess_abc"", ""commit_sha"": ""abc"",
+            ""review"": { ""decision"": ""approve"", ""summary"": ""fine"", ""comments"": [] } }");
+        var result = await Sut().AggregateAsync(Driver(), _tenant, Owner, Name, RunId, Request());
+        result.ReviewDecision.Should().NotBeNull();
+        result.ExactCheck.Should().BeNull();
     }
 
     [Test]

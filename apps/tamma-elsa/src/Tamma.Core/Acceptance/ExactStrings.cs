@@ -104,11 +104,27 @@ public static class ExactStrings
         return shown;
     }
 
-    /// <summary>The gated strings of every check-list entry, numbered per entry; longer ones are left out.</summary>
+    /// <summary>Most strings sent to one verify run; the runner and the result keep no more.</summary>
+    public const int MaxStrings = 50;
+
+    // An entry id the runner's result can carry back: AC-1, ASK-12.
+    private static readonly Regex EntryId = new(@"^[A-Za-z]{1,16}-[0-9]{1,6}$", RegexOptions.CultureInvariant);
+
+    private static readonly Regex LineWrap = new(@"[ \t]*\r?\n[ \t]*", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The gated strings of every check-list entry, numbered per entry, at most
+    /// <see cref="MaxStrings"/>. A quote wrapped onto a second line is read as one line (the
+    /// break becomes a space). Longer strings, and entries whose id the result cannot carry,
+    /// are left out.
+    /// </summary>
     public static IReadOnlyList<ExactString> FromCheckList(IReadOnlyList<(string Id, string Text)> checkList)
-        => checkList.SelectMany(c => ToShow(c.Text)
+        => checkList.Where(c => EntryId.IsMatch(c.Id))
+            .SelectMany(c => ToShow(c.Text)
+                .Select(s => LineWrap.Replace(s, " "))
                 .Where(s => s.Length <= MaxChars)
                 .Select((s, i) => new ExactString($"{c.Id}.{i + 1}", c.Id, s)))
+            .Take(MaxStrings)
             .ToList();
 
     /// <summary>

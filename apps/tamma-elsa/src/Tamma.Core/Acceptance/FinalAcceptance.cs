@@ -111,13 +111,25 @@ public static class FinalAcceptance
     /// are no criteria: the run then goes to a person, as before.
     /// </summary>
     public static IReadOnlyList<(string Id, string Text)> CheckList(string? criteriaDocumentJson, string? workItemJson, string? answersText)
+        => CheckList(criteriaDocumentJson, workItemJson, answersText, a => a.Line);
+
+    /// <summary>
+    /// The same check list with each asked item's own words, without the line that frames it
+    /// for the verifier, so a quoted string in what the person wrote is read as they wrote it
+    /// (<see cref="ExactStrings"/>).
+    /// </summary>
+    public static IReadOnlyList<(string Id, string Text)> CheckListAsWritten(string? criteriaDocumentJson, string? workItemJson, string? answersText)
+        => CheckList(criteriaDocumentJson, workItemJson, answersText, a => a.Quote);
+
+    private static IReadOnlyList<(string Id, string Text)> CheckList(
+        string? criteriaDocumentJson, string? workItemJson, string? answersText, Func<AskedItem, string> text)
     {
         var criteria = ReadCriteria(criteriaDocumentJson);
         if (criteria.Count == 0) return criteria;
         var ids = new HashSet<string>(criteria.Select(c => c.Id), StringComparer.Ordinal);
         var asked = AskedItems.Build(AskedItems.FromIssue(workItemJson, answersText))
             .Where(a => !ids.Contains(a.Id))
-            .Select(a => (a.Id, a.Line));
+            .Select(a => (a.Id, text(a)));
         return criteria.Concat(asked).ToList();
     }
 

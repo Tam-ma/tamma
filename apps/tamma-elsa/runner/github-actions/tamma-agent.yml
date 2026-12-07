@@ -80,9 +80,9 @@ env:
   TAMMA_DIR: .tamma
   # SHA-256 of the runner files from the dispatched commit. If you customize
   # a file, update its hash here in the same commit.
-  TAMMA_SHA256_RUN_CLAUDE_CODE: 'b3b14f8e96233283c18876f9bd70b73344d233f2c36b6507e7576c071aba109e'
+  TAMMA_SHA256_RUN_CLAUDE_CODE: 'c404abf7aa8b2ae454ac221416dcb5ff93dcc5d0af79ca9a4291a7c2ddab9bf1'
   TAMMA_SHA256_RUN_SECURITY_SCAN: '966b8d1ffd9ed276acc5f50eb99f8742c9b4e643241aec45aa5eccfd65859799'
-  TAMMA_SHA256_COLLECT_RESULTS: '44027df5247783cdf19508a868aafd0870244cf05acd64c55839a5dda86e3f6b'
+  TAMMA_SHA256_COLLECT_RESULTS: 'b3fcc25e75496ccb937ad6c95ae3f628ec0cf85e711683bf0048fd6c8e2ede06'
   TAMMA_SHA256_CHECK_SECRET_PATHS: '01098eafe38b2a5c8a77753f392ed3229a7cce1da19ed24a7a71de45e65140d7'
   TAMMA_SHA256_SECRET_PATHS_SPEC: 'b22026bdcd9314fe343e23f017d43f00bda0e213680475abd05a1b8a916bf8e6'
 
@@ -113,7 +113,7 @@ jobs:
       # agent's commit never carries it. A skipped step writes no mark.
       - name: Start run clock
         run: |
-          rm -f "$RUNNER_TEMP/tamma-phases" "$RUNNER_TEMP/tamma-tests.jsonl" "$RUNNER_TEMP/tamma-test-check.json" || true
+          rm -f "$RUNNER_TEMP/tamma-phases" "$RUNNER_TEMP/tamma-tests.jsonl" "$RUNNER_TEMP/tamma-test-check.json" "$RUNNER_TEMP/tamma-exact-check.json" || true
           { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'setup %s\n' "$d"; } > "$RUNNER_TEMP/tamma-phases" || true
 
       # ── 1. Check out the branch Tamma already created for this issue. ──
@@ -596,25 +596,6 @@ jobs:
             fi
           fi
 
-      # ── 5a. task=review: show the request's exact strings at runtime. ──
-      # Final acceptance's verify run names the quoted strings the request asks
-      # the program to show (plan.json "exactStrings"). The runner changes each
-      # one in the added code and runs the project's tests (run-claude-code.sh,
-      # "Exact strings"). That runs the branch's code, so this step holds no
-      # secret and the token can only read. Nothing to check → it ends at once.
-      - name: Check exact strings
-        id: exact
-        if: inputs.task == 'review' && steps.agent.outcome == 'success' && inputs.agent_provider == 'claude-code'
-        continue-on-error: true
-        timeout-minutes: ${{ fromJSON(vars.TAMMA_AGENT_TIMEOUT_MINUTES || '25') }}
-        env:
-          TAMMA_TEST_TIMEOUT_SECONDS: ${{ vars.TAMMA_TEST_TIMEOUT_SECONDS }}
-        run: |
-          if jq -e '(.exactStrings // []) | length > 0' "$TAMMA_DIR/plan.json" >/dev/null 2>&1; then
-            { d="$(date +%s%3N)"; case "$d" in *[!0-9]*) d="$(date +%s)000" ;; esac; printf 'exact %s\n' "$d"; } >> "$RUNNER_TEMP/tamma-phases" || true
-          fi
-          "${TAMMA_RUN_SCRIPTS_DIR}/run-claude-code.sh" --exact-check
-
       # ── 5b. task=security-scan: the deterministic scan, in place of the agent. ──
       # No agent key is in this step's environment: the scan runs no model. The
       # token here can only read; the scan script withholds even that from
@@ -782,7 +763,7 @@ jobs:
                 error_message: "The Tamma runner on the dispatched ref could not be verified, so nothing ran. See the run log.",
                 agent_log_summary: null, tokens_used: 0, duration_seconds: 0, agent_provider: $provider,
                 agent_version: null, review: null, security_scan: null, report: null, hygiene: null,
-                failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null, exact_check: null
+                failure_kind: null, phases: null, agent_model: null, tests: null, test_check: null
               }' > "$TAMMA_DIR/result.json"
             exit 0
           fi
@@ -847,6 +828,36 @@ jobs:
             echo "::error::Agent run failed: $(jq -r '.error_message // "no error_message"' "$TAMMA_DIR/result.json" 2>/dev/null || echo 'unreadable result.json')"
             exit 1
           fi
+
+      # ── 11. task=review: show the request's exact strings at runtime. ──
+      # Final acceptance's verify run names the quoted strings the request asks
+      # the program to show (plan.json "exactStrings"). The runner changes each
+      # one in the added code and runs the project's tests (run-claude-code.sh,
+      # "Exact strings"). That runs the branch's code, so it comes after the
+      # result is uploaded and after every step that holds a secret: nothing the
+      # tests do can reach a key or change the review's result. It holds no
+      # secret and the token can only read. Its own artifact carries the check.
+      # A review that failed, or nothing to check, ends it at once.
+      - name: Check exact strings
+        id: exact
+        if: ${{ !cancelled() && inputs.task == 'review' && inputs.agent_provider == 'claude-code' && steps.agent.outcome == 'success' }}
+        continue-on-error: true
+        timeout-minutes: ${{ fromJSON(vars.TAMMA_AGENT_TIMEOUT_MINUTES || '25') }}
+        env:
+          TAMMA_TEST_TIMEOUT_SECONDS: ${{ vars.TAMMA_TEST_TIMEOUT_SECONDS }}
+        run: |
+          jq -e '.success == true and .task == "review"' "$TAMMA_DIR/result.json" >/dev/null 2>&1 || exit 0
+          jq -e '(.exactStrings // []) | length > 0' "$TAMMA_DIR/plan.json" >/dev/null 2>&1 || exit 0
+          "${TAMMA_RUN_SCRIPTS_DIR}/run-claude-code.sh" --exact-check
+
+      - name: Upload exact-string check
+        if: ${{ !cancelled() && steps.exact.outcome == 'success' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: tamma-exact-check
+          path: ${{ runner.temp }}/tamma-exact-check.json
+          retention-days: 1
+          if-no-files-found: ignore
 
   # task=review, security-scan, investigate (the debug flows), review-migration and
   # the db-* tasks: the same steps with a read-only token and no stored git

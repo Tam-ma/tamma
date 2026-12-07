@@ -350,8 +350,9 @@ reason is in `result.json` — that is the same path Tamma reads.
 
 Tamma sends exactly seven `workflow_dispatch` inputs — `issue_number`, `task`,
 `plan_json`, `branch_name`, `tamma_session_id`, `agent_provider`,
-`agent_config_json` — and reads back exactly one artifact, `tamma-result`, whose
-`result.json` matches `result.schema.json`.
+`agent_config_json` — and reads back one artifact, `tamma-result`, whose
+`result.json` matches `result.schema.json`. A review that checked exact
+strings also uploads `tamma-exact-check` (see "Exact strings").
 
 Three copies of that key set exist: this schema, `TAMMA_RESULT_KEYS` in
 `collect-results.sh`, and the `AgentResultArtifact` record in C#.
@@ -401,7 +402,7 @@ carries `failure_kind` (null when the agent succeeded) so Tamma knows why.
 
 Each step writes `<phase> <epoch ms>` to `$RUNNER_TEMP/tamma-phases` when it
 starts: `setup` (the first step, before checkout and the install check),
-`prepare`, `agent`, `exact` (final acceptance's exact-string runs, 1.16.0+), `scan`
+`prepare`, `agent`, `scan`
 and `push`. `collect-results.sh` adds `collect` and
 reports `phases` in `result.json`, in order: a phase lasts until the next mark,
 and `collect` lasts until the result is assembled (its redaction pass is not counted). A skipped step has no entry; its
@@ -555,13 +556,18 @@ program to show exactly as written (port of tamma-desktop #574, round 5). The
 verifier only reads the change, so the runner shows each string at runtime.
 
 A review holds the agent key and reads untrusted code, so it runs nothing. The
-check runs afterwards in the step `Check exact strings`, which has no secret
-in its environment (`run-claude-code.sh --exact-check`). It:
+check runs the branch's code, so it runs last, in the step `Check exact
+strings` (`run-claude-code.sh --exact-check`): after the result is uploaded and
+after every step that holds a secret, with no secret in its environment. Its
+tests cannot reach a key or change the review's result. It runs only when the
+review succeeded and the plan has strings (at most 50). It:
 
 1. installs dependencies when `node_modules` is missing (`npm ci`, or pnpm/yarn
    with a frozen lockfile), or runs `.tamma/config.json` `installCommand`;
 2. finds each string in the lines the change added (from the merge base with
-   `origin/<baseBranch>`), outside test files;
+   `origin/<baseBranch>`), in regular files outside tests, snapshots and build or
+   dependency output (when the branch adds no commit of its own, every tracked
+   file of those counts);
 3. runs the tests once unchanged (the baseline, with the test command from the
    base commit's config);
 4. changes one character of the string at the first, the last and an inner point
@@ -575,12 +581,15 @@ code), `baseline_failing` (no test passed at the baseline) or `not_measured`
 (no test command, nothing readable, or a timeout). Only a test that passed at
 the baseline counts, so an old failure neither proves nor hides anything.
 
-`result.json` `exact_check` lists each string by id with its outcome, the
-places tried and each run (`place`, `point`, `caught`, the failing tests, at
-most 20 names, and `ms`). It never holds the string. The engine records one
-`AGENT_RUN.EXACT_STRING.CHECKED` event per string, and final acceptance makes
-every entry with a string that is not proven `unmet`. The step's time is the
-`exact` phase.
+The step `Upload exact-string check` uploads `$RUNNER_TEMP/tamma-exact-check.json`
+as the artifact `tamma-exact-check`: `{ms, exact_check: [...]}`, each string by
+id with its outcome, the places tried and each run (`place`, `point`, `caught`,
+the failing tests, at most 20 names, and `ms`). It never holds the string. The
+branch's code ran before it was written, so Tamma reads it with the same caps
+as the result, and a string is proven only by a run that caught the change.
+The engine records one `AGENT_RUN.EXACT_STRING.CHECKED` event per string, and
+final acceptance makes every entry with a string that is not proven `unmet`.
+`ms` becomes the run's last phase, `exact`.
 
 ## History
 

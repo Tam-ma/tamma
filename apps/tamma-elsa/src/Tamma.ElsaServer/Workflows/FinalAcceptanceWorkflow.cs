@@ -116,14 +116,15 @@ public class FinalAcceptanceWorkflow : WorkflowBase
         IReadOnlyList<(string Id, string Text)> CheckList(Elsa.Expressions.Models.ExpressionExecutionContext ctx)
             => FinalAcceptance.CheckList(criteriaDocJson.Get(ctx), workItemJson.Get(ctx), requestAnswers.Get(ctx));
 
+        // The strings to show exactly, read from the entries as the person wrote them.
+        IReadOnlyList<ExactString> ExactList(Elsa.Expressions.Models.ExpressionExecutionContext ctx)
+            => ExactStrings.FromCheckList(FinalAcceptance.CheckListAsWritten(criteriaDocJson.Get(ctx), workItemJson.Get(ctx), requestAnswers.Get(ctx)));
+
         // The verifier's results, with each entry whose exact string the runner did not show at
         // runtime made unmet (port of tamma-desktop #574, round 5).
         IReadOnlyList<CriterionResult> Verification(Elsa.Expressions.Models.ExpressionExecutionContext ctx)
-        {
-            var criteria = CheckList(ctx);
-            return ExactStrings.Apply(FinalAcceptance.ReadVerification(criteria, runCommentsJson.Get(ctx)),
-                ExactStrings.FromCheckList(criteria), exactCheckJson.Get(ctx));
-        }
+            => ExactStrings.Apply(FinalAcceptance.ReadVerification(CheckList(ctx), runCommentsJson.Get(ctx)),
+                ExactList(ctx), exactCheckJson.Get(ctx));
 
         string IssueId(Elsa.Expressions.Models.ExpressionExecutionContext ctx)
             => $"{repository.Get(ctx)}#{issueNumber.Get(ctx)}";
@@ -277,7 +278,7 @@ public class FinalAcceptanceWorkflow : WorkflowBase
             IssueTitle = new Input<string>(ctx => workItemJson.Get(ctx) ?? ""),
             Task = new Input<string>("review"),
             // The quoted strings the request asks the program to show: the runner proves each at runtime.
-            PlanJson = new Input<string>(ctx => ExactStrings.PlanWith(verifyPlanJson.Get(ctx), ExactStrings.FromCheckList(CheckList(ctx)))),
+            PlanJson = new Input<string>(ctx => ExactStrings.PlanWith(verifyPlanJson.Get(ctx), ExactList(ctx))),
             SessionId = new Input<string>(ctx => SessionIdFor(issueNumber.Get(ctx), round.Get(ctx)) + "-" + runKey.Get(ctx)),
             AgentProvider = new Input<string>("claude-code"),
             AgentConfigJson = new Input<string?>(ctx => conventions.Get(ctx)),
