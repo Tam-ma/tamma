@@ -20,7 +20,7 @@ expect() { # expect <ok|refused> <name> <lock text>
 
 expect ok "unpinned" $'protocol=1\nversion='
 [ -z "$(ls -A "$tmp/out")" ] || { echo "FAIL: unpinned fetched something"; fail=1; }
-expect ok "the checked-in lock" "$(cat "$here/apps/tamma-elsa/shell-reader.lock")"
+# The checked-in lock itself is fetched for real by deploy-env-check's next step.
 expect refused "wrong protocol" $'protocol=2\nversion='
 expect refused "pinned with no keys" $'protocol=1\nversion=1.0.0'
 expect refused "bad version" $'protocol=1\nversion=1.0;rm'

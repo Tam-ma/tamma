@@ -6,13 +6,21 @@ Tamma reads each shell command the runner's agent wants to run, so that `ls` and
 
 `apps/tamma-elsa/shell-reader.lock` holds the pinned version and, for each platform, the release asset's URL, its SHA-256, and the SHA-256 of the `tamma-shell-reader` binary inside it.
 
-- **linux-x64** is the production platform: the API image is built on `ubuntu-latest` with no other platform. **linux-arm64** is optional.
+**Pinned now: tamma-desktop v0.1.55**, linux-x64 only (`tamma-shell-reader-0.1.55-linux-x64.tar.gz`). Both SHA-256s in the lock are the release's own `.sha256` files. To bump the pin:
+
+1. Check both hashes against the new release's `.sha256` files.
+2. Update the lock's four lines.
+3. Update `TheLock_PinsDesktopsReleasedReader` (version, URL and both hashes).
+4. Copy the cases in `RealShellReaderTests` again from the new release's `roombook_and_gridcalc` in `serve.rs`.
+
+- **linux-x64** is the production platform: the API image is built on `ubuntu-latest` with no other platform. **linux-arm64** is optional. A local arm64 image build gets no reader unless the lock pins one; the API then fails closed (`missing`), so every shell call goes to a person.
 - **Grammar.** Each line of the lock is empty, a `#` comment, or `key=value` with no spaces (key `[a-z0-9._-]+`, value `[A-Za-z0-9.:/_+-]*`). The fetch script refuses any other line. The API reads the same grammar and treats a lock that breaks it as pinned with no hash, so it fails closed.
 - **Image build.** `apps/tamma-elsa/scripts/fetch-shell-reader.sh` downloads the asset into `/opt/tamma/shell-reader/`, over HTTPS only. The build fails when either SHA-256 differs from the lock, when the archive's `tamma-shell-reader` is not a plain file, or when the URL is not exactly `https://github.com/Tam-ma/tamma-desktop/releases/download/<tag>/<file>.tar.gz`.
 - **CI.** The `deploy-env-check` workflow runs the same script and `ci/test-shell-reader-lock.sh` on every pull request.
+- **End-to-end test.** Each `Tamma.Api.Tests` slice fetches the pinned reader with the same script and names it in `TAMMA_SHELL_READER_PATH`. `RealShellReaderTests` runs the API's client on it, under the embedded lock's hash. It sends the roombook and gridcalc commands from Desktop's own test of the release (`roombook_and_gridcalc` in `crates/tamma-shell-reader/tests/serve.rs`) at dial 75, with the same context. Each must read as Desktop pins it (action, level, routing kind), name no path or context word, and get `not_unclear` from `judge_prompt`. A second reader with the API's default budgets (3 s start, 100 ms a read, 1 s a judge request) must answer every request in time, with a judge reply one of the contract's outcomes. In CI, which measures coverage on 2-core runners, each budget is 4 times the default, as Desktop does for an instrumented build. On GitHub Actions a missing binary fails the test; elsewhere it is skipped, because the release is linux-x64 only.
 - **API start.** The lock is embedded in the API. The API checks the binary's SHA-256 against it before every start of the reader.
 
-While no version is pinned, nothing is fetched and the API has no reader. A shell call is then graded as one action (`tool:shell_execute`), as before the reader.
+With no version pinned (the lock's empty `version=`), nothing is fetched and the API has no reader. A shell call is then graded as one action (`tool:shell_execute`), as before the reader.
 
 ## The protocol (`tamma-shell-reader/1`)
 
