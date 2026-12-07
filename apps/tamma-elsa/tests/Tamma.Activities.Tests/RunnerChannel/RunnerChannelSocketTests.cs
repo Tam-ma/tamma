@@ -4,6 +4,7 @@ using System.Net.WebSockets;
 using System.Text;
 using System.Text.Json.Nodes;
 using FluentAssertions;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging.Abstractions;
 using NUnit.Framework;
 using Tamma.Api.Services.AgentDispatch;
@@ -12,9 +13,10 @@ using Tamma.Api.Services.RunnerChannel;
 namespace Tamma.Activities.Tests.RunnerChannel;
 
 /// <summary>
-/// The runner channel's socket host, over a real socket: the run token authenticates the
-/// socket in its first message, every message is answered by its type's handler, a resent
-/// message gets the same answer, and every message is a tenant event that never holds the token.
+/// The runner channel's socket host, over a real socket: the run's single-use ticket (or the run
+/// token it is traded for) authenticates the socket in its first message, every message is
+/// answered by its type's handler, a resent message gets the same answer, and every message is a
+/// tenant event that never holds a token.
 /// </summary>
 [TestFixture]
 [NonParallelizable]
@@ -31,6 +33,9 @@ public class RunnerChannelSocketTests
     private readonly List<IDisposable> _open = new();
     private CancellationTokenSource _stop = null!;
     private FakeLiveness _liveness = null!;
+    private SlowHandler _slow = null!;
+    private FailsOnceHandler _failsOnce = null!;
+    private JsonObject? _welcome;
 
     [SetUp]
     public void SetUp()
@@ -42,9 +47,12 @@ public class RunnerChannelSocketTests
         _counting = new CountingHandler();
         _stop = new CancellationTokenSource();
         _liveness = new FakeLiveness();
-        var options = new RunnerChannelOptions { PublicUrl = "https://api.tamma.test", AuthTimeout = TimeSpan.FromSeconds(2), MaxMessageBytes = 4096 };
+        _slow = new SlowHandler();
+        _failsOnce = new FailsOnceHandler();
+        _welcome = null;
+        var options = new RunnerChannelOptions { PublicUrl = "https://api.tamma.test", AuthTimeout = TimeSpan.FromSeconds(1), MaxMessageBytes = 4096 };
         _host = new RunnerChannelSocketHost(options, _sessions, _registry,
-            new IRunnerMessageHandler[] { new RunnerPingHandler(), new RunnerProgressHandler(), _counting },
+            new IRunnerMessageHandler[] { new RunnerPingHandler(), new RunnerProgressHandler(), _counting, _slow, _failsOnce },
             _events.Channel(), _liveness, NullLogger<RunnerChannelSocketHost>.Instance);
     }
 
@@ -58,11 +66,14 @@ public class RunnerChannelSocketTests
     }
 
     private string Token(string session = "sess-1")
-        => _sessions.Issue(new RunnerChannelSession(Tenant, session, "acme/app", 42, _clock.Now.UtcDateTime.AddHours(1)));
+        => _sessions.Issue(new RunnerChannelSession(Tenant, session, "acme/app", 42, _clock.Now.UtcDateTime.AddHours(1)), RunnerTokenKind.Run);
+
+    private string Ticket(string session = "sess-1")
+        => _sessions.Issue(new RunnerChannelSession(Tenant, session, "acme/app", 42, _clock.Now.UtcDateTime.AddMinutes(15)), RunnerTokenKind.Ticket);
 
     /// <summary>A runner socket wired to the host over a loopback TCP pair (the HTTP upgrade is
     /// the endpoint's one line, <c>AcceptWebSocketAsync</c>).</summary>
-    private async Task<WebSocket> ConnectAsync(string? token)
+    private async Task<WebSocket> ConnectAsync(string? token, string field = "token")
     {
         var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -79,8 +90,9 @@ public class RunnerChannelSocketTests
         _ = Task.Run(() => _host.RunAsync(serverSocket, _stop.Token));
         if (token is not null)
         {
-            await SendAsync(runnerSocket, "auth-1", "auth", new JsonObject { ["token"] = token });
-            (await ReceiveAsync(runnerSocket))!["type"]!.GetValue<string>().Should().Be("welcome");
+            await SendAsync(runnerSocket, "auth-1", "auth", new JsonObject { [field] = token });
+            _welcome = await ReceiveAsync(runnerSocket);
+            _welcome!["type"]!.GetValue<string>().Should().Be("welcome");
         }
         return runnerSocket;
     }
@@ -122,6 +134,67 @@ public class RunnerChannelSocketTests
         (await ReceiveAsync(socket)).Should().BeNull();
         socket.CloseStatus.Should().Be((WebSocketCloseStatus)RunnerChannelSocketHost.CloseUnauthorized);
         _events.All.Should().BeEmpty("an unauthenticated socket writes nothing into any tenant's stream");
+    }
+
+    [Test]
+    public async Task ATicket_OpensOneSocket_AndTheWelcomeCarriesTheRunTokenForReconnecting()
+    {
+        var ticket = Ticket();
+        using (var first = await ConnectAsync(ticket, "ticket"))
+        {
+            var runToken = _welcome!["data"]!["token"]!.GetValue<string>();
+            _sessions.Validate(runToken, RunnerTokenKind.Run)!.Value.Session.SessionId.Should().Be("sess-1");
+            await first.CloseAsync(WebSocketCloseStatus.NormalClosure, "done", CancellationToken.None);
+
+            using var again = await ConnectAsync(runToken);
+            _welcome!["data"]!["token"].Should().BeNull("a run token is not traded for another");
+        }
+
+        // The ticket is in the job log (GitHub shows a step's inputs): it opens nothing more.
+        using var spent = await ConnectAsync(null);
+        await SendAsync(spent, "a1", "auth", new JsonObject { ["ticket"] = ticket });
+        (await ReceiveAsync(spent))!["data"]!["code"]!.GetValue<string>().Should().Be("unauthorized");
+        _events.All.Should().NotContain(e => e.Data.Contains(ticket) || e.Data.Contains("\"token\":\"ey"), "no token is recorded");
+    }
+
+    [Test]
+    public async Task ARunTokenIsNotATicket_AndATicketIsNotARunToken()
+    {
+        using var asTicket = await ConnectAsync(null);
+        await SendAsync(asTicket, "a1", "auth", new JsonObject { ["ticket"] = Token() });
+        (await ReceiveAsync(asTicket))!["data"]!["code"]!.GetValue<string>().Should().Be("unauthorized");
+
+        using var asToken = await ConnectAsync(null);
+        await SendAsync(asToken, "a1", "auth", new JsonObject { ["token"] = Ticket() });
+        (await ReceiveAsync(asToken))!["data"]!["code"]!.GetValue<string>().Should().Be("unauthorized");
+    }
+
+    [Test]
+    public async Task NoAuthInTime_OrAnAuthOverTheLimit_ClosesWithACode()
+    {
+        using var silent = await ConnectAsync(null);
+        (await ReceiveAsync(silent)).Should().BeNull();
+        silent.CloseStatus.Should().Be((WebSocketCloseStatus)RunnerChannelSocketHost.CloseUnauthorized);
+
+        using var big = await ConnectAsync(null);
+        await SendAsync(big, "a1", "auth", new JsonObject { ["token"] = new string('x', 5000) });
+        (await ReceiveAsync(big)).Should().BeNull();
+        big.CloseStatus.Should().Be(WebSocketCloseStatus.MessageTooBig);
+    }
+
+    [Test]
+    public async Task AVersionThatIsNotAWholeNumber_IsABadMessage_NotAFailure()
+    {
+        using var preAuth = await ConnectAsync(null);
+        await preAuth.SendAsync(Encoding.UTF8.GetBytes("{\"v\":1.5,\"id\":\"a\",\"type\":\"auth\"}"), WebSocketMessageType.Text, true, CancellationToken.None);
+        (await ReceiveAsync(preAuth))!["data"]!["code"]!.GetValue<string>().Should().Be("unauthorized");
+
+        using var socket = await ConnectAsync(Token());
+        foreach (var v in new[] { "1.5", "9999999999999", "\"1\"" })
+        {
+            await socket.SendAsync(Encoding.UTF8.GetBytes($"{{\"v\":{v},\"id\":\"m\",\"type\":\"ping\"}}"), WebSocketMessageType.Text, true, CancellationToken.None);
+            (await ReceiveAsync(socket))!["data"]!["code"]!.GetValue<string>().Should().Be("bad_message");
+        }
     }
 
     [Test]
@@ -193,6 +266,39 @@ public class RunnerChannelSocketTests
     }
 
     [Test]
+    public async Task AMessageResentWhileItIsStillBeingDecided_WaitsForThatAnswer_AndOthersAreNotHeldUp()
+    {
+        var token = Token();
+        var first = await ConnectAsync(token);
+        await SendAsync(first, "ask-1", "slow");
+        await WaitForAsync(() => _slow.Calls == 1);
+
+        await SendAsync(first, "p1", "ping");
+        (await ReceiveAsync(first))!["type"]!.GetValue<string>().Should().Be("pong", "a slow message does not hold up the next");
+
+        first.Abort(); // the socket dropped mid-decision
+        using var second = await ConnectAsync(token);
+        await SendAsync(second, "ask-1", "slow");
+        await Task.Delay(200);
+        _slow.Release.SetResult();
+
+        (await ReceiveAsync(second))!["type"]!.GetValue<string>().Should().Be("slow.done");
+        _slow.Calls.Should().Be(1, "the resend joined the decision already under way");
+    }
+
+    [Test]
+    public async Task AFailedAnswer_IsNotKept_SoAResendTriesAgain()
+    {
+        using var socket = await ConnectAsync(Token());
+        await SendAsync(socket, "ask-1", "fails.once");
+        (await ReceiveAsync(socket))!["data"]!["code"]!.GetValue<string>().Should().Be("handler_failed");
+
+        await SendAsync(socket, "ask-1", "fails.once");
+        (await ReceiveAsync(socket))!["type"]!.GetValue<string>().Should().Be("ok");
+        _failsOnce.Calls.Should().Be(2);
+    }
+
+    [Test]
     public async Task ANewerSocket_ReplacesTheOlder_AndServerPushesReachIt()
     {
         var token = Token();
@@ -202,15 +308,17 @@ public class RunnerChannelSocketTests
         (await ReceiveAsync(older)).Should().BeNull();
         older.CloseStatus.Should().Be((WebSocketCloseStatus)RunnerChannelSocketHost.CloseReplaced);
 
-        (await _registry.PushAsync(Tenant, "sess-1", RunnerMessage.Push("answer", new { ok = true }), CancellationToken.None))
+        (await _host.PushAsync(Tenant, "sess-1", RunnerMessage.Push("answer", new { ok = true }), CancellationToken.None))
             .Should().BeTrue();
         (await ReceiveAsync(newer))!["type"]!.GetValue<string>().Should().Be("answer");
-        (await _registry.PushAsync(Tenant, "other", RunnerMessage.Push("answer"), CancellationToken.None))
+        _events.All.Should().Contain(e => e.Type == RunnerChannelEventTypes.MessageSent && e.Data.Contains("\"type\":\"answer\""),
+            "a push is recorded like every other message");
+        (await _host.PushAsync(Tenant, "other", RunnerMessage.Push("answer"), CancellationToken.None))
             .Should().BeFalse("no runner is connected for that session");
     }
 
     [Test]
-    public async Task ATokenThatRanOut_ClosesTheSocket_SoTheRunnerOpensANewSession()
+    public async Task ATokenThatRanOut_ClosesTheSocket()
     {
         using var socket = await ConnectAsync(Token());
         _clock.Now = _clock.Now.AddHours(2);
@@ -253,6 +361,18 @@ public class RunnerChannelSocketTests
             .Should().ContainKey("agent_config_json");
     }
 
+    [Test]
+    public async Task TheSocketRoute_IsOffWhileTheChannelIsOff_AndTakesOnlyWebSockets()
+    {
+        var off = new DefaultHttpContext();
+        await Tamma.Api.Endpoints.RunnerChannelEndpoints.Connect(off, new RunnerChannelOptions(), _host);
+        off.Response.StatusCode.Should().Be(StatusCodes.Status503ServiceUnavailable);
+
+        var plain = new DefaultHttpContext();
+        await Tamma.Api.Endpoints.RunnerChannelEndpoints.Connect(plain, new RunnerChannelOptions { PublicUrl = "https://api.tamma.test" }, _host);
+        plain.Response.StatusCode.Should().Be(StatusCodes.Status400BadRequest);
+    }
+
     private static async Task WaitForAsync(Func<bool> condition)
     {
         for (var i = 0; i < 100 && !condition(); i++) await Task.Delay(50);
@@ -269,6 +389,33 @@ public class RunnerChannelSocketTests
             Checked++;
             return Task.FromResult(Live);
         }
+    }
+
+    private sealed class SlowHandler : IRunnerMessageHandler
+    {
+        private int _calls;
+        public int Calls => _calls;
+        public TaskCompletionSource Release { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public string Type => "slow";
+
+        public async Task<RunnerHandled> HandleAsync(RunnerChannelSession session, RunnerMessage message, CancellationToken ct)
+        {
+            Interlocked.Increment(ref _calls);
+            await Release.Task.WaitAsync(ct);
+            return new RunnerHandled(RunnerMessage.Reply(message, "slow.done"));
+        }
+    }
+
+    private sealed class FailsOnceHandler : IRunnerMessageHandler
+    {
+        private int _calls;
+        public int Calls => _calls;
+        public string Type => "fails.once";
+
+        public Task<RunnerHandled> HandleAsync(RunnerChannelSession session, RunnerMessage message, CancellationToken ct)
+            => Interlocked.Increment(ref _calls) == 1
+                ? throw new InvalidOperationException("transient")
+                : Task.FromResult(new RunnerHandled(RunnerMessage.Reply(message, "ok")));
     }
 
     private sealed class CountingHandler : IRunnerMessageHandler

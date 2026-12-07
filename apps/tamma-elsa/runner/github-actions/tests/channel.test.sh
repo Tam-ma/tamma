@@ -1,13 +1,15 @@
 #!/usr/bin/env bash
 # Tests for scripts/tamma-channel.sh, the runner's live channel to Tamma's
 # server, against a fake server (OIDC, session and WebSocket in one Node file).
-# open (the run's tamma-channel job): trades the job's OIDC token for a run token,
-# retrying while Tamma has not yet recorded the run, and writes it only to
-# $GITHUB_OUTPUT. start/request/stop (the agent's job): messages are answered, a
-# lost socket reconnects and resends the unanswered message with the same id, an
-# unanswered message is a typed timeout, a run the server has ended stops the
-# channel, a channel that is off or refused is a typed "unreachable", and no token
-# reaches the log.
+# open (the run's tamma-channel job): trades the job's OIDC token for a single-use
+# ticket, retrying while Tamma has not yet recorded the run, and writes it only to
+# $GITHUB_OUTPUT. start/request/stop (the agent's job): the ticket opens the socket
+# and the welcome's run token reconnects it, messages are answered, a lost socket
+# reconnects and resends the unanswered message with the same id, an unanswered
+# message is a typed timeout, a run the server has ended or a newer socket stops
+# the channel, a server that never welcomes is retried, stop ends the channel even
+# when it hangs, a channel that is off or refused is a typed "unreachable", and no
+# token reaches the log.
 #
 #   bash apps/tamma-elsa/runner/github-actions/tests/channel.test.sh
 
@@ -22,7 +24,7 @@ WORK="$(mktemp -d)"
 SERVER_PID=""
 cleanup() {
   TAMMA_CHANNEL_DIR="${WORK}/ch" bash "$CHANNEL" stop >/dev/null 2>&1 || true
-  [ -z "$SERVER_PID" ] || kill "$SERVER_PID" 2>/dev/null || true
+  [ -z "$SERVER_PID" ] || { kill "$SERVER_PID"; wait "$SERVER_PID"; } 2>/dev/null || true
   rm -rf "$WORK"
 }
 trap cleanup EXIT
@@ -38,16 +40,20 @@ fi
 
 # ── The fake server ────────────────────────────────────────────────────
 # Message types: ping → pong; slow → no answer; drop-once → the first copy drops
-# the connection, the resend is answered; kick → ack, then close 4401.
+# the connection, the resend is answered; kick → ack, then close 4401 (the run
+# token is no longer accepted); replace → close 4409. The mode "nowelcome" never
+# answers auth.
 cat > "${WORK}/server.mjs" <<'JS'
 import http from 'node:http';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 
-const [eventsFile, portFile, refuseWith] = process.argv.slice(2);
+const [eventsFile, portFile, refuseWith, mode] = process.argv.slice(2);
 const record = (e) => fs.appendFileSync(eventsFile, `${JSON.stringify(e)}\n`);
 let sessions = 0;
+let runs = 0;
 let notYet = 2;
+const tickets = new Set();
 const tokens = new Set();
 const dropped = new Set();
 
@@ -73,9 +79,9 @@ const server = http.createServer(async (req, res) => {
     record({ kind: 'session', tenantId: json.tenantId, sessionId: json.sessionId, oidc: json.idToken.startsWith('oidc-secret-') });
     if (refuseWith) { res.statusCode = 403; res.end(JSON.stringify({ error: refuseWith })); return; }
     if (notYet-- > 0) { res.statusCode = 404; res.end(JSON.stringify({ error: 'unknown_session' })); return; }
-    const token = `run-secret-${++sessions}`;
-    tokens.add(token);
-    res.end(JSON.stringify({ token, expiresAt: new Date(Date.now() + 3600e3).toISOString(), runId: 42, socketPath: '/api/runner/channel' }));
+    const ticket = `ticket-secret-${++sessions}`;
+    tickets.add(ticket);
+    res.end(JSON.stringify({ ticket, expiresAt: new Date(Date.now() + 900e3).toISOString(), runId: 42, socketPath: '/api/runner/channel' }));
     return;
   }
   res.statusCode = 404;
@@ -106,10 +112,16 @@ server.on('upgrade', (req, sock) => {
       if (opcode !== 1) continue;
       const m = JSON.parse(Buffer.from(payload).toString());
       if (!authed) {
-        record({ kind: 'auth', token: m.data?.token });
-        if (!tokens.has(m.data?.token)) { sock.end(closeFrame(4401)); return; }
-        authed = m.data.token;
-        send({ type: 'welcome', replyTo: m.id });
+        record({ kind: 'auth', by: m.data?.ticket ? 'ticket' : 'token' });
+        if (mode === 'nowelcome') continue;
+        if (m.data?.ticket && tickets.delete(m.data.ticket)) {
+          authed = `run-secret-${++runs}`;
+          tokens.add(authed);
+          send({ type: 'welcome', replyTo: m.id, data: { token: authed } });
+        } else if (m.data?.token && tokens.has(m.data.token)) {
+          authed = m.data.token;
+          send({ type: 'welcome', replyTo: m.id });
+        } else { sock.end(closeFrame(4401)); return; }
         continue;
       }
       record({ kind: 'msg', type: m.type, id: m.id, token: authed });
@@ -117,6 +129,9 @@ server.on('upgrade', (req, sock) => {
       else if (m.type === 'drop-once') {
         if (!dropped.has(m.id)) { dropped.add(m.id); sock.destroy(); return; }
         send({ type: 'pong', replyTo: m.id });
+      } else if (m.type === 'replace') {
+        sock.end(closeFrame(4409));
+        return;
       } else if (m.type === 'kick') {
         tokens.delete(authed);
         send({ type: 'ack', replyTo: m.id });
@@ -130,10 +145,10 @@ server.on('upgrade', (req, sock) => {
 server.listen(0, '127.0.0.1', () => fs.writeFileSync(portFile, String(server.address().port)));
 JS
 
-start_server() { # $1 = refuse code (optional)
+start_server() { # $1 = refuse code (optional), $2 = mode (optional)
   rm -f "${WORK}/events.jsonl" "${WORK}/port"
   : > "${WORK}/events.jsonl"
-  node "${WORK}/server.mjs" "${WORK}/events.jsonl" "${WORK}/port" "${1:-}" &
+  node "${WORK}/server.mjs" "${WORK}/events.jsonl" "${WORK}/port" "${1:-}" "${2:-}" &
   SERVER_PID=$!
   for _ in $(seq 1 50); do [ -s "${WORK}/port" ] && break; sleep 0.1; done
   PORT="$(cat "${WORK}/port")"
@@ -154,16 +169,16 @@ use_config() { # $1 = agent-config.json contents
 }
 
 TENANT="0192a8b0-7777-7abc-8def-000000000001"
-open_session() { # the tamma-channel job's step
+open_session() { # the tamma-channel job's step; $1 = the OIDC request URL's query (default ?api-version=2.0)
   : > "${WORK}/output"
   (cd "${WORK}/run" && TAMMA_AGENT_CONFIG=.tamma/agent-config.json TAMMA_SESSION_ID=sess-1 \
     TAMMA_CHANNEL_OPEN_SECONDS=20 GITHUB_OUTPUT="${WORK}/output" \
-    ACTIONS_ID_TOKEN_REQUEST_URL="http://127.0.0.1:${PORT}/oidc?api-version=2.0" ACTIONS_ID_TOKEN_REQUEST_TOKEN=req-secret \
+    ACTIONS_ID_TOKEN_REQUEST_URL="http://127.0.0.1:${PORT}/oidc${1-?api-version=2.0}" ACTIONS_ID_TOKEN_REQUEST_TOKEN=req-secret \
     bash "$CHANNEL" open)
 }
-channel() { # the agent's job: no OIDC variables, only the run token
-  (cd "${WORK}/run" && TAMMA_DIR=.tamma TAMMA_CHANNEL_DIR="${WORK}/ch" TAMMA_CHANNEL_START_SECONDS=20 \
-    TAMMA_CHANNEL_TOKEN="$(sed -n 's/^token=//p' "${WORK}/output")" \
+channel() { # the agent's job: no OIDC variables, only the ticket
+  (cd "${WORK}/run" && TAMMA_DIR=.tamma TAMMA_CHANNEL_DIR="${WORK}/ch" TAMMA_CHANNEL_START_SECONDS="${START_SECONDS:-20}" \
+    TAMMA_CHANNEL_TICKET="$(sed -n 's/^ticket=//p' "${WORK}/output")" \
     bash "$CHANNEL" "$@")
 }
 count() { jq -s "map(select($1)) | length" "${WORK}/events.jsonl"; }
@@ -173,8 +188,8 @@ start_server
 use_config "{\"conventions\":\"x\",\"channel\":{\"url\":\"http://127.0.0.1:${PORT}/\",\"tenantId\":\"${TENANT}\",\"audience\":\"aud test\"}}"
 
 out="$(open_session)"
-[ "$out" = "Tamma channel: session opened." ] && pass "open trades the OIDC token for a run token" || fail "open: ${out}"
-grep -q '^token=run-secret-1$' "${WORK}/output" && pass "the run token goes to the job output only" || fail "output: $(cat "${WORK}/output")"
+[ "$out" = "Tamma channel: session opened." ] && pass "open trades the OIDC token for a ticket" || fail "open: ${out}"
+grep -q '^ticket=ticket-secret-1$' "${WORK}/output" && pass "the ticket goes to the job output only" || fail "output: $(cat "${WORK}/output")"
 [ "$(count '.kind == "session"')" = 3 ] && pass "an unknown session is retried until Tamma has recorded the run" \
   || fail "session posts: $(count '.kind == "session"')"
 [ "$(count '.kind == "session" and .tenantId == "'"$TENANT"'" and .sessionId == "sess-1" and .oidc')" = 3 ] \
@@ -183,8 +198,8 @@ grep -q '^token=run-secret-1$' "${WORK}/output" && pass "the run token goes to t
   && pass "the OIDC token is requested for the channel's audience" || fail "OIDC audience"
 
 out="$(channel start)"
-[ "$out" = "Tamma channel: connected." ] && pass "start connects with the run token" || fail "start: ${out}"
-[ ! -e "${WORK}/ch/token" ] && pass "the channel deletes its token file once read" || fail "token file left behind"
+[ "$out" = "Tamma channel: connected." ] && pass "start connects with the ticket" || fail "start: ${out}"
+[ ! -e "${WORK}/ch/ticket" ] && pass "the channel deletes its ticket file once read" || fail "ticket file left behind"
 [ "$(count '.kind == "oidc"')" = 3 ] && pass "the agent's job requests no OIDC token" || fail "start requested an OIDC token"
 
 reply="$(channel request ping '{"n":1}')"; code=$?
@@ -199,8 +214,11 @@ reply="$(channel request drop-once '{}' 15000)"; code=$?
   || fail "drop-once: ${code} ${reply}"
 [ "$(jq -s '[.[] | select(.kind == "msg" and .type == "drop-once") | .id] | (length == 2 and .[0] == .[1])' "${WORK}/events.jsonl")" = true ] \
   && pass "the resend keeps the message id, so the server answers it once" || fail "resend id"
+[ "$(count '.kind == "auth" and .by == "ticket"')" = 1 ] && [ "$(count '.kind == "auth" and .by == "token"')" -ge 1 ] \
+  && pass "the ticket is spent once; the reconnect uses the welcome's run token" \
+  || fail "auths: ticket $(count '.kind == "auth" and .by == "ticket"'), token $(count '.kind == "auth" and .by == "token"')"
 
-if grep -Eq 'req-secret|run-secret|oidc-secret|'"$TENANT" "${WORK}/ch/log"; then
+if grep -Eq 'req-secret|run-secret|oidc-secret|ticket-secret|'"$TENANT" "${WORK}/ch/log"; then
   fail "the channel log holds a token or the tenant id"
 else
   pass "the log holds no token and no tenant id"
@@ -216,17 +234,51 @@ reply="$(channel request ping '{}' 20000)"; code=$?
   || fail "state after kick: $(cat "${WORK}/ch/state")"
 stop_all
 
-# ── 2. stop ends the channel ───────────────────────────────────────────
+# ── 2. stop ends the channel, even one that hangs; 4409 stops it ────────
 start_server
-use_config "{\"channel\":{\"url\":\"http://127.0.0.1:${PORT}\",\"tenantId\":\"${TENANT}\"}}"
-open_session > /dev/null
+use_config "{\"channel\":{\"url\":\"http://127.0.0.1:${PORT}\",\"tenantId\":\"${TENANT}\",\"audience\":\"\"}}"
+open_session "" > /dev/null
+[ "$(count '.kind == "oidc" and .audience == "tamma-runner-channel"')" -ge 1 ] \
+  && pass "an empty audience falls back to the default, and an OIDC URL without a query works" || fail "audience fallback / URL"
 channel start > /dev/null
 pid="$(cat "${WORK}/ch/pid")"
 channel stop
-sleep 0.5
-kill -0 "$pid" 2>/dev/null && fail "stop leaves the channel running" || pass "stop ends the channel"
+kill -0 "$pid" 2>/dev/null && fail "stop returns while the channel still runs" || pass "stop returns once the channel has ended"
+[ ! -e "${WORK}/ch/pid" ] && [ ! -e "${WORK}/ch/sock" ] && pass "stop removes the channel's files" || fail "files left: $(ls "${WORK}/ch")"
 reply="$(channel request ping '{}')"; code=$?
 [ "$code" = 3 ] && [ "$(jq -r '.error' <<< "$reply")" = unreachable ] && pass "after stop, a request is unreachable" || fail "after stop: ${code} ${reply}"
+
+open_session > /dev/null
+channel start > /dev/null
+pid="$(cat "${WORK}/ch/pid")"
+kill -STOP "$pid"
+out="$(channel stop)"
+kill -0 "$pid" 2>/dev/null && fail "a hung channel survives stop" || pass "stop ends a channel that does not answer"
+[[ "$out" == *"did not stop when asked"* ]] && pass "ending it is reported" || fail "stop output: ${out}"
+
+open_session > /dev/null
+channel start > /dev/null
+reply="$(channel request replace '{}' 2000)"; code=$?
+[ "$code" = 3 ] && pass "a newer socket (4409) makes the request unreachable" || fail "replace: ${code} ${reply}"
+sleep 0.3
+[ "$(cat "${WORK}/ch/state")" = "failed replaced" ] && pass "the replaced channel stops" || fail "state after 4409: $(cat "${WORK}/ch/state")"
+
+open_session > /dev/null
+channel start > /dev/null
+kill "$SERVER_PID"; wait "$SERVER_PID" 2>/dev/null; SERVER_PID=""
+sleep 0.3
+reply="$(channel request ping '{}' 500)"; code=$?
+[ "$code" = 3 ] && [ "$(jq -r '.error' <<< "$reply")" = unreachable ] \
+  && pass "a request while the server is gone is unreachable (never sent), not a timeout" || fail "server gone: ${code} ${reply}"
+stop_all
+
+# ── 2b. A server that never welcomes is given up on and retried ─────────
+start_server "" nowelcome
+use_config "{\"channel\":{\"url\":\"http://127.0.0.1:${PORT}\",\"tenantId\":\"${TENANT}\"}}"
+open_session > /dev/null
+out="$(TAMMA_CHANNEL_WELCOME_MS=400 START_SECONDS=3 channel start)"
+[[ "$out" == *"not connected yet"* ]] && pass "no welcome: start does not hang" || fail "nowelcome start: ${out}"
+[ "$(count '.kind == "auth"')" -ge 2 ] && pass "no welcome: the channel gives up on the socket and tries again" || fail "auth tries: $(count '.kind == "auth"')"
 stop_all
 
 # ── 3. The channel is off: nothing opens, a request is unreachable ──────
@@ -249,9 +301,9 @@ out="$(open_session)"
   && pass "a refused session is reported with its code" || fail "refused: ${out}"
 [ "$(count '.kind == "session"')" = 1 ] && pass "a refusal is not retried" || fail "refusal retried"
 out="$(channel start)"
-[[ "$out" == *"has no run token"* ]] && pass "without a run token, start does nothing" || fail "start without token: ${out}"
+[[ "$out" == *"has no ticket"* ]] && pass "without a ticket, start does nothing" || fail "start without ticket: ${out}"
 reply="$(channel request ping '{}')"; code=$?
-[ "$code" = 3 ] && pass "without a run token, a request is unreachable" || fail "no-token request: ${code} ${reply}"
+[ "$code" = 3 ] && pass "without a ticket, a request is unreachable" || fail "no-ticket request: ${code} ${reply}"
 stop_all
 
 # ── 5. Plain http to a remote host is refused ──────────────────────────

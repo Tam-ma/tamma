@@ -17,7 +17,8 @@ namespace Tamma.Activities.Tests.RunnerChannel;
 
 /// <summary>
 /// The runner channel's session: a run proves itself with its job's GitHub OIDC token and gets a
-/// short-lived run token, only for the pending run Tamma dispatched for that tenant and session.
+/// single-use ticket, only for the pending run Tamma dispatched for that tenant, session, workflow
+/// and branch.
 /// </summary>
 [TestFixture]
 public class RunnerChannelSessionTests
@@ -25,6 +26,8 @@ public class RunnerChannelSessionTests
     internal static readonly Guid Tenant = Guid.Parse("0192a8b0-7777-7abc-8def-000000000001");
     private const string Session = "sess-1";
     private const string Repo = "acme/app";
+    private static readonly DateTime Dispatched = DateTime.Parse("2026-12-07T09:00:00Z").ToUniversalTime();
+    private AgentRunWait _wait = null!;
 
     private RunnerChannelOptions _options = null!;
     private RunnerChannelSessions _sessions = null!;
@@ -38,8 +41,13 @@ public class RunnerChannelSessionTests
         _options = new RunnerChannelOptions { PublicUrl = "https://api.tamma.test" };
         _sessions = new RunnerChannelSessions();
         _waits = new Mock<IAgentRunWaitRepository>();
+        _wait = new AgentRunWait
+        {
+            TenantId = Tenant, SessionId = Session, Repository = Repo, BranchName = "main",
+            WorkflowFile = "tamma-agent.yml", DispatchedAt = Dispatched,
+        };
         _waits.Setup(w => w.FindPendingBySessionByTenantAsync(Tenant, Session, It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new AgentRunWait { TenantId = Tenant, SessionId = Session, Repository = Repo, WorkflowFile = "tamma-agent.yml" });
+            .ReturnsAsync(() => _wait);
         _events = new RecordedEvents();
         _identities = new FakeIdentities();
     }
@@ -51,11 +59,13 @@ public class RunnerChannelSessionTests
     private RunnerChannelSessionService Service() => new(
         _options, _identities, _waits.Object, _sessions, _events.Channel(), NullLogger<RunnerChannelSessionService>.Instance);
 
-    private static RunnerIdentity Identity(string repo = Repo, long runId = 42, string file = "tamma-agent.yml", string evt = "workflow_dispatch")
-        => new(repo, runId, $"{repo}/.github/workflows/{file}@refs/heads/main", evt);
+    private static RunnerIdentity Identity(
+        string repo = Repo, long runId = 42, string file = "tamma-agent.yml", string evt = "workflow_dispatch",
+        string gitRef = "refs/heads/main", string? workflowRef = null)
+        => new(repo, runId, workflowRef ?? $"{repo}/.github/workflows/{file}@{gitRef}", evt, gitRef);
 
     [Test]
-    public async Task AValidRun_GetsAShortLivedToken_AndTheOpeningIsATenantEvent()
+    public async Task AValidRun_GetsASingleUseTicket_AndTheOpeningIsATenantEvent()
     {
         _identities.Next = Identity();
 
@@ -63,13 +73,14 @@ public class RunnerChannelSessionTests
 
         var opened = result.Should().BeOfType<RunnerSessionResult.Opened>().Subject;
         opened.Session.Should().BeEquivalentTo(new { TenantId = Tenant, SessionId = Session, Repository = Repo, RunId = 42L });
-        opened.ExpiresAt.Should().BeCloseTo(DateTime.UtcNow + _options.TokenLifetime, TimeSpan.FromSeconds(5));
-        _sessions.Validate(opened.Token).Should().BeEquivalentTo(opened.Session, ToTheSecond);
+        opened.ExpiresAt.Should().BeCloseTo(DateTime.UtcNow + _options.TicketLifetime, TimeSpan.FromSeconds(5));
+        _sessions.Validate(opened.Ticket, RunnerTokenKind.Ticket)!.Value.Session.Should().BeEquivalentTo(opened.Session, ToTheSecond);
+        _sessions.Validate(opened.Ticket, RunnerTokenKind.Run).Should().BeNull("a ticket is not a run token");
 
         var evt = _events.Single(RunnerChannelEventTypes.SessionOpened);
         evt.TenantId.Should().Be(Tenant);
         evt.Tags.Should().Contain("\"sessionId\":\"sess-1\"").And.Contain("\"runId\":\"42\"").And.Contain("\"repository\":\"acme/app\"");
-        _events.All.Should().NotContain(e => e.Data.Contains(opened.Token) || e.Tags.Contains(opened.Token), "a token is never recorded");
+        _events.All.Should().NotContain(e => e.Data.Contains(opened.Ticket) || e.Tags.Contains(opened.Ticket), "a token is never recorded");
     }
 
     [Test]
@@ -91,6 +102,12 @@ public class RunnerChannelSessionTests
         {
             (Identity(repo: "evil/app"), "repository_mismatch"),
             (Identity(file: "other.yml"), "workflow_mismatch"),
+            // The right file, from a branch Tamma did not dispatch on (anyone who can push a branch could edit it there).
+            (Identity(gitRef: "refs/heads/feature-x"), "workflow_mismatch"),
+            (Identity(workflowRef: $"{Repo}/.github/workflows/tamma-agent.yml@refs/heads/feature-x"), "workflow_mismatch"),
+            // The right file name in another folder or another repository's reusable workflow.
+            (Identity(workflowRef: $"{Repo}/.github/workflows/sub/tamma-agent.yml@refs/heads/main"), "workflow_mismatch"),
+            (Identity(workflowRef: "evil/tools/.github/workflows/tamma-agent.yml@refs/heads/main"), "workflow_mismatch"),
             (Identity(evt: "push"), "event_mismatch"),
         };
         foreach (var (identity, code) in cases)
@@ -102,6 +119,18 @@ public class RunnerChannelSessionTests
     }
 
     [Test]
+    public async Task AWaitWithNoWorkflowFile_ExpectsTheDefaultRunnerFile()
+    {
+        _wait.WorkflowFile = null;
+        _identities.Next = Identity(file: "other.yml");
+        (await Service().OpenAsync(Tenant.ToString(), Session, "oidc", CancellationToken.None))
+            .Should().BeOfType<RunnerSessionResult.Refused>().Which.Code.Should().Be("workflow_mismatch");
+        _identities.Next = Identity();
+        (await Service().OpenAsync(Tenant.ToString(), Session, "oidc", CancellationToken.None))
+            .Should().BeOfType<RunnerSessionResult.Opened>();
+    }
+
+    [Test]
     public async Task ASessionBindsToTheFirstRun_AnotherRunCannotTakeItOver()
     {
         _identities.Next = Identity(runId: 42);
@@ -109,11 +138,15 @@ public class RunnerChannelSessionTests
 
         _identities.Next = Identity(runId: 42);
         (await Service().OpenAsync(Tenant.ToString(), Session, "oidc", CancellationToken.None))
-            .Should().BeOfType<RunnerSessionResult.Opened>("the same run may open a new session after its token ran out");
+            .Should().BeOfType<RunnerSessionResult.Opened>("the same run may ask again (a re-run of its jobs)");
 
         _identities.Next = Identity(runId: 43);
         (await Service().OpenAsync(Tenant.ToString(), Session, "oidc", CancellationToken.None))
             .Should().BeOfType<RunnerSessionResult.Refused>().Which.Code.Should().Be("run_mismatch");
+
+        _wait.DispatchedAt = Dispatched.AddMinutes(30); // Tamma re-dispatched the session
+        (await Service().OpenAsync(Tenant.ToString(), Session, "oidc", CancellationToken.None))
+            .Should().BeOfType<RunnerSessionResult.Opened>("a new dispatch binds to its own run");
     }
 
     [Test]
@@ -141,18 +174,19 @@ public class RunnerChannelSessionTests
     {
         var key = RandomNumberGenerator.GetBytes(32);
         var session = new RunnerChannelSession(Tenant, Session, Repo, 42, DateTime.UtcNow.AddHours(1));
-        var token = new RunnerChannelSessions(key: key).Issue(session);
+        var token = new RunnerChannelSessions(key: key).Issue(session, RunnerTokenKind.Run);
 
         var afterARestart = new RunnerChannelSessions(key: key);
-        afterARestart.Validate(token).Should().BeEquivalentTo(session, ToTheSecond);
-        new RunnerChannelSessions(key: RandomNumberGenerator.GetBytes(32)).Validate(token).Should().BeNull("another server's key");
+        afterARestart.Validate(token, RunnerTokenKind.Run)!.Value.Session.Should().BeEquivalentTo(session, ToTheSecond);
+        afterARestart.Validate(token, RunnerTokenKind.Ticket).Should().BeNull("a run token is not a ticket");
+        new RunnerChannelSessions(key: RandomNumberGenerator.GetBytes(32)).Validate(token, RunnerTokenKind.Run).Should().BeNull("another server's key");
 
         var dot = token.IndexOf('.');
         var forgedPayload = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(
-            $"{{\"v\":1,\"t\":\"{Tenant}\",\"s\":\"other\",\"repo\":\"{Repo}\",\"r\":42,\"exp\":4102444800}}"))
+            $"{{\"v\":1,\"k\":\"run\",\"n\":\"x\",\"t\":\"{Tenant}\",\"s\":\"other\",\"repo\":\"{Repo}\",\"r\":42,\"exp\":4102444800}}"))
             .TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        afterARestart.Validate(forgedPayload + token[dot..]).Should().BeNull("a changed session does not match its signature");
-        afterARestart.Validate("a.b.c").Should().BeNull();
+        afterARestart.Validate(forgedPayload + token[dot..], RunnerTokenKind.Run).Should().BeNull("a changed session does not match its signature");
+        afterARestart.Validate("a.b.c", RunnerTokenKind.Run).Should().BeNull();
     }
 
     [Test]
@@ -192,13 +226,28 @@ public class RunnerChannelSessionTests
     {
         var clock = new ManualClock(DateTimeOffset.Parse("2026-12-07T10:00:00Z"));
         var sessions = new RunnerChannelSessions(clock);
-        var token = sessions.Issue(new RunnerChannelSession(Tenant, Session, Repo, 42, clock.GetUtcNow().UtcDateTime.AddMinutes(60)));
+        var token = sessions.Issue(new RunnerChannelSession(Tenant, Session, Repo, 42, clock.GetUtcNow().UtcDateTime.AddMinutes(60)), RunnerTokenKind.Run);
 
-        sessions.Validate(token).Should().NotBeNull();
-        sessions.Validate(token + "x").Should().BeNull();
-        sessions.Validate(null).Should().BeNull();
+        sessions.Validate(token, RunnerTokenKind.Run).Should().NotBeNull();
+        sessions.Validate(token + "x", RunnerTokenKind.Run).Should().BeNull();
+        sessions.Validate(null, RunnerTokenKind.Run).Should().BeNull();
         clock.Now = clock.Now.AddMinutes(61);
-        sessions.Validate(token).Should().BeNull("a run token lives an hour; the runner then opens a new session");
+        sessions.Validate(token, RunnerTokenKind.Run).Should().BeNull("past its expiry a token opens nothing");
+    }
+
+    [Test]
+    public void ATicket_IsSpentOnce()
+    {
+        var clock = new ManualClock(DateTimeOffset.Parse("2026-12-07T10:00:00Z"));
+        var sessions = new RunnerChannelSessions(clock);
+        var ticket = sessions.Issue(new RunnerChannelSession(Tenant, Session, Repo, 42, clock.GetUtcNow().UtcDateTime.AddMinutes(15)), RunnerTokenKind.Ticket);
+        var (session, id) = sessions.Validate(ticket, RunnerTokenKind.Ticket)!.Value;
+
+        sessions.TryRedeem(id, session.ExpiresAt).Should().BeTrue();
+        sessions.TryRedeem(id, session.ExpiresAt).Should().BeFalse("a ticket opens one socket");
+        var other = sessions.Validate(sessions.Issue(session, RunnerTokenKind.Ticket), RunnerTokenKind.Ticket)!.Value;
+        other.TokenId.Should().NotBe(id, "every ticket has its own id");
+        sessions.TryRedeem(other.TokenId, other.Session.ExpiresAt).Should().BeTrue();
     }
 
     // ── GitHub's OIDC token ─────────────────────────────────────────────
@@ -221,6 +270,7 @@ public class RunnerChannelSessionTests
                 ["repository"] = Repo,
                 ["workflow_ref"] = $"{Repo}/.github/workflows/tamma-agent.yml@refs/heads/main",
                 ["event_name"] = "workflow_dispatch",
+                ["ref"] = "refs/heads/main",
             };
             if (withRunId) claims["run_id"] = "12345";
             var exp = expires ?? DateTime.UtcNow.AddMinutes(5);
@@ -237,7 +287,7 @@ public class RunnerChannelSessionTests
         }
 
         (await validator.ValidateAsync(Token(), CancellationToken.None)).Should().Be(
-            new RunnerIdentity(Repo, 12345, $"{Repo}/.github/workflows/tamma-agent.yml@refs/heads/main", "workflow_dispatch"));
+            new RunnerIdentity(Repo, 12345, $"{Repo}/.github/workflows/tamma-agent.yml@refs/heads/main", "workflow_dispatch", "refs/heads/main"));
         (await validator.ValidateAsync(Token(audience: "someone-else"), CancellationToken.None)).Should().BeNull("wrong audience");
         (await validator.ValidateAsync(Token(issuer: "https://evil.test"), CancellationToken.None)).Should().BeNull("wrong issuer");
         (await validator.ValidateAsync(Token(expires: DateTime.UtcNow.AddMinutes(-5)), CancellationToken.None)).Should().BeNull("expired");
@@ -248,7 +298,49 @@ public class RunnerChannelSessionTests
         (await validator.ValidateAsync("not a token", CancellationToken.None)).Should().BeNull();
     }
 
+    [Test]
+    public async Task TheOidcValidator_ReadsGitHubsKeysAgain_WhenATokenIsSignedWithANewKey()
+    {
+        using var oldRsa = RSA.Create(2048);
+        using var newRsa = RSA.Create(2048);
+        var oldKey = new RsaSecurityKey(oldRsa) { KeyId = "old" };
+        var newKey = new RsaSecurityKey(newRsa) { KeyId = "new" };
+        var before = new OpenIdConnectConfiguration { Issuer = GitHubActionsOidcValidator.Issuer };
+        before.SigningKeys.Add(oldKey);
+        var after = new OpenIdConnectConfiguration { Issuer = GitHubActionsOidcValidator.Issuer };
+        after.SigningKeys.Add(newKey);
+        var keys = new RotatingConfiguration(before, after);
+        var validator = new GitHubActionsOidcValidator(_options, NullLogger<GitHubActionsOidcValidator>.Instance, keys);
+
+        var token = new JsonWebTokenHandler().CreateToken(new SecurityTokenDescriptor
+        {
+            Issuer = GitHubActionsOidcValidator.Issuer,
+            Audience = _options.Audience,
+            Expires = DateTime.UtcNow.AddMinutes(5),
+            Claims = new Dictionary<string, object>
+            {
+                ["repository"] = Repo, ["workflow_ref"] = $"{Repo}/.github/workflows/tamma-agent.yml@refs/heads/main",
+                ["event_name"] = "workflow_dispatch", ["ref"] = "refs/heads/main", ["run_id"] = "7",
+            },
+            SigningCredentials = new SigningCredentials(newKey, SecurityAlgorithms.RsaSha256),
+        });
+
+        (await validator.ValidateAsync(token, CancellationToken.None)).Should().NotBeNull("the keys are read again once");
+        keys.Refreshes.Should().Be(1);
+    }
+
     // ── fakes ───────────────────────────────────────────────────────────
+
+    private sealed class RotatingConfiguration(OpenIdConnectConfiguration before, OpenIdConnectConfiguration after)
+        : IConfigurationManager<OpenIdConnectConfiguration>
+    {
+        public int Refreshes { get; private set; }
+
+        public Task<OpenIdConnectConfiguration> GetConfigurationAsync(CancellationToken cancel)
+            => Task.FromResult(Refreshes == 0 ? before : after);
+
+        public void RequestRefresh() => Refreshes++;
+    }
 
     private sealed class FakeIdentities : IRunnerIdentityValidator
     {

@@ -150,7 +150,7 @@ public class RunnerToolApprovalTests
     }
 
     [Test]
-    public async Task AFailure_Refuses()
+    public async Task AFailure_Refuses_AndIsNotKept()
     {
         _gate.Throw = true;
 
@@ -159,6 +159,12 @@ public class RunnerToolApprovalTests
         data["decision"]!.GetValue<string>().Should().Be("deny");
         data["decidedBy"]!.GetValue<string>().Should().Be("failed");
         record.Should().Contain("\"decision\":\"deny\"");
+        (await _handler.HandleAsync(Session, Ask(), CancellationToken.None)).Failed
+            .Should().BeTrue("a resend of the ask is decided again, not answered from the failure");
+
+        _gate.Throw = false;
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, "automated");
+        (await _handler.HandleAsync(Session, Ask(), CancellationToken.None)).Failed.Should().BeFalse();
     }
 
     [Test]

@@ -5,8 +5,8 @@ namespace Tamma.Api.Services.RunnerChannel;
 /// Orchestrator (config section <c>RunnerChannel</c>). The channel is on when
 /// <see cref="PublicUrl"/> is set: Tamma then puts the URL and the tenant id in the dispatched
 /// run's <c>agent_config_json</c>. A separate job of the run trades its GitHub OIDC token for a
-/// signed run token, and the agent's job opens the socket with it; the agent's job itself never
-/// holds an OIDC token. Nothing secret travels in the dispatch inputs, which public repositories show.
+/// single-use ticket; the agent's job opens the socket with it and gets a run token back over the
+/// socket. The agent's job itself never holds an OIDC token. Nothing secret travels in the dispatch inputs, which public repositories show.
 /// </summary>
 public sealed class RunnerChannelOptions
 {
@@ -23,6 +23,15 @@ public sealed class RunnerChannelOptions
     /// stops opening sockets as soon as Tamma has the run's result.
     /// </summary>
     public TimeSpan TokenLifetime { get; set; } = TimeSpan.FromHours(6);
+
+    /// <summary>
+    /// How long a ticket waits to be spent: the time between the <c>tamma-channel</c> job and the
+    /// agent's job opening its socket (queueing for a runner included).
+    /// </summary>
+    public TimeSpan TicketLifetime { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>The longest one message's handler may take; the reply is then an error.</summary>
+    public TimeSpan HandlerTimeout { get; set; } = TimeSpan.FromMinutes(2);
 
     /// <summary>How long a new socket has to send its <c>auth</c> message.</summary>
     public TimeSpan AuthTimeout { get; set; } = TimeSpan.FromSeconds(10);

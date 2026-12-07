@@ -24,7 +24,7 @@ namespace Tamma.Api.Services.RunnerChannel;
 /// The answer is <c>{decision: allow|deny, decidedBy, reason?, authorizationId?}</c>. A
 /// failure answers <c>deny</c> (fail closed). The received event records the tool, the action,
 /// the decision, who decided and how long it took; never the tool's input, which can hold
-/// secrets.
+/// secrets. A failed decision is not kept, so a resend of the same ask is decided again.
 /// </summary>
 public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogger<RunnerToolApprovalHandler> logger)
     : IRunnerMessageHandler
@@ -78,7 +78,11 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
                 reason = answer.Reason,
                 authorizationId = answer.AuthorizationId,
             }),
-            new { tool, actionKey = answer.ActionKey, decision = answer.Decision, decidedBy = answer.DecidedBy, decisionMs = ms });
+            new { tool, actionKey = answer.ActionKey, decision = answer.Decision, decidedBy = answer.DecidedBy, decisionMs = ms })
+        {
+            // Not kept: the runner's resend of this ask is decided again.
+            Failed = answer.DecidedBy == "failed",
+        };
     }
 
     private async Task<Answer> DecideAsync(

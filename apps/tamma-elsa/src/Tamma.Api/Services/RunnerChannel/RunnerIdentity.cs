@@ -10,7 +10,8 @@ namespace Tamma.Api.Services.RunnerChannel;
 /// <param name="RunId">The Actions run id.</param>
 /// <param name="WorkflowRef"><c>owner/repo/.github/workflows/file.yml@ref</c>.</param>
 /// <param name="EventName">The event that started the run (<c>workflow_dispatch</c> for Tamma's runs).</param>
-public sealed record RunnerIdentity(string Repository, long RunId, string WorkflowRef, string EventName)
+/// <param name="Ref">The ref the run is on, e.g. <c>refs/heads/main</c>.</param>
+public sealed record RunnerIdentity(string Repository, long RunId, string WorkflowRef, string EventName, string Ref)
 {
     /// <summary>The workflow file name from <see cref="WorkflowRef"/> (the part after <c>.github/workflows/</c>, before <c>@</c>).</summary>
     public string WorkflowFileName
@@ -64,6 +65,32 @@ public sealed class GitHubActionsOidcValidator : IRunnerIdentityValidator
     {
         if (string.IsNullOrWhiteSpace(idToken) || idToken.Length > MaxTokenLength) return null;
 
+        var result = await ValidateOnceAsync(idToken, ct).ConfigureAwait(false);
+        if (result is { IsValid: false, Exception: SecurityTokenSignatureKeyNotFoundException })
+        {
+            // GitHub rotated its signing keys: read them again, once, rather than refusing every
+            // runner until the cached keys expire.
+            _configuration.RequestRefresh();
+            result = await ValidateOnceAsync(idToken, ct).ConfigureAwait(false);
+        }
+        if (result is not { IsValid: true }) return null;
+
+        string? Claim(string name) => result.Claims.TryGetValue(name, out var value) ? value?.ToString() : null;
+        var repository = Claim("repository");
+        var workflowRef = Claim("workflow_ref");
+        var eventName = Claim("event_name");
+        var gitRef = Claim("ref");
+        if (string.IsNullOrWhiteSpace(repository) || string.IsNullOrWhiteSpace(workflowRef)
+            || string.IsNullOrWhiteSpace(eventName) || string.IsNullOrWhiteSpace(gitRef)
+            || !long.TryParse(Claim("run_id"), System.Globalization.NumberStyles.None,
+                System.Globalization.CultureInfo.InvariantCulture, out var runId) || runId <= 0)
+            return null;
+
+        return new RunnerIdentity(repository, runId, workflowRef, eventName, gitRef);
+    }
+
+    private async Task<TokenValidationResult?> ValidateOnceAsync(string idToken, CancellationToken ct)
+    {
         OpenIdConnectConfiguration oidc;
         try
         {
@@ -75,7 +102,7 @@ public sealed class GitHubActionsOidcValidator : IRunnerIdentityValidator
             return null;
         }
 
-        var result = await new JsonWebTokenHandler().ValidateTokenAsync(idToken, new TokenValidationParameters
+        return await new JsonWebTokenHandler().ValidateTokenAsync(idToken, new TokenValidationParameters
         {
             ValidIssuer = Issuer,
             ValidAudience = _options.Audience,
@@ -86,18 +113,5 @@ public sealed class GitHubActionsOidcValidator : IRunnerIdentityValidator
             ValidateLifetime = true,
             ClockSkew = TimeSpan.FromMinutes(1),
         }).ConfigureAwait(false);
-        if (!result.IsValid) return null;
-
-        string? Claim(string name) => result.Claims.TryGetValue(name, out var value) ? value?.ToString() : null;
-        var repository = Claim("repository");
-        var workflowRef = Claim("workflow_ref");
-        var eventName = Claim("event_name");
-        if (string.IsNullOrWhiteSpace(repository) || string.IsNullOrWhiteSpace(workflowRef)
-            || string.IsNullOrWhiteSpace(eventName)
-            || !long.TryParse(Claim("run_id"), System.Globalization.NumberStyles.None,
-                System.Globalization.CultureInfo.InvariantCulture, out var runId) || runId <= 0)
-            return null;
-
-        return new RunnerIdentity(repository, runId, workflowRef, eventName);
     }
 }

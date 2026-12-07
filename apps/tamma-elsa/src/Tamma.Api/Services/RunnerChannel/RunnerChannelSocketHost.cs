@@ -6,10 +6,13 @@ using System.Text.Json.Nodes;
 
 namespace Tamma.Api.Services.RunnerChannel;
 
-/// <summary>One runner's open socket. Sends are one at a time.</summary>
+/// <summary>
+/// One runner's open socket. Sends and closes go one at a time (a WebSocket allows one send at
+/// a time); the socket's own loop is the only reader.
+/// </summary>
 public sealed class RunnerChannelConnection(WebSocket socket, RunnerChannelSession session)
 {
-    private static readonly TimeSpan CloseWait = TimeSpan.FromSeconds(5);
+    internal static readonly TimeSpan CloseWait = TimeSpan.FromSeconds(5);
     private readonly SemaphoreSlim _send = new(1, 1);
 
     public RunnerChannelSession Session { get; } = session;
@@ -27,18 +30,44 @@ public sealed class RunnerChannelConnection(WebSocket socket, RunnerChannelSessi
         }
     }
 
-    public Task CloseAsync(int code, string reason) => CloseSocketAsync(socket, code, reason);
-
-    /// <summary>Closes the socket; a runner that does not answer the close within five seconds is dropped.</summary>
-    internal static async Task CloseSocketAsync(WebSocket socket, int code, string reason)
+    /// <summary>
+    /// Sends the close frame (after any send in progress) and leaves the reading to the socket's
+    /// loop, which ends when the runner answers. A runner that does not take the close within
+    /// five seconds is dropped. Never throws.
+    /// </summary>
+    public async Task CloseAsync(int code, string reason)
     {
         using var wait = new CancellationTokenSource(CloseWait);
+        var entered = false;
+        try
+        {
+            await _send.WaitAsync(wait.Token).ConfigureAwait(false);
+            entered = true;
+            await CloseOutputAsync(socket, code, reason, wait.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            socket.Abort();
+        }
+        finally
+        {
+            if (entered) _send.Release();
+        }
+    }
+
+    /// <summary>Sends the close frame on a socket nobody else is sending on. Never throws.</summary>
+    internal static async Task CloseOutputAsync(WebSocket socket, int code, string reason, CancellationToken ct)
+    {
         try
         {
             if (socket.State is WebSocketState.Open or WebSocketState.CloseReceived)
-                await socket.CloseAsync((WebSocketCloseStatus)code, reason, wait.Token).ConfigureAwait(false);
+                await socket.CloseOutputAsync((WebSocketCloseStatus)code, reason, ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or OperationCanceledException)
+        catch (OperationCanceledException)
+        {
+            socket.Abort();
+        }
+        catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException)
         {
             // Already gone.
         }
@@ -49,14 +78,19 @@ public sealed class RunnerChannelConnection(WebSocket socket, RunnerChannelSessi
 /// The live sockets, one per run session, and each session's recent replies. A newer socket for
 /// the same session replaces the older one (the runner reconnected). The reply cache lets a
 /// runner resend a message it got no answer to and get the same answer, so an ask is never
-/// decided twice.
+/// decided twice, including while the first copy is still being decided.
 /// </summary>
-public sealed class RunnerChannelRegistry
+public sealed class RunnerChannelRegistry(TimeProvider? clock = null)
 {
     private const int RepliesKept = 256;
 
+    /// <summary>A session's replies are dropped this long after its last message: no run token outlives it.</summary>
+    private static readonly TimeSpan RepliesIdle = TimeSpan.FromHours(7);
+
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly ConcurrentDictionary<(Guid, string), RunnerChannelConnection> _live = new();
     private readonly ConcurrentDictionary<(Guid, string), ReplyCache> _replies = new();
+    private int _sweep;
 
     /// <summary>Makes <paramref name="connection"/> the session's socket; returns the one it replaced.</summary>
     public RunnerChannelConnection? Swap(RunnerChannelConnection connection)
@@ -71,54 +105,86 @@ public sealed class RunnerChannelRegistry
 
     public bool IsConnected(Guid tenantId, string sessionId) => _live.ContainsKey((tenantId, sessionId));
 
-    /// <summary>Sends a server-initiated message to the session's runner. False when it is not connected.</summary>
-    public async Task<bool> PushAsync(Guid tenantId, string sessionId, RunnerMessage message, CancellationToken ct)
-    {
-        if (!_live.TryGetValue((tenantId, sessionId), out var connection)) return false;
-        try
-        {
-            await connection.SendAsync(message.ToJson(), ct).ConfigureAwait(false);
-            return true;
-        }
-        catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException)
-        {
-            return false;
-        }
-    }
+    internal RunnerChannelConnection? Live(Guid tenantId, string sessionId)
+        => _live.TryGetValue((tenantId, sessionId), out var connection) ? connection : null;
 
-    internal ReplyCache Replies(RunnerChannelSession session) => _replies.GetOrAdd(Key(session), _ => new ReplyCache(RepliesKept));
+    internal ReplyCache Replies(RunnerChannelSession session)
+    {
+        var now = _clock.GetUtcNow().UtcDateTime;
+        if (Interlocked.Increment(ref _sweep) % 64 == 0)
+        {
+            foreach (var (key, cache) in _replies)
+                if (now - cache.LastUsed > RepliesIdle && !_live.ContainsKey(key)) _replies.TryRemove(key, out _);
+        }
+        var replies = _replies.GetOrAdd(Key(session), _ => new ReplyCache(RepliesKept));
+        replies.LastUsed = now;
+        return replies;
+    }
 
     private static (Guid, string) Key(RunnerChannelSession s) => (s.TenantId, s.SessionId);
 
     internal sealed class ReplyCache(int capacity)
     {
-        private readonly Dictionary<string, RunnerMessage> _byId = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Task<RunnerHandled>> _byId = new(StringComparer.Ordinal);
         private readonly Queue<string> _order = new();
         private readonly object _gate = new();
 
-        public bool TryGet(string id, out RunnerMessage reply)
+        public DateTime LastUsed { get; set; }
+
+        /// <summary>
+        /// The answer to message <paramref name="id"/>: the one already given or being worked out,
+        /// or a new one from <paramref name="start"/>. <c>Started</c> is true only for the call that
+        /// started it. An answer that failed is forgotten, so a resend tries again.
+        /// </summary>
+        public (Task<RunnerHandled> Answer, bool Started) GetOrStart(string id, Func<Task<RunnerHandled>> start)
         {
-            lock (_gate) return _byId.TryGetValue(id, out reply!);
+            TaskCompletionSource<RunnerHandled> slot;
+            lock (_gate)
+            {
+                if (_byId.TryGetValue(id, out var existing)) return (existing, false);
+                slot = new TaskCompletionSource<RunnerHandled>(TaskCreationOptions.RunContinuationsAsynchronously);
+                _byId[id] = slot.Task;
+                _order.Enqueue(id);
+                while (_order.Count > capacity) _byId.Remove(_order.Dequeue());
+            }
+            _ = RunAsync(id, slot, start);
+            return (slot.Task, true);
         }
 
-        public void Add(string id, RunnerMessage reply)
+        private async Task RunAsync(string id, TaskCompletionSource<RunnerHandled> slot, Func<Task<RunnerHandled>> start)
+        {
+            try
+            {
+                var handled = await start().ConfigureAwait(false);
+                if (handled.Failed) Forget(id, slot.Task);
+                slot.SetResult(handled);
+            }
+            catch (Exception ex)
+            {
+                Forget(id, slot.Task);
+                slot.SetException(ex);
+            }
+        }
+
+        private void Forget(string id, Task<RunnerHandled> answer)
         {
             lock (_gate)
             {
-                if (!_byId.TryAdd(id, reply)) return;
-                _order.Enqueue(id);
-                while (_order.Count > capacity) _byId.Remove(_order.Dequeue());
+                if (_byId.TryGetValue(id, out var current) && current == answer) _byId.Remove(id);
             }
         }
     }
 }
 
 /// <summary>
-/// Runs one runner socket: the first message must be <c>auth</c> with the run token (never in the
-/// URL, which proxies log), then each message is handled by its type's handler and answered.
-/// Every message in either direction is a DCB event tagged with the tenant, session and run;
-/// events and logs carry the message's id, type and size, and what its handler chose to record,
-/// never its raw payload or the token.
+/// Runs one runner socket: the first message must be <c>auth</c> with the run's single-use
+/// ticket (answered in <c>welcome</c> with a run token for reconnecting) or with that run token;
+/// never in the URL, which proxies log. Then each message is handled by its type's handler and
+/// answered; messages are handled side by side, each within <see cref="RunnerChannelOptions.HandlerTimeout"/>,
+/// and a handler keeps running when the socket drops, so a resend gets its answer. Every message
+/// in either direction is a DCB event tagged with the tenant, session and run; events and logs
+/// carry the message's id, type and size, and what its handler chose to record, never its raw
+/// payload or a token.
 /// </summary>
 public sealed class RunnerChannelSocketHost
 {
@@ -126,6 +192,9 @@ public sealed class RunnerChannelSocketHost
     /// (the runner retries a few times, then stops), 4409 a newer socket took over.</summary>
     public const int CloseUnauthorized = 4401;
     public const int CloseReplaced = 4409;
+
+    /// <summary>Messages of one socket handled at the same time; the next waits.</summary>
+    private const int InFlightPerSocket = 16;
 
     private readonly RunnerChannelOptions _options;
     private readonly RunnerChannelSessions _sessions;
@@ -153,37 +222,64 @@ public sealed class RunnerChannelSocketHost
         _logger = logger;
     }
 
-    public async Task RunAsync(WebSocket socket, CancellationToken ct)
+    /// <summary>Sends a server-initiated message to the session's runner and records it. False when it is not connected.</summary>
+    public async Task<bool> PushAsync(Guid tenantId, string sessionId, RunnerMessage message, CancellationToken ct)
     {
-        var session = await AuthenticateAsync(socket, ct).ConfigureAwait(false);
-        if (session is null) return;
-
-        var connection = new RunnerChannelConnection(socket, session.Value.Session);
-        if (_registry.Swap(connection) is { } replaced)
-            await replaced.CloseAsync(CloseReplaced, "replaced by a newer connection").ConfigureAwait(false);
-        await _events.SessionAsync(RunnerChannelEventTypes.Connected, connection.Session, new { }).ConfigureAwait(false);
-        await SendAsync(connection, RunnerMessage.Reply(session.Value.Auth, "welcome", new
-        {
-            sessionId = connection.Session.SessionId,
-            runId = connection.Session.RunId,
-            expiresAt = connection.Session.ExpiresAt,
-        }), ct).ConfigureAwait(false);
-
-        var reason = "closed by the runner";
+        if (_registry.Live(tenantId, sessionId) is not { } connection) return false;
         try
         {
+            await SendAsync(connection, message, ct).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    public async Task RunAsync(WebSocket socket, CancellationToken ct)
+    {
+        var auth = await AuthenticateAsync(socket, ct).ConfigureAwait(false);
+        if (auth is null) return;
+
+        var connection = new RunnerChannelConnection(socket, auth.Value.Session);
+        var replaced = _registry.Swap(connection);
+        var reason = "closed by the runner";
+        // Not disposed: handlers still running after the socket ends release it.
+        var inFlight = new SemaphoreSlim(InFlightPerSocket, InFlightPerSocket);
+        try
+        {
+            // The old socket is often half-open (that is why the runner reconnected): close it
+            // without making the new one wait.
+            if (replaced is not null) _ = replaced.CloseAsync(CloseReplaced, "replaced by a newer connection");
+            await _events.SessionAsync(RunnerChannelEventTypes.Connected, connection.Session,
+                new { by = auth.Value.RunToken is null ? "run_token" : "ticket" }).ConfigureAwait(false);
+            await SendAsync(connection, RunnerMessage.Reply(auth.Value.Auth, "welcome", new
+            {
+                sessionId = connection.Session.SessionId,
+                runId = connection.Session.RunId,
+                expiresAt = connection.Session.ExpiresAt,
+                token = auth.Value.RunToken,
+            }), ct).ConfigureAwait(false);
+
             while (socket.State == WebSocketState.Open)
             {
                 var text = await ReceiveTextAsync(socket, ct).ConfigureAwait(false);
-                if (text is null) break;
+                if (text is null)
+                {
+                    await connection.CloseAsync((int)WebSocketCloseStatus.NormalClosure, "closed").ConfigureAwait(false);
+                    break;
+                }
                 if (connection.Session.ExpiresAt <= _sessions.Now)
                 {
-                    await SendAsync(connection, RunnerMessage.Error(null, "token_expired", "The run token ran out; open a new session."), ct).ConfigureAwait(false);
+                    await SendAsync(connection, RunnerMessage.Error(null, "token_expired",
+                        "The run token ran out (it lasts as long as GitHub's longest job); the channel ends here."), ct).ConfigureAwait(false);
                     await connection.CloseAsync(CloseUnauthorized, "token expired").ConfigureAwait(false);
                     reason = "token expired";
                     break;
                 }
-                await HandleAsync(connection, text, ct).ConfigureAwait(false);
+                await inFlight.WaitAsync(ct).ConfigureAwait(false);
+                _ = HandleAsync(connection, text, inFlight);
             }
         }
         catch (MessageTooLargeException)
@@ -206,60 +302,128 @@ public sealed class RunnerChannelSocketHost
         }
     }
 
-    private async Task<(RunnerChannelSession Session, RunnerMessage Auth)?> AuthenticateAsync(WebSocket socket, CancellationToken ct)
+    private async Task<(RunnerChannelSession Session, RunnerMessage Auth, string? RunToken)?> AuthenticateAsync(WebSocket socket, CancellationToken ct)
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(_options.AuthTimeout);
         string? text;
+        var receive = ReceiveTextAsync(socket, ct);
         try
         {
-            text = await ReceiveTextAsync(socket, timeout.Token).ConfigureAwait(false);
+            if (await Task.WhenAny(receive, Task.Delay(_options.AuthTimeout, ct)).ConfigureAwait(false) != receive)
+            {
+                // No auth in time. The receive is still pending, so only the close frame is sent.
+                await RefuseAsync(socket, null, CloseUnauthorized, "auth timeout", ct).ConfigureAwait(false);
+                socket.Abort();
+                await IgnoreAsync(receive).ConfigureAwait(false);
+                return null;
+            }
+            text = await receive.ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (MessageTooLargeException)
         {
-            text = null;
+            await RefuseAsync(socket, null, (int)WebSocketCloseStatus.MessageTooBig, "message too large", ct).ConfigureAwait(false);
+            return null;
         }
-        catch (Exception ex) when (ex is WebSocketException or MessageTooLargeException)
+        catch (WebSocketException)
         {
             return null;
         }
 
         var auth = text is null ? null : RunnerMessage.TryParse(text, out _);
-        var token = auth?.Type == "auth" && auth.Data["token"] is JsonValue v && v.GetValueKind() == JsonValueKind.String
+        string? Field(string name) => auth?.Type == "auth" && auth.Data[name] is JsonValue v && v.GetValueKind() == JsonValueKind.String
             ? v.GetValue<string>() : null;
-        var session = _sessions.Validate(token);
-        if (session is not null && !await _liveness.IsLiveAsync(session, ct).ConfigureAwait(false))
-            session = null; // the run's result is in: its token opens nothing
+
+        RunnerChannelSession? session = null;
+        string? runToken = null;
+        if (Field("ticket") is { } ticket && _sessions.Validate(ticket, RunnerTokenKind.Ticket) is { } fromTicket
+            && await _liveness.IsLiveAsync(fromTicket.Session, ct).ConfigureAwait(false)
+            && _sessions.TryRedeem(fromTicket.TokenId, fromTicket.Session.ExpiresAt))
+        {
+            session = fromTicket.Session with { ExpiresAt = _sessions.Now + _options.TokenLifetime };
+            runToken = _sessions.Issue(session, RunnerTokenKind.Run);
+        }
+        else if (Field("token") is { } token && _sessions.Validate(token, RunnerTokenKind.Run) is { } fromToken
+            && await _liveness.IsLiveAsync(fromToken.Session, ct).ConfigureAwait(false))
+        {
+            session = fromToken.Session;
+        }
+
         if (auth is null || session is null)
         {
+            // A bad token, a spent ticket, or a run whose result is in.
             _logger.LogInformation("A runner socket was refused: no valid auth message.");
-            await SendRawAsync(socket, RunnerMessage.Error(auth, "unauthorized", "Send auth with a valid run token first."), ct).ConfigureAwait(false);
-            await RunnerChannelConnection.CloseSocketAsync(socket, CloseUnauthorized, "unauthorized").ConfigureAwait(false);
+            if (text is not null)
+                await RefuseAsync(socket, RunnerMessage.Error(auth, "unauthorized", "Send auth with the run's ticket or run token first."),
+                    CloseUnauthorized, "unauthorized", ct).ConfigureAwait(false);
             return null;
         }
-        return (session, auth);
+        return (session, auth, runToken);
     }
 
-    private async Task HandleAsync(RunnerChannelConnection connection, string text, CancellationToken ct)
+    private static async Task RefuseAsync(WebSocket socket, RunnerMessage? error, int code, string reason, CancellationToken ct)
+    {
+        using var wait = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        wait.CancelAfter(RunnerChannelConnection.CloseWait);
+        try
+        {
+            if (error is not null && socket.State == WebSocketState.Open)
+                await socket.SendAsync(Encoding.UTF8.GetBytes(error.ToJson()), WebSocketMessageType.Text, true, wait.Token).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or OperationCanceledException)
+        {
+            // Gone already.
+        }
+        await RunnerChannelConnection.CloseOutputAsync(socket, code, reason, wait.Token).ConfigureAwait(false);
+    }
+
+    private static async Task IgnoreAsync(Task task)
+    {
+        try { await task.ConfigureAwait(false); }
+        catch (Exception ex) when (ex is WebSocketException or OperationCanceledException or ObjectDisposedException or MessageTooLargeException)
+        {
+            // The socket was dropped on purpose.
+        }
+    }
+
+    private async Task HandleAsync(RunnerChannelConnection connection, string text, SemaphoreSlim inFlight)
     {
         var session = connection.Session;
-        var message = RunnerMessage.TryParse(text, out var problem);
-        if (message is null)
+        try
         {
-            await SendAsync(connection, RunnerMessage.Error(null, "bad_message", problem!), ct).ConfigureAwait(false);
-            return;
-        }
+            var message = RunnerMessage.TryParse(text, out var problem);
+            if (message is null)
+            {
+                await SendAsync(connection, RunnerMessage.Error(null, "bad_message", problem!), CancellationToken.None).ConfigureAwait(false);
+                return;
+            }
 
-        var replies = _registry.Replies(session);
-        if (replies.TryGet(message.Id, out var earlier))
+            var (answer, started) = _registry.Replies(session).GetOrStart(message.Id, () => DecideAsync(session, message, text));
+            if (!started)
+            {
+                // A resend after a lost socket: the same answer, not decided again (it may still be on its way).
+                await _events.SessionAsync(RunnerChannelEventTypes.MessageReceived, session,
+                    new { id = message.Id, type = message.Type, bytes = text.Length, resent = true }, message.Type).ConfigureAwait(false);
+            }
+            var handled = await answer.ConfigureAwait(false);
+            await SendAsync(connection, handled.Reply, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is WebSocketException or ObjectDisposedException or InvalidOperationException or OperationCanceledException)
         {
-            // A resend after a lost socket: same answer, not decided again.
-            await _events.SessionAsync(RunnerChannelEventTypes.MessageReceived, session,
-                new { id = message.Id, type = message.Type, bytes = text.Length, resent = true }, message.Type).ConfigureAwait(false);
-            await SendAsync(connection, earlier, ct).ConfigureAwait(false);
-            return;
+            // The socket went while this was being decided; the runner resends and gets the answer.
         }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "A runner message could not be answered (tenant {TenantId}, session {SessionId}).",
+                session.TenantId, session.SessionId);
+        }
+        finally
+        {
+            inFlight.Release();
+        }
+    }
 
+    /// <summary>Runs the message's handler, bounded by the handler timeout and not by the socket.</summary>
+    private async Task<RunnerHandled> DecideAsync(RunnerChannelSession session, RunnerMessage message, string text)
+    {
         RunnerHandled handled;
         if (!_handlers.TryGetValue(message.Type, out var handler))
         {
@@ -267,22 +431,25 @@ public sealed class RunnerChannelSocketHost
         }
         else
         {
+            using var timeout = new CancellationTokenSource(_options.HandlerTimeout);
             try
             {
-                handled = await handler.HandleAsync(session, message, ct).ConfigureAwait(false);
+                handled = await handler.HandleAsync(session, message, timeout.Token).ConfigureAwait(false);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex)
             {
                 _logger.LogError(ex, "Runner message {Type} failed (tenant {TenantId}, session {SessionId}).",
                     message.Type, session.TenantId, session.SessionId);
-                handled = new RunnerHandled(RunnerMessage.Error(message, "handler_failed", "The server could not handle this message."));
+                handled = new RunnerHandled(RunnerMessage.Error(message, "handler_failed", "The server could not handle this message."))
+                {
+                    Failed = true,
+                };
             }
         }
 
         await _events.SessionAsync(RunnerChannelEventTypes.MessageReceived, session,
-            new { id = message.Id, type = message.Type, bytes = text.Length, record = handled.Record }, message.Type).ConfigureAwait(false);
-        replies.Add(message.Id, handled.Reply);
-        await SendAsync(connection, handled.Reply, ct).ConfigureAwait(false);
+            new { id = message.Id, type = message.Type, bytes = text.Length, record = handled.Record, failed = handled.Failed }, message.Type).ConfigureAwait(false);
+        return handled;
     }
 
     private async Task SendAsync(RunnerChannelConnection connection, RunnerMessage message, CancellationToken ct)
@@ -292,20 +459,7 @@ public sealed class RunnerChannelSocketHost
             new { id = message.Id, type = message.Type, replyTo = message.ReplyTo }, message.Type).ConfigureAwait(false);
     }
 
-    private static async Task SendRawAsync(WebSocket socket, RunnerMessage message, CancellationToken ct)
-    {
-        try
-        {
-            if (socket.State == WebSocketState.Open)
-                await socket.SendAsync(Encoding.UTF8.GetBytes(message.ToJson()), WebSocketMessageType.Text, true, ct).ConfigureAwait(false);
-        }
-        catch (WebSocketException)
-        {
-            // Gone already.
-        }
-    }
-
-    /// <summary>The next text message, or null when the runner closed the socket.</summary>
+    /// <summary>The next text message, or null when the runner sent a close.</summary>
     private async Task<string?> ReceiveTextAsync(WebSocket socket, CancellationToken ct)
     {
         var buffer = new byte[8192];
@@ -313,12 +467,7 @@ public sealed class RunnerChannelSocketHost
         while (true)
         {
             var result = await socket.ReceiveAsync(buffer, ct).ConfigureAwait(false);
-            if (result.MessageType == WebSocketMessageType.Close)
-            {
-                if (socket.State == WebSocketState.CloseReceived)
-                    await socket.CloseOutputAsync(WebSocketCloseStatus.NormalClosure, "closed", CancellationToken.None).ConfigureAwait(false);
-                return null;
-            }
+            if (result.MessageType == WebSocketMessageType.Close) return null;
             if (message.Length + result.Count > _options.MaxMessageBytes) throw new MessageTooLargeException();
             message.Write(buffer, 0, result.Count);
             if (!result.EndOfMessage) continue;

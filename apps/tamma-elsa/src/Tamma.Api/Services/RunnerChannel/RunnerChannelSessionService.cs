@@ -2,15 +2,16 @@ using Tamma.Data.Repositories;
 
 namespace Tamma.Api.Services.RunnerChannel;
 
-/// <summary>What a session request gets: a run token, or a typed refusal.</summary>
+/// <summary>What a session request gets: a single-use ticket, or a typed refusal.</summary>
 public abstract record RunnerSessionResult
 {
-    public sealed record Opened(string Token, DateTime ExpiresAt, RunnerChannelSession Session) : RunnerSessionResult;
+    public sealed record Opened(string Ticket, DateTime ExpiresAt, RunnerChannelSession Session) : RunnerSessionResult;
 
     /// <param name="Code">
     /// <c>channel_disabled</c>, <c>bad_request</c>, <c>invalid_identity</c>, <c>unknown_session</c>
     /// (the runner retries: Tamma records the run's wait just after dispatch),
-    /// <c>repository_mismatch</c>, <c>workflow_mismatch</c>, <c>event_mismatch</c>, <c>run_mismatch</c>.
+    /// <c>repository_mismatch</c>, <c>workflow_mismatch</c> (another workflow file, or the file from
+    /// another branch than the one dispatched), <c>event_mismatch</c>, <c>run_mismatch</c>.
     /// </param>
     public sealed record Refused(string Code, int Status, string Detail) : RunnerSessionResult;
 }
@@ -18,8 +19,10 @@ public abstract record RunnerSessionResult
 /// <summary>
 /// Opens a run's channel session. The runner sends its tenant id and session id (both are in the
 /// dispatch inputs, neither is secret) and its job's GitHub OIDC token. The session is opened only
-/// when the token is valid and its repository, workflow file and event match the pending run Tamma
-/// dispatched for that session; the session then binds to that Actions run for good.
+/// when the token is valid and its repository, workflow (file and branch: <c>workflow_ref</c> and
+/// <c>ref</c>) and event match the pending run Tamma dispatched for that session; that dispatch
+/// then binds to that Actions run for good. The answer is a single-use ticket the agent's job
+/// spends on its socket's <c>auth</c>.
 /// </summary>
 public sealed class RunnerChannelSessionService(
     RunnerChannelOptions options,
@@ -55,19 +58,22 @@ public sealed class RunnerChannelSessionService(
             return await RefuseAsync(tenantId, sessionId, "unknown_session", 404, "No pending run for this session; Tamma may not have recorded it yet.").ConfigureAwait(false);
         if (!string.Equals(wait.Repository, identity.Repository, StringComparison.OrdinalIgnoreCase))
             return await RefuseAsync(tenantId, sessionId, "repository_mismatch", 403, "The token's repository is not the run's repository.").ConfigureAwait(false);
-        if (!string.IsNullOrWhiteSpace(wait.WorkflowFile)
-            && !string.Equals(FileName(wait.WorkflowFile), identity.WorkflowFileName, StringComparison.Ordinal))
-            return await RefuseAsync(tenantId, sessionId, "workflow_mismatch", 403, "The token's workflow is not the dispatched workflow.").ConfigureAwait(false);
+        var workflowFile = FileName(string.IsNullOrWhiteSpace(wait.WorkflowFile)
+            ? AgentDispatch.AgentDispatchMediationService.DefaultWorkflowFile : wait.WorkflowFile);
+        var dispatchedRef = DispatchedRef(wait.BranchName);
+        if (!string.Equals(identity.WorkflowRef, $"{identity.Repository}/.github/workflows/{workflowFile}@{dispatchedRef}", StringComparison.Ordinal)
+            || !string.Equals(identity.Ref, dispatchedRef, StringComparison.Ordinal))
+            return await RefuseAsync(tenantId, sessionId, "workflow_mismatch", 403, "The token's workflow is not the dispatched workflow on the dispatched branch.").ConfigureAwait(false);
         if (!string.Equals(identity.EventName, "workflow_dispatch", StringComparison.Ordinal))
             return await RefuseAsync(tenantId, sessionId, "event_mismatch", 403, "Only a dispatched run opens a channel.").ConfigureAwait(false);
-        if (!sessions.TryBind(tenant, sessionId, identity.RunId))
+        if (!sessions.TryBind(tenant, sessionId, wait.DispatchedAt, identity.RunId))
             return await RefuseAsync(tenantId, sessionId, "run_mismatch", 409, "This session belongs to another run.").ConfigureAwait(false);
 
-        var session = new RunnerChannelSession(tenant, sessionId, wait.Repository, identity.RunId, sessions.Now + options.TokenLifetime);
-        var token = sessions.Issue(session);
+        var session = new RunnerChannelSession(tenant, sessionId, wait.Repository, identity.RunId, sessions.Now + options.TicketLifetime);
+        var ticket = sessions.Issue(session, RunnerTokenKind.Ticket);
         await events.SessionAsync(RunnerChannelEventTypes.SessionOpened, session,
-            new { expiresAt = session.ExpiresAt, workflowFile = identity.WorkflowFileName }).ConfigureAwait(false);
-        return new RunnerSessionResult.Opened(token, session.ExpiresAt, session);
+            new { ticketExpiresAt = session.ExpiresAt, workflowFile }).ConfigureAwait(false);
+        return new RunnerSessionResult.Opened(ticket, session.ExpiresAt, session);
     }
 
     private async Task<RunnerSessionResult> RefuseAsync(string? tenantId, string? sessionId, string code, int status, string detail)
@@ -75,6 +81,10 @@ public sealed class RunnerChannelSessionService(
         await events.RefusedAsync(tenantId, sessionId, code).ConfigureAwait(false);
         return new RunnerSessionResult.Refused(code, status, detail);
     }
+
+    /// <summary>The full ref a dispatch on <paramref name="branch"/> runs on.</summary>
+    private static string DispatchedRef(string branch)
+        => branch.StartsWith("refs/", StringComparison.Ordinal) ? branch : "refs/heads/" + branch;
 
     private static string FileName(string path)
     {

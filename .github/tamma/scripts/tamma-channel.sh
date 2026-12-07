@@ -8,12 +8,15 @@
 #       Runs in the run's own small job "tamma-channel", which alone may request a
 #       GitHub OIDC token (permissions: id-token: write) and runs no repository
 #       code. It proves to Tamma that this is the run Tamma dispatched and writes
-#       the signed run token Tamma answers with to $GITHUB_OUTPUT (token=...). The
-#       agent and the branch's code therefore never hold an OIDC token. Needs curl
-#       and jq; never prints either token.
+#       the single-use ticket Tamma answers with to $GITHUB_OUTPUT (ticket=...).
+#       The agent and the branch's code therefore never hold an OIDC token. Needs
+#       curl and jq; never prints the OIDC token or the ticket.
 #   tamma-channel.sh start
-#       In the agent's job: starts the channel in the background with the run token
-#       from TAMMA_CHANNEL_TOKEN, and waits until it is connected.
+#       In the agent's job: starts the channel in the background with the ticket
+#       from TAMMA_CHANNEL_TICKET, and waits until it is connected. GitHub shows
+#       that step's inputs in the log, so the ticket opens one socket only; the
+#       socket's welcome carries the run token the channel keeps in memory to
+#       reconnect.
 #   tamma-channel.sh request TYPE JSON [TIMEOUT_MS]
 #       Sends one message and prints the typed result as one JSON line:
 #         {"ok":true,"reply":{...}}                        exit 0
@@ -21,7 +24,7 @@
 #         {"ok":false,"error":"timeout","detail":...}      exit 4 (sent, no answer in time)
 #       A caller that needs an answer fails closed on 3 and 4.
 #   tamma-channel.sh stop
-#       Closes the channel.
+#       Closes the channel and waits for it to end (it is stopped if it does not).
 #   tamma-channel.sh hook
 #       Claude Code's PreToolUse hook (runner 1.20.0+): reads the tool call on
 #       stdin, asks the tenant's Orchestrator over the channel (tool.approval) and
@@ -32,7 +35,7 @@
 # public URL set): open and start then do nothing and request answers "unreachable".
 #
 # Environment: TAMMA_DIR (agent-config.json; default .tamma), TAMMA_AGENT_CONFIG
-# (open: the config file), TAMMA_SESSION_ID (open), TAMMA_CHANNEL_TOKEN (start),
+# (open: the config file), TAMMA_SESSION_ID (open), TAMMA_CHANNEL_TICKET (start),
 # TAMMA_CHANNEL_DIR (default $RUNNER_TEMP/tamma-channel),
 # TAMMA_CHANNEL_OPEN_SECONDS (how long open retries; default 120),
 # TAMMA_CHANNEL_START_SECONDS (how long start waits to connect; default 60),
@@ -40,6 +43,8 @@
 #
 # The local socket and the log live in TAMMA_CHANNEL_DIR (mode 700). The log
 # holds message types and ids only: no tokens, no message contents.
+#
+# Exit codes of request: 0 ok, 3 unreachable, 4 timeout.
 
 set -euo pipefail
 
@@ -63,6 +68,7 @@ const SOCK = path.join(dir, 'sock');
 const LOG = path.join(dir, 'log');
 const STATE = path.join(dir, 'state');
 const EXIT = { ok: 0, unreachable: 3, timeout: 4 };
+const WELCOME_MS = Number(process.env.TAMMA_CHANNEL_WELCOME_MS) || 15000;
 
 const newId = () => crypto.randomUUID().replaceAll('-', '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -149,19 +155,22 @@ function control(op) {
 
 // ── serve: the channel itself ───────────────────────────────────────────
 async function serve() {
-  const config = JSON.parse(fs.readFileSync(process.env.TAMMA_AGENT_CONFIG, 'utf8'));
+  // The ticket first, so it never stays on disk whatever happens next.
+  const ticketFile = path.join(dir, 'ticket');
+  let ticket = '';
+  try { ticket = fs.readFileSync(ticketFile, 'utf8').trim(); } catch {} finally { fs.rmSync(ticketFile, { force: true }); }
+  let config = null;
+  try { config = JSON.parse(fs.readFileSync(process.env.TAMMA_AGENT_CONFIG, 'utf8')); } catch {}
   const channel = config && typeof config.channel === 'object' && config.channel ? config.channel : {};
   const base = String(channel.url ?? '').replace(/\/+$/, '');
-  const tokenFile = path.join(dir, 'token');
-  const token = fs.readFileSync(tokenFile, 'utf8').trim();
-  fs.rmSync(tokenFile, { force: true });
+  let runToken = ''; // from the first welcome; kept in memory only
   let baseUrl;
   try { baseUrl = new URL(base); } catch { baseUrl = null; }
   const loopback = baseUrl && ['127.0.0.1', 'localhost', '[::1]'].includes(baseUrl.hostname);
   if (!baseUrl || !(baseUrl.protocol === 'https:' || (baseUrl.protocol === 'http:' && loopback))) {
     setState('failed bad_url'); log('failed: the channel URL must be https'); process.exit(1);
   }
-  if (!token) { setState('failed no_token'); log('failed: no run token'); process.exit(1); }
+  if (!ticket) { setState('failed no_ticket'); log('failed: no ticket'); process.exit(1); }
 
   const pending = new Map(); // id → { message, sent, finish }
   let socket = null;         // the open, welcomed socket
@@ -177,14 +186,31 @@ async function serve() {
       const url = new URL('/api/runner/channel', base);
       url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
       let welcomed = false;
+      let settled = false;
       let ws;
-      try { ws = new WebSocket(url); } catch { resolve({ code: 1006, welcomed }); return; }
-      ws.onopen = () => ws.send(JSON.stringify({ v: 1, id: newId(), type: 'auth', data: { token } }));
+      const settle = (code) => { if (settled) return; settled = true; clearTimeout(welcomeTimer); resolve({ code, welcomed }); };
+      // A connect or welcome that never comes (a network that drops packets) is given up and retried.
+      const welcomeTimer = setTimeout(() => {
+        if (welcomed) return;
+        log('no welcome in time');
+        try { ws?.close(); } catch {}
+        settle(1006);
+      }, WELCOME_MS);
+      try { ws = new WebSocket(url); } catch { settle(1006); return; }
+      ws.onopen = () => ws.send(JSON.stringify({
+        v: 1, id: newId(), type: 'auth', data: runToken ? { token: runToken } : { ticket },
+      }));
       ws.onmessage = (event) => {
         let message;
         try { message = JSON.parse(String(event.data)); } catch { return; }
         if (!welcomed) {
           if (message?.type !== 'welcome') { log(`refused: ${message?.data?.code ?? message?.type}`); return; }
+          if (!runToken) {
+            const given = message?.data?.token;
+            if (typeof given !== 'string' || !given) { log('refused: no run token in the welcome'); try { ws.close(); } catch {} return; }
+            runToken = given;
+          }
+          clearTimeout(welcomeTimer);
           welcomed = true;
           socket = ws;
           setState('connected');
@@ -200,7 +226,7 @@ async function serve() {
       ws.onclose = (event) => {
         if (socket === ws) socket = null;
         log(`closed ${event.code}`);
-        resolve({ code: event.code, welcomed });
+        settle(event.code);
       };
     });
   }
@@ -265,7 +291,7 @@ async function serve() {
       for (const entry of pending.values()) entry.finish({ ok: false, error: 'unreachable', detail: 'Another connection took over.' });
       break;
     }
-    // 4401: the token is not valid or the run has ended. A few tries cover a server
+    // 4401: the ticket or token is not valid, or the run has ended. A few tries cover a server
     // that is restarting; then the channel stops.
     if (code === 4401 && !welcomed && ++refusedInARow >= 3) {
       setState('failed unauthorized');
@@ -310,7 +336,7 @@ case "$command" in
       *) echo "::warning::The Tamma channel URL must be https; this run has no live channel."; exit 0 ;;
     esac
     tenant="$(jq -r '.channel.tenantId // "" | strings' "$config")"
-    audience="$(jq -r '.channel.audience // "tamma-runner-channel" | strings | @uri' "$config")"
+    audience="$(jq -r '(.channel.audience // "" | strings) as $a | if $a == "" then "tamma-runner-channel" else $a end | @uri' "$config")"
     if [ -z "$tenant" ] || [ -z "${TAMMA_SESSION_ID:-}" ]; then
       echo "::warning::The Tamma channel has no tenant or session id; this run has no live channel."
       exit 0
@@ -323,13 +349,14 @@ case "$command" in
     trap 'rm -rf "$work"' EXIT
     # Tokens go to curl through files (mode 600), never on a command line.
     (umask 077 && printf 'Authorization: bearer %s\n' "$ACTIONS_ID_TOKEN_REQUEST_TOKEN" > "${work}/oidc-header")
+    case "$ACTIONS_ID_TOKEN_REQUEST_URL" in *\?*) sep='&' ;; *) sep='?' ;; esac
     deadline=$(( $(date +%s) + ${TAMMA_CHANNEL_OPEN_SECONDS:-120} ))
     delay=1
     code=unavailable
     while :; do
       status=000
       if curl -fsS --max-time 15 -H "@${work}/oidc-header" -o "${work}/oidc.json" \
-          "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=${audience}" 2>/dev/null \
+          "${ACTIONS_ID_TOKEN_REQUEST_URL}${sep}audience=${audience}" 2>/dev/null \
         && (umask 077 && jq -c --arg t "$tenant" --arg s "$TAMMA_SESSION_ID" '{tenantId: $t, sessionId: $s, idToken: .value}' \
               "${work}/oidc.json" > "${work}/body.json") \
         && jq -e '.idToken | strings' "${work}/body.json" >/dev/null; then
@@ -337,8 +364,12 @@ case "$command" in
           --data-binary "@${work}/body.json" "${base}/api/runner/channel/session" 2>/dev/null)" || status=000
       fi
       rm -f "${work}/oidc.json" "${work}/body.json"
-      if [ "$status" = 200 ] && token="$(jq -er '.token | strings' "${work}/answer.json" 2>/dev/null)"; then
-        echo "token=${token}" >> "${GITHUB_OUTPUT:?}"
+      if [ "$status" = 200 ] && ticket="$(jq -er '.ticket | strings | select(length > 0)' "${work}/answer.json" 2>/dev/null)"; then
+        if ! [[ "$ticket" =~ ^[A-Za-z0-9_.-]+$ ]]; then
+          echo "::warning::Tamma answered with a ticket this runner cannot use; this run has no live channel."
+          exit 0
+        fi
+        echo "ticket=${ticket}" >> "${GITHUB_OUTPUT:?}"
         echo "Tamma channel: session opened."
         exit 0
       fi
@@ -362,8 +393,8 @@ case "$command" in
       echo "Tamma channel: off for this run."
       exit 0
     fi
-    if [ -z "${TAMMA_CHANNEL_TOKEN:-}" ]; then
-      echo "::warning::The Tamma channel has no run token (the tamma-channel job did not open a session); this run has no live channel."
+    if [ -z "${TAMMA_CHANNEL_TICKET:-}" ]; then
+      echo "::warning::The Tamma channel has no ticket (the tamma-channel job did not open a session); this run has no live channel."
       exit 0
     fi
     if ! command -v node >/dev/null 2>&1 \
@@ -375,8 +406,8 @@ case "$command" in
     chmod 700 "$CHANNEL_DIR"
     rm -f "${CHANNEL_DIR}/state"
     write_program
-    # The token goes to the channel in a private file it reads and deletes at once.
-    (umask 077 && printf '%s' "$TAMMA_CHANNEL_TOKEN" > "${CHANNEL_DIR}/token")
+    # The ticket goes to the channel in a private file it reads and deletes at once.
+    (umask 077 && printf '%s' "$TAMMA_CHANNEL_TICKET" > "${CHANNEL_DIR}/ticket")
     config_path="$(cd -- "$(dirname -- "$config")" && pwd -P)/$(basename -- "$config")"
     launcher=()
     command -v setsid >/dev/null 2>&1 && launcher=(setsid)
@@ -409,6 +440,17 @@ case "$command" in
   stop)
     [ -f "$CHANNEL_JS" ] || exit 0
     TAMMA_CHANNEL_DIR="$CHANNEL_DIR" node "$CHANNEL_JS" stop || true
+    # Make sure the channel has ended before anything after this step runs.
+    pid="$(cat "${CHANNEL_DIR}/pid" 2>/dev/null || true)"
+    if [[ "$pid" =~ ^[0-9]+$ ]]; then
+      for _ in $(seq 1 50); do kill -0 "$pid" 2>/dev/null || break; sleep 0.1; done
+      if kill -0 "$pid" 2>/dev/null; then
+        kill -9 "$pid" 2>/dev/null || true
+        echo "::warning::The Tamma channel did not stop when asked; it was ended."
+      fi
+    fi
+    rm -f "${CHANNEL_DIR}/ticket" "${CHANNEL_DIR}/sock" "${CHANNEL_DIR}/pid"
+    echo "stopped" > "${CHANNEL_DIR}/state" 2>/dev/null || true
     ;;
   *)
     echo "usage: tamma-channel.sh open | start | request TYPE JSON [TIMEOUT_MS] | hook | stop" >&2

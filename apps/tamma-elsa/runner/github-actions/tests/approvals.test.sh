@@ -65,7 +65,7 @@ server.on('upgrade', (req, sock) => {
       if (opcode === 8) { sock.end(); return; }
       if (opcode !== 1) continue;
       const m = JSON.parse(Buffer.from(payload).toString());
-      if (!authed) { authed = true; send({ type: 'welcome', replyTo: m.id }); continue; }
+      if (!authed) { authed = true; send({ type: 'welcome', replyTo: m.id, data: { token: 'run-token' } }); continue; }
       record({ type: m.type, tool: m.data?.tool, input: m.data?.input });
       if (m.type !== 'tool.approval') { send({ type: 'ack', replyTo: m.id }); continue; }
       if (m.data.tool === 'Read') send({ type: 'decision', replyTo: m.id, data: { decision: 'allow', decidedBy: 'rules' } });
@@ -95,7 +95,7 @@ out="$(hook '{"tool_name":"Read","tool_input":{"file_path":"a"}}')"
   && pass "without a channel, the hook refuses (fail closed)" || fail "no channel: ${out}"
 
 # ── 2. With the channel: Tamma's answer decides ────────────────────────
-(cd "${WORK}/p" && TAMMA_DIR=.tamma TAMMA_CHANNEL_DIR="$CHANNEL_DIR" TAMMA_CHANNEL_TOKEN=run-token bash "${SCRIPTS}/tamma-channel.sh" start) >/dev/null
+(cd "${WORK}/p" && TAMMA_DIR=.tamma TAMMA_CHANNEL_DIR="$CHANNEL_DIR" TAMMA_CHANNEL_TICKET=ticket bash "${SCRIPTS}/tamma-channel.sh" start) >/dev/null
 out="$(hook '{"tool_name":"Read","tool_input":{"file_path":"src/a.js"}}')"
 [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = allow ] && pass "Tamma's allow lets the call run" || fail "allow: ${out}"
 [ "$(jq -r '.hookSpecificOutput.hookEventName' <<< "$out")" = PreToolUse ] && pass "the answer is a PreToolUse hook answer" || fail "event name: ${out}"

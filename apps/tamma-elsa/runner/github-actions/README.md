@@ -376,9 +376,9 @@ byte-identical to the files here. Changing one side alone fails Tamma's build.
   `pull-requests: read` only.
 - Only the small `tamma-channel` job may request a GitHub OIDC token
   (`id-token: write`). It runs no repository code (it fetches only the pinned
-  `tamma-channel.sh`) and hands the agent's job a run token that is good only
-  for this run's channel. The agent and the branch's code never hold an OIDC
-  token. See "The live channel to Tamma".
+  `tamma-channel.sh`) and hands the agent's job a single-use ticket that is good
+  only for this run's channel. The agent and the branch's code never hold an
+  OIDC token. See "The live channel to Tamma".
 
 ## A run stopped by a provider limit keeps its work (runner 1.10.0+)
 
@@ -687,23 +687,28 @@ runner needs no open port.
    channel's audience and sends it to `POST /api/runner/channel/session` with the
    tenant and session ids. Tamma checks the token (GitHub's signature, issuer,
    audience, expiry), that a run for that session is pending in that tenant, and
-   that the token's repository, workflow file and event (`workflow_dispatch`)
-   match it. The session binds to that Actions run. Tamma answers with a run
-   token: the session signed by the server, good while the run is pending, at
-   most 6 hours. It goes to the job output and is never printed. Tamma records
-   the run a moment after dispatching it, so `unknown_session` is retried for up
-   to two minutes.
+   that the token's repository, workflow (the dispatched file on the dispatched
+   branch) and event (`workflow_dispatch`) match it. That dispatch binds to that
+   Actions run. Tamma answers with a ticket: the session signed by the server,
+   single use, good for 15 minutes. It goes to the job output. Tamma records the
+   run a moment after dispatching it, so `unknown_session` is retried for up to
+   two minutes.
 3. In the agent's job, `Open Tamma channel` starts the channel in the background
-   with that run token (passed in a private file the channel reads and deletes),
-   and `Close Tamma channel` closes it after the result is uploaded, before the
-   exact-string check runs the branch's code.
-4. The socket's first message is `auth` with the run token (never in the URL).
+   with that ticket (passed in a private file the channel reads and deletes),
+   and `Close Tamma channel` closes it after the result is uploaded and waits
+   until it has ended, before the exact-string check runs the branch's code.
+4. The socket's first message is `auth` with the ticket (never in the URL).
+   GitHub shows a step's inputs in the job log, so a ticket opens one socket
+   only. The `welcome` answer carries a run token (good while the run is
+   pending, at most 6 hours); the channel keeps it in memory to reconnect, and
+   it is never in a log.
    Every message is `{"v":1,"id","type","replyTo","data"}`. A lost socket
    reconnects (1 s to 30 s apart) and resends unanswered messages with the same
    id; Tamma keeps its recent answers, so a resent message gets the same answer
-   and is never decided twice. Close code 4401 (bad token or the run has ended)
-   is retried three times, then the channel stops; 4409 means a newer socket
-   took over.
+   (or waits for it, if it is still being decided) and is never decided twice.
+   A socket with no `welcome` within 15 s is dropped and tried again. Close code
+   4401 (a bad or spent ticket or token, or the run has ended) is retried three
+   times, then the channel stops; 4409 means a newer socket took over.
 5. `tamma-channel.sh request TYPE JSON [TIMEOUT_MS]` sends one message and prints
    one typed result: `ok` with the reply (exit 0), `unreachable` (exit 3: never
    reached the server, or the channel is off) or `timeout` (exit 4: sent, no
