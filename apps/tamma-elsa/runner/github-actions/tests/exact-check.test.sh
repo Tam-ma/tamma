@@ -220,7 +220,7 @@ check "no holders" '.[0].reused == false and .[0].outcome == "no_literal"'
 # 14. More than 50 files hold the string: never kept, and none are recorded.
 new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
 (cd "${WORK}/p" && for n in $(seq 1 51); do printf 'export const m%s = "%s";\n' "$n" "$STRING" > "src/m${n}.js"; done \
-  && git add src && git commit -qm many >/dev/null && git push -q origin HEAD:tamma/1-test && git rev-parse HEAD > .tamma/base-sha)
+  && git add src && git -c user.name=Test -c user.email=test@example.invalid commit -qm many >/dev/null && git push -q origin HEAD:tamma/1-test && git rev-parse HEAD > .tamma/base-sha)
 # The first 50 holders, as a capped list would have recorded them: the 51st
 # could change unseen.
 FIRST50="$(cd "${WORK}/p" && for f in $(grep -rlF -- "$STRING" src tests | LC_ALL=C sort | head -50); do
