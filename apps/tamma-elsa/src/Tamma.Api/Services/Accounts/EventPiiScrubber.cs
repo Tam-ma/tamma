@@ -12,8 +12,8 @@ public static class EventPiiScrubber
     public static readonly IReadOnlySet<string> PersonalKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
     {
         "email", "actorEmail", "actorEmailSnapshot", "targetEmail", "userEmail", "invitedEmail",
-        "ip", "actorIp", "ipAddress", "userAgent",
-        "displayName", "name", "login", "githubLogin", "avatarUrl",
+        "ip", "actorIp", "clientIp", "ipAddress", "userAgent", "ua",
+        "displayName", "userName", "actorName", "inviterName", "githubLogin", "githubId", "avatarUrl",
     };
 
     /// <summary>Returns the scrubbed JSON, or null when nothing changed.</summary>

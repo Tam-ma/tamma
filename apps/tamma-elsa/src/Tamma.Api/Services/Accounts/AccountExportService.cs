@@ -78,7 +78,7 @@ public sealed class AccountExportService(
                     .Take(MaxRows + 1)
                     .ToListAsync(ct);
                 section["events"] = Events(events, $"tenants[{m.TenantId}].events", truncated);
-                section["auditRecords"] = Audit(tAudit, $"tenants[{m.TenantId}].auditRecords", truncated);
+                section["auditRecords"] = Audit(tAudit, $"tenants[{m.TenantId}].auditRecords", truncated, userId);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -103,14 +103,14 @@ public sealed class AccountExportService(
                 ["gitHubLogin"] = user.GitHubLogin,
                 ["authMethod"] = user.AuthMethod,
                 ["emailVerified"] = user.EmailVerified,
-                ["settings"] = ParseJson(user.Settings),
+                ["settings"] = WithoutSecrets(ParseJson(user.Settings)),
                 ["createdAt"] = user.CreatedAt,
                 ["updatedAt"] = user.UpdatedAt,
                 ["lastActiveAt"] = user.LastActiveAt,
             },
             ["organizations"] = tenants,
             ["platformEvents"] = Events(platformEvents, "platformEvents", truncated),
-            ["auditRecords"] = Audit(audit, "auditRecords", truncated),
+            ["auditRecords"] = Audit(audit, "auditRecords", truncated, userId),
             ["truncated"] = truncated,
         };
     }
@@ -123,10 +123,12 @@ public sealed class AccountExportService(
         var truncated = new JsonArray();
         var members = await db.TenantMemberships.AsNoTracking()
             .Where(m => m.TenantId == tenantId)
+            .OrderBy(m => m.JoinedAt)
             .Select(m => new { m.UserId, m.Role, m.JoinedAt, m.User.Email, m.User.DisplayName })
             .ToListAsync(ct);
         var invites = await db.UserInvites.AsNoTracking()
             .Where(i => i.TenantId == tenantId)
+            .OrderBy(i => i.CreatedAt)
             .Select(i => new { i.Id, i.Email, i.Role, i.InvitedBy, i.CreatedAt, i.ExpiresAt, i.AcceptedAt })
             .ToListAsync(ct);
 
@@ -143,7 +145,7 @@ public sealed class AccountExportService(
                 ["type"] = tenant.Type,
                 ["plan"] = tenant.Plan,
                 ["ownerId"] = tenant.OwnerId,
-                ["settings"] = ParseJson(tenant.Settings),
+                ["settings"] = WithoutSecrets(ParseJson(tenant.Settings)),
                 ["createdAt"] = tenant.CreatedAt,
                 ["updatedAt"] = tenant.UpdatedAt,
             },
@@ -209,21 +211,54 @@ public sealed class AccountExportService(
             ["createdAt"] = e.CreatedAt,
         });
 
-    private static JsonArray Audit(IReadOnlyList<AuditRecord> rows, string name, JsonArray truncated)
-        => Capped(rows, name, truncated, a => new JsonObject
+    /// <summary>
+    /// Audit rows. When <paramref name="subject"/> is set (an account export),
+    /// rows where someone else acted on the user carry only what happened, not
+    /// that person's IP, user agent or payload.
+    /// </summary>
+    private static JsonArray Audit(IReadOnlyList<AuditRecord> rows, string name, JsonArray truncated, Guid? subject = null)
+        => Capped(rows, name, truncated, a =>
         {
-            ["id"] = a.Id,
-            ["actionCode"] = a.ActionCode,
-            ["category"] = a.Category,
-            ["outcome"] = a.Outcome,
-            ["actorUserId"] = a.ActorUserId,
-            ["targetType"] = a.TargetType,
-            ["targetId"] = a.TargetId,
-            ["ipAddress"] = a.IpAddress,
-            ["userAgent"] = a.UserAgent,
-            ["payload"] = ParseJson(a.PayloadJson),
-            ["occurredAt"] = a.OccurredAt,
+            var row = new JsonObject
+            {
+                ["id"] = a.Id,
+                ["actionCode"] = a.ActionCode,
+                ["category"] = a.Category,
+                ["outcome"] = a.Outcome,
+                ["actorUserId"] = a.ActorUserId,
+                ["targetType"] = a.TargetType,
+                ["targetId"] = a.TargetId,
+                ["occurredAt"] = a.OccurredAt,
+            };
+            if (subject is null || a.ActorUserId == subject)
+            {
+                row["ipAddress"] = a.IpAddress;
+                row["userAgent"] = a.UserAgent;
+                row["payload"] = ParseJson(a.PayloadJson);
+            }
+            return row;
         });
+
+    private static readonly string[] SecretKeyParts = ["key", "token", "secret", "password", "credential"];
+
+    /// <summary>Drops any settings field whose name looks like a secret (API keys etc.).</summary>
+    private static JsonNode? WithoutSecrets(JsonNode? node)
+    {
+        switch (node)
+        {
+            case JsonObject obj:
+                foreach (var k in obj.Select(p => p.Key).ToList())
+                {
+                    if (SecretKeyParts.Any(part => k.Contains(part, StringComparison.OrdinalIgnoreCase))) obj.Remove(k);
+                    else WithoutSecrets(obj[k]);
+                }
+                break;
+            case JsonArray arr:
+                foreach (var child in arr) WithoutSecrets(child);
+                break;
+        }
+        return node;
+    }
 
     private static JsonArray Capped<T>(IReadOnlyList<T> rows, string name, JsonArray truncated, Func<T, JsonObject> map)
     {

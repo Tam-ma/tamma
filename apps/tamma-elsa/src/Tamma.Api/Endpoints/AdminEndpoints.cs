@@ -306,7 +306,7 @@ public static class AdminEndpoints
         // GitHub id and password hash are removed; sessions, API keys and
         // memberships end. The sole-owner guard above means no
         // organization is deleted from here.
-        var erased = await erasure.EraseAsync(id, Guid.TryParse(callerSub, out var actor) ? actor : Guid.Empty, "admin");
+        var erased = await erasure.EraseAsync(id, Guid.TryParse(callerSub, out var actor) ? actor : Guid.Empty, "admin", CancellationToken.None);
         if (!erased.Erased)
             return AccountEndpoints.SoleOwnerConflict(erased);
 

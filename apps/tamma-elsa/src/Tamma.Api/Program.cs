@@ -2109,7 +2109,8 @@ app.MapGet("/api/auth/me", AuthEndpoints.GetMe).RequireAuthorization("Authentica
 // keys) and a JSON export of the caller's own data.
 var jwtOnly = new Microsoft.AspNetCore.Authorization.AuthorizationPolicyBuilder(JwtBearerDefaults.AuthenticationScheme)
     .RequireAuthenticatedUser().Build();
-app.MapDelete("/api/auth/me", AccountEndpoints.DeleteMe).RequireAuthorization(jwtOnly);
+app.MapDelete("/api/auth/me", AccountEndpoints.DeleteMe).RequireAuthorization(jwtOnly)
+    .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.AccountSelfErase.ToWire()));
 app.MapGet("/api/auth/me/export", AccountEndpoints.ExportMe).RequireAuthorization(jwtOnly);
 // /api/auth/role-check is the nginx auth_request gate — must accept either
 // the JWT cookie or the Authorization header and return 200/401/403 by

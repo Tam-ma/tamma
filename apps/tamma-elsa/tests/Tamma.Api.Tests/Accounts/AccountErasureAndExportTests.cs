@@ -251,6 +251,102 @@ public class AccountErasureAndExportTests
     }
 
     [Test]
+    public async Task Erase_ScrubsTenantEventsAndOutbox_AndFailedSignIns()
+    {
+        var user = await NewUser("member-x@example.com");
+        var owner = await NewUser("owner-x@example.com");
+        var tenant = await NewTenant(owner.Id);
+        await ApiTestFixture.ProvisionTenantAsync(tenant.Id);
+        await _members.AddAsync(tenant.Id, owner.Id, "owner");
+        await _members.AddAsync(tenant.Id, user.Id, "member");
+
+        var tenantDbs = _scope.ServiceProvider.GetRequiredService<Tamma.Data.Abstractions.ITenantDbContextFactory>();
+        await using (var tdb = await tenantDbs.CreateAsync(tenant.Id))
+        {
+            tdb.DomainEvents.AddRange(
+                new DomainEvent
+                {
+                    Type = "ISSUE.COMMENTED.SUCCESS", TenantId = tenant.Id,
+                    Tags = $$"""{"userId":"{{user.Id}}","actorEmail":"member-x@example.com"}""",
+                    Data = """{"ip":"198.51.100.7","issue":42}""",
+                },
+                new DomainEvent
+                {
+                    Type = "TENANT.MEMBER_INVITED.SUCCESS", TenantId = tenant.Id,
+                    Tags = $$"""{"userId":"{{owner.Id}}"}""",
+                    Data = """{"email":"member-x@example.com","role":"member"}""",
+                });
+            tdb.EmailOutbox.Add(new EmailOutboxMessage
+            {
+                TenantId = tenant.Id, UserId = user.Id, Template = "welcome", ToAddress = "member-x@example.com",
+                Subject = "Hi", HtmlBody = "<p>Hi</p>", TextBody = "Hi", FromAddress = "noreply@tamma.dev",
+            });
+            await tdb.SaveChangesAsync();
+        }
+        _db.PlatformEvents.Add(new PlatformEvent
+        {
+            Type = "AUTH.LOGIN.FAILURE", UserId = null,
+            Tags = """{"actorEmail":"member-x@example.com","ip":"198.51.100.7"}""",
+        });
+        await _db.SaveChangesAsync();
+
+        (await Erasure.EraseAsync(user.Id, user.Id, "test")).Erased.Should().BeTrue();
+
+        await using (var tdb = await tenantDbs.CreateAsync(tenant.Id))
+        {
+            var texts = await tdb.DomainEvents.Select(e => e.Tags + e.Data).ToListAsync();
+            texts.Should().HaveCount(2);
+            texts.Should().NotContain(t => t.Contains("member-x@example.com") || t.Contains("198.51.100.7"));
+            texts.Should().Contain(t => t.Contains("\"issue\": 42") || t.Contains("\"issue\":42"));
+            (await tdb.EmailOutbox.AnyAsync()).Should().BeFalse();
+        }
+        _db.ChangeTracker.Clear();
+        var failure = await _db.PlatformEvents.SingleAsync(e => e.Type == "AUTH.LOGIN.FAILURE");
+        failure.Tags.Should().NotContain("member-x@example.com").And.NotContain("198.51.100.7");
+    }
+
+    [Test]
+    public async Task Erase_EndsTheSessionAtOnce()
+    {
+        var user = await NewUser("gate@example.com");
+        var gate = _scope.ServiceProvider.GetRequiredService<Tamma.Api.Auth.IAccountStatusGate>();
+        // Prime the gate's 30s "allowed" cache, as a request would.
+        (await gate.CheckAsync(user.Id)).Refused.Should().BeFalse();
+
+        await Erasure.EraseAsync(user.Id, user.Id, "test");
+
+        (await gate.CheckAsync(user.Id)).Refused.Should().BeTrue();
+    }
+
+    [Test]
+    public async Task ExportMe_IncludesTenantRows_AndHidesOtherPeoplesDetails()
+    {
+        var user = await NewUser("subject@example.com");
+        var tenant = await NewTenant(user.Id);
+        await ApiTestFixture.ProvisionTenantAsync(tenant.Id);
+        await _members.AddAsync(tenant.Id, user.Id, "owner");
+        var tenantDbs = _scope.ServiceProvider.GetRequiredService<Tamma.Data.Abstractions.ITenantDbContextFactory>();
+        await using (var tdb = await tenantDbs.CreateAsync(tenant.Id))
+        {
+            tdb.DomainEvents.Add(new DomainEvent
+            {
+                Type = "ISSUE.CREATED.SUCCESS", TenantId = tenant.Id, Tags = $$"""{"userId":"{{user.Id}}"}""",
+            });
+            await tdb.SaveChangesAsync();
+        }
+        _db.Users.Single(u => u.Id == user.Id).Settings = """{"theme":"dark","anthropicApiKey":"sk-not-real"}""";
+        await _db.SaveChangesAsync();
+
+        var doc = (await Export.ExportUserAsync(user.Id))!;
+
+        var org = doc["organizations"]!.AsArray().Single()!;
+        org["unavailable"].Should().BeNull();
+        org["events"]!.AsArray().Should().ContainSingle();
+        doc["user"]!["settings"]!["theme"]!.GetValue<string>().Should().Be("dark");
+        doc.ToJsonString().Should().NotContain("sk-not-real");
+    }
+
+    [Test]
     public void Scrubber_RemovesPersonalKeysAtAnyDepth_AndLeavesIds()
     {
         var scrubbed = EventPiiScrubber.Scrub("""{"userId":"u1","list":[{"email":"a@b.c"}],"ip":"1.2.3.4"}""");

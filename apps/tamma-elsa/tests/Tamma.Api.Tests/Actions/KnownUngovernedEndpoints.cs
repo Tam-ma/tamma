@@ -336,7 +336,10 @@ internal static class KnownUngovernedEndpoints
     // Runner channel — 288 → 289: POST /api/runner/channel/session is a NEW in-scope mutating
     // endpoint, BORN .Governs-BOUND to machinery member effect:runner.channel.open — PinnedCount
     // and PinHistory are unmodified. The socket itself is a GET (a WebSocket upgrade), out of scope.
-    internal const int PinnedInScopeCount = 289;
+    // Account erasure — 289 → 290: DELETE /api/auth/me is a NEW in-scope mutating endpoint,
+    // BORN .Governs-BOUND to machinery member effect:account.self.erase — PinnedCount and
+    // PinHistory are unmodified.
+    internal const int PinnedInScopeCount = 290;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set

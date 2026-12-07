@@ -368,6 +368,8 @@ public class MediationClientEffectSweepTests
 
             [ExternalEffect.RunnerChannelOpen] = new(SiteKind.RouteOnly, null,
                 "POST /api/runner/channel/session — the runner in a tenant's Actions job opens its live channel (machinery member), no TammaApiClient method"),
+            [ExternalEffect.AccountSelfErase] = new(SiteKind.RouteOnly, null,
+                "DELETE /api/auth/me — a signed-in person erases their own account (machinery member), no TammaApiClient method"),
             [ExternalEffect.BillingWebhookReceive] = new(SiteKind.RouteOnly, null,
                 "POST /api/v1/billing/stripe/webhook — Process a Stripe-signed billing event."),
             [ExternalEffect.BillingWebhookReplay] = new(SiteKind.RouteOnly, null,

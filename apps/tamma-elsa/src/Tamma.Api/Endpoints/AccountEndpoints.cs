@@ -52,6 +52,12 @@ public static class AccountEndpoints
         if (!result.Erased)
             return SoleOwnerConflict(result);
 
+        // Sign this browser out too.
+        var config = httpContext.RequestServices?.GetService<IConfiguration>();
+        var cookie = new CookieOptions { Path = "/" };
+        if (!string.IsNullOrEmpty(config?["Cookie:Domain"])) cookie.Domain = config["Cookie:Domain"];
+        httpContext.Response.Cookies.Delete("tamma_session", cookie);
+
         return Results.Ok(new { ok = true, organizationsDeleted = result.TenantsQueuedForDeletion });
     }
 
@@ -63,6 +69,8 @@ public static class AccountEndpoints
     {
         var userId = principal.GetUserId();
         if (userId is null) return Results.Unauthorized();
+        if (principal.FindFirst(ImpersonationContextMiddleware.ImpersonationClaim) is not null)
+            return Results.Json(new { error = "impersonation_not_allowed" }, statusCode: StatusCodes.Status403Forbidden);
         var doc = await exports.ExportUserAsync(userId.Value, httpContext.RequestAborted);
         if (doc is null) return Results.NotFound(new { error = "User not found" });
         return Download(httpContext, doc, $"tamma-account-{userId.Value:N}.json");
