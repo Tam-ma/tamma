@@ -53,10 +53,13 @@ namespace Tamma.Activities.Tests.Workflows;
 /// <c>AgentRunResumeEndpointTests</c> and <c>AgentRunResumerTests</c> cover that path. The real
 /// GitHub runner contract is 40-1's <c>RunnerContractTests</c>.</para>
 ///
-/// <para>Runs in the normal CI gate (not <c>[Explicit]</c>): it is in-process and takes seconds.</para>
+/// <para>Runs in the normal CI gate (not <c>[Explicit]</c>), in-process, in its own CI slice
+/// (<c>cycle-reentry</c>, category <c>CycleReEntry</c>): each test drives the whole cycle (8–50 s),
+/// about 6 minutes together, which pushed the <c>other</c> slice past its 12-minute guard.</para>
 /// </summary>
 [TestFixture]
 [NonParallelizable]
+[Category("CycleReEntry")]
 public class SingleIssueCycleCrashReEntryTests
 {
     private static readonly Guid Tenant = Guid.Parse("40704070-4070-4070-4070-407040704070");
