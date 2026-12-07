@@ -408,15 +408,16 @@ the work or its checks need into the checkout first (for npm,
 reused). Only when it cannot, the agent makes the last line of its reply
 `MISSING_TOOL: <program> — <why>`. The script then stops the run with
 `missing_tool` and the error `missing-tool: <program> — <why>` (one line,
-control characters removed, at most 500 bytes). A `MISSING_TOOL:` line that is
-not the reply's last line is not a stop. In a coding run, red's stop ends the
-run before green.
+control characters as spaces, at most 500 characters). A closing code fence
+after the line does not count; a `MISSING_TOOL:` line that is not the reply's
+last line is not a stop. A review's reply never stops it. In a coding run,
+red's stop ends the run before green.
 
 Tamma asks the person once and sends the answer back in `plan.json`
 (`missingTool`: `program`, `answer` = `skip` or `alternative`, `note`). The
 script adds it to the instructions: for `skip`, report the checks that need the
 program as not applicable and do not run, install or look for it again; for an
-alternative, the person's words (one line, at most 1,000 bytes).
+alternative, the person's words (one line, at most 1,000 characters).
 
 ## Where a run's time went (runner 1.11.0+)
 
