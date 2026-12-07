@@ -1,64 +1,121 @@
 /**
  * Knowledge Base Monitor (Story 23-9). Read-only health view over the
- * existing `/api/kb/*` endpoints: index freshness, vector counts, storage,
- * RAG pipeline metrics and MCP connections. Management (re-index, collection
- * changes, RAG config) stays on the Knowledge Base dashboard.
+ * `/api/kb/*` proxy: index freshness, vector store, RAG pipeline and MCP
+ * connections. Management (re-index, collections, RAG config) stays on the
+ * Knowledge Base dashboard.
  */
 
 import { useCallback, useEffect, type JSX } from 'react';
 import { Link } from 'react-router-dom';
 import { MonitoringLayout } from '../../components/monitoring/MonitoringLayout.js';
+import { MetricGrid } from '../../components/monitoring/MetricGrid.js';
+import { MetricCard } from '../../components/monitoring/MetricCard.js';
+import { StatusBadge, type StatusKind } from '../../components/monitoring/StatusBadge.js';
 import { ErrorBanner } from '../../components/monitoring/ErrorBanner.js';
-import { QuickStatusPanel } from '../../components/knowledge-base/dashboard/QuickStatusPanel.js';
-import { StorageMetrics } from '../../components/knowledge-base/vector-db/StorageMetrics.js';
-import { useIndexStatus } from '../../hooks/knowledge-base/useIndexStatus.js';
-import { useVectorDB } from '../../hooks/knowledge-base/useVectorDB.js';
-import { useRAGConfig } from '../../hooks/knowledge-base/useRAGConfig.js';
-import { useMCPServers } from '../../hooks/knowledge-base/useMCPServers.js';
+import { useAutoRefresh } from '../../hooks/monitoring/useAutoRefresh.js';
+import { useKnowledgeBaseHealth } from '../../hooks/monitoring/useKnowledgeBaseHealth.js';
 import { getMonitoringNavItem } from './monitoring-nav.js';
 
 const NAV = getMonitoringNavItem('/monitoring/knowledge-base');
 
-export function KnowledgeBaseMonitorPage(): JSX.Element {
-  const index = useIndexStatus();
-  const vectorDB = useVectorDB();
-  const rag = useRAGConfig();
-  const mcp = useMCPServers();
+function formatBytes(bytes: number): string {
+  if (bytes >= 1073741824) return `${(bytes / 1073741824).toFixed(1)} GB`;
+  if (bytes >= 1048576) return `${(bytes / 1048576).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${bytes} B`;
+}
 
-  const refresh = useCallback(() => {
-    void vectorDB.loadCollections();
-    void vectorDB.loadStorageUsage();
-    void rag.loadMetrics();
-    void mcp.loadServers();
-  }, [vectorDB, rag, mcp]);
+function mcpStatusKind(status: string): StatusKind {
+  if (status === 'connected') return 'healthy';
+  if (status === 'starting') return 'info';
+  if (status === 'error') return 'down';
+  return 'unknown';
+}
+
+export function KnowledgeBaseMonitorPage(): JSX.Element {
+  const { summary, loading, lastUpdated, load } = useKnowledgeBaseHealth();
+  const trigger = useCallback(() => {
+    void load();
+  }, [load]);
+  const autoRefresh = useAutoRefresh(trigger, { storageKey: NAV.storageKey, defaultInterval: null });
 
   useEffect(() => {
-    refresh();
-  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    trigger();
+  }, [trigger]);
 
-  const error = index.error ?? vectorDB.error ?? rag.error ?? mcp.error;
-  const vectorCount = vectorDB.collections.reduce((sum, c) => sum + c.vectorCount, 0);
+  const index = summary?.index ?? null;
+  const vector = summary?.vector ?? null;
+  const rag = summary?.rag ?? null;
+  const servers = summary?.mcpServers ?? null;
+  const unavailable = summary?.unavailable ?? [];
 
   return (
     <MonitoringLayout
       title={NAV.label}
       description={NAV.description}
-      loading={vectorDB.loading || mcp.loading}
-      onRefresh={refresh}
+      loading={loading}
+      lastUpdated={lastUpdated}
+      onRefresh={trigger}
+      autoRefreshInterval={autoRefresh.interval}
+      onAutoRefreshChange={autoRefresh.setInterval}
       showTimeRange={false}
       actions={<Link to="/dashboard">Manage knowledge base</Link>}
     >
-      {error && <ErrorBanner title="Knowledge base unavailable" message={error} onRetry={refresh} />}
-      <QuickStatusPanel
-        indexStatus={index.status}
-        vectorCount={vectorCount}
-        ragMetrics={rag.metrics}
-        mcpServers={mcp.servers}
-      />
-      <p data-testid="kb-index-freshness">
-        Last indexed: {index.status?.lastRun ? new Date(index.status.lastRun).toLocaleString() : 'never'}
-      </p>
-      {vectorDB.storageUsage && <StorageMetrics usage={vectorDB.storageUsage} />}
+      {unavailable.length > 0 && (
+        <ErrorBanner
+          title="Knowledge base partly unavailable"
+          message={`No answer from: ${unavailable.join(', ')}.`}
+          onRetry={trigger}
+        />
+      )}
+      <MetricGrid columns={4}>
+        <MetricCard
+          label="Index"
+          value={index ? index.status : '—'}
+          tone={index?.status === 'error' ? 'red' : index ? 'green' : 'gray'}
+          hint={
+            index
+              ? `${index.filesIndexed} files, ${index.chunks} chunks · last indexed ${
+                  index.lastIndexed ? new Date(index.lastIndexed).toLocaleString() : 'never'
+                }`
+              : ''
+          }
+        />
+        <MetricCard
+          label="Vectors"
+          value={vector ? vector.totalVectors : '—'}
+          tone={vector?.status === 'ready' ? 'green' : vector ? 'yellow' : 'gray'}
+          hint={
+            vector
+              ? vector.status === 'ready'
+                ? `${vector.collections} collections · ${formatBytes(vector.totalBytes)}`
+                : 'Vector store not configured'
+              : ''
+          }
+        />
+        <MetricCard
+          label="RAG avg latency"
+          value={rag ? Math.round(rag.avgLatencyMs) : '—'}
+          unit={rag ? 'ms' : ''}
+          hint={rag ? `${rag.queries} queries · ${Math.round(rag.cacheHitRate * 100)}% cache hits` : ''}
+        />
+        <MetricCard
+          label="MCP servers"
+          value={servers ? servers.filter((s) => s.status === 'connected').length : '—'}
+          hint={servers ? `connected of ${servers.length}` : ''}
+        />
+      </MetricGrid>
+      {index?.error && <p role="alert">Index error: {index.error}</p>}
+      {servers && servers.length > 0 && (
+        <ul aria-label="MCP servers">
+          {servers.map((s) => (
+            <li key={s.name}>
+              <StatusBadge status={mcpStatusKind(s.status)} label={s.status} /> {s.name} ({s.transport},{' '}
+              {s.toolCount} tools)
+            </li>
+          ))}
+        </ul>
+      )}
     </MonitoringLayout>
   );
 }
