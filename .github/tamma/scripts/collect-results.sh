@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.21.0
+# tamma-runner-version: 1.22.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -192,20 +192,20 @@ esac
 # ── Failure kind ─────────────────────────────────────────────────────────
 # run-claude-code.sh writes .tamma/failure-kind when the agent stops: a provider
 # limit (quota_exhausted, rate_limited, model_unavailable), a program the agent
-# could not install (missing_tool) or anything else (agent_failed). Reported only
-# for a run whose agent did not succeed, and only as one of those five words;
-# otherwise null.
+# could not install (missing_tool), a question for the person (waiting_on_person)
+# or anything else (agent_failed). Reported only for a run whose agent did not
+# succeed, and only as one of those six words; otherwise null.
 FAILURE_KIND=""
 if [ "$AGENT_OUTCOME" != "success" ] && [ -f "${TAMMA_DIR}/failure-kind" ]; then
   FAILURE_KIND="$(head -c 40 "${TAMMA_DIR}/failure-kind" | tr -dc 'a-z_')"
   case "$FAILURE_KIND" in
-    (quota_exhausted|rate_limited|model_unavailable|missing_tool|agent_failed) : ;;
+    (quota_exhausted|rate_limited|model_unavailable|missing_tool|waiting_on_person|agent_failed) : ;;
     (*) FAILURE_KIND="" ;;
   esac
 fi
-# A provider-limit stop tries to push its work as partial; say when that push failed.
+# A provider-limit stop or a question tries to push its work as partial; say when that push failed.
 case "$FAILURE_KIND" in
-  (quota_exhausted|rate_limited|model_unavailable)
+  (quota_exhausted|rate_limited|model_unavailable|waiting_on_person)
     if [ "$PUSH_OUTCOME" = "failure" ]; then
       ERROR_MESSAGE="${ERROR_MESSAGE:+${ERROR_MESSAGE} }The partial work was not pushed."
     fi

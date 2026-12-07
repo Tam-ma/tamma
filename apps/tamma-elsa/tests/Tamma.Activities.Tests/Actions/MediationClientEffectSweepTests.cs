@@ -396,6 +396,8 @@ public class MediationClientEffectSweepTests
             [ExternalEffect.ShellOpaque] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's Skill/SlashCommand"),
             // The runner agent's question: routed in-process by RunnerAgentQuestionHandler.
             [ExternalEffect.AgentAskPerson] = new(SiteKind.InProcess, null, "RunnerAgentQuestionHandler — the runner agent's AskUserQuestion"),
+            // A file write graded by its path at the tool-loop gate (FilePathScreen).
+            [ExternalEffect.AgentPermissionsWrite] = new(SiteKind.InProcess, null, "CatalogDefaultToolLoopAutonomyGate — a file write to an agent's permissions or config"),
             [ExternalEffect.ProcessSpawn] = new(SiteKind.InProcess, null,
                 "ShellExecuteTool's ProcessStartInfo, inside the tool loop — invisible to any route sweep"),
             // Story 43-12 — the coarse deploy.promote-prod is retired; the shipped

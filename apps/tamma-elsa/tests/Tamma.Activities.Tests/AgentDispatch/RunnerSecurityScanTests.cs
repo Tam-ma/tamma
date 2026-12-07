@@ -659,6 +659,13 @@ public class RunnerSecurityScanTests
         exit.Should().Be(0, rules);
         var list = rules.Trim().Split(',');
         list.Should().Contain(new[] { "Bash", "Edit", "Write", "WebFetch", "Task" });
+        // A review goes through the hook too, which would allow some of these at the
+        // tenant's dial: a subagent, a skill, a plan-mode switch, the shell's other tools.
+        list.Should().Contain(new[]
+        {
+            "Agent", "Skill", "SlashCommand", "EnterPlanMode", "ExitPlanMode",
+            "BashOutput", "KillShell", "TaskOutput", "TaskStop", "WebSearch", "AskUserQuestion",
+        });
         list.Should().Contain("Read(//proc/**)", "/proc/self/environ holds the key");
         list.Should().Contain("Read(//home/runner/work/_temp/**)", "the runner temp directory holds step files");
         list.Should().Contain("Read(//home/runner/.*/**)").And.Contain("Read(//home/runner/.*)");

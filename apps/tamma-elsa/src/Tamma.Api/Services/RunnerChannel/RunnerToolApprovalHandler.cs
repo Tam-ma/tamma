@@ -127,9 +127,9 @@ public sealed class RunnerToolApprovalHandler(IServiceScopeFactory scopes, ILogg
 
         var reason = InlineToolLoopRunner.ComposeDenialMessage(tool, decision);
 
-        // A tool with no catalog action: nothing a grant, a memory or a person could allow,
-        // so no ask is minted and none is promised.
-        if (actionKey is null || decision.Reason == CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool)
+        // A tool with no catalog action, or one the policy turned off or limited to roles:
+        // nothing a grant, a memory or a person could allow, so no ask is minted and none is promised.
+        if (actionKey is null || CatalogDefaultToolLoopAutonomyGate.IsRefusedOutright(decision.Reason))
             return new Answer("deny", "refused", actionKey, reason, null, dial);
 
         if (broker is not null)

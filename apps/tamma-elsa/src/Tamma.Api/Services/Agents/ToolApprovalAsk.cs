@@ -162,8 +162,9 @@ public sealed record ToolApprovalAsk(
 
     /// <summary>
     /// The command a person sees for a tool call: the shell command with secrets hidden by
-    /// their shape and by the platform's credential patterns, or just the tool's name for a
-    /// tool with no command (its arguments are not shown).
+    /// their shape and by the platform's credential patterns. A call with no command shows its
+    /// target the same way: a web read's URL or query, a skill's name, a subagent's type.
+    /// Anything else shows just the tool's name (its arguments are not shown).
     /// </summary>
     public static string ShownCommand(string toolName, string? argumentsJson)
     {
@@ -202,17 +203,25 @@ public sealed record ToolApprovalAsk(
         return shown.Length <= MaxShownLength ? shown : shown[..MaxShownLength] + "…";
     }
 
+    /// <summary>
+    /// What the call targets, as the person sees it: a shell call's command, a web read's
+    /// URL or query, a skill's name, a subagent's type. Null when the call has none.
+    /// </summary>
+    private static readonly string[] TargetFields = ["command", "url", "query", "skill", "subagent_type"];
+
     private static string? ReadCommand(string? argumentsJson)
     {
         if (string.IsNullOrWhiteSpace(argumentsJson)) return null;
         try
         {
             using var doc = JsonDocument.Parse(argumentsJson);
-            return doc.RootElement.ValueKind == JsonValueKind.Object
-                   && doc.RootElement.TryGetProperty("command", out var c)
-                   && c.ValueKind == JsonValueKind.String
-                ? c.GetString()
-                : null;
+            if (doc.RootElement.ValueKind != JsonValueKind.Object) return null;
+            foreach (var field in TargetFields)
+            {
+                if (doc.RootElement.TryGetProperty(field, out var c) && c.ValueKind == JsonValueKind.String)
+                    return c.GetString();
+            }
+            return null;
         }
         catch (JsonException)
         {

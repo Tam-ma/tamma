@@ -151,7 +151,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void CommandExecution_has_the_8_expected_members()
+    public void CommandExecution_has_the_9_expected_members()
     {
         WiresIn(ActionGroup.CommandExecution).Should().BeEquivalentTo(new[]
         {
@@ -163,6 +163,8 @@ public class ActionGroupMembershipTests
             "effect:user-data.access", "agent-action:access-user-data",
             // 7 → 8 (runner 1.21.0): a skill or slash command Tamma cannot read.
             "effect:shell.opaque",
+            // 8 → 9: a file write to an agent's permissions or config.
+            "effect:fs.write.agent-permissions",
         });
     }
 
@@ -421,7 +423,7 @@ public class ActionGroupMembershipTests
     }
 
     [Test]
-    public void The_per_group_counts_sum_to_319()
+    public void The_per_group_counts_sum_to_320()
     {
         // 225 → 226 (Story 40-1 AC7): source-control-write 17 → 18
         // (+effect:git.runner.install) — nothing else moves.
@@ -462,7 +464,7 @@ public class ActionGroupMembershipTests
             [ActionGroup.Docs] = 13,
             [ActionGroup.CodeRead] = 12, // 10 → 12 (runner 1.21.0: + web.fetch, web.search)
             [ActionGroup.CodeWrite] = 1,
-            [ActionGroup.CommandExecution] = 8, // 7 → 8 (runner 1.21.0: + shell.opaque); 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
+            [ActionGroup.CommandExecution] = 9, // 8 → 9 (+ fs.write.agent-permissions); 7 → 8 (runner 1.21.0: + shell.opaque); 2 → 3 (db flow: + query-data); 3 → 7 (access flows: + shell.open, access-server, user-data.access, access-user-data)
             [ActionGroup.CiAndTest] = 5, // 4 → 5 (desktop-coding: + verify-change)
             [ActionGroup.SourceControlRead] = 2,
             // 20 → 21 (pr-review-feedback): + effect:git.pull-request.review-reply.
@@ -536,7 +538,7 @@ public class ActionGroupMembershipTests
         // 310 → 311: platform-automation +1 (agent_run.rerun).
         // 311 → 312: platform-automation +1 (runner.channel.open).
         // 312 → 318: the runner agent's six Claude Code tool actions (runner 1.21.0).
-        counts.Values.Sum().Should().Be(319); // 318 → 319: + agent.ask.person
+        counts.Values.Sum().Should().Be(320); // 318 → 320: + fs.write.agent-permissions, agent.ask.person
         foreach (var (group, count) in counts)
             ActionCatalog.ByGroup[group].Should().HaveCount(count, $"group '{group.ToWire()}'");
     }

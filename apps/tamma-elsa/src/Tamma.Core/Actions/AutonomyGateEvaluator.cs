@@ -828,6 +828,38 @@ public static class AutonomyGateEvaluator
         return CatalogDefaultShippedLevelResolver.Instance.EffectiveShippedLevel(descriptor.Key);
     }
 
+    /// <summary>
+    /// The deny controls a seam without the full evaluation still has to honour: a row
+    /// resolving <c>Enabled = false</c> (either plane) is <see cref="ReasonDisabled"/>, and a
+    /// role restriction the caller's <paramref name="role"/> is not in (or any restriction,
+    /// when the seam has no role) is <see cref="ReasonRoleNotAllowed"/>. Null when neither
+    /// applies or the snapshot is not authoritative (its rows are then unknown, and the
+    /// threshold already fails closed). The tool-loop gate uses it, so a tenant that turns an
+    /// agent tool's action off stops it there too.
+    /// </summary>
+    public static string? ResolveDenyControl(
+        ActionDescriptor descriptor, GovernancePolicySnapshot snapshot, string? role = null)
+    {
+        ArgumentNullException.ThrowIfNull(descriptor);
+        ArgumentNullException.ThrowIfNull(snapshot);
+        if (!snapshot.IsAuthoritative) return null;
+        var actionWire = descriptor.Key.ToWire();
+        var groupWire = descriptor.Group.ToWire();
+        var principalAction = Row(snapshot.PrincipalActionRows, actionWire);
+        var principalGroup = Row(snapshot.PrincipalGroupRows, groupWire);
+        var platformAction = Row(snapshot.PlatformActionRows, actionWire);
+        var platformGroup = Row(snapshot.PlatformGroupRows, groupWire);
+        var enabled = (platformAction?.Enabled ?? platformGroup?.Enabled ?? true)
+            && (principalAction?.Enabled ?? principalGroup?.Enabled ?? true);
+        if (!enabled) return ReasonDisabled;
+        var allowedRoles = IntersectRestrictions(
+            principalAction?.AllowedRoles ?? principalGroup?.AllowedRoles,
+            platformAction?.AllowedRoles ?? platformGroup?.AllowedRoles);
+        if (allowedRoles is not null && (role is null || !allowedRoles.Contains(role, StringComparer.Ordinal)))
+            return ReasonRoleNotAllowed;
+        return null;
+    }
+
     private static ActionAssignmentValue? Row(
         IReadOnlyDictionary<string, ActionAssignmentValue> rows, string key) =>
         rows.TryGetValue(key, out var value) ? value : null;

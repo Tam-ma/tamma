@@ -239,6 +239,50 @@ public class RunnerToolApprovalTests
         handled.Reply.Data["code"]!.GetValue<string>().Should().Be("bad_request");
     }
 
+    [TestCase(AutonomyGateEvaluator.ReasonDisabled)]
+    [TestCase(AutonomyGateEvaluator.ReasonRoleNotAllowed)]
+    public async Task AnActionThePolicyTurnedOff_IsRefused_WithNoGrantMemoryOrAsk(string reason)
+    {
+        var webFetch = new ActionKey(ActionNamespace.Effect, ExternalEffect.WebFetch.ToWire());
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, webFetch, 30, 70, reason);
+
+        var (data, _) = await DecideAsync(new RunnerMessage("m1", RunnerToolApprovalHandler.MessageType, null, new JsonObject
+        {
+            ["tool"] = "WebFetch",
+            ["input"] = new JsonObject { ["url"] = "https://example.com" },
+        }));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        data["decidedBy"]!.GetValue<string>().Should().Be("refused");
+        data["reason"]!.GetValue<string>().Should().Contain("this team's action policy").And.NotContain("A person has been asked");
+        _ledger.VerifyNoOtherCalls();
+        _memory.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task AWebReadAboveTheDial_AsksForThatOneCall_AndShowsItsUrl()
+    {
+        var webFetch = new ActionKey(ActionNamespace.Effect, ExternalEffect.WebFetch.ToWire());
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, webFetch, 30, 20, AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+        var pending = new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant };
+        string? scope = null;
+        _ledger.Setup(l => l.RequestAsync(Tenant, null, "sess-1", It.IsAny<string>(), webFetch.ToWire(), It.IsAny<string?>(),
+                It.IsAny<int?>(), It.IsAny<TimeSpan?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Callback((Guid? _, Guid? _, string _, string _, string _, string? _, int? _, TimeSpan? _, string s, CancellationToken _) => scope = s)
+            .ReturnsAsync(pending);
+
+        var (data, _) = await DecideAsync(new RunnerMessage("m1", RunnerToolApprovalHandler.MessageType, null, new JsonObject
+        {
+            ["tool"] = "WebFetch",
+            ["input"] = new JsonObject { ["url"] = "https://docs.example.com/api" },
+        }));
+
+        data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        scope.Should().Be("single-use", "a yes for one web read is not a yes for the next URL");
+        _gateEvents.Select(e => e.Data).Should()
+            .Contain(d => d.Contains("https://docs.example.com/api"), "the person sees which page the agent wants to read");
+    }
+
     private sealed class FakeGate : IToolLoopAutonomyGate
     {
         public ToolLoopGateDecision? Next { get; set; }
