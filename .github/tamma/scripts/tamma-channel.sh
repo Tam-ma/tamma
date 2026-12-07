@@ -32,7 +32,8 @@
 #       (default 30000), no channel, or any failure of the hook is a deny: the
 #       call never runs unasked. Only what Tamma reads to decide is sent (the
 #       command, the git subcommand, the path); file contents never leave the
-#       runner, and a field too long to check is refused here.
+#       runner, and a field too long to check is refused here. A web read's URL
+#       or query, a skill's name and a subagent's type are sent too (1.21.0).
 #
 # The channel is off when agent-config.json has no "channel" (the server has no
 # public URL set): open and start then do nothing and request answers "unreachable".
@@ -112,9 +113,10 @@ async function request([type, json, timeoutArg]) {
 }
 
 // ── hook: Claude Code's PreToolUse permission hook ──────────────────────
-// Only what Tamma reads to decide whether a call runs. File contents (Write, Edit)
-// never leave the runner.
-const ASK_FIELDS = ['command', 'subcommand', 'file_path', 'path', 'notebook_path'];
+// Only what Tamma reads to decide whether a call runs and shows the person: the
+// command, the path, a web read's URL or query, the skill, the subagent's type.
+// File contents (Write, Edit) never leave the runner.
+const ASK_FIELDS = ['command', 'subcommand', 'file_path', 'path', 'notebook_path', 'url', 'query', 'skill', 'subagent_type'];
 const MAX_ASK_FIELD = 64 * 1024;
 
 const hookAnswer = (decision, reason) => {

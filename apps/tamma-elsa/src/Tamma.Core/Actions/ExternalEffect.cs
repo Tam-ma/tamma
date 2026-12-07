@@ -683,6 +683,14 @@ public enum ExternalEffect
     /// are never seen (<c>Skill</c>, <c>SlashCommand</c>). Level 100, as for a mode switch.</summary>
     [Wire("shell.opaque")] ShellOpaque,
 
+    /// <summary>A file write to the files that decide what an agent runs unasked: hooks,
+    /// permissions, subagents and skills (<c>.claude/</c> and the other agents' config
+    /// folders), MCP server lists (<c>.mcp.json</c>) and Tamma's own config
+    /// (<c>.tamma/config.json</c>, which holds the test command). Graded from a file write by its path at the tool-loop gate
+    /// (FilePathScreen). Level 100 (Desktop's <c>fs.write.agent_permissions</c>: 101, locked;
+    /// no shipped SaaS action is always a person, 43-11 M6).</summary>
+    [Wire("fs.write.agent-permissions")] AgentPermissionsWrite,
+
 }
 
 /// <summary><see cref="ExternalEffect"/> wire helper.</summary>

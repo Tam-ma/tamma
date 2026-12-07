@@ -113,6 +113,13 @@ out="$(hook '{"tool_name":"Slow","tool_input":{}}')"
   && [[ "$(jq -r '.hookSpecificOutput.permissionDecisionReason' <<< "$out")" == *"did not answer within 700 ms"* ]] \
   && pass "no answer in time refuses the call" || fail "timeout: ${out}"
 
+out="$(hook '{"tool_name":"WebFetch","tool_input":{"url":"https://example.com/docs","prompt":"summarize"}}')"
+jq -se 'map(select(.tool == "WebFetch")) | length == 1 and (.[0].input == {"url": "https://example.com/docs"})' "${WORK}/events.jsonl" >/dev/null \
+  && pass "a web read sends its URL, so Tamma can show it; the prompt stays on the runner" || fail "web read sent: $(grep WebFetch "${WORK}/events.jsonl")"
+out="$(hook '{"tool_name":"Skill","tool_input":{"skill":"deploy","args":"--prod"}}')"
+jq -se 'map(select(.tool == "Skill")) | length == 1 and (.[0].input == {"skill": "deploy"})' "${WORK}/events.jsonl" >/dev/null \
+  && pass "a skill sends its name" || fail "skill sent: $(grep Skill "${WORK}/events.jsonl")"
+
 out="$(hook 'not json')"
 [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] && pass "a call the hook cannot read is refused" || fail "bad input: ${out}"
 
@@ -199,8 +206,12 @@ run_agent review
 settings="$(arg_after --settings)"
 [ "$(jq -r '.permissions.blockReadsOutsideWorkingDirectories' <<< "$settings")" = true ] \
   && [ "$(jq -r '.hooks.PreToolUse | length' <<< "$settings")" = 1 ] \
-  && [[ ",$(arg_after --disallowedTools)," == *",WebFetch,"* ]] \
-  && pass "a review keeps its read limits (no web reads) and gets the hook" || fail "review settings: ${settings} / $(arg_after --disallowedTools)"
+  && pass "a review keeps its read limits and gets the hook" || fail "review settings: ${settings}"
+# A review goes through the hook too, which allows some tools at the tenant's dial: every
+# tool that writes, runs, fetches, starts a subagent or switches mode stays off for it.
+for tool in Bash BashOutput KillShell TaskOutput TaskStop Edit Write MultiEdit NotebookEdit WebFetch WebSearch Task Agent Skill SlashCommand EnterPlanMode ExitPlanMode; do
+  [[ ",$(arg_after --disallowedTools)," == *",${tool},"* ]] || fail "a review should not get ${tool}: $(arg_after --disallowedTools)"
+done
 
 TAMMA_CHANNEL_DIR="$CHANNEL_DIR" bash "${SCRIPTS}/tamma-channel.sh" stop >/dev/null
 run_agent investigate; code=$?

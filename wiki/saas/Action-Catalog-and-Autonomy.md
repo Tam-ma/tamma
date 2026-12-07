@@ -14,18 +14,18 @@ Turn the dial down and more things need approval. Turn it up and Tamma acts more
 
 ## What is in the catalog
 
-**318 catalogued members** across six planes:
+**319 catalogued members** across six planes:
 
 | Plane | What it covers |
 |---|---|
 | `agent-action:*` | The 110 things an agent role can be asked to do (write a design, triage an issue, …) |
 | `document-type:*` | The 17 typed documents the system produces |
 | `tool:*` | The 17 tools an agent can call in its tool loop (`git_operations` counts twice: read and write) |
-| `effect:*` | The **125** consequential side effects — merge a PR, deploy, send mail, read a secret, and the runner agent's web reads, subagents, plan lists, plan-mode switches and skills |
+| `effect:*` | The **126** consequential side effects — merge a PR, deploy, send mail, read a secret, and the runner agent's web reads, subagents, plan lists, plan-mode switches, skills and writes to an agent's permissions |
 | `automation:*` | The 38 background workers |
 | `platform-task:*` | The 11 platform task kinds |
 
-Of these, **231 are "dial rows"** — rows the dial actually governs. The rest are *machinery*: internal plumbing that is off the dial entirely (see below).
+Of these, **232 are "dial rows"** — rows the dial actually governs. The rest are *machinery*: internal plumbing that is off the dial entirely (see below).
 
 The catalog is not documentation that drifts. It is enforced: startup refuses to boot if a catalogued member has no descriptor, and test sweeps walk the **running** application to check that what the catalog claims matches the routes that actually exist.
 
@@ -59,7 +59,7 @@ Most catalogued actions sit **below** 70. The dial's expressive range is therefo
 
 Not everything Tamma does is a judgement call. Sweepers, outbox drains, event appends and similar plumbing are marked **machinery** and never consult the dial. Gating them would mean a control-plane hiccup could stop the platform's own housekeeping — which is not a safety property, just an outage.
 
-This is why the catalog is bigger than the set of dial rows: 318 members, 231 of them governed.
+This is why the catalog is bigger than the set of dial rows: 319 members, 232 of them governed.
 
 ## Who is asking? (caller kinds)
 
@@ -125,7 +125,7 @@ When the tool loop refuses a call, the pending authorization says what was asked
 below-min-autonomy: developer asked to run shell_execute at turn 3; tool:shell_execute needs 85, the dial is 70. Command: PGPASSWORD=*** psql -c 'select 1'
 ```
 
-- **The command** is shown with secrets hidden by their shape. That covers user:password flags (`-u`), `-p` values, any `--…password/secret/token/key…` flag, secret-named variables and keys (`PGPASSWORD=`, `_authToken x`), credential headers (`Authorization`, `Cookie`, `X-…-Token`), URL credentials, values piped into `sudo -S` or `--password-stdin`, heredoc bodies, private keys and known token shapes. The shapes are broad on purpose: hiding too much is safe. A command over 8,000 characters is not shown at all. A tool with no command shows only its name, never its arguments.
+- **The command** is shown with secrets hidden by their shape. That covers user:password flags (`-u`), `-p` values, any `--…password/secret/token/key…` flag, secret-named variables and keys (`PGPASSWORD=`, `_authToken x`), credential headers (`Authorization`, `Cookie`, `X-…-Token`), URL credentials, values piped into `sudo -S` or `--password-stdin`, heredoc bodies, private keys and known token shapes. The shapes are broad on purpose: hiding too much is safe. A command over 8,000 characters is not shown at all. A web read shows its URL (credentials in it hidden) or query, a skill its name, a subagent its type. A tool with none of these shows only its name, never its arguments.
 - **`autonomyLevelAtRequest`** is the dial when the call was asked, not the level the action needs.
 - **`ACTION.GATE.APPROVAL_REQUESTED`** records the ask: the tool, the shown command, the turn, the role, the dial, the level needed and the gate's reason, tagged with the authorization id. It is written once per pending authorization in a run; later denied calls in the same run join the same row. If the ledger cannot open the row, the event is still written, without an authorization id.
 - **`ACTION.GATE.AUTHORIZATION_DECIDED`** records each answer, granted or denied, with the same authorization id, who answered, the person's own reason and `delayMs` (request to answer). Deciding with a reason replaces the row's reason, so the ask's text lives on the requested event. `ACTION.GATE.AUTHORIZATION_DENIED` is still written for denials.

@@ -915,6 +915,11 @@ public static partial class ActionCatalog
             "RunnerToolApprovalHandler — the runner agent's EnterPlanMode/ExitPlanMode, asked over the run's channel", min: 100),
         Effect(ExternalEffect.ShellOpaque, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command Tamma cannot read", "The agent runs a skill or slash command; what the skill's file runs is never seen. A person decides below the top of the dial.",
             "RunnerToolApprovalHandler — the runner agent's Skill/SlashCommand, asked over the run's channel", reversible: false, min: 100),
+        // In command-execution, not code-write as on Desktop (my call): a group threshold
+        // sets every member, and code-write's members are file writes at 25, while these
+        // files run commands Tamma never sees, like a shell call.
+        Effect(ExternalEffect.AgentPermissionsWrite, ActionGroup.CommandExecution, ActionRisk.Mutating, "Change an agent's permissions", "The agent writes the files that decide what agents run unasked: hooks, permissions, subagents, skills, MCP server lists, Tamma's test command. A person decides below the top of the dial.",
+            "CatalogDefaultToolLoopAutonomyGate — a file write graded by its path (FilePathScreen), for the server's tool loop and the runner agent", min: 100),
 
         // ── automation (27) — EscalatableToHuman=false for the whole plane ────
 

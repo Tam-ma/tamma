@@ -124,6 +124,13 @@ public sealed class ToolLoopAuthorizationBroker
         return row;
     }
 
+    /// <summary>
+    /// A tool-plane action (a file, search or shell call) gets a grant for the run; any
+    /// other action a grant for one call.
+    /// </summary>
+    internal static string StandingScopeFor(string actionKeyWire) =>
+        actionKeyWire.StartsWith("tool:", StringComparison.Ordinal) ? "correlation-standing" : "single-use";
+
     private async Task<Data.Entities.ActionAuthorization?> RequestPendingAsync(
         ToolApprovalAsk ask, CancellationToken ct)
     {
@@ -149,7 +156,10 @@ public sealed class ToolLoopAuthorizationBroker
                 // means the human's one "yes" (via DecideAsync, which preserves
                 // scope) covers every subsequent call — the broker's whole reason
                 // to exist. Non-tool-loop asks (Seam C) keep the single-use default.
-                scope: "correlation-standing", ct: ct)
+                // The runner agent's effect actions (a web read, a subagent, a plan-mode
+                // switch, a skill) are single-use: each call has its own target, so a yes
+                // for one is not a yes for the next.
+                scope: StandingScopeFor(ask.ActionKey), ct: ct)
                 .ConfigureAwait(false);
         }
         catch (OperationCanceledException) { throw; }
