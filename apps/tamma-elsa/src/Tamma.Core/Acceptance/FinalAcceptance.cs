@@ -265,7 +265,9 @@ public static class FinalAcceptance
     /// <summary>
     /// The guard. Accept only with the product owner's accept AND 0 unmet AND 0 untested.
     /// Gaps keep only the triage criteria; the verifier's unmet/untested criteria are always
-    /// gaps. Gaps with no budget left, unsure, or no readable decision → needs-human.
+    /// gaps. Gaps with no budget left, unsure, or no readable decision → needs-human. Gaps naming
+    /// exactly the criteria in <paramref name="previousOpen"/> (the last repair round's) →
+    /// needs-human too: another round would get the same gaps (port of Desktop #505).
     /// </summary>
     public static AcceptanceOutcome Decide(
         IReadOnlyList<CriterionResult> results, ProductOwnerDecision? po, bool canRevise,

@@ -154,6 +154,17 @@ public class FinalAcceptanceWorkflowTests
     }
 
     [Test]
+    public void TheLastRoundsGaps_ReachTheGuard()
+    {
+        // Review of #676: an unreadable list fails open, so a renamed key would silently turn
+        // the repair hold off. Pin the wiring end to end.
+        Source("SingleIssueCycleWorkflow.cs").Should().Contain("[\"previousGapsJson\"] = acceptanceGapsJson.Get(ctx)");
+        var acceptance = Source("FinalAcceptanceWorkflow.cs");
+        acceptance.Should().Contain("previousGapsJson.Set(ctx, ctx.GetInput<string>(\"previousGapsJson\")");
+        acceptance.Should().Contain("FinalAcceptance.ReadGapIds(previousGapsJson.Get(ctx))");
+    }
+
+    [Test]
     public void TheRequest_IsTheIssueThenTheAnswers()
     {
         FinalAcceptanceWorkflow.RequestText("{\"title\":\"t\"}", null).Should().Be("{\"title\":\"t\"}");

@@ -245,6 +245,76 @@ public class FinalAcceptanceTests
     }
 
     [Test]
+    public void ARoundThatClosedSomeOfTheWork_GetsAnotherRound()
+    {
+        // Review of #676: progress (a strict subset still open) is not the same work.
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(
+            new[] { new AcceptanceGap("AC-1", "x"), new AcceptanceGap("AC-2", "y") }));
+        FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: true, Criteria, previous)
+            .Decision.Should().Be(FinalAcceptance.Gaps);
+    }
+
+    [Test]
+    public void TheSameSetInAnotherOrder_IsTheSameWork()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(
+            new[] { new AcceptanceGap("AC-2", "y"), new AcceptanceGap("AC-1", "x") }));
+        FinalAcceptance.Decide(Results("unmet", "untested"), po, canRevise: true, Criteria, previous)
+            .Decision.Should().Be(FinalAcceptance.NeedsHuman);
+    }
+
+    [Test]
+    public void AnAskedItemStillOpen_IsTheSameWork()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var results = new[] { new CriterionResult("AC-1", "met", "e1"), new CriterionResult("ASK-1", "unmet", "e") };
+        var checkList = new List<(string Id, string Text)> { ("AC-1", "Export button exists"), ("ASK-1", "PATCH is in scope") };
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("ASK-1", "x") }));
+
+        var outcome = FinalAcceptance.Decide(results, po, canRevise: true, checkList, previous);
+
+        outcome.Decision.Should().Be(FinalAcceptance.NeedsHuman);
+        outcome.Gaps.Single().Missing.Should().Contain("PATCH is in scope", "the person's words stay on the gap");
+    }
+
+    [Test]
+    public void AnAcceptWhileTheVerifierStillSeesTheSameGap_IsHeld()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Accept, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-2", "x") }));
+        var outcome = FinalAcceptance.Decide(Results("met", "untested"), po, canRevise: true, Criteria, previous);
+        outcome.Decision.Should().Be(FinalAcceptance.NeedsHuman);
+        outcome.Detail.Should().Contain(FinalAcceptance.SameWorkStillOpen);
+    }
+
+    [Test]
+    public void AnUnsureAfterARepairRound_KeepsTheUnsureReason()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Unsure, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-2", "x") }));
+        FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: true, Criteria, previous)
+            .Detail.Should().Contain("unsure").And.NotContain(FinalAcceptance.SameWorkStillOpen);
+    }
+
+    [Test]
+    public void AHeldOutcome_CommentsTheGaps_WithoutTheAcceptHint()
+    {
+        var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");
+        var previous = FinalAcceptance.ReadGapIds(FinalAcceptance.SerializeGaps(new[] { new AcceptanceGap("AC-2", "x") }));
+        var outcome = FinalAcceptance.Decide(Results("met", "unmet"), po, canRevise: true, Criteria, previous);
+        FinalAcceptance.BuildComment(outcome, Results("met", "unmet"), unsure: false)
+            .Should().Contain("### Gaps").And.Contain(FinalAcceptance.SameWorkStillOpen).And.NotContain("/tamma accept");
+    }
+
+    [TestCase(null)]
+    [TestCase("{}")]
+    [TestCase("[1, \"AC-1\", {\"missing\":\"x\"}, {\"criterionId\":\"  \"}]")]
+    public void ReadGapIds_SkipsWhatIsNotAGap(string? json)
+        => FinalAcceptance.ReadGapIds(json).Should().BeEmpty();
+
+    [Test]
     public void WithNoBudgetLeft_TheSpentBudgetIsTheReason()
     {
         var po = new ProductOwnerDecision(FinalAcceptance.Gaps, Array.Empty<AcceptanceGap>(), "");

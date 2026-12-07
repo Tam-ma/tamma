@@ -36,7 +36,8 @@ namespace Tamma.ElsaServer.Workflows;
 /// <para>Inputs: <c>repository</c>, <c>issueNumber</c>, <c>branchName</c>, <c>baseBranch</c>,
 /// <c>prNumber</c>, <c>prUrl</c>, <c>workItemJson</c>, <c>conventions</c>, <c>tenantId</c>,
 /// <c>testResults</c>, <c>canRevise</c> (revision budget left), <c>round</c>, and optional
-/// <c>diffNote</c> (replaces the diff in the verifier's prompt; used for a split parent).</para>
+/// <c>diffNote</c> (replaces the diff in the verifier's prompt; used for a split parent) and
+/// <c>previousGapsJson</c> (the last round's gaps: the same work still open is held for a person).</para>
 ///
 /// <para>Outputs: <c>decision</c> (accept | gaps | needs_human | error), <c>detail</c>,
 /// <c>gapsJson</c>, <c>criteria</c>, <c>met</c>, <c>unmet</c>, <c>untested</c>,
