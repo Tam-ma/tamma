@@ -119,7 +119,7 @@ out="$(GITHUB_WORKSPACE=/home/runner/work/app/app RUNNER_TEMP=/home/runner/work/
 # Runner 1.23.0: the shell reader on the server reads the command against the run's folders.
 jq -se 'map(select(.tool == "Bash"))[-1].context == {"cwd":"/home/runner/work/app/app/src","run_root":"/home/runner/work/app/app","scratch_root":"/home/runner/work/_temp","home_dir":"/home/runner"}' "${WORK}/events.jsonl" >/dev/null \
   && pass "the hook sends where the call runs" || fail "context: $(tail -n 1 "${WORK}/events.jsonl")"
-out2="$(GITHUB_WORKSPACE=relative/path RUNNER_TEMP= HOME=/home/runner hook '{"tool_name":"Bash","cwd":7,"tool_input":{"command":"ls"}}')"
+out2="$(GITHUB_WORKSPACE=relative/path RUNNER_TEMP='' HOME=/home/runner hook '{"tool_name":"Bash","cwd":7,"tool_input":{"command":"ls"}}')"
 jq -se 'map(select(.tool == "Bash"))[-1].context == {"home_dir":"/home/runner"}' "${WORK}/events.jsonl" >/dev/null \
   && pass "only absolute folders are sent" || fail "context filter: $(tail -n 1 "${WORK}/events.jsonl") ${out2}"
 [ "$(jq -r '.hookSpecificOutput.permissionDecision' <<< "$out")" = deny ] \
