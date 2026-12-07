@@ -355,6 +355,28 @@ public class RunnerToolApprovalTests
     }
 
     [Test]
+    public async Task AStandingShellGrant_NeverCoversAFailedReading_EvenAtTheTopOfTheDial()
+    {
+        // The tenant keeps the shell a person's (101); a person allowed it for this run, so a
+        // grant on tool:shell_execute stands. A reader that fails is shell.opaque, a single-use effect.
+        _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, Shell, AutonomyDial.AlwaysHuman, AutonomyDial.Max,
+            AutonomyGateEvaluator.ReasonAlwaysHuman);
+        _reader.Next = ShellReading.Failed("timeout");
+        _ledger.Setup(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant });
+        _ledger.Setup(l => l.RequestAsync(Tenant, null, "sess-1", It.IsAny<string>(), "effect:shell.opaque", It.IsAny<string?>(),
+                It.IsAny<int?>(), It.IsAny<TimeSpan?>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ActionAuthorization { Id = Guid.NewGuid(), TenantId = Tenant });
+
+        var (data, record) = await DecideAsync(ShellAsk("ls"));
+
+        data["decision"]!.GetValue<string>().Should().Be("deny");
+        data["decidedBy"]!.GetValue<string>().Should().Be("asked");
+        record.Should().Contain("\"actionKey\":\"effect:shell.opaque\"");
+        _ledger.Verify(l => l.TryConsumeAsync(Tenant, null, "sess-1", Shell.ToWire(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
     public async Task WithNoReaderPinned_OrANonShellCall_NothingIsRead()
     {
         _gate.Next = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, Shell, 10, 70, AutonomyGateEvaluator.ReasonAutomated);

@@ -35,6 +35,9 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
 
     internal static readonly TimeSpan RestartBackoff = TimeSpan.FromSeconds(30);
 
+    /// <summary>Less budget than this left after the wait: <c>busy</c>, sent to nobody.</summary>
+    private const double MinSendMs = 5;
+
     private readonly ShellReaderLock _lock;
     private readonly ShellReaderOptions _options;
     private readonly ILogger<ProcessShellCommandReader> _logger;
@@ -42,6 +45,8 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     private readonly SemaphoreSlim _turn = new(1, 1);
 
     private Process? _process;
+    private volatile bool _disposed;
+    private Process? _starting;
     private long _nextId;
     private DateTimeOffset _noStartBefore = DateTimeOffset.MinValue;
     private string _lastStartFailure = "not_started";
@@ -91,8 +96,11 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
                 watch.Restart(); // a start has its own budget; the reading then gets a whole one
             }
 
+            // A wait that used up the budget is busy: nothing is sent, so the process stays.
+            var remainingMs = _options.BudgetMs - watch.Elapsed.TotalMilliseconds;
+            if (remainingMs < MinSendMs) return Fail("busy");
             using var budget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            budget.CancelAfter(TimeSpan.FromMilliseconds(Math.Max(1, _options.BudgetMs - watch.Elapsed.TotalMilliseconds)));
+            budget.CancelAfter(TimeSpan.FromMilliseconds(remainingMs));
 
             var process = _process!;
             var id = Interlocked.Increment(ref _nextId).ToString(CultureInfo.InvariantCulture);
@@ -172,13 +180,13 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     /// </summary>
     private async Task<string?> StartAsync(CancellationToken ct)
     {
+        if (_disposed) return "disposed";
         if (_time.GetUtcNow() < _noStartBefore) return _lastStartFailure;
         var failure = await TryStartAsync(ct).ConfigureAwait(false);
         if (failure is not null)
         {
             _lastStartFailure = failure;
             _noStartBefore = _time.GetUtcNow() + RestartBackoff;
-            Stop();
         }
         return failure;
     }
@@ -224,32 +232,48 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             _logger.LogError(ex, "The shell reader could not be started.");
             return "start_failed";
         }
-        _process = process;
         _ = DrainStderrAsync(process);
 
-        using var startBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        startBudget.CancelAfter(_options.StartBudgetMs);
-        string? ready;
+        // The process is kept only once its ready line is right; any other end kills it.
+        var kept = false;
+        Volatile.Write(ref _starting, process);
+        if (_disposed) Kill(process);
         try
         {
-            ready = await process.StandardOutput.ReadLineAsync(startBudget.Token).ConfigureAwait(false);
-        }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return "start_timeout"; }
-        catch (IOException) { return "bad_start"; }
+            using var startBudget = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            startBudget.CancelAfter(_options.StartBudgetMs);
+            string? ready;
+            try
+            {
+                ready = await process.StandardOutput.ReadLineAsync(startBudget.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested) { return "start_timeout"; }
+            catch (IOException) { return "bad_start"; }
 
-        if (ready is null || ready.Length > 4096) return "bad_start";
-        try
+            if (ready is null || ready.Length > 4096) return "bad_start";
+            string? version;
+            try
+            {
+                if (JsonNode.Parse(ready) is not JsonObject o
+                    || o["ready"] is not JsonValue r || !r.TryGetValue<bool>(out var isReady) || !isReady
+                    || o["protocol"] is not JsonValue p || !p.TryGetValue<int>(out var protocol) || protocol != 1)
+                    return "bad_start";
+                version = o["reader"] is JsonValue v && v.TryGetValue<string>(out var s) && ShellReading.IsName(s, 64) ? s : null;
+            }
+            catch (JsonException) { return "bad_start"; }
+
+            if (_disposed) return "disposed";
+            _process = process;
+            RunningVersion = version;
+            kept = true;
+            _logger.LogInformation("The shell reader {Version} started (pinned {Pinned}).", RunningVersion, _lock.Version);
+            return null;
+        }
+        finally
         {
-            if (JsonNode.Parse(ready) is not JsonObject o
-                || o["ready"] is not JsonValue r || !r.TryGetValue<bool>(out var isReady) || !isReady
-                || o["protocol"] is not JsonValue p || !p.TryGetValue<int>(out var protocol) || protocol != 1)
-                return "bad_start";
-            RunningVersion = o["reader"] is JsonValue v && v.TryGetValue<string>(out var s) && ShellReading.IsName(s, 64) ? s : null;
+            Interlocked.CompareExchange(ref _starting, null, process);
+            if (!kept) Kill(process);
         }
-        catch (JsonException) { return "bad_start"; }
-
-        _logger.LogInformation("The shell reader {Version} started (pinned {Pinned}).", RunningVersion, _lock.Version);
-        return null;
     }
 
     private async Task DrainStderrAsync(Process process)
@@ -275,15 +299,12 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
         var process = _process;
         _process = null;
         RunningVersion = null;
-        if (process is null) return;
-        try
-        {
-            if (!process.HasExited) process.Kill(entireProcessTree: true);
-        }
-        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
-        {
-            // Already gone.
-        }
+        if (process is not null) Kill(process);
+    }
+
+    private static void Kill(Process process)
+    {
+        KillOnly(process);
         process.Dispose();
     }
 
@@ -310,6 +331,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
             readerError = ev.TryGetValue<string>(out var code) && ShellReading.IsName(code, 64) ? code : "unnamed";
             return null;
         }
+        if (o["error"] is not null) return null;
 
         if (!TryName(o["action_id"], out var actionId) || !TryLevel(o["level"], out var level)) return null;
 
@@ -335,6 +357,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
                     if (!sv.TryGetValue<string>(out var s) || !ShellReading.IsProgram(s)) return null;
                     sub = s;
                 }
+                else if (p["subcommand"] is not null) return null;
                 if (!TryName(p["action_id"], out var partAction) || !TryLevel(p["level"], out var partLevel)) return null;
                 string? cause = null;
                 if (p["opaque_cause"] is JsonValue oc)
@@ -342,6 +365,7 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
                     if (!oc.TryGetValue<string>(out var c) || !ShellReading.OpaqueCauses.Contains(c)) return null;
                     cause = c;
                 }
+                else if (p["opaque_cause"] is not null) return null;
                 parts.Add(new ShellReadPart(program, sub, partAction, partLevel,
                     OptionalName(p["reason"]), OptionalName(p["raised_by"]), cause));
             }
@@ -369,9 +393,27 @@ public sealed class ProcessShellCommandReader : IShellCommandReader, IDisposable
     private static string? OptionalName(JsonNode? node) =>
         node is JsonValue v && v.TryGetValue<string>(out var s) && ShellReading.IsName(s) ? s : null;
 
+    /// <summary>
+    /// Stops the reader. A start still under way kills its own process when it sees this. The
+    /// turn lock is not disposed, so a request still running can release it.
+    /// </summary>
     public void Dispose()
     {
+        _disposed = true;
+        if (Interlocked.Exchange(ref _starting, null) is { } starting) KillOnly(starting);
         Stop();
-        _turn.Dispose();
+    }
+
+    /// <summary>Kill without disposing: the start that owns the process disposes it.</summary>
+    private static void KillOnly(Process process)
+    {
+        try
+        {
+            if (!process.HasExited) process.Kill(entireProcessTree: true);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or Win32Exception or NotSupportedException)
+        {
+            // Already gone.
+        }
     }
 }

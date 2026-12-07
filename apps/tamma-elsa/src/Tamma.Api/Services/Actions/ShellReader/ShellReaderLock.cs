@@ -30,23 +30,32 @@ public sealed record ShellReaderLock(int Protocol, string? Version, string? Bina
         return Parse(reader.ReadToEnd(), CurrentPlatform);
     }
 
-    /// <summary>Parse a lock's text for one platform. Comments start with <c>#</c>; the last value of a key wins.</summary>
+    /// <summary>
+    /// Parse a lock's text for one platform, by the grammar <c>fetch-shell-reader.sh</c> also
+    /// checks: each line is empty, a <c>#</c> comment, or <c>key=value</c> with no spaces; the last
+    /// value of a key wins. A lock with any other line is <see cref="Broken"/>: pinned, with no
+    /// hash, so the reader fails closed instead of the build and the API reading it differently.
+    /// </summary>
     public static ShellReaderLock Parse(string text, string platform)
     {
         var values = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var raw in text.Split('\n'))
+        foreach (var line in text.Split('\n'))
         {
-            var line = raw.Trim();
             if (line.Length == 0 || line[0] == '#') continue;
-            var eq = line.IndexOf('=');
-            if (eq <= 0) continue;
-            values[line[..eq].Trim()] = line[(eq + 1)..].Trim();
+            var match = LinePattern.Match(line);
+            if (!match.Success) return Broken;
+            values[match.Groups[1].Value] = match.Groups[2].Value;
         }
         var protocol = values.TryGetValue("protocol", out var p) && int.TryParse(p, out var n) ? n : 0;
         var version = values.TryGetValue("version", out var v) && v.Length > 0 ? v : null;
         var sha = values.TryGetValue($"{platform}.binary_sha256", out var h) && Sha256Pattern.IsMatch(h) ? h : null;
         return new ShellReaderLock(protocol, version, sha);
     }
+
+    /// <summary>A lock that does not follow the grammar: pinned, so the reader fails closed (<c>lock_incomplete</c>).</summary>
+    public static readonly ShellReaderLock Broken = new(1, "<broken-lock>", null);
+
+    private static readonly Regex LinePattern = new("^([a-z0-9._-]+)=([A-Za-z0-9.:/_+-]*)$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     private static readonly Regex Sha256Pattern = new("^[0-9a-f]{64}$", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 }

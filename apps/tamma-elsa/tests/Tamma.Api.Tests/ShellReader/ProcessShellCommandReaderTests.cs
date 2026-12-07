@@ -215,6 +215,9 @@ public sealed class ProcessShellCommandReaderTests
     [TestCase("""{"id":"1","action_id":"fs.read","level":5,"parts":[{"command":"cat","action_id":"fs.read","level":5,"opaque_cause":"vibes"}]}""", "an unknown cause")]
     [TestCase("""{"id":"1","action_id":"fs.read","level":5,"parts":[{"command":"rm -rf","action_id":"fs.read","level":5}]}""", "a program with a space")]
     [TestCase("""{"id":"1","action_id":"fs.read","level":5,"parts":{}}""", "parts that are not a list")]
+    [TestCase("""{"id":"1","action_id":"fs.read","level":5,"parts":[{"command":"git","subcommand":{"x":1},"action_id":"fs.read","level":5}]}""", "a subcommand that is not text")]
+    [TestCase("""{"id":"1","action_id":"fs.read","level":5,"parts":[{"command":"cat","action_id":"fs.read","level":5,"opaque_cause":7}]}""", "a cause that is not text")]
+    [TestCase("""{"id":"1","action_id":"fs.read","level":5,"error":{"code":"x"}}""", "an error that is not a code")]
     public void ParseAnswer_RefusesAnythingButTheContract(string line, string what)
     {
         ProcessShellCommandReader.ParseAnswer(line, "1", out var error).Should().BeNull(what);
@@ -258,6 +261,61 @@ public sealed class ProcessShellCommandReaderTests
 
         ShellReaderLock.Parse(text, "linux-x64").Should().Be(new ShellReaderLock(1, "1.2.3", sha));
         ShellReaderLock.Parse(text, "linux-arm64").Should().Be(new ShellReaderLock(1, "1.2.3", null), "a malformed hash is no hash: the reader fails closed");
+    }
+
+    [TestCase("protocol=1\nversion = 1.2.3\n")]
+    [TestCase("protocol=1\n  version=1.2.3\n")]
+    [TestCase("protocol=1\nversion=\nnonsense\n")]
+    public void ALockOutsideTheGrammar_IsBroken_AndFailsClosed(string text)
+    {
+        var parsed = ShellReaderLock.Parse(text, "linux-x64");
+
+        parsed.Should().Be(ShellReaderLock.Broken);
+        parsed.IsPinned.Should().BeTrue("a broken lock must not read as unpinned");
+        parsed.BinarySha256.Should().BeNull();
+    }
+
+    [Test]
+    public async Task ACallCancelledDuringAStart_KillsThatProcess_AndTheNextCallStartsAfresh()
+    {
+        using var reader = Reader(Script($$"""
+            echo start >> "{{_log}}"
+            sleep 1
+            {{Ready}}
+            while IFS= read -r line; do
+              id=$(printf '%s' "$line" | sed -E 's/.*"id":"([0-9]+)".*/\1/')
+              echo "{\"id\":\"$id\",\"action_id\":\"fs.read\",\"level\":5}"
+            done
+            """));
+        using (var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(200)))
+            await FluentActions.Awaiting(() => reader.ReadAsync("ls", ShellReadContext.None, cts.Token))
+                .Should().ThrowAsync<OperationCanceledException>();
+
+        var next = await reader.ReadAsync("ls", ShellReadContext.None);
+
+        next.IsFailed.Should().BeFalse(next.Failure + ": the cancelled start's ready line must not answer this call");
+        Starts().Should().Be(2);
+    }
+
+    [Test]
+    public async Task DisposingDuringAStart_KillsTheProcess()
+    {
+        var reader = Reader(Script($$"""
+            echo start >> "{{_log}}"
+            sleep 1
+            echo alive >> "{{_log}}"
+            {{Ready}}
+            sleep 30
+            """));
+        var pending = reader.ReadAsync("ls", ShellReadContext.None);
+        while (Starts() == 0) await Task.Delay(20);
+
+        reader.Dispose();
+        var reading = await pending;
+        await Task.Delay(1500);
+
+        reading.IsFailed.Should().BeTrue();
+        File.ReadAllLines(_log).Should().NotContain("alive", "the process was killed");
     }
 
     [Test]
