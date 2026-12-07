@@ -180,7 +180,8 @@ record_tests() {
 # agent cannot change it): "testCommand" plus "testReport" (jest-json,
 # junit-xml, trx, go-json, libtest-json or lines; "lines" when absent or
 # unknown). Otherwise the project type is detected; package.json is read from
-# that commit too, so the agent cannot change which command measures it.
+# that commit too, so the agent cannot change which command measures it (a
+# package.json the commit does not have is read from the working tree).
 test_plan() {
   local config cmd fmt pkg node_args
   config="$(git show "${1}:${TAMMA_DIR}/config.json" 2>/dev/null || true)"
@@ -192,7 +193,9 @@ test_plan() {
     printf '%s\t%s\n' "$fmt" "$cmd"
     return 0
   fi
-  pkg="$(git show "${1}:package.json" 2>/dev/null || true)"
+  if ! pkg="$(git show "${1}:package.json" 2>/dev/null)"; then
+    pkg="$(cat package.json 2>/dev/null || true)"
+  fi
   # A "test" script that is node's own runner (port of tamma-desktop #508):
   # "node --test" and its paths or flags, with nothing the shell would read.
   node_args="$(printf '%s' "$pkg" | jq -r '.scripts.test // empty | strings' 2>/dev/null || true)"
@@ -200,7 +203,10 @@ test_plan() {
     "node --test"|"node --test "*) node_args="${node_args#node --test}" ;;
     *) node_args="-" ;;
   esac
-  case "$node_args" in *[\;\&\|\<\>\`\$\(\)\'\"\\]*|*$'\n'*|*$'\t'*) node_args="-" ;; esac
+  # Paths and flags only: letters, digits, spaces and "_./:@,=*?+-". A script
+  # with its own reporter (the reporters must pair with destinations) or watch
+  # mode (never ends) is not guessed at either; set testCommand instead.
+  case "$node_args" in *[!A-Za-z0-9_./:@,=*?+\ -]*|*--test-reporter*|*--watch*) node_args="-" ;; esac
   # shellcheck disable=SC2016  # $TAMMA_TEST_REPORT expands when the command runs
   # A package.json without vitest or jest (tooling only) does not stop the
   # other checks.
@@ -287,18 +293,28 @@ def jest(path):
             add("failed", file)
 
 def junit(path):
-    for case in ET.parse(path).getroot().iter():
-        if local(case.tag) != "testcase":
-            continue
-        # node --test names the file on each case: "<file> > <title>", like Jest.
-        if case.get("file"):
-            name = "%s > %s" % (rel(case.get("file")), case.get("name") or "")
-        else:
-            name = "::".join(x for x in (case.get("classname"), case.get("name")) if x)
-        kids = {local(k.tag) for k in case}
-        if kids & {"failure", "error"}: add("failed", name)
-        elif "skipped" in kids: add("skipped", name)
-        else: add("passed", name)
+    # node --test puts each describe() or parent test around its cases as a
+    # <testsuite>, and names the file on each case with classname "test": its
+    # name is "<file> > <suite> > ... > <title>", like Jest. Any other case
+    # (pytest, jest-junit) keeps "<classname>::<name>".
+    def walk(el, suites):
+        tag = local(el.tag)
+        if tag == "testcase":
+            cls = el.get("classname") or ""
+            if el.get("file") and cls in ("", "test"):
+                name = " > ".join([rel(el.get("file"))] + suites + [el.get("name") or ""])
+            else:
+                name = "::".join(x for x in (cls, el.get("name")) if x)
+            kids = {local(k.tag) for k in el}
+            if kids & {"failure", "error"}: add("failed", name)
+            elif "skipped" in kids: add("skipped", name)
+            else: add("passed", name)
+            return
+        inner = suites + [el.get("name")] if tag == "testsuite" and el.get("name") else suites
+        for child in el:
+            walk(child, inner)
+
+    walk(ET.parse(path).getroot(), [])
 
 TRX_FAILED = ("failed", "error", "timeout", "aborted", "notrunnable", "passedbutrunaborted", "disconnected")
 

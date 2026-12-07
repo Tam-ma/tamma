@@ -501,10 +501,13 @@ stop signal is killed 10 seconds later. Measuring never fails a run.
 Results are counted by each test's full name, and a retried test counts once,
 by its last result. A `package.json` without vitest, jest or a `node --test`
 script does not stop the other checks. `package.json` is read from the commit
-the run started from, like the config. A `node --test` script with anything the
-shell would read (`&&`, `;`, `|`, quotes, `$`, redirects) is not guessed at; set
-`testCommand` instead. node's JUnit report names each test `<file> > <title>`,
-with a title built in a loop read as it ran (port of tamma-desktop #508). A TRX data-driven test counts its rows, and a test that could
+the run started from, like the config; one the commit does not have (a branch
+that adds it) is read from the working tree. A `node --test` script is used only
+when the rest of it is paths and flags (letters, digits, spaces and
+`_./:@,=*?+-`) without its own `--test-reporter` or `--watch`; otherwise set
+`testCommand`. The runner names each node test `<file> > <describe> > <title>`
+from the JUnit report, so a title built in a loop is read as it ran (port of
+tamma-desktop #508). A TRX data-driven test counts its rows, and a test that could
 not run counts as failed.
 
 Each phase becomes one entry of `result.json` `tests`: `phase`, `source`,

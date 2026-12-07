@@ -63,6 +63,33 @@ check "node --test JUnit" "$(parse junit-xml "$F/node.xml" /dev/null)" \
    and .failed == ["tests/loop.test.js > ac20_old_data_file_still_works (array file)", "tests/loop.test.js > ac20_old_data_file_still_works ({bookings} file)"]
    and .passed == ["tests/old.test.js > keeps one"]'
 
+# node --test nests each describe() as a <testsuite>: two "works" in two
+# describes are two tests, not one overwritten by the other (review of #674).
+cat > "$F/node-describe.xml" <<'EOF'
+<testsuites>
+  <testsuite name="suite A"><testcase name="works" classname="test" file="tests/a.test.js"/></testsuite>
+  <testsuite name="suite B">
+    <testcase name="works" classname="test" file="tests/a.test.js"><failure message="x"/></testcase>
+    <testsuite name="inner"><testcase name="deep" classname="test" file="tests/a.test.js"/></testsuite>
+  </testsuite>
+</testsuites>
+EOF
+check "node --test describe() names" "$(parse junit-xml "$F/node-describe.xml" /dev/null)" \
+  '.counts == {"passed":2,"failed":1,"skipped":0}
+   and .failed == ["tests/a.test.js > suite B > works"]
+   and (.passed | sort) == ["tests/a.test.js > suite A > works", "tests/a.test.js > suite B > inner > deep"]'
+
+# pytest's xunit1 family names the file and the class: the class keeps the two
+# methods apart, as before.
+cat > "$F/xunit1.xml" <<'EOF'
+<testsuites><testsuite name="pytest">
+  <testcase classname="tests.test_app.TestA" name="test_x" file="tests/test_app.py"/>
+  <testcase classname="tests.test_app.TestB" name="test_x" file="tests/test_app.py"><failure message="x"/></testcase>
+</testsuite></testsuites>
+EOF
+check "pytest xunit1 keeps the class" "$(parse junit-xml "$F/xunit1.xml" /dev/null)" \
+  '.passed == ["tests.test_app.TestA::test_x"] and .failed == ["tests.test_app.TestB::test_x"]'
+
 for d in a b; do
   cat > "$F/trx/$d/r.trx" <<EOF
 <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results>
@@ -224,6 +251,20 @@ new_repo; echo '{"scripts":{"test":"node --test && rm -rf /tmp/x"}}' > "${WORK}/
 plan_in "${WORK}/p" >/dev/null && fail "a node --test script with shell operators should give no plan"
 new_repo; echo '{"scripts":{"test":"node --test $(id)"}}' > "${WORK}/p/package.json"; commit_all
 plan_in "${WORK}/p" >/dev/null && fail "a node --test script with a substitution should give no plan"
+# Flags of node's own that break or never end the measured run, and anything
+# else the shell would read (#, ~, braces), give no plan (review of #674).
+for script in "node --test --test-reporter=spec" "node --test --test-reporter dot" "node --test --watch" \
+              "node --test tests/ # all" "node --test ~/x" "node --test {a,b}.js"; do
+  new_repo; jq -n --arg s "$script" '{scripts:{test:$s}}' > "${WORK}/p/package.json"; commit_all
+  plan_in "${WORK}/p" >/dev/null && fail "\"$script\" should give no plan, got: $(plan_in "${WORK}/p")"
+done
+new_repo; echo '{"scripts":{"test":"node --test --test-concurrency=1 tests/*.test.js"}}' > "${WORK}/p/package.json"; commit_all
+[ "$(plan_in "${WORK}/p")" = "junit-xml"$'\t'"$NODE_REPORTERS --test-concurrency=1 tests/*.test.js" ] || fail "node --test flags and globs should be kept, got: $(plan_in "${WORK}/p")"
+# A package.json the commit does not have (a greenfield branch's exact-string
+# check measures at the merge base) is read from the working tree.
+new_repo; echo x > "${WORK}/p/README"; commit_all
+echo '{"devDependencies":{"jest":"^29"}}' > "${WORK}/p/package.json"
+case "$(plan_in "${WORK}/p")" in "jest-json"$'\t'*jest*) ;; *) fail "a package.json the commit lacks should be read from the working tree, got: $(plan_in "${WORK}/p")" ;; esac
 new_repo; echo '{"scripts":{"test":"node --testing"}}' > "${WORK}/p/package.json"; commit_all
 plan_in "${WORK}/p" >/dev/null && fail "node --testing is not node --test"
 new_repo; echo '{"scripts":{"test":"node --test"},"devDependencies":{"vitest":"^2"}}' > "${WORK}/p/package.json"; commit_all
