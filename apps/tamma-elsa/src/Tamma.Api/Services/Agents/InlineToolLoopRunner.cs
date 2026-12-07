@@ -725,7 +725,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     // through: it is not looked up, and the ask only tells a person that a
                     // tool is missing from the catalog.
                     var coveringGrant = _authorizationBroker is not null && actionKeyWire is not null
-                        && gateDecision.Reason != CatalogDefaultToolLoopAutonomyGate.ReasonUnknownTool
+                        && !CatalogDefaultToolLoopAutonomyGate.IsRefusedOutright(gateDecision.Reason)
                         ? await _authorizationBroker
                             .TryCoverAsync(actionKeyWire, workflowInstanceId, cancellationToken)
                             .ConfigureAwait(false)
@@ -796,7 +796,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                     // The ask carries what was asked and why (tamma-desktop #552): the
                     // command with secrets hidden, the turn, the role, the dial and the
                     // level the action needs, and the gate's own reason.
-                    if (_authorizationBroker is not null && actionKeyWire is not null)
+                    // An action the policy turned off or limited to roles is not asked about:
+                    // a person's yes could not let it run.
+                    if (_authorizationBroker is not null && actionKeyWire is not null
+                        && gateDecision.Reason is not (AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed))
                     {
                         var ask = new ToolApprovalAsk(
                             actionKeyWire, workflowInstanceId, gateDecision.Dial, gateDecision.MinAutonomy,
@@ -1289,6 +1292,15 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             // Say the tool does not exist, so the model stops calling it.
             return $"Tool call denied: '{toolName}' is not a known tool (it maps to no catalog "
                 + "action), so it cannot run. Use one of the tools you were given; continue without it.";
+        }
+        if (decision.Reason is AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed)
+        {
+            return $"Tool call denied: '{toolName}'"
+                + (decision.ActionKey is { } a ? $" (action '{a.ToWire()}')" : string.Empty)
+                + (decision.Reason == AutonomyGateEvaluator.ReasonDisabled
+                    ? " is turned off by this team's action policy"
+                    : " is limited to other roles by this team's action policy")
+                + ", so it cannot run. Continue without it.";
         }
         var detail = decision.Reason == AutonomyGateEvaluator.ReasonAlwaysHuman
             ? "is configured to always require a person"

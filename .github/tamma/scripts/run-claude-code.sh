@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.20.0
+# tamma-runner-version: 1.21.0
 #
 # Tamma runner — claude-code provider (story 40-1, AC2/AC6).
 #
@@ -1254,13 +1254,16 @@ extract_review_verdict() {
 }
 
 # review_deny_rules <checkout> <home> <runner-temp>: the --disallowedTools value
-# of a review. Every tool that writes, runs or fetches, then a Read deny rule
+# of a review. Every tool that writes, runs, fetches, starts a subagent, runs a
+# skill or switches mode, then a Read deny rule
 # (Grep and Glob follow Read rules) for each place outside the checkout that
 # can hold a secret. A root that CONTAINS the checkout is skipped, or the
 # review could not read the change at all (a self-hosted runner under /opt).
 review_deny_rules() {
   local checkout="$1" home="$2" temp="$3" rules root
-  rules="Bash,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task"
+  # Every tool that writes, runs, fetches, starts a subagent or switches mode. A review
+  # also goes through the hook, which would allow some of these at the tenant's dial.
+  rules="Bash,BashOutput,KillShell,TaskOutput,TaskStop,Edit,Write,MultiEdit,NotebookEdit,WebFetch,WebSearch,Task,Agent,Skill,SlashCommand,EnterPlanMode,ExitPlanMode"
   for root in /proc /sys /dev /etc /run /var /tmp /root /mnt /opt /usr /private "$temp"; do
     case "$root" in (/*) : ;; (*) continue ;; esac
     case "${checkout}/" in ("${root%/}/"*) continue ;; esac
@@ -1545,11 +1548,11 @@ if jq -e '.channel.url | strings | select(length > 0)' "${TAMMA_DIR}/agent-confi
   hook_cmd="bash ${quoted_script} hook || { echo 'Tool call refused: the Tamma hook failed (fail closed).' >&2; exit 2; }"
   HOOKS_JSON="$(jq -cn --arg cmd "$hook_cmd" --argjson t "$ask_seconds" \
     '{PreToolUse: [{matcher: "*", hooks: [{type: "command", command: $cmd, timeout: $t}]}]}')"
-  # Tools with no Tamma action are turned off rather than asked about on every
-  # call: subagents, the to-do and task lists, plan mode, questions to a person
-  # (they go through Tamma), skills, tool search and web reads (every command
-  # maps to an action; these have none yet). Any other tool still goes to the hook.
-  NO_ACTION_TOOLS='["Agent","Task","TodoWrite","TaskCreate","TaskUpdate","TaskList","TaskGet","TaskOutput","TaskStop","EnterPlanMode","ExitPlanMode","AskUserQuestion","Skill","SlashCommand","ToolSearch","WebFetch","WebSearch"]'
+  # Every Claude Code tool maps to a Tamma action and goes to the hook: web reads,
+  # the to-do and task lists, plan mode, skills, tool search and subagents too
+  # (1.21.0). Only a question to a person is turned off here; it goes to the
+  # Orchestrator over the channel next.
+  NO_ACTION_TOOLS='["AskUserQuestion"]'
   # disableAllHooks: false here outranks the repository's own .claude settings, so
   # a checked-in (or agent-written) settings file cannot switch the hook off.
   with_hooks() { jq -c --argjson h "$HOOKS_JSON" --argjson off "$NO_ACTION_TOOLS" \

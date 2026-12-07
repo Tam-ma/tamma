@@ -148,7 +148,15 @@ public class ActionWirePinTests
             "billing.subscription.cancel",
             "billing.subscription.seats",
             "workflow.tenant.start",
-            "governance.approval-memory.remove");
+            "governance.approval-memory.remove",
+            // the runner agent's other Claude Code tools (runner 1.21.0).
+            "web.fetch",
+            "web.search",
+            "agent.delegate",
+            "agent.analyze",
+            "agent.mode.switch",
+            "shell.opaque",
+            "fs.write.agent-permissions");
     }
 
     [Test]

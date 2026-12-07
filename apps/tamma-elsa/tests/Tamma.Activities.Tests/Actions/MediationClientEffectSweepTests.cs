@@ -386,6 +386,16 @@ public class MediationClientEffectSweepTests
                 "POST /api/workflows/definitions/{definitionId}/start — Start an allowlisted workflow for the caller's tenant."),
 
             // ── In-process: no HTTP hop, so no route sweep can ever see them ──
+            // The runner agent's other Claude Code tools: asked over the run's channel and
+            // decided in-process by RunnerToolApprovalHandler; the call runs in the runner.
+            [ExternalEffect.WebFetch] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's WebFetch"),
+            [ExternalEffect.WebSearch] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's WebSearch"),
+            [ExternalEffect.AgentDelegate] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's Agent/Task"),
+            [ExternalEffect.AgentAnalyze] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's TodoWrite/Task list/ToolSearch"),
+            [ExternalEffect.AgentModeSwitch] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's EnterPlanMode/ExitPlanMode"),
+            [ExternalEffect.ShellOpaque] = new(SiteKind.InProcess, null, "RunnerToolApprovalHandler — the runner agent's Skill/SlashCommand"),
+            // A file write graded by its path at the tool-loop gate (FilePathScreen).
+            [ExternalEffect.AgentPermissionsWrite] = new(SiteKind.InProcess, null, "CatalogDefaultToolLoopAutonomyGate — a file write to an agent's permissions or config"),
             [ExternalEffect.ProcessSpawn] = new(SiteKind.InProcess, null,
                 "ShellExecuteTool's ProcessStartInfo, inside the tool loop — invisible to any route sweep"),
             // Story 43-12 — the coarse deploy.promote-prod is retired; the shipped

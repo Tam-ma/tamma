@@ -49,6 +49,45 @@ public class ToolNameAliasesTests
         key.Should().Be(Tool(expected));
     }
 
+    /// <summary>
+    /// Claude Code's other built-in tools, graded like Tamma Desktop's (tool_actions.rs and
+    /// action-matrix-v2.toml). Two SaaS rules differ from Desktop: no shipped action is always a
+    /// person (Desktop's 101 is 100), and nothing runs on its own at dial 1 (Desktop's 1 is 5). Each one maps to a catalog action, so the runner's agent asks
+    /// about it over the run's channel instead of the runner turning it off.
+    /// </summary>
+    [TestCase("WebFetch", "web.fetch", 30)]
+    [TestCase("WebSearch", "web.search", 15)]
+    [TestCase("Agent", "agent.delegate", 35)]
+    [TestCase("Task", "agent.delegate", 35)]
+    [TestCase("TodoWrite", "agent.analyze", 5)]
+    [TestCase("TaskCreate", "agent.analyze", 5)]
+    [TestCase("TaskUpdate", "agent.analyze", 5)]
+    [TestCase("TaskList", "agent.analyze", 5)]
+    [TestCase("TaskGet", "agent.analyze", 5)]
+    [TestCase("ToolSearch", "agent.analyze", 5)]
+    [TestCase("EnterPlanMode", "agent.mode.switch", 100)]
+    [TestCase("ExitPlanMode", "agent.mode.switch", 100)]
+    [TestCase("Skill", "shell.opaque", 100)]
+    [TestCase("SlashCommand", "shell.opaque", 100)]
+    public void The_runner_agents_other_tools_resolve_to_actions_graded_like_desktop(string name, string effect, int level)
+    {
+        ToolNameAliases.TryResolve(name, out var key).Should().BeTrue();
+        key.Should().Be(new ActionKey(ActionNamespace.Effect, effect));
+        ActionCatalog.TryGet(key, out var descriptor).Should().BeTrue();
+        descriptor!.DefaultMinAutonomy.Should().Be(level);
+        descriptor.Enforceable.Should().BeTrue();
+        descriptor.IsMachinery.Should().BeFalse();
+    }
+
+    [TestCase("TaskOutput")]
+    [TestCase("TaskStop")]
+    public void Reading_or_stopping_the_agents_own_background_command_is_the_shell_action(string name)
+    {
+        // As BashOutput and KillShell: the newer names for the same thing.
+        ToolNameAliases.TryResolve(name, out var key).Should().BeTrue();
+        key.Should().Be(Tool(ToolAction.ShellExecute));
+    }
+
     [TestCase("bash")]
     [TestCase("BASH")]
     [TestCase("Bash")]
@@ -167,9 +206,17 @@ public class ToolNameAliasesTests
     public void Every_alias_target_is_a_catalogued_tool_member()
     {
         // Scoped to the EXACT-NAME map (`All`) — the mcp__ prefix family is
-        // deliberately outside it and deliberately outside the tool plane.
+        // deliberately outside it and deliberately outside the tool plane. Claude Code's
+        // tools that are not a file, search or shell call (runner 1.21.0) map to the six
+        // effects graded like Tamma Desktop's; every other alias stays in the tool plane.
+        var runnerEffects = new[]
+        {
+            ExternalEffect.WebFetch, ExternalEffect.WebSearch, ExternalEffect.AgentDelegate,
+            ExternalEffect.AgentAnalyze, ExternalEffect.AgentModeSwitch, ExternalEffect.ShellOpaque,
+        }.Select(e => new ActionKey(ActionNamespace.Effect, e.ToWire())).ToHashSet();
         foreach (var (name, key) in ToolNameAliases.All)
         {
+            if (runnerEffects.Contains(key)) continue;
             key.Ns.Should().Be(ActionNamespace.Tool, $"alias '{name}' must map into the tool plane");
             ActionCatalog.TryGet(key, out _).Should().BeTrue(
                 $"alias '{name}' maps to '{key.ToWire()}', which must be catalogued");

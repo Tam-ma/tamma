@@ -60,7 +60,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void ExternalEffect_has_117_members()
+    public void ExternalEffect_has_126_members()
     {
         // Derivation: grep 'RequireAuthorization("EngineServiceOnly")'
         // src/Tamma.Api/Program.cs → 26 routes, 17 MUTATING (5 engine-group
@@ -132,7 +132,8 @@ public class ActionVocabularyCountTests
         // 116 → 117 (+ effect:governance.approval-memory.remove — machinery).
         // 117 → 118 (+ effect:agent_run.rerun, the held agent-run re-run route — machinery).
         // 118 → 119 (+ effect:runner.channel.open, the runner channel's session and socket routes — machinery).
-        Enum.GetValues<ExternalEffect>().Should().HaveCount(119);
+        // 119 → 125 (runner 1.21.0: + web.fetch, web.search, agent.delegate, agent.analyze, agent.mode.switch, shell.opaque).
+        Enum.GetValues<ExternalEffect>().Should().HaveCount(126); // 125 → 126: + fs.write.agent-permissions
     }
 
     [Test]
@@ -197,7 +198,7 @@ public class ActionVocabularyCountTests
     }
 
     [Test]
-    public void TotalCatalogMembers_is_312()
+    public void TotalCatalogMembers_is_319()
     {
         // 96 + 17 + 8 + 62 + 35 + 8 = 226 — was 225 (effect 61): Story 40-1 AC7
         // minted effect:git.runner.install (see ExternalEffect_has_62_members).
@@ -264,7 +265,9 @@ public class ActionVocabularyCountTests
         // 309 → 310 (+ effect:governance.approval-memory.remove).
         // 310 → 311 (+ effect:agent_run.rerun).
         // 311 → 312 (+ effect:runner.channel.open).
-        ActionCatalog.All.Should().HaveCount(312);
-        ActionCatalog.ByKey.Should().HaveCount(312);
+        // 312 → 318 (+ the runner agent's six Claude Code tool actions, runner 1.21.0).
+        // 318 → 319 (+ fs.write.agent-permissions, graded from a file write by its path).
+        ActionCatalog.All.Should().HaveCount(319);
+        ActionCatalog.ByKey.Should().HaveCount(319);
     }
 }

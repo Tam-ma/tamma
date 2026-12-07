@@ -696,6 +696,45 @@ public class ActionPerformerCoverageSweepTests
                 "in-process HostingWorkflow start gate (CheckActionGateActivity)"));
         }
 
+        //     - the runner agent's other Claude Code tools (effect:web.fetch, agent.delegate, …):
+        //       the runner's PreToolUse hook sends every tool call over the run's channel and
+        //       RunnerToolApprovalHandler decides it; the call itself runs in the runner.
+        var runnerCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.Api", "Services", "RunnerChannel", "RunnerToolApprovalHandler.cs"));
+        var runnerScript = File.ReadAllText(
+            Path.Combine(root, "runner", "github-actions", "scripts", "run-claude-code.sh"));
+        var turnedOffMatch = System.Text.RegularExpressions.Regex.Match(runnerScript, @"NO_ACTION_TOOLS='([^']*)'");
+        turnedOffMatch.Success.Should().BeTrue(
+            "run-claude-code.sh names the tools it turns off in NO_ACTION_TOOLS='…'; without it this sweep cannot tell which tools run");
+        var turnedOff = turnedOffMatch.Groups[1].Value;
+        if (runnerCs.Contains("gate.Evaluate(tool", StringComparison.Ordinal)
+            && runnerScript.Contains("PreToolUse: [{matcher: \"*\"", StringComparison.Ordinal))
+        {
+            foreach (var (name, key) in ToolNameAliases.All)
+            {
+                // A tool the runner turns off is not performed.
+                if (key.Ns != ActionNamespace.Effect || turnedOff.Contains($"\"{name}\"", StringComparison.Ordinal)) continue;
+                performers.Add(new DerivedPerformer(
+                    PlaneDispatch,
+                    key.ToWire(),
+                    $"runner agent's {name} (PreToolUse hook → RunnerToolApprovalHandler)"));
+            }
+        }
+
+        //     - a file write to an agent's permissions or config (effect:fs.write.agent-permissions):
+        //       the tool-loop gate grades a file write by its path (FilePathScreen), for both the
+        //       server's tool loop and the runner agent's calls.
+        var gateCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.Api", "Services", "Agents", "CatalogDefaultToolLoopAutonomyGate.cs"));
+        if (gateCs.Contains("FilePathScreen.WritesAgentPermissions(argumentsJson)", StringComparison.Ordinal)
+            && gateCs.Contains("ExternalEffect.AgentPermissionsWrite", StringComparison.Ordinal))
+        {
+            performers.Add(new DerivedPerformer(
+                PlaneDispatch,
+                new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentPermissionsWrite.ToWire()).ToWire(),
+                "a file write graded by its path (CatalogDefaultToolLoopAutonomyGate → FilePathScreen)"));
+        }
+
         return performers;
     }
 

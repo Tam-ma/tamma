@@ -26,6 +26,7 @@ namespace Tamma.Api.Services.Actions;
 internal static class ToolNameAliases
 {
     private static ActionKey Key(ToolAction tool) => new(ActionNamespace.Tool, tool.ToWire());
+    private static ActionKey Effect(ExternalEffect effect) => new(ActionNamespace.Effect, effect.ToWire());
 
     // Matching is OrdinalIgnoreCase — the same comparer ToolExecutorRegistry
     // keys its executor dictionary with (ToolExecutorRegistry.cs), so a name
@@ -68,6 +69,25 @@ internal static class ToolNameAliases
             ["BashOutput"] = Key(ToolAction.ShellExecute),
             ["KillShell"] = Key(ToolAction.ShellExecute),
             ["KillBash"] = Key(ToolAction.ShellExecute),
+            ["TaskOutput"] = Key(ToolAction.ShellExecute),
+            ["TaskStop"] = Key(ToolAction.ShellExecute),
+
+            // Claude Code's tools that are not a file, search or shell call (runner 1.21.0+),
+            // graded like Tamma Desktop's (tool_actions.rs): every command maps to an action.
+            ["WebFetch"] = Effect(ExternalEffect.WebFetch),
+            ["WebSearch"] = Effect(ExternalEffect.WebSearch),
+            ["Agent"] = Effect(ExternalEffect.AgentDelegate),
+            ["Task"] = Effect(ExternalEffect.AgentDelegate),
+            ["TodoWrite"] = Effect(ExternalEffect.AgentAnalyze),
+            ["TaskCreate"] = Effect(ExternalEffect.AgentAnalyze),
+            ["TaskUpdate"] = Effect(ExternalEffect.AgentAnalyze),
+            ["TaskList"] = Effect(ExternalEffect.AgentAnalyze),
+            ["TaskGet"] = Effect(ExternalEffect.AgentAnalyze),
+            ["ToolSearch"] = Effect(ExternalEffect.AgentAnalyze),
+            ["EnterPlanMode"] = Effect(ExternalEffect.AgentModeSwitch),
+            ["ExitPlanMode"] = Effect(ExternalEffect.AgentModeSwitch),
+            ["Skill"] = Effect(ExternalEffect.ShellOpaque),
+            ["SlashCommand"] = Effect(ExternalEffect.ShellOpaque),
 
             // git_operations resolves PER SUBCOMMAND — see TryResolveGit. The
             // bare name (no parseable subcommand) resolves to the stricter

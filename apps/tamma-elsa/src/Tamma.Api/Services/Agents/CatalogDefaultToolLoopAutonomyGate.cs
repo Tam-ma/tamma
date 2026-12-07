@@ -134,6 +134,14 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
     /// </summary>
     public const string ReasonUnknownTool = "unknown-tool";
 
+    /// <summary>
+    /// A denial nothing can turn into an allow: an unknown tool, an action the policy turned
+    /// off, or one limited to roles. No grant covers it, no remembered answer answers it and
+    /// no person is asked.
+    /// </summary>
+    public static bool IsRefusedOutright(string? reason) =>
+        reason is ReasonUnknownTool or AutonomyGateEvaluator.ReasonDisabled or AutonomyGateEvaluator.ReasonRoleNotAllowed;
+
     /// <inheritdoc />
     public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson)
         => Evaluate(toolName, argumentsJson, _dial);
@@ -164,7 +172,7 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
                 ToolLoopGateOutcome.Allowed, key, null, dial, "not-enforceable");
         }
 
-        var (minAutonomy, source) = ResolveMinAutonomy(descriptor, out var breakGlass);
+        var (minAutonomy, source) = ResolveMinAutonomy(descriptor, out var breakGlass, out var snapshot);
         if (source == ActionAssignmentSource.BreakGlass)
         {
             // 43-5 F11 — the operator's break-glass override suspended the F6
@@ -208,6 +216,16 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
                 AutonomyGateEvaluator.ReasonPolicySnapshotUnavailable);
         }
 
+        // A tenant or platform row that turns the action off, or limits it to roles, holds
+        // here too (the HTTP seam always honoured it). This seam carries no role, so any role
+        // restriction refuses. Neither is a dial setting: no grant, memory or person allows it.
+        if (snapshot is not null && AutonomyGateEvaluator.ResolveDenyControl(descriptor, snapshot) is { } control)
+        {
+            _logger?.LogWarning(
+                "Autonomy gate DENIED tool call: Action={ActionKey} is {Control} by policy", key.ToWire(), control);
+            return new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, key, minAutonomy, dial, control);
+        }
+
         if (IsAutomated(minAutonomy, dial))
         {
             return new ToolLoopGateDecision(
@@ -234,16 +252,17 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
     /// when the snapshot has never loaded (43-5 F6).
     /// </summary>
     private (int MinAutonomy, ActionAssignmentSource Source) ResolveMinAutonomy(
-        ActionDescriptor descriptor, out BreakGlassState? breakGlass)
+        ActionDescriptor descriptor, out BreakGlassState? breakGlass, out GovernancePolicySnapshot? snapshot)
     {
         breakGlass = null;
+        snapshot = null;
         if (_minAutonomyOverride is not null)
         {
             return (_minAutonomyOverride(descriptor), ActionAssignmentSource.SystemDefault);
         }
         if (_snapshots is not null)
         {
-            var snapshot = _snapshots.GetSnapshotForAmbient(_tenantContext?.TenantId);
+            snapshot = _snapshots.GetSnapshotForAmbient(_tenantContext?.TenantId);
             var state = _breakGlass?.Current();
             var resolved = AutonomyGateEvaluator.ResolveEffectiveMinAutonomy(
                 descriptor, snapshot, state, _snapshots as IShippedLevelResolver);
@@ -302,6 +321,21 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
             && Actions.ShellSecretReadScreen.Matches(TryReadCommand(argumentsJson), _shellSecretPaths))
         {
             key = new ActionKey(ActionNamespace.Effect, ExternalEffect.SecretRead.ToWire());
+        }
+
+        // Graded by the path, as Tamma Desktop: a file read or search of secret material is
+        // effect:secret.read, and a file write to an agent's permissions or config (hooks,
+        // subagents, skills, the test command) is effect:fs.write.agent-permissions.
+        if (key.Ns == ActionNamespace.Tool
+            && (key.Key == ToolAction.FileRead.ToWire() || key.Key == ToolAction.SearchCode.ToWire())
+            && Actions.FilePathScreen.ReadsSecret(argumentsJson))
+        {
+            key = new ActionKey(ActionNamespace.Effect, ExternalEffect.SecretRead.ToWire());
+        }
+        else if (key.Ns == ActionNamespace.Tool && key.Key == ToolAction.FileWrite.ToWire()
+            && Actions.FilePathScreen.WritesAgentPermissions(argumentsJson))
+        {
+            key = new ActionKey(ActionNamespace.Effect, ExternalEffect.AgentPermissionsWrite.ToWire());
         }
 
         return true;

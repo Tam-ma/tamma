@@ -653,6 +653,44 @@ public enum ExternalEffect
     /// for the other policy writes: a person administering approvals is never dial-governed.</summary>
     [Wire("governance.approval-memory.remove")] GovernanceApprovalMemoryRemove,
 
+    // ── the runner agent's other Claude Code tools, graded like Tamma Desktop's ──
+    // (crates/tamma-decide/src/matrix/action-matrix-v2.toml). The runner's agent asks about
+    // each call over the run's channel (RunnerToolApprovalHandler); ToolNameAliases maps the
+    // tool names here. Every command maps to an action, so none of these tools is turned off.
+
+    /// <summary>The agent reads a public web page (<c>WebFetch</c>). Level 30.</summary>
+    [Wire("web.fetch")] WebFetch,
+
+    /// <summary>The agent searches the web (<c>WebSearch</c>). Level 15.</summary>
+    [Wire("web.search")] WebSearch,
+
+    /// <summary>The agent starts a subagent (<c>Agent</c>, <c>Task</c>). Level 35. The
+    /// subagent's own tool calls are asked about one by one, like the agent's.</summary>
+    [Wire("agent.delegate")] AgentDelegate,
+
+    /// <summary>A planning step that only changes the agent's own notes: its to-do and task
+    /// lists (<c>TodoWrite</c>, <c>TaskCreate</c>, <c>TaskUpdate</c>, <c>TaskList</c>,
+    /// <c>TaskGet</c>) and loading a tool's definition (<c>ToolSearch</c>). Level 5, as for a
+    /// file read (Desktop: 1; nothing runs on its own at dial 1 in SaaS).</summary>
+    [Wire("agent.analyze")] AgentAnalyze,
+
+    /// <summary>The agent enters or leaves plan mode (<c>EnterPlanMode</c>,
+    /// <c>ExitPlanMode</c>). Level 100: a person decides below the top of the dial (Desktop:
+    /// always a person; no shipped SaaS action is, 43-11 M6).</summary>
+    [Wire("agent.mode.switch")] AgentModeSwitch,
+
+    /// <summary>A command Tamma cannot read: a skill or slash command, whose file's commands
+    /// are never seen (<c>Skill</c>, <c>SlashCommand</c>). Level 100, as for a mode switch.</summary>
+    [Wire("shell.opaque")] ShellOpaque,
+
+    /// <summary>A file write to the files that decide what an agent runs unasked: hooks,
+    /// permissions, subagents and skills (<c>.claude/</c> and the other agents' config
+    /// folders), MCP server lists (<c>.mcp.json</c>) and Tamma's own config
+    /// (<c>.tamma/config.json</c>, which holds the test command). Graded from a file write by its path at the tool-loop gate
+    /// (FilePathScreen). Level 100 (Desktop's <c>fs.write.agent_permissions</c>: 101, locked;
+    /// no shipped SaaS action is always a person, 43-11 M6).</summary>
+    [Wire("fs.write.agent-permissions")] AgentPermissionsWrite,
+
 }
 
 /// <summary><see cref="ExternalEffect"/> wire helper.</summary>
