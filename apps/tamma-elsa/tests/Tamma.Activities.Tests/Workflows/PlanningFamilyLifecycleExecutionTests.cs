@@ -234,6 +234,9 @@ public class PlanningFamilyLifecycleExecutionTests
         });
         await ElsaRuntimeHarness.WaitAsync(
             client, st => publisher.Last is not null || ElsaRuntimeHarness.IsFinished(st), "accept gate");
+        // The request is published before the gate's bookmark is stored: wait for the gate.
+        if (publisher.Last is { } published)
+            await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, published.DecisionSessionId);
         return (response.WorkflowInstanceId, publisher.Last);
     }
 

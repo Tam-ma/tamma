@@ -151,8 +151,7 @@ public class SingleIssueCycleClarificationRuntimeTests
         var store = host.GetRequiredService<IBookmarkStore>();
         var timer = (await store.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = reply.WorkflowInstanceId }, CancellationToken.None))
             .Single(b => ResumeAt(b) is not null);
-        var client = await host.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(reply.WorkflowInstanceId);
-        await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = timer.Id });
+        await ElsaRuntimeHarness.ResumeBookmarkAsync(host, reply.WorkflowInstanceId, timer.Id);
 
         await UntilAsync(() => _api.CycleResults.Any(), "the cycle reported its outcome");
 
@@ -183,8 +182,7 @@ public class SingleIssueCycleClarificationRuntimeTests
         var store = host.GetRequiredService<IBookmarkStore>();
         var timer = (await store.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = reply.WorkflowInstanceId }, CancellationToken.None))
             .Single(b => ResumeAt(b) is not null);
-        var client = await host.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(reply.WorkflowInstanceId);
-        await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = timer.Id });
+        await ElsaRuntimeHarness.ResumeBookmarkAsync(host, reply.WorkflowInstanceId, timer.Id);
 
         await UntilAsync(() => _api.CycleResults.Any(), "the cycle reported its outcome");
         _api.CycleResults.Should().Equal(new[] { "error" });
@@ -299,8 +297,7 @@ public class SingleIssueCycleClarificationRuntimeTests
             var store = a.GetRequiredService<IBookmarkStore>();
             var timer = (await store.FindManyAsync(new BookmarkFilter { WorkflowInstanceId = reply.WorkflowInstanceId }, CancellationToken.None))
                 .Single(b => ResumeAt(b) is not null);
-            var client = await a.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(reply.WorkflowInstanceId);
-            await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = timer.Id });
+            await ElsaRuntimeHarness.ResumeBookmarkAsync(a, reply.WorkflowInstanceId, timer.Id);
             await UntilAsync(() => _api.CycleResults.Any(), "the timeout hand-off");
         }
         _api.CycleResults.Should().Equal(new[] { "needsHuman" });

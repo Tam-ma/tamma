@@ -226,6 +226,8 @@ public class AmbiguityThreadingExecutionTests
         // for the accept-gate publish to land.
         for (var i = 0; i < 100 && publisher.Count == before; i++)
             await Task.Delay(100);
+        if (publisher.Count > before && publisher.Last is { } published)
+            await ElsaRuntimeHarness.WaitForDecisionBookmarkAsync(provider, published.DecisionSessionId);
         return (response.WorkflowInstanceId, publisher.Last);
     }
 

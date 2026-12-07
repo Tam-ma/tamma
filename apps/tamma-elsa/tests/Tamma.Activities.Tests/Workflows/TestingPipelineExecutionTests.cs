@@ -398,8 +398,7 @@ public class TestingPipelineExecutionTests
         };
         foreach (var (k, v) in extra ?? new()) input[k] = v;
 
-        var client = await provider.GetRequiredService<IWorkflowRuntime>().CreateClientAsync(instanceId);
-        await client.RunInstanceAsync(new RunWorkflowInstanceRequest { BookmarkId = bookmark!.Id, Input = input });
+        await ElsaRuntimeHarness.ResumeBookmarkAsync(provider, instanceId, bookmark!.Id, input);
     }
 
     private async Task DeliverFixAsync(IServiceProvider provider, int fixIndex = 0)
