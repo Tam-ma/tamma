@@ -114,6 +114,15 @@ public sealed record LlmCallRequest
     /// <summary>Story 39-9 (D10) — the issue id, additive/optional, threaded through
     /// purely for the <c>LLM.*</c> event tags (AC6). <c>null</c> ⇒ no change.</summary>
     public string? IssueId { get; init; }
+
+    /// <summary>Run timing (Desktop #552) — the run stage this turn belongs to (engine-stamped; optional).</summary>
+    public string? StageId { get; init; }
+
+    /// <summary>Run timing — the engine activity that made this call (its step).</summary>
+    public string? StepId { get; init; }
+
+    /// <summary>Run timing — the workflow definition the calling activity runs in.</summary>
+    public string? Workflow { get; init; }
 }
 
 /// <summary>
