@@ -243,6 +243,10 @@ public sealed record LlmCallApiResponse
     /// <summary>The tools that may have changed something before the failure.</summary>
     [JsonPropertyName("changedTools")] public IReadOnlyList<string>? ChangedTools { get; init; }
 
+    /// <summary>Port of tamma-desktop #621 — the record the next provider is given when a
+    /// workspace-only attempt ran out of quota or lost its model; null otherwise.</summary>
+    [JsonPropertyName("handover")] public string? Handover { get; init; }
+
     /// <summary>Story 39-9 (AC3) — the KEY-FREE content-validation block. Mirrors
     /// <c>Tamma.Api.Services.Agents.ContentValidationDto</c>. Null when no validator
     /// ran (additive — old readers ignore it).</summary>

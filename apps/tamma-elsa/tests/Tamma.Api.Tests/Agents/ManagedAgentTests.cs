@@ -514,6 +514,119 @@ public class ManagedAgentTests
         _events.Appended.Select(e => e.Type).Should().ContainInOrder(AgentRunEventTypes.FailoverHeld, AgentRunEventTypes.Failed);
     }
 
+    // Port of tamma-desktop #621: tools that changed only the workspace do not stop the call
+    // when the provider runs out (a used-up limit, or the model is gone). The next provider
+    // carries on from a record of the steps and files.
+    private static ToolAttempt WorkspaceOnly()
+    {
+        var a = new ToolAttempt();
+        a.Started("file_read", "{\"path\":\"src/sort.js\"}");
+        a.Finished("file_read", "{\"path\":\"src/sort.js\"}", true, "export function sort() {}");
+        a.Started("file_write", "{\"path\":\"src/sort.js\",\"content\":\"secret body\"}");
+        a.Finished("file_write", "{\"path\":\"src/sort.js\",\"content\":\"secret body\"}", true, "Wrote 42 bytes\nmore");
+        a.Started("run_tests", "{}");
+        a.Finished("run_tests", "{}", false, "1 failing: sorts by formula text");
+        return a;
+    }
+
+    private void SetupRunnerReturns(int status, string message, ToolAttempt? attempt) =>
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InlineToolLoopResult
+            {
+                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = status, ErrorMessage = message },
+                Turns = 3,
+                ChangedTools = attempt?.ChangedTools ?? new[] { "file_write" },
+                Attempt = attempt,
+            });
+
+    [TestCase(429, "Anthropic API error 429: {\"error\":{\"type\":\"insufficient_quota\"}}", "QUOTA_EXHAUSTED", "usage limit was used up")]
+    [TestCase(404, "model not found", "PROVIDER_ERROR", "model was not available")]
+    public async Task RunAsync_ProviderRunsOutAfterWorkspaceOnlyChanges_IsHandedOver(int status, string message, string code, string why)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerReturns(status, message, WorkspaceOnly());
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(code);
+        run.NoFailover.Should().BeFalse("only the workspace changed, so the next provider carries on");
+        run.ChangedTools.Should().Equal("file_write", "run_tests");
+        run.Handover.Should().Contain(why)
+            .And.Contain("`src/sort.js`")
+            .And.Contain("- file_write(src/sort.js): ok — Wrote 42 bytes")
+            .And.Contain("- run_tests: failed — 1 failing: sorts by formula text")
+            .And.Contain("The task above is unchanged")
+            .And.NotContain("secret body", "a file's content is never in the record");
+        _events.TypeCount(AgentRunEventTypes.FailoverHeld).Should().Be(0);
+        var handed = _events.Appended.Single(e => e.Type == AgentRunEventTypes.FailoverHandedOver);
+        var data = System.Text.Json.JsonDocument.Parse(handed.Data!).RootElement;
+        data.GetProperty("changedFiles").EnumerateArray().Select(f => f.GetString()).Should().Equal("src/sort.js");
+        data.GetProperty("steps").GetInt32().Should().Be(3);
+        _events.Appended.Select(e => e.Type).Should().ContainInOrder(AgentRunEventTypes.FailoverHandedOver, AgentRunEventTypes.Failed);
+        AssertExactlyOneTerminalFailed();
+    }
+
+    [TestCase("git_operations", "{\"subcommand\":\"push\"}")]
+    [TestCase("shell_execute", "{\"command\":\"ls\"}")]
+    [TestCase("some_mcp_tool", "{}")]
+    public async Task RunAsync_AnythingThatMayReachOutside_StaysHeld_EvenOnAUsedUpLimit(string tool, string args)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        var attempt = WorkspaceOnly();
+        attempt.Started(tool, args);
+        SetupRunnerReturns(429, "Anthropic API error 429: {\"error\":{\"type\":\"insufficient_quota\"}}", attempt);
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.NoFailover.Should().BeTrue();
+        run.Handover.Should().BeNull();
+        _events.TypeCount(AgentRunEventTypes.FailoverHeld).Should().Be(1);
+        _events.TypeCount(AgentRunEventTypes.FailoverHandedOver).Should().Be(0);
+    }
+
+    [TestCase(503, "overloaded")]
+    [TestCase(500, "internal error")]
+    public async Task RunAsync_OtherFailuresAfterWorkspaceOnlyChanges_StayHeld(int status, string message)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerReturns(status, message, WorkspaceOnly());
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.NoFailover.Should().BeTrue("a provider that is still there may have done more than it said");
+        run.Handover.Should().BeNull();
+    }
+
+    [Test]
+    public async Task RunAsync_AnUnrecordedAttempt_StaysHeld()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerReturns(404, "model not found", attempt: null);
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.NoFailover.Should().BeTrue();
+        run.Handover.Should().BeNull();
+    }
+
     // A runner throw after a change (network error, bad reply) is held the same way.
     [Test]
     public async Task RunAsync_AThrowAfterAChange_IsNotFailedOver()

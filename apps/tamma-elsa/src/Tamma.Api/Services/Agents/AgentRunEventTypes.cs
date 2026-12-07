@@ -31,4 +31,11 @@ public static class AgentRunEventTypes
     /// <c>data</c>: <c>failureCode</c>, <c>changedTools</c>, <c>reason</c>. Same tags as
     /// <see cref="Failed"/>; emitted just before it.</summary>
     public const string FailoverHeld = "AGENT.FAILOVER.HELD";
+
+    /// <summary>Port of tamma-desktop #621 — a failed run whose tools changed only the
+    /// workspace, stopped by a used-up limit or an unavailable model, is handed to the next
+    /// provider with a record of its steps. <c>data</c>: <c>failureCode</c>,
+    /// <c>changedTools</c>, <c>changedFiles</c>, <c>steps</c>, <c>reason</c>. Same tags as
+    /// <see cref="Failed"/>; emitted just before it.</summary>
+    public const string FailoverHandedOver = "AGENT.FAILOVER.HANDED_OVER";
 }

@@ -32,4 +32,34 @@ public static class ToolChangeRisk
         return !ToolNameAliases.TryResolve(name, out var key) || !ActionCatalog.TryGet(key, out var descriptor)
             || descriptor is null || descriptor.Risk != ActionRisk.ReadOnly;
     }
+
+    /// <summary>The <c>git_operations</c> subcommands that reach outside the workspace.</summary>
+    public static readonly IReadOnlySet<string> OutsideGitSubcommands =
+        new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "push" };
+
+    /// <summary>
+    /// Whether a tool call may reach outside the workspace (port of tamma-desktop #621): push a
+    /// branch, run a command whose effects Tamma cannot read, or anything it cannot name. A call
+    /// that only reads, writes a file in the workspace (<c>file_write</c>), runs the project's
+    /// tests (<c>run_tests</c>) or runs a local git subcommand stays inside. An attempt that only
+    /// stayed inside may be handed to another provider when it stops for a used-up limit or a
+    /// model that is not there; one that reached outside never is, or the next provider might
+    /// do it again. <c>shell_execute</c> always counts as outside: its command is not read here,
+    /// so the check errs on the side of stopping. Pure.
+    /// </summary>
+    public static bool ReachesOutside(string? toolName, string? argumentsJson)
+    {
+        if (!MayChange(toolName, argumentsJson)) return false;
+        if (string.IsNullOrWhiteSpace(toolName)) return true;
+        var name = toolName.Trim();
+        if (string.Equals(name, "git_operations", StringComparison.OrdinalIgnoreCase))
+        {
+            var subcommand = CatalogDefaultToolLoopAutonomyGate.TryReadSubcommand(argumentsJson)?.Trim();
+            return subcommand is null || OutsideGitSubcommands.Contains(subcommand)
+                || !Enum.GetValues<GitSubcommand>().Any(g => string.Equals(g.ToWire(), subcommand, StringComparison.OrdinalIgnoreCase));
+        }
+        return !ToolNameAliases.TryResolve(name, out var key)
+            || (key != new ActionKey(ActionNamespace.Tool, ToolAction.FileWrite.ToWire())
+                && key != new ActionKey(ActionNamespace.Tool, ToolAction.RunTests.ToWire()));
+    }
 }

@@ -1000,6 +1000,9 @@ public class LlmCallWorkflow : WorkflowBase
                     AgentRoleProp = new(context => agentRoleVar.Get(context)),
                     ActionProp = new(context => actionVar.Get(context)),
                     RenderedPromptProp = new(context => taskPromptVar.Get(context)),
+                    // Port of tamma-desktop #621 — earlier attempts that changed only the
+                    // workspace and ran out are carried on from their records.
+                    HandoverProp = new(context => Handovers(diagnosticsListVar.Get(context))),
                     VariablesJsonProp = new(context => variablesJsonVar.Get(context)),
                     RegistryMaxTokensProp = new(context => registryMaxTokensVar.Get(context)),
                     // Story 39-9 (D10) — thread the additive/optional repair-ring inputs.
@@ -1037,6 +1040,15 @@ public class LlmCallWorkflow : WorkflowBase
     // ================================================================
     // Helper methods (static, used in expression lambdas)
     // ================================================================
+
+    /// <summary>The records of the attempts handed over to the next provider (port of
+    /// tamma-desktop #621), in order, or null when there are none.</summary>
+    internal static string? Handovers(string? diagnosticsJson)
+    {
+        var records = DeserializeList<ProviderAttemptDiagnostic>(diagnosticsJson)
+            .Select(d => d.Handover).Where(h => !string.IsNullOrWhiteSpace(h)).ToList();
+        return records.Count == 0 ? null : string.Join("\n\n", records.Select(r => r!.Trim()));
+    }
 
     /// <summary>The attempt that failed after a change (port of tamma-desktop #598), or null.</summary>
     internal static ProviderAttemptDiagnostic? HeldAfterChange(string? diagnosticsJson)

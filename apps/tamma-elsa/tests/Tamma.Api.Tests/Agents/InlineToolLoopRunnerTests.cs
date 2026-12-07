@@ -218,6 +218,33 @@ public class InlineToolLoopRunnerTests
         else result.ChangedTools.Should().BeEmpty("a read changes nothing, so another provider may run the call");
     }
 
+    // Port of tamma-desktop #621: the loop records what the attempt did (each call with the
+    // first line of its result, the files it wrote, and whether anything may have reached
+    // outside the workspace), so a workspace-only attempt can be handed over.
+    [TestCase("file_write", "{\"path\":\"src/a.js\",\"content\":\"x\"}", false, "src/a.js")]
+    [TestCase("git_operations", "{\"subcommand\":\"commit\"}", false, null)]
+    [TestCase("git_operations", "{\"subcommand\":\"push\"}", true, null)]
+    [TestCase("shell_execute", "{\"command\":\"ls\"}", true, null)]
+    public async Task RunAsync_TheAttemptIsRecorded_ForAHandOver(string tool, string args, bool outside, string? file)
+    {
+        var turn1 = BuildAnthropicToolUseResponse(
+            "working", new() { ("tc-1", tool, System.Text.Json.JsonDocument.Parse(args).RootElement) }, 10, 5);
+        var handler = new ThenFailHandler(turn1, HttpStatusCode.ServiceUnavailable);
+        var executor = ToolMock(tool, (id, _) => Task.FromResult(new ToolExecutionResult(id, tool, true, "done\nsecond line", 1)));
+        var registry = new ToolExecutorRegistry(new[] { executor.Object }, NullLogger<ToolExecutorRegistry>.Instance);
+        var runner = NewRunner(FactoryFor(handler), registry, gate: new CatalogDefaultToolLoopAutonomyGate(dial: 100));
+        var tools = new List<ResolvedTool> { new() { Name = tool, Description = tool } };
+
+        var result = await runner.RunAsync(
+            "anthropic", Config(), Model, "system", "user", 4096, 0.7,
+            tools, enableToolLoop: true, new ToolLoopConfig(), "corr-621", repair: null, trailContext: null, CancellationToken.None);
+
+        result.Attempt.Should().NotBeNull();
+        result.Attempt!.ReachedOutside.Should().Be(outside);
+        result.Attempt.ChangedFiles.Should().Equal(file is null ? Array.Empty<string>() : new[] { file });
+        result.Attempt.Steps.Should().ContainSingle().Which.Should().StartWith(tool).And.EndWith(": ok — done");
+    }
+
     [Test]
     public async Task RunAsync_AToolTheGateDenies_IsNotRun_AndNotRecorded()
     {
