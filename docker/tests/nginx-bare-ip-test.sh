@@ -77,7 +77,9 @@ set +e
 curl -sk -o /dev/null --max-time 5 --resolve "api.tamma.dev:$https_port:127.0.0.1" \
   -H 'Host: evil.example' "https://api.tamma.dev:$https_port/"; rc=$?
 set -e
-if [ "$rc" -ne 52 ]; then echo "FAIL: known SNI + unknown Host got a response (curl exit $rc)"; fail=1
+# Closed with no response: curl says 52 (empty reply) or, over TLS on some
+# builds, 56 (connection closed while receiving).
+if [ "$rc" -ne 52 ] && [ "$rc" -ne 56 ]; then echo "FAIL: known SNI + unknown Host got a response (curl exit $rc)"; fail=1
 else echo "ok: known SNI + unknown Host gets no reply"; fi
 
 # 7. Named SNI over HTTPS still reaches its block (upstream is down, so a 5xx, but a real response).
