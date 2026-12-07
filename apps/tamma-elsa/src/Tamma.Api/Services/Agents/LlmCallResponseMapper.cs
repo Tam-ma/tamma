@@ -51,6 +51,8 @@ public sealed class LlmCallResponseMapper : ILlmCallResponseMapper
             FailureCode = run.FailureCode,
             FailureReason = run.FailureReason,
             HttpStatusCode = run.HttpStatusCode,
+            NoFailover = run.NoFailover,
+            ChangedTools = run.ChangedTools,
             ContentValidation = ToContentValidationDto(run),
         };
     }

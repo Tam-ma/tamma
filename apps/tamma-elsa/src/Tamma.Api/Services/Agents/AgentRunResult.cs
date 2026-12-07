@@ -102,6 +102,15 @@ public sealed record AgentRunResult
     /// was made.</summary>
     public int? HttpStatusCode { get; init; }
 
+    /// <summary>Port of tamma-desktop #598 — the run failed after its tool loop ran a tool
+    /// that may change something (<see cref="ChangedTools"/>), so the engine must not run
+    /// the call again, on this provider or another.</summary>
+    public bool NoFailover { get; init; }
+
+    /// <summary>The tools that may have changed something before the failure (empty
+    /// otherwise).</summary>
+    public IReadOnlyList<string> ChangedTools { get; init; } = Array.Empty<string>();
+
     // --- Story 39-9 — deterministic repair-ring outcome (additive) -----------
 
     /// <summary>Story 39-9 — the content-validation verdict: <c>true</c> when the

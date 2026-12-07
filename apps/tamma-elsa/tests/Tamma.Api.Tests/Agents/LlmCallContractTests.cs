@@ -408,6 +408,7 @@ public class LlmCallContractTests
         AgentRunEventTypes.Started.Should().Be("AGENT.RUN.STARTED");
         AgentRunEventTypes.Success.Should().Be("AGENT.RUN.SUCCESS");
         AgentRunEventTypes.Failed.Should().Be("AGENT.RUN.FAILED");
+        AgentRunEventTypes.FailoverHeld.Should().Be("AGENT.FAILOVER.HELD");
     }
 
     // ---------------------------------------------------------------
@@ -563,6 +564,8 @@ public class LlmCallContractTests
             FailureCode = "PROVIDER_ERROR",
             FailureReason = "upstream 503",
             HttpStatusCode = 503,
+            NoFailover = true,
+            ChangedTools = new[] { "file_write" },
         };
 
         // API serializes (CamelCase) → engine deserializes (its [JsonPropertyName]).
@@ -599,6 +602,8 @@ public class LlmCallContractTests
         engineResp.FailureCode.Should().Be("PROVIDER_ERROR");
         engineResp.FailureReason.Should().Be("upstream 503");
         engineResp.HttpStatusCode.Should().Be(503);
+        engineResp.NoFailover.Should().BeTrue();
+        engineResp.ChangedTools.Should().Equal("file_write");
     }
 
     [Test]
@@ -627,6 +632,8 @@ public class LlmCallContractTests
             Role = "code_reviewer",
             CorrelationId = "corr-e",
             DurationMs = 99,
+            NoFailover = true,
+            ChangedTools = new[] { "shell_execute" },
         };
 
         // Engine serializes ([JsonPropertyName] camelCase) → API deserializes (CamelCase policy).
@@ -659,6 +666,8 @@ public class LlmCallContractTests
         apiResp.Role.Should().Be("code_reviewer");
         apiResp.CorrelationId.Should().Be("corr-e");
         apiResp.DurationMs.Should().Be(99);
+        apiResp.NoFailover.Should().BeTrue();
+        apiResp.ChangedTools.Should().Equal("shell_execute");
     }
 
     // ---------------------------------------------------------------

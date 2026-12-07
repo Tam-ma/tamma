@@ -383,9 +383,11 @@ public sealed class ManagedAgent : IManagedAgent
                     trailContext: ToTrailContext(ctx, iteration: 0),
                     ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
+                // A timeout inside the runner (HttpClient's own) is a failed call, not a
+                // cancelled request: only the caller's cancellation is rethrown.
                 // An unexpected runner throw is still a typed run record (not lost).
                 // CREDENTIAL SAFETY (load-bearing): the request-scoped key is on the
                 // providerConfig handed to the runner, so a misbehaving runner COULD
@@ -399,7 +401,8 @@ public sealed class ManagedAgent : IManagedAgent
                     ctx.Provider, ctx.Role, ctx.CorrelationId, ctx.TenantId);
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     "provider call failed", httpStatus: 0,
-                    inTok: 0, outTok: 0, toolLoopTokens: 0, turns: 0, exhausted: false, ct)
+                    inTok: 0, outTok: 0, toolLoopTokens: 0, turns: 0, exhausted: false, ct,
+                    changedTools: (ex as ToolLoopFailedAfterChangeException)?.ChangedTools)
                     .ConfigureAwait(false);
             }
 
@@ -422,14 +425,14 @@ public sealed class ManagedAgent : IManagedAgent
                     return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.QuotaExhausted,
                         loop.Response.ErrorMessage ?? "provider limit used up",
                         httpStatus: AgentRunFailureCodes.QuotaExhaustedHttpStatus,
-                        inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct)
+                        inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
                         .ConfigureAwait(false);
                 }
 
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     loop.Response.ErrorMessage ?? "provider call failed",
                     httpStatus: loop.Response.HttpStatusCode,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
                     .ConfigureAwait(false);
             }
 
@@ -439,7 +442,7 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.LoopExhausted,
                     "tool loop exhausted maxSteps with no usable response",
                     httpStatus: loop.Response.HttpStatusCode,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
                     .ConfigureAwait(false);
             }
 
@@ -459,7 +462,7 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.EmptyReply,
                     "provider completed with an empty reply",
                     httpStatus: AgentRunFailureCodes.EmptyReplyHttpStatus,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct)
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools)
                     .ConfigureAwait(false);
             }
 
@@ -486,7 +489,7 @@ public sealed class ManagedAgent : IManagedAgent
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ContentValidationFailed,
                     "produced document failed deterministic validation after the repair ring was exhausted",
                     httpStatus: 422,
-                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct,
+                    inTok, outTok, toolLoopTokens, loop.Turns, loop.Exhausted, ct, changedTools: loop.ChangedTools,
                     contentValid: false, repairTurns: loop.RepairTurns,
                     repairHistory: loop.RepairHistory, contentViolations: finalViolations)
                     .ConfigureAwait(false);
@@ -576,8 +579,10 @@ public sealed class ManagedAgent : IManagedAgent
         int inTok, int outTok, int toolLoopTokens, int turns, bool exhausted, CancellationToken ct,
         bool? contentValid = null, int repairTurns = 0,
         IReadOnlyList<RepairTurnRecord>? repairHistory = null,
-        IReadOnlyList<DocumentViolation>? contentViolations = null)
+        IReadOnlyList<DocumentViolation>? contentViolations = null,
+        IReadOnlyList<string>? changedTools = null)
     {
+        var held = changedTools is { Count: > 0 };
         _logger.LogWarning(
             "Managed run failed: failureCode={FailureCode}, httpStatus={HttpStatus}, "
             + "provider={Provider}, role={Role}, correlationId={CorrelationId}, tenantId={TenantId}",
@@ -610,7 +615,22 @@ public sealed class ManagedAgent : IManagedAgent
             RepairTurns = repairTurns,
             RepairHistory = repairHistory,
             ContentViolations = contentViolations,
+            NoFailover = held,
+            ChangedTools = held ? changedTools!.ToArray() : Array.Empty<string>(),
         };
+
+        // Port of tamma-desktop #598: a failure after a tool that may change something is
+        // not run again anywhere; the event says why.
+        if (held)
+        {
+            await EmitAsync(AgentRunEventTypes.FailoverHeld, ctx, failureCode, ct, JsonSerializer.Serialize(new
+            {
+                failureCode,
+                changedTools = result.ChangedTools,
+                reason = "A tool that may change something ran before the call failed, so the call "
+                    + "is not run again on this or another provider; the result needs checking.",
+            })).ConfigureAwait(false);
+        }
 
         await EmitAsync(AgentRunEventTypes.Failed, ctx, failureCode, ct).ConfigureAwait(false);
 
@@ -712,7 +732,7 @@ public sealed class ManagedAgent : IManagedAgent
     // events / usage (best-effort — never converts a returned run into a loss)
     // -----------------------------------------------------------------------
 
-    private async Task EmitAsync(string type, RunContext ctx, string? failureCode, CancellationToken ct)
+    private async Task EmitAsync(string type, RunContext ctx, string? failureCode, CancellationToken ct, string? dataJson = null)
     {
         try
         {
@@ -736,9 +756,9 @@ public sealed class ManagedAgent : IManagedAgent
             if (failureCode is not null) tagsObj["failureCode"] = failureCode;
 
             // A finished turn records how long it took (the start event has no duration).
-            var data = type == AgentRunEventTypes.Started
+            var data = dataJson ?? (type == AgentRunEventTypes.Started
                 ? "{}"
-                : JsonSerializer.Serialize(new { durationMs = ctx.Clock.ElapsedMilliseconds });
+                : JsonSerializer.Serialize(new { durationMs = ctx.Clock.ElapsedMilliseconds }));
 
             await _events.AppendAsync(new DomainEvent
             {

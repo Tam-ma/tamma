@@ -362,7 +362,12 @@ public class ToolApprovalRecordTests
             tools: null, enableToolLoop: true, new ToolLoopConfig(), "corr-approval",
             repair: null, trailContext: Trail(), CancellationToken.None);
 
-        await act.Should().ThrowAsync<InvalidOperationException>("an allow with no record of why is not let through quietly");
+        // The shell call already ran, so the error also says which tool may have changed something
+        // (port of tamma-desktop #598).
+        var thrown = await act.Should().ThrowAsync<ToolLoopFailedAfterChangeException>(
+            "an allow with no record of why is not let through quietly");
+        thrown.WithInnerException<InvalidOperationException>().WithMessage("*event store down*");
+        thrown.Which.ChangedTools.Should().Equal("shell_execute");
         tool.Calls.Should().Be(1, "the answer came first");
     }
 

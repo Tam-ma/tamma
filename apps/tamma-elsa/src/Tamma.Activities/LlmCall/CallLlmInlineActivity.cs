@@ -376,6 +376,11 @@ public class CallLlmInlineActivity : CodeActivity
             // Story 39-9 (AC4, D6) — classify the failure for the diagnostic (and, for
             // content_validation, the breaker exclusion). Only classify what is certain.
             FailureCode = response.Success ? null : ClassifyFailureCode(response.FailureCode, httpStatus),
+            // Port of tamma-desktop #598: a failure after a change is run again nowhere.
+            NoFailover = !response.Success && response.NoFailover,
+            ChangedTools = !response.Success && response.NoFailover && response.ChangedTools is { Count: > 0 } changed
+                ? changed.ToList()
+                : null,
         };
 
         var normalized = new NormalizedLlmResponse

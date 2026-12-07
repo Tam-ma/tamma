@@ -474,6 +474,119 @@ public class ManagedAgentTests
         AssertExactlyOneTerminalFailed();
     }
 
+    // Port of tamma-desktop #598 (rounds 2-3): a call that failed after a tool that may
+    // change something ran is never run again on another provider; the event says why.
+    [TestCase(503, "Anthropic API error 503: overloaded", "PROVIDER_ERROR")]
+    [TestCase(429, "Anthropic API error 429: {\"error\":{\"type\":\"insufficient_quota\"}}", "QUOTA_EXHAUSTED")]
+    public async Task RunAsync_AFailureAfterAChange_IsNotFailedOver_AndTheEventSaysWhy(int status, string message, string code)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InlineToolLoopResult
+            {
+                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = status, ErrorMessage = message },
+                Turns = 1,
+                ChangedTools = new[] { "file_write", "shell_execute" },
+            });
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(code, "the failure keeps its own code");
+        run.NoFailover.Should().BeTrue();
+        run.ChangedTools.Should().Equal("file_write", "shell_execute");
+        AssertExactlyOneTerminalFailed();
+        var held = _events.Appended.Single(e => e.Type == AgentRunEventTypes.FailoverHeld);
+        var data = System.Text.Json.JsonDocument.Parse(held.Data!).RootElement;
+        data.GetProperty("failureCode").GetString().Should().Be(code);
+        data.GetProperty("changedTools").EnumerateArray().Select(t => t.GetString()).Should().Equal("file_write", "shell_execute");
+        data.GetProperty("reason").GetString().Should().Contain("not run again on this or another provider")
+            .And.Contain("needs checking");
+        System.Text.Json.JsonDocument.Parse(held.Tags!).RootElement.GetProperty("tenantId").GetString().Should().NotBeNullOrEmpty();
+        _events.Appended.Select(e => e.Type).Should().ContainInOrder(AgentRunEventTypes.FailoverHeld, AgentRunEventTypes.Failed);
+    }
+
+    // A runner throw after a change (network error, bad reply) is held the same way.
+    [Test]
+    public async Task RunAsync_AThrowAfterAChange_IsNotFailedOver()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerThrows(new ToolLoopFailedAfterChangeException(new[] { "file_write" }, new HttpRequestException("reset")));
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(AgentRunFailureCodes.ProviderError);
+        run.NoFailover.Should().BeTrue();
+        run.ChangedTools.Should().Equal("file_write");
+        _events.TypeCount(AgentRunEventTypes.FailoverHeld).Should().Be(1);
+        AssertExactlyOneTerminalFailed();
+    }
+
+    // HttpClient's own timeout is a TaskCanceledException while the caller's token is not
+    // cancelled: it is a failed call with a record, not an aborted request.
+    [Test]
+    public async Task RunAsync_ARunnerTimeout_IsAFailedCall_NotAnAbortedRequest()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerThrows(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout"));
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(AgentRunFailureCodes.ProviderError);
+        run.NoFailover.Should().BeFalse();
+        AssertExactlyOneTerminalFailed();
+    }
+
+    private void SetupRunnerThrows(Exception error) =>
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(error);
+
+    [Test]
+    public async Task RunAsync_AFailureAfterOnlyReads_MayFailOver()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InlineToolLoopResult
+            {
+                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = 503, ErrorMessage = "overloaded" },
+                Turns = 2,
+            });
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.NoFailover.Should().BeFalse();
+        _events.TypeCount(AgentRunEventTypes.FailoverHeld).Should().Be(0);
+    }
+
     // Port of tamma-desktop #561/#573: requested, resolved and reported are never filled
     // from each other.
     [TestCase("claude-sonnet-4-20250514")]
@@ -1163,13 +1276,14 @@ public class ManagedAgentTests
 
     private sealed class RecordingEventRepository : IEventRepository
     {
-        public ConcurrentBag<DomainEvent> Appended { get; } = new();
+        // A queue, not a bag, so a test can check the order events were appended in.
+        public ConcurrentQueue<DomainEvent> Appended { get; } = new();
 
         public int TypeCount(string type) => Appended.Count(e => e.Type == type);
 
         public Task<DomainEvent> AppendAsync(DomainEvent evt)
         {
-            Appended.Add(evt);
+            Appended.Enqueue(evt);
             return Task.FromResult(evt);
         }
 
