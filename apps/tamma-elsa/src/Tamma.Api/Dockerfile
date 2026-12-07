@@ -5,6 +5,12 @@
 # scaffold commits into tenant repos), so the context must reach it; the
 # csproj fails the build loudly if it cannot.
 
+# Desktop's shell command reader, pinned in shell-reader.lock (nothing while unpinned).
+# The build fails when the asset's or the binary's SHA-256 differs from the lock.
+FROM mcr.microsoft.com/dotnet/sdk:8.0 AS shellreader
+COPY shell-reader.lock scripts/fetch-shell-reader.sh /reader/
+RUN sh /reader/fetch-shell-reader.sh /reader/shell-reader.lock /out
+
 # Build stage
 FROM mcr.microsoft.com/dotnet/sdk:8.0 AS build
 WORKDIR /src
@@ -21,6 +27,8 @@ RUN dotnet restore "Tamma.Api/Tamma.Api.csproj"
 # Copy source code (+ the runner template: /src/Tamma.Api/../../runner = /runner)
 COPY src/ .
 COPY runner/ /runner/
+# Embedded by Tamma.Api (/src/Tamma.Api/../../shell-reader.lock): the API checks the reader's SHA-256 against it.
+COPY shell-reader.lock /shell-reader.lock
 
 # Build the project
 WORKDIR "/src/Tamma.Api"
@@ -42,6 +50,7 @@ RUN groupadd -r tamma && useradd -r -g tamma tamma
 
 # Copy published files
 COPY --from=publish /app/publish .
+COPY --from=shellreader /out/ /opt/tamma/shell-reader/
 
 # Create logs directory
 RUN mkdir -p /app/logs && chown -R tamma:tamma /app

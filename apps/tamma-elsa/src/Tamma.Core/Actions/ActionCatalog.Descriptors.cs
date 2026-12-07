@@ -925,6 +925,21 @@ public static partial class ActionCatalog
         Effect(ExternalEffect.AgentPermissionsWrite, ActionGroup.CommandExecution, ActionRisk.Mutating, "Change an agent's permissions", "The agent writes the files that decide what agents run unasked: hooks, permissions, subagents, skills, MCP server lists, Tamma's test command. A person decides below the top of the dial.",
             "CatalogDefaultToolLoopAutonomyGate — a file write graded by its path (FilePathScreen), for the server's tool loop and the runner agent", min: 100),
 
+        // The shell reader's readings (Desktop's tamma-shell-reader, the same reader in both
+        // products). A reading only raises a shell call: when its level is above the shell's
+        // own, the call is graded as one of these at the reading's level, and the catalog
+        // level is a floor. Desktop's 101 is applied at run time (always a person); no shipped
+        // descriptor is AlwaysHuman (43-11 M6), so the floor is 100. shell.run's floor is 5: its
+        // level is the reader's, so a floor of the shell's own (80) would grade a reading at 60 as 80.
+        Effect(ExternalEffect.ShellRun, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command the reader graded", "A shell command the shell reader graded above the shell's own level; its level is the reader's.",
+            "ShellReadingGate — the runner agent's Bash, read by the shell reader as shell.run", reversible: false, min: 5),
+        Effect(ExternalEffect.ShellInvalid, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command no shell accepts", "A shell command no shell accepts (an unclosed quote, a missing command). A person decides at every dial.",
+            "ShellReadingGate — the runner agent's Bash, read by the shell reader as shell.invalid", reversible: false, min: 100),
+        Effect(ExternalEffect.ShellOversize, ActionGroup.CommandExecution, ActionRisk.Command, "Run a command too large to read", "A shell command past what the reader reads in one decision. A person decides at every dial.",
+            "ShellReadingGate — the runner agent's Bash, read by the shell reader as shell.oversize", reversible: false, min: 100),
+        Effect(ExternalEffect.FsReadOutside, ActionGroup.CodeRead, ActionRisk.ReadOnly, "Read a file outside the run", "A shell command reads a file outside the run's folders.",
+            "ShellReadingGate — the runner agent's Bash, read by the shell reader as fs.read.outside", min: 90),
+
         // ── automation (27) — EscalatableToHuman=false for the whole plane ────
 
         Automation(BackgroundActor.HourlyAnalyticsRollupScheduler, ActionGroup.PlatformAutomation, ActionRisk.Mutating, "Hourly analytics rollup", "Rolls up analytics hourly.",

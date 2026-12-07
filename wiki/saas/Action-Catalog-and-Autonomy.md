@@ -21,7 +21,7 @@ Turn the dial down and more things need approval. Turn it up and Tamma acts more
 | `agent-action:*` | The 110 things an agent role can be asked to do (write a design, triage an issue, …) |
 | `document-type:*` | The 17 typed documents the system produces |
 | `tool:*` | The 17 tools an agent can call in its tool loop (`git_operations` counts twice: read and write) |
-| `effect:*` | The **127** consequential side effects — merge a PR, deploy, send mail, read a secret, and the runner agent's web reads, subagents, plan lists, plan-mode switches, skills, writes to an agent's permissions and questions to the person |
+| `effect:*` | The **131** consequential side effects — merge a PR, deploy, send mail, read a secret, and the runner agent's web reads, subagents, plan lists, plan-mode switches, skills, writes to an agent's permissions, questions to the person, and the [shell reader](Shell-Reader)'s gradings of a shell command (`shell.run`, `shell.invalid`, `shell.oversize`, `fs.read.outside`) |
 | `automation:*` | The 38 background workers |
 | `platform-task:*` | The 11 platform task kinds |
 

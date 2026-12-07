@@ -751,6 +751,23 @@ public class ActionPerformerCoverageSweepTests
                 "a file write graded by its path (CatalogDefaultToolLoopAutonomyGate → FilePathScreen)"));
         }
 
+        //     - the shell reader's gradings (effect:shell.run, shell.invalid, shell.oversize,
+        //       fs.read.outside): the runner agent's Bash is read by the pinned shell reader and
+        //       RunnerToolApprovalHandler grades the call as the reading's action (ShellReadingGate).
+        var readingGateCs = File.ReadAllText(
+            Path.Combine(root, "src", "Tamma.Api", "Services", "Actions", "ShellReader", "ShellReadingGate.cs"));
+        if (runnerCs.Contains("ShellReadingGate.Apply(", StringComparison.Ordinal))
+        {
+            foreach (var effect in new[] { ExternalEffect.ShellRun, ExternalEffect.ShellInvalid, ExternalEffect.ShellOversize, ExternalEffect.FsReadOutside })
+            {
+                if (!readingGateCs.Contains($"ExternalEffect.{effect}", StringComparison.Ordinal)) continue;
+                performers.Add(new DerivedPerformer(
+                    PlaneDispatch,
+                    new ActionKey(ActionNamespace.Effect, effect.ToWire()).ToWire(),
+                    "runner agent's Bash read by the shell reader (RunnerToolApprovalHandler → ShellReadingGate)"));
+            }
+        }
+
         return performers;
     }
 

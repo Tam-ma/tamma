@@ -313,6 +313,12 @@ public class ActionCatalogLevelTests
         ["effect:agent.ask.person"] = 100,
         // A file write to an agent's permissions or config (Desktop: 101, locked).
         ["effect:fs.write.agent-permissions"] = 100,
+        // The shell reader's gradings (Desktop's tamma-shell-reader). Floors only: a reading's own
+        // level decides, and Desktop's 101 is applied at run time. shell.run's level is the reader's.
+        ["effect:shell.run"] = 5,
+        ["effect:shell.invalid"] = 100,
+        ["effect:shell.oversize"] = 100,
+        ["effect:fs.read.outside"] = 90,
         // ── db flow (12) — read is 10; writes and migrations rise with the environment
         //    (dev 60, qa 65, staging 85, prod 95). The flow's agent actions sit with their
         //    peers: query-data 40, write-migration 25, review-migration 40. ──
@@ -373,7 +379,7 @@ public class ActionCatalogLevelTests
         missing.Should().BeEmpty("keys in the table with no catalog dial row");
         extra.Should().BeEmpty("catalog dial rows absent from the table");
         mismatched.Should().BeEmpty("a level moved without updating BOTH the descriptor and this table");
-        actual.Should().HaveCount(233, "233 = 232 + effect:agent.ask.person (100) (the runner agent's question); 232 = 231 + effect:fs.write.agent-permissions (100); 231 = 225 + the runner agent's six Claude Code tool actions (agent.analyze 5, web.search 15, web.fetch 30, agent.delegate 35, agent.mode.switch 100, shell.opaque 100); 225 = 224 + agent-action:review-prose (40) (prompt audit 2026-12); 224 = 223 + agent-action:verify-change (30) (desktop-coding); 223 = 221 + effect:git.project-setup.bootstrap (35) + agent-action:check-project-setup (5) (project-setup); 221 = 219 + effect:hosting.change (90) + agent-action:check-hosting (5) (hosting); 219 = 215 + effect:shell.open (80) + agent-action:access-server (80) + agent-action:access-user-data (90) + effect:user-data.access (100) (access flows); 215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
+        actual.Should().HaveCount(237, "237 = 233 + the shell reader's shell.run (5), shell.invalid (100), shell.oversize (100), fs.read.outside (90); 233 = 232 + effect:agent.ask.person (100) (the runner agent's question); 232 = 231 + effect:fs.write.agent-permissions (100); 231 = 225 + the runner agent's six Claude Code tool actions (agent.analyze 5, web.search 15, web.fetch 30, agent.delegate 35, agent.mode.switch 100, shell.opaque 100); 225 = 224 + agent-action:review-prose (40) (prompt audit 2026-12); 224 = 223 + agent-action:verify-change (30) (desktop-coding); 223 = 221 + effect:git.project-setup.bootstrap (35) + agent-action:check-project-setup (5) (project-setup); 221 = 219 + effect:hosting.change (90) + agent-action:check-hosting (5) (hosting); 219 = 215 + effect:shell.open (80) + agent-action:access-server (80) + agent-action:access-user-data (90) + effect:user-data.access (100) (access flows); 215 = 212 + agent-action:add-observability + agent-action:plan-observability + effect:observability.setup (logging flows); 212 = 200 + the 12 db flow dial rows (3 agent actions + 9 db keys); 200 = 198 + agent-action:collect-telemetry (5) + agent-action:generate-test-data (25) (debug flows); 198 = 198 − effect:deploy.uat + effect:git.pull-request.review-reply; before these changes, 198 = 196 + agent-action:resolve-conflicts + effect:git.pull-request.sync-branch (branch-sync); 196 = 195 + effect:security.scan.override (reserved, level 100); 195 = 262 catalog rows − 67 machinery (Story 39-17: +9 orchestrator tools on the dial [8 read at level 5 + workflow_control at 50], +3 machinery rows [orchestrator.config.{set,delete} + orchestrator-agent-host]; Story 39-20: +11 access-admin machinery rows, dial count unchanged; was 186 = 250 − 64)");
     }
 
     [Test]
@@ -486,6 +492,9 @@ public class ActionCatalogLevelTests
             ["effect:agent.mode.switch"] = (MoveDecision.Accept, "the runner agent enters or leaves plan mode — top of the dial (Desktop: always a person)"),
             ["effect:agent.ask.person"] = (MoveDecision.Accept, "the runner agent's question — a person answers it; the dial never does (Desktop: always a person)"),
             ["effect:fs.write.agent-permissions"] = (MoveDecision.Accept, "a file write to the hooks, permissions, subagents, skills or test command agents run unasked — top of the dial (Desktop: always a person, locked)"),
+            ["effect:shell.invalid"] = (MoveDecision.Accept, "a shell command no shell accepts — top of the dial; a reading at Desktop's 101 is a person's at every dial"),
+            ["effect:shell.oversize"] = (MoveDecision.Accept, "a shell command too large to read — top of the dial; a reading at Desktop's 101 is a person's at every dial"),
+            ["effect:fs.read.outside"] = (MoveDecision.Accept, "a shell command reads outside the run — 90, as Desktop"),
             ["effect:shell.opaque"] = (MoveDecision.Accept, "a skill or slash command whose file's commands Tamma never sees — top of the dial (Desktop: always a person)"),
             ["effect:security.scan.override"] = (MoveDecision.Accept, "reserved, top of the dial — the issue cycle never performs it; a blocked security scan always goes to a person — 100"),
             // 43-12 — the coarse deploy.promote-prod split into per-env keys. Only the

@@ -698,6 +698,27 @@ public enum ExternalEffect
     /// no shipped SaaS action is always a person, 43-11 M6).</summary>
     [Wire("fs.write.agent-permissions")] AgentPermissionsWrite,
 
+    /// <summary>A shell command Desktop's shell reader (<c>tamma-shell-reader</c>) graded
+    /// above the shell's own level, as a program no more specific SaaS action names (Desktop's
+    /// action id is recorded beside it). Its level is the reader's level for the command; the
+    /// catalog level (5) is only a floor.</summary>
+    [Wire("shell.run")] ShellRun,
+
+    /// <summary>A shell command no shell accepts (an unclosed quote, a missing command around
+    /// an operator), as the shell reader reads it. Desktop's level 101: a person decides at
+    /// every dial.</summary>
+    [Wire("shell.invalid")] ShellInvalid,
+
+    /// <summary>A shell command past what the shell reader reads in one decision (over 256 KB,
+    /// nested too deep, too many commands). Desktop's level 101: a person decides at every
+    /// dial.</summary>
+    [Wire("shell.oversize")] ShellOversize,
+
+    /// <summary>A shell command that reads a file outside the run's folders, as the shell
+    /// reader reads it (an unknown value in a read's argument counts: it can name any file).
+    /// Level 90, as Desktop.</summary>
+    [Wire("fs.read.outside")] FsReadOutside,
+
 }
 
 /// <summary><see cref="ExternalEffect"/> wire helper.</summary>

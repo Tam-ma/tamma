@@ -262,7 +262,7 @@ scan is unavailable.
 
 **When the base branch's runner is older than 1.2.0** Tamma cannot scan or
 review. It does not treat that as a failed cycle: it comments "Upgrade the Tamma
-runner to 1.22.0 to enable code review and security scan" with the upgrade
+runner to 1.23.0 to enable code review and security scan" with the upgrade
 command on the issue and the pull request, records the outcome, and hands the
 issue to a person.
 
@@ -754,6 +754,12 @@ agent asks Tamma before each tool call:
   Tamma in the run's result. A run with no channel still gets the hook, for
   `AskUserQuestion` only, so its question stops it the same way. A review never
   asks.
+- Where a call runs (1.23.0+). With each tool approval the hook also sends
+  `context`: the call's working folder (`cwd`), the workspace
+  (`GITHUB_WORKSPACE`), the runner's temp folder (`RUNNER_TEMP`) and `HOME`,
+  absolute folders only. The server's shell reader (Desktop's
+  `tamma-shell-reader`, once pinned) reads a shell command against them, so a
+  read or write outside the run is graded as one.
 - A channel that is not connected when the agent starts stops the run (exit 70)
   before the agent runs.
 - A run without a channel keeps `bypassPermissions`, as before.

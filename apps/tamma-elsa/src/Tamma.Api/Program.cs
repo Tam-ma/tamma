@@ -514,6 +514,17 @@ builder.Services.AddScoped<Tamma.Api.Services.RunnerChannel.RunnerChannelSession
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerPingHandler>();
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerProgressHandler>();
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerToolApprovalHandler>();
+// Desktop's shell command reader, pinned in shell-reader.lock (port of Desktop #584). Unpinned:
+// no reader, and a shell call is graded as one action, as before. Pinned: every failure of the
+// reader makes the call shell.opaque, a person's at every dial (fail closed). The first shell
+// call starts the reader.
+builder.Services.Configure<Tamma.Api.Services.Actions.ShellReader.ShellReaderOptions>(
+    builder.Configuration.GetSection(Tamma.Api.Services.Actions.ShellReader.ShellReaderOptions.Section));
+builder.Services.AddSingleton(_ => Tamma.Api.Services.Actions.ShellReader.ShellReaderLock.Embedded());
+builder.Services.AddSingleton<Tamma.Api.Services.Actions.ShellReader.IShellCommandReader>(sp =>
+    sp.GetRequiredService<Tamma.Api.Services.Actions.ShellReader.ShellReaderLock>().IsPinned
+        ? ActivatorUtilities.CreateInstance<Tamma.Api.Services.Actions.ShellReader.ProcessShellCommandReader>(sp)
+        : Tamma.Api.Services.Actions.ShellReader.NoShellCommandReader.Instance);
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.IRunnerMessageHandler, Tamma.Api.Services.RunnerChannel.RunnerAgentQuestionHandler>();
 builder.Services.AddSingleton<Tamma.Api.Services.RunnerChannel.RunnerChannelSocketHost>();
 builder.Services.AddSingleton<Tamma.Api.Services.Orchestrator.IOrchestratorInbox>(sp =>

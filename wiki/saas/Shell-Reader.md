@@ -1,0 +1,68 @@
+# Shell reader
+
+Tamma reads each shell command the runner's agent wants to run, so that `ls` and `rm -rf ~` are not graded as the same action. SaaS uses the same reader as Tamma Desktop: Desktop builds it (`tamma-shell-reader`, from its `tamma-decide` crate) and publishes it with each release. SaaS pins one release (port of tamma-desktop #584). There is one reader for both products, and a Desktop fix to it reaches SaaS when the pin is bumped.
+
+## The pin
+
+`apps/tamma-elsa/shell-reader.lock` holds the pinned version and, for each platform, the release asset's URL, its SHA-256, and the SHA-256 of the `tamma-shell-reader` binary inside it.
+
+- **linux-x64** is the production platform: the API image is built on `ubuntu-latest` with no other platform. **linux-arm64** is optional.
+- **Image build.** `apps/tamma-elsa/scripts/fetch-shell-reader.sh` downloads the asset into `/opt/tamma/shell-reader/`. The build fails when either SHA-256 differs from the lock, or when the URL is not a tamma-desktop release asset.
+- **CI.** The `deploy-env-check` workflow runs the same script and `ci/test-shell-reader-lock.sh` on every pull request.
+- **API start.** The lock is embedded in the API. The API checks the binary's SHA-256 against it before every start of the reader.
+
+While no version is pinned, nothing is fetched and the API has no reader. A shell call is then graded as one action (`tool:shell_execute`), as before the reader.
+
+## The protocol (`tamma-shell-reader/1`)
+
+The API runs `tamma-shell-reader serve` as one long-lived process. The first shell call starts it; that call's budget starts once the ready line arrives.
+
+- **Lines.** It reads one JSON object per line on stdin and answers one per line on stdout, in order.
+- **Ready line.** At start it writes `{"ready":true,"protocol":1,"reader":"<version>"}`.
+- **Environment.** It gets only `PATH` and `LANG`, so no secret of the API reaches it.
+- **Read request.** `{"op":"read","id","tool":"Bash","command","context":{cwd,run_root,scratch_root,home_dir}}`.
+- **Read answer.** `{"id","action_id","level":0-101,"parts":[…],"routing_kind"}`. `parts` holds Desktop's part decisions: program, subcommand, action, level, reason, what raised it, and the opaque cause (`unmodeled_shape`, `dynamic_evaluation` or `unknown_value_picks`). They are names only.
+- **Error answer.** `{"id","error":"<code>"}`.
+
+The `context` comes from the runner (1.23.0+). With each tool approval the hook sends the call's working folder, the workspace, the runner's temp folder and `HOME`, absolute folders only. The reader runs on the server and never sees the runner's disk. Any fact it can't establish takes Desktop's strictest value.
+
+## How a reading grades the call
+
+`ShellReadingGate` applies a reading in these steps:
+
+1. **Only raises.** A reading at or below the shell's own level for the tenant changes nothing. My call, for this first version: the tenant's shell setting stays the floor.
+2. **Above the shell's level.** The call becomes one of these actions:
+   - `shell.opaque`, also used for Desktop's `unknown`;
+   - `shell.invalid`;
+   - `shell.oversize`;
+   - `fs.read.outside`;
+   - `secret.read`, for Desktop's `fs.read.secrets`;
+   - `shell.run`, for any other id, with Desktop's id recorded beside it.
+3. **Its level** is the higher of that action's level for the tenant and the reading's level. Desktop's 101 is a person's at every dial, 100 included.
+4. **A person's answer.** A raised call is an effect, so a person's yes covers one call (a single-use grant) and is never remembered.
+
+## Failing closed
+
+Once a reader is pinned, every failure makes the call `shell.opaque` at 101, a person's at every dial. The failures, with the code each records:
+
+| Code | When |
+|---|---|
+| `missing` | the binary is not there |
+| `hash_mismatch` | its SHA-256 is not the lock's |
+| `lock_incomplete` | the lock has no binary hash for this platform |
+| `start_failed`, `bad_start`, `start_timeout` | the process did not start, or gave no ready line within 3 s |
+| `busy`, `timeout` | the reading took more than 100 ms, queueing included |
+| `exited`, `bad_answer` | the process stopped, or its answer is not the contract's |
+| `reader_error` | the reader refused the command |
+
+After a timeout or a bad answer the process is stopped, because its late answer would answer the next request. The next reading starts a fresh process. After a failed start, no new start is tried for 30 s, so a broken binary fails each call at once instead of slowly. A command over 256 KB is `shell.oversize` without being sent.
+
+## Recorded
+
+The runner channel's received event for each tool approval carries `reading`: the action, the level, the routing kind, the failure, and for each part the program, subcommand, action, level, what raised it and the opaque cause. It never carries the command.
+
+## What comes next
+
+- The list of commands Tamma can't read (#581's list, the reader's `shell.opaque`, `shell.invalid` and `shell.oversize`).
+- The Orchestrator's model mapping an unclear reading to named actions (Desktop #587). The reader's `judge_prompt` and `judge_reply` operations keep the judging in Desktop's code.
+- The server's own tool loop (`shell_execute` in the engine) still grades a shell call as one action: the reader runs in the API image only.

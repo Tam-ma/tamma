@@ -157,7 +157,12 @@ public class ActionWirePinTests
             "agent.mode.switch",
             "shell.opaque",
             "agent.ask.person",
-            "fs.write.agent-permissions");
+            "fs.write.agent-permissions",
+            // the shell reader's gradings of a shell command (Desktop's tamma-shell-reader).
+            "shell.run",
+            "shell.invalid",
+            "shell.oversize",
+            "fs.read.outside");
     }
 
     [Test]

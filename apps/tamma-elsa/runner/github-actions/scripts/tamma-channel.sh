@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.22.0
+# tamma-runner-version: 1.23.0
 #
 # The runner's live channel to the tenant's Orchestrator on Tamma's server: one
 # WebSocket, opened from the agent's job only (outbound), kept open for the run.
@@ -34,6 +34,9 @@
 #       command, the git subcommand, the path); file contents never leave the
 #       runner, and a field too long to check is refused here. A web read's URL
 #       or query, a skill's name and a subagent's type are sent too (1.21.0).
+#       From 1.23.0 the call's context is sent too (cwd, the workspace, the
+#       runner's temp folder, HOME; absolute folders only), for the server's
+#       shell reader.
 #       The agent's question (AskUserQuestion, runner 1.22.0+) is not a tool
 #       approval: it goes to the Orchestrator as agent.question, and the hook
 #       writes it to TAMMA_QUESTION_FILE and stops the agent (continue: false).
@@ -188,6 +191,13 @@ async function askAboutTheCall(answer) {
     }
     toolInput[field] = given[field];
   }
+  // Where the call runs (1.23.0+), for the shell reader on the server: absolute folders only.
+  const folder = (value) => (typeof value === 'string' && value.startsWith('/') && value.length <= 4096 && !/[\x00-\x1f\x7f]/.test(value) ? value : undefined);
+  const context = {};
+  for (const [key, value] of [['cwd', call.cwd], ['run_root', process.env.GITHUB_WORKSPACE],
+    ['scratch_root', process.env.RUNNER_TEMP], ['home_dir', process.env.HOME]]) {
+    if (folder(value)) context[key] = value;
+  }
   const timeoutMs = Math.min(Math.max(Number(process.env.TAMMA_ASK_TIMEOUT_MS) || 30000, 100), 600000);
   const result = await new Promise((resolve) => {
     const client = net.createConnection(SOCK);
@@ -195,7 +205,7 @@ async function askAboutTheCall(answer) {
     let buffer = '';
     client.on('error', () => { clearTimeout(guard); resolve({ ok: false, error: 'unreachable' }); });
     client.on('close', () => { clearTimeout(guard); resolve({ ok: false, error: 'unreachable' }); });
-    client.on('connect', () => client.write(`${JSON.stringify({ op: 'request', type: 'tool.approval', data: { tool: call.tool_name, input: toolInput }, timeoutMs })}\n`));
+    client.on('connect', () => client.write(`${JSON.stringify({ op: 'request', type: 'tool.approval', data: { tool: call.tool_name, input: toolInput, context }, timeoutMs })}\n`));
     client.on('data', (chunk) => {
       buffer += chunk;
       const end = buffer.indexOf('\n');

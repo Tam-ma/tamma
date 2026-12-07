@@ -2,7 +2,7 @@
 
 The live connection between a run in a tenant's GitHub Actions and the tenant's Orchestrator on Tamma's server (runner 1.19.0+). The agent runs as a process in the customer's Actions job; the Orchestrator runs on the server. They talk over one WebSocket per run, opened from the job (outbound only).
 
-This page covers the channel and what travels over it: the runner's `run.progress` (`started`, `finished`) and, from runner 1.20.0, the agent's tool approvals; from runner 1.22.0, the agent's question to a person (below). The command reader comes in a later change.
+This page covers the channel and what travels over it: the runner's `run.progress` (`started`, `finished`) and, from runner 1.20.0, the agent's tool approvals; from runner 1.22.0, the agent's question to a person (below). From runner 1.23.0 a shell call's approval also carries where it runs, and the [shell reader](Shell-Reader) (Desktop's, once pinned) reads the command.
 
 ## Turning it on
 

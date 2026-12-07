@@ -44,6 +44,14 @@ public interface IToolLoopAutonomyGate
     /// Desktop #595: a tool call is decided under the dial that was set, never a fixed one).
     /// </summary>
     ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson, int dial);
+
+    /// <summary>
+    /// The decision for an action already named (the shell reader's reading of a shell call),
+    /// under the tenant's policy and <paramref name="dial"/>, with no tool-name resolution. An
+    /// action the catalog does not have is denied to a person (unknown tool).
+    /// </summary>
+    ToolLoopGateDecision EvaluateAction(ActionKey key, int dial) =>
+        throw new NotSupportedException("This gate does not grade a named action.");
 }
 
 /// <summary>Gate outcome for one tool call. See <see cref="IToolLoopAutonomyGate"/>.</summary>
