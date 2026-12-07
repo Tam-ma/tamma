@@ -62,7 +62,7 @@ public static class AgentRunRerunEndpoint
         var bookmark = bookmarks[0];
         var client = await workflowRuntime.CreateClientAsync(bookmark.WorkflowInstanceId, ct).ConfigureAwait(false);
         if (!await ResumeGuard.WaitUntilResumableAsync(client, bookmark.Id, ct).ConfigureAwait(false))
-            return Results.NotFound(new { error = "run_not_held", bookmark = name });
+            return ResumeGuard.NotReady(name);
 
         // Atomic claim: two re-run requests at once dispatch once.
         var claimed = (await bookmarkStore

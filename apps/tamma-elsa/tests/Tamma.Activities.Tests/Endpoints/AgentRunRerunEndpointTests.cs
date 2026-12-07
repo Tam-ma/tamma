@@ -108,6 +108,19 @@ public class AgentRunRerunEndpointTests
     }
 
     [Test]
+    public async Task A_held_run_whose_state_is_not_stored_yet_is_409_not_ready_and_does_not_run()
+    {
+        Held(Name(), "bm-1");
+        _stored.Clear(); // the bookmark row exists, its instance state is not stored yet
+
+        var result = await Call();
+
+        StatusOf(result).Should().Be(409);
+        _ran.Should().BeNull();
+        _bookmarks.Verify(b => b.DeleteAsync(It.IsAny<BookmarkFilter>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Test]
     public async Task A_run_that_is_not_held_is_404()
         => StatusOf(await Call()).Should().Be(404);
 

@@ -595,6 +595,118 @@ public class WaitForAgentRunActivityTests
     }
 
     [Test]
+    public async Task AHeldTask_DispatchedOnAnotherRef_IsHeldUnderItsOwnBranch()
+    {
+        // The re-run is asked for with the branch the ESCALATED event's tags show, so the
+        // hold is named by that branch, not by the ref the runner was dispatched on.
+        CollectFailureKindOnFailure(AgentFailureKinds.ModelUnavailable);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp, workflowRef: "main");
+        var resultBookmark = CallbackOf(s0, "OnResumeAsync")!;
+        resultBookmark.Name.Should().Be(LifecycleBookmarks.ForAgentRun(Tenant, Repo, "main", Session),
+            "the result is matched against the run's own ref");
+
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, resultBookmark.Id, Completion(331, "failure"));
+
+        held.WorkflowState.Bookmarks.Should().ContainSingle(b => b.Name == RerunBookmark);
+        var escalated = PostedEvents(ProviderLimitEventTypes.Escalated).Should().ContainSingle().Subject;
+        escalated.GetProperty("tags").GetProperty("branchName").GetString().Should().Be(Branch);
+        escalated.GetProperty("data").GetProperty("rerunBookmark").GetString().Should().Be(RerunBookmark);
+    }
+
+    [Test]
+    public async Task ARerunThatStopsAgainOnTheModel_IsHeldAgain()
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.ModelUnavailable);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(332, "failure"));
+        var rerun = await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held),
+            new Dictionary<string, object> { ["requestedBy"] = "user-7" });
+
+        var heldAgain = await ResumeAsync(sp, wf, rerun.WorkflowState, ResultBookmarkId(rerun), Completion(333, "failure"));
+
+        heldAgain.WorkflowState.Status.Should().Be(WorkflowStatus.Running);
+        heldAgain.WorkflowState.Bookmarks.Select(b => b.CallbackMethodName)
+            .Should().BeEquivalentTo(new[] { "OnRerunAsync", "OnRerunDeadlineAsync" });
+        PostedEvents(ProviderLimitEventTypes.Escalated).Should().HaveCount(2)
+            .And.OnlyContain(e => e.GetProperty("data").GetProperty("heldForRerun").GetBoolean());
+
+        // A late copy of the first stopped run cannot reach the held task: nothing waits on it.
+        var second = await ResumeAsync(sp, wf, heldAgain.WorkflowState, RerunBookmarkId(heldAgain),
+            new Dictionary<string, object> { ["requestedBy"] = "user-7" });
+        _dispatch.Verify(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
+        var done = await ResumeAsync(sp, wf, second.WorkflowState, ResultBookmarkId(second), Completion(334, "success"));
+        Terminal(done).Should().Be("Received");
+    }
+
+    [Test]
+    public async Task ARerunThatCannotBeSent_EndsAsFailed_AndIsRecorded()
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.ModelUnavailable);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var held = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(335, "failure"));
+        _dispatch.Setup(d => d.DispatchAsync(It.IsAny<AgentExecutionRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new AgentDispatchResult(false, null, "502 bad gateway", DateTime.UtcNow));
+
+        var result = await ResumeAsync(sp, wf, held.WorkflowState, RerunBookmarkId(held),
+            new Dictionary<string, object> { ["requestedBy"] = "user-7" });
+
+        Terminal(result).Should().Be("Failed");
+        result.WorkflowState.Bookmarks.Should().BeEmpty("the hold is over and nothing was dispatched");
+        PostedEvents(ProviderLimitEventTypes.Redispatched).Should().ContainSingle()
+            .Which.GetProperty("data").GetProperty("step").GetString().Should().Be("rerun");
+        PostedEvents(ProviderLimitEventTypes.Escalated).Last()
+            .GetProperty("error").GetString().Should().Contain("502 bad gateway");
+    }
+
+    [Test]
+    public async Task ALateCopyOfTheStoppedRun_BufferedDuringTheRedispatch_LeavesTheNewRunWaiting()
+    {
+        // The copy arrives while the re-dispatch call is in flight and is consumed before the
+        // wait is armed: the wait must still be armed, with its deadline and its event.
+        CollectFailureKindOnFailure(AgentFailureKinds.QuotaExhausted);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var waiting = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(371, "failure"));
+        BufferDuringDispatch(Completion(371, "failure", runCreatedAt: DateTime.UtcNow.AddSeconds(5)));
+
+        var redispatched = await ResumeAsync(sp, wf, waiting.WorkflowState, CallbackOf(waiting, "OnLimitWaitOverAsync")!.Id,
+            new Dictionary<string, object>());
+
+        redispatched.WorkflowState.Status.Should().Be(WorkflowStatus.Running);
+        redispatched.WorkflowState.Bookmarks.Should().ContainSingle(b => b.Name == ExpectedBookmark);
+        CallbackOf(redispatched, "OnTimeoutAsync").Should().NotBeNull("the new run has its own deadline");
+        WaitEvents().Count(e => Type(e) == AgentRunWaitEventTypes.WaitSuspended).Should().Be(2,
+            "the new run's wait is recorded like the first one");
+
+        var done = await ResumeAsync(sp, wf, redispatched.WorkflowState, ResultBookmarkId(redispatched), Completion(372, "success"));
+        Terminal(done).Should().Be("Received");
+    }
+
+    [Test]
+    public async Task ALateCopyOfTheStoppedRun_FoundByTheReconcileTimer_LeavesTheNewRunWaiting()
+    {
+        CollectFailureKindOnFailure(AgentFailureKinds.QuotaExhausted);
+        await using var sp = BuildProvider("github_actions");
+        var (s0, wf) = await RunAsync(sp);
+        var waiting = await ResumeAsync(sp, wf, s0.WorkflowState, ResultBookmarkId(s0), Completion(373, "failure"));
+        var redispatched = await ResumeAsync(sp, wf, waiting.WorkflowState, CallbackOf(waiting, "OnLimitWaitOverAsync")!.Id,
+            new Dictionary<string, object>());
+        _buffer.Record(ExpectedBookmark, Completion(373, "failure", runCreatedAt: DateTime.UtcNow.AddSeconds(5)));
+
+        var afterTick = await ResumeAsync(sp, wf, redispatched.WorkflowState, CallbackOf(redispatched, "OnReconcileAsync")!.Id,
+            new Dictionary<string, object>());
+
+        afterTick.WorkflowState.Status.Should().Be(WorkflowStatus.Running);
+        afterTick.WorkflowState.Bookmarks.Should().ContainSingle(b => b.Name == ExpectedBookmark);
+        CallbackOf(afterTick, "OnTimeoutAsync").Should().NotBeNull();
+        var done = await ResumeAsync(sp, wf, afterTick.WorkflowState, ResultBookmarkId(afterTick), Completion(374, "success"));
+        Terminal(done).Should().Be("Received");
+    }
+
+    [Test]
     public async Task AnOrdinaryAgentFailure_IsNotRetried()
     {
         CollectFailureKindOnFailure(AgentFailureKinds.AgentFailed);
@@ -932,11 +1044,12 @@ public class WaitForAgentRunActivityTests
         return services.BuildServiceProvider();
     }
 
-    private static async Task<(RunWorkflowResult Result, Workflow Workflow)> RunAsync(IServiceProvider sp, string tenant = Tenant)
+    private static async Task<(RunWorkflowResult Result, Workflow Workflow)> RunAsync(
+        IServiceProvider sp, string tenant = Tenant, string? workflowRef = null)
     {
         using var scope = sp.CreateScope();
         var runner = scope.ServiceProvider.GetRequiredService<IWorkflowRunner>();
-        var workflow = BuildWorkflow(tenant);
+        var workflow = BuildWorkflow(tenant, workflowRef);
         var result = await runner.RunAsync(workflow, new RunWorkflowOptions(), CancellationToken.None);
         return (result, workflow);
     }
@@ -950,7 +1063,7 @@ public class WaitForAgentRunActivityTests
             new RunWorkflowOptions { BookmarkId = bookmarkId, Input = input }, CancellationToken.None);
     }
 
-    private static Workflow BuildWorkflow(string tenant)
+    private static Workflow BuildWorkflow(string tenant, string? workflowRef = null)
     {
         var success = new Variable<bool>("AgentSuccess", false);
         var error = new Variable<string?>("AgentError", null);
@@ -965,6 +1078,7 @@ public class WaitForAgentRunActivityTests
             IssueNumber = new Input<int>(42),
             SessionId = new Input<string>(Session),
             TenantId = new Input<string?>(_ => tenant),
+            WorkflowRef = new Input<string?>(_ => workflowRef),
             TaskIndex = new Input<int?>(_ => TaskIndexValue),
             TaskId = new Input<string?>(_ => TaskIdValue),
             AgentConfigJson = new Input<string?>(_ => null),

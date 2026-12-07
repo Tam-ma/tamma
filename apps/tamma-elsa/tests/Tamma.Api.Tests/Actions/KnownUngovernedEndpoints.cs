@@ -239,7 +239,7 @@ internal static class KnownUngovernedEndpoints
     /// (the ungoverned MCP tool-invoke proxy) was RETIRED (route + handler + client
     /// method + DTO deleted). Its stale baseline entry goes in the same diff and the
     /// shrink-only ratchet drops strictly down to 207.</para>
-    internal const int PinnedCount = 208;
+    internal const int PinnedCount = 207;
 
     /// <summary>
     /// The pin's recorded high-water history, oldest first; every element must be
@@ -330,7 +330,10 @@ internal static class KnownUngovernedEndpoints
     // Approval memory — 286 → 287: DELETE /api/actions/approval-memory/{id:guid} is a NEW
     // in-scope mutating endpoint, BORN .Governs-BOUND to machinery member
     // effect:governance.approval-memory.remove — PinnedCount and PinHistory are unmodified.
-    internal const int PinnedInScopeCount = 287;
+    // Agent-run re-run — 287 → 288: POST /api/adl/agent-run/rerun is a NEW in-scope mutating
+    // endpoint, BORN .Governs-BOUND to machinery member effect:agent_run.rerun — PinnedCount
+    // and PinHistory are unmodified.
+    internal const int PinnedInScopeCount = 288;
 
     // =======================================================================
     // Story 43-9 DECISION D17 — the NAMED, DATED, REVIEWED exception set
@@ -530,8 +533,6 @@ internal static class KnownUngovernedEndpoints
             "binding-owned-by Story 44-2: catalogued as an effect:tracker.* member; the native tracker's routes ship with descriptors but no .Governs binding yet"),
         new("POST", "/api/actions/policy/reset",
             "human-operated: tenant configuration surface (pricing, prompts, conventions, providers, integrations, autonomy policy) edited by a person in the dashboard"),
-        new("POST", "/api/adl/agent-run/rerun",
-            "no-catalog-member: agent / workflow / document orchestration write with no catalog member; classifying this family is epic README open question 5"),
         new("POST", "/api/adl/blocker/resume",
             "no-catalog-member: agent / workflow / document orchestration write with no catalog member; classifying this family is epic README open question 5"),
         new("POST", "/api/adl/clarify/resume",

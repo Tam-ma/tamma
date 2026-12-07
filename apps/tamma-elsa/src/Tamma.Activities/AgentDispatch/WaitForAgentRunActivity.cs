@@ -343,12 +343,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         // same task (same session id ⇒ same bookmark name) is dropped, never consumed below.
         buffer?.Arm(bookmarkName, new DateTimeOffset(startedAt, TimeSpan.Zero));
 
-        // Reconcile 1 — a signal that raced ahead of this activity.
+        // Reconcile 1 — a signal that raced ahead of this activity. A late copy of a stopped
+        // run is ignored, and the wait below is still armed.
         if (buffer is not null && buffer.TryConsume(bookmarkName, out var early))
         {
             _logger?.LogInformation("Agent-run completion for {Bookmark} arrived before the wait registered — completing", bookmarkName);
-            await CompleteFromSignalAsync(context, early);
-            return true;
+            if (await CompleteFromSignalAsync(context, early)) return true;
         }
 
         context.CreateBookmark(new CreateBookmarkArgs
@@ -362,12 +362,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (buffer is not null)
             context.DelayFor(TimeSpan.FromSeconds(ReconcileDelaySeconds), OnReconcileAsync);
 
-        // Reconcile 2 — a signal that arrived while the bookmarks were being created.
+        // Reconcile 2 — a signal that arrived while the bookmarks were being created. The
+        // bookmarks are already armed, so an ignored late copy just goes on waiting.
         if (buffer is not null && buffer.TryConsume(bookmarkName, out var late))
         {
             _logger?.LogInformation("Agent-run completion for {Bookmark} arrived while the wait was registering — completing", bookmarkName);
-            await CompleteFromSignalAsync(context, late);
-            return true;
+            if (await CompleteFromSignalAsync(context, late)) return true;
         }
 
         EmitWait(context, AgentRunWaitEventTypes.WaitSuspended, new()
@@ -425,7 +425,8 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
     /// Read the completion payload (fail-closed), collect, set outputs, take <c>Received</c>.
     /// Reads only — the input dictionary is never mutated.
     /// </summary>
-    private async ValueTask CompleteFromSignalAsync(
+    /// <returns>False when the signal was a late copy of a stopped run and was ignored.</returns>
+    private async ValueTask<bool> CompleteFromSignalAsync(
         ActivityExecutionContext context, IDictionary<string, object>? input, bool viaResultBookmark = false)
     {
         var request = BuildRequest(context);
@@ -448,7 +449,7 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
                     AutoBurn = true,
                     IncludeActivityInstanceId = false,
                 });
-            return;
+            return false;
         }
         if (!readable)
         {
@@ -485,11 +486,12 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
             readable ? monitorResult.WorkflowRunId : null, readable ? monitorResult.Conclusion : null);
         if (!result.Success
             && await TryContinueAfterProviderLimitAsync(context, request, result, readable ? monitorResult.WorkflowRunId : null))
-            return;
+            return true;
 
         SetResult(context, result);
         EmitEnd(context, result, Elapsed(context));
         await context.CompleteActivityWithOutcomesAsync(OutcomeReceived);
+        return true;
     }
 
     /// <summary>
@@ -587,8 +589,11 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
         if (runId is { } id) context.SetProperty(LimitRunIdProperty, id.ToString(CultureInfo.InvariantCulture));
         context.SetProperty(HoldReasonProperty, reason);
 
+        // The task's own branch, as on its events (tags.branchName), so the person re-runs it
+        // with what the ESCALATED event shows. A re-run is never matched against a platform
+        // run's ref, so the dispatch ref (WorkflowRef) plays no part.
         var rerunBookmark = LifecycleBookmarks.ForAgentRunRerun(
-            TenantId.GetOrDefault(context), Repository.Get(context), RunRef(context), SessionId.Get(context));
+            TenantId.GetOrDefault(context), Repository.Get(context), BranchName.Get(context), SessionId.Get(context));
         var holdUntil = DateTimeOffset.UtcNow + ProviderLimitRetry.RerunHold;
         data["heldForRerun"] = true;
         data["rerunBookmark"] = rerunBookmark;
