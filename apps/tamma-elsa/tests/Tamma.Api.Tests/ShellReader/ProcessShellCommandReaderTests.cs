@@ -438,12 +438,15 @@ public sealed class ProcessShellCommandReaderTests
     }
 
     [Test]
-    public void TheLock_IsUnpinnedUntilARelease()
+    public void TheLock_PinsDesktopsReleasedReader()
     {
-        var embedded = ShellReaderLock.Embedded();
+        using var stream = typeof(ShellReaderLock).Assembly.GetManifestResourceStream(ShellReaderLock.ResourceName)!;
+        var text = new StreamReader(stream).ReadToEnd();
 
-        embedded.Protocol.Should().Be(1);
-        embedded.IsPinned.Should().BeFalse("no reader release is pinned yet");
+        // tamma-desktop v0.1.55, both hashes checked against the release's own .sha256 files.
+        ShellReaderLock.Parse(text, "linux-x64").Should().Be(new ShellReaderLock(1, "0.1.55", RealShellReaderTests.PinnedBinarySha256));
+        text.Should().Contain("linux-x64.url=https://github.com/Tam-ma/tamma-desktop/releases/download/v0.1.55/tamma-shell-reader-0.1.55-linux-x64.tar.gz\n")
+            .And.Contain("linux-x64.sha256=07ec32bc924c3a56d8050d74f2e8d7b6cb216e58812cdab13ee0fc06a9e3b4aa\n");
     }
 
     [Test]
