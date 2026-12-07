@@ -47,6 +47,9 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// </summary>
     public const string RunnerHttpClientName = "llm-provider";
 
+    /// <summary>The dial used when the tenant's dial cannot be read: below every level.</summary>
+    internal const int DialUnavailable = 0;
+
     private readonly IHttpClientFactory? _httpClientFactory;
     private readonly IConfiguration? _configuration;
     private readonly ILogger? _logger;
@@ -70,6 +73,8 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     // TOOL.SUCCEEDED / TOOL.FAILED). Optional trailing collaborator so pre-42-5
     // unit compositions keep compiling; DI registers ToolAuditEmitter in production.
     private readonly IToolAuditEmitter? _toolAuditEmitter;
+    // Port of Tamma Desktop #595 — the tenant's own dial for this loop's tool calls.
+    private readonly IToolLoopDialSource? _dialSource;
 
     public InlineToolLoopRunner(
         ILogger<InlineToolLoopRunner>? logger,
@@ -116,7 +121,11 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         IOptions<ProviderAllowlistOptions>? allowlistOptions = null,
         // Story 42-5 (D1) — durable DCB tool-use audit emitter. Optional trailing
         // arg so existing unit compositions stay untouched; DI wires ToolAuditEmitter.
-        IToolAuditEmitter? toolAuditEmitter = null)
+        IToolAuditEmitter? toolAuditEmitter = null,
+        // Port of Tamma Desktop #595 — the tenant's dial, read once per loop. Optional
+        // trailing arg: without it (unit compositions, a host with no acceptance rules) the
+        // gate keeps its shipped dial. DI supplies TenantToolLoopDialSource in the API.
+        IToolLoopDialSource? dialSource = null)
     {
         _logger = logger;
         _httpClientFactory = httpClientFactory;
@@ -138,6 +147,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         _settingsStore = settingsStore;
         _actionGateEvents = actionGateEvents;
         _authorizationBroker = authorizationBroker;
+        _dialSource = dialSource;
         _scriptedResponder = scriptedResponder;
         _allowlistOptions = allowlistOptions;
         _toolAuditEmitter = toolAuditEmitter;
@@ -421,6 +431,15 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     {
         var activeRegistry = registryOverride ?? _toolRegistry;
 
+        // Port of Tamma Desktop #595: this loop's tool calls are decided under the tenant's
+        // own dial, read once here (the gate is sync and never reads a database). A dial that
+        // cannot be read is below every level, so nothing runs automatically (fail closed).
+        int? loopDial = null;
+        if (_dialSource is not null)
+        {
+            loopDial = await _dialSource.ResolveAsync(cancellationToken).ConfigureAwait(false) ?? DialUnavailable;
+        }
+
         var httpClient = _httpClientFactory?.CreateClient(RunnerHttpClientName)
                        ?? new HttpClient();
         httpClient.Timeout = TimeSpan.FromSeconds(providerConfig.TimeoutSeconds);
@@ -626,7 +645,9 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                 }
 
                 var gateWatch = System.Diagnostics.Stopwatch.StartNew();
-                var gateDecision = _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson);
+                var gateDecision = loopDial is int dial
+                    ? _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson, dial)
+                    : _autonomyGate.Evaluate(tc.ToolName, tc.ArgumentsJson);
                 if (!gateDecision.IsDenied)
                 {
                     Timed(tc, gateDecision.BreakGlass is null ? "rules" : "break_glass", gateWatch);
