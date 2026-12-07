@@ -1,49 +1,18 @@
 # Usage & Configuration
 
-> Historical reference for the pre-extraction architecture. For the current SaaS stack see [Installation](Installation). The local product and native CLI are maintained in [TammaDesktop](https://github.com/Tam-ma/tamma-desktop).
+> This page covers the hosted (SaaS) Tamma only. Running Tamma on your own machine, and the `tamma` CLI, are part of [TammaDesktop](https://github.com/Tam-ma/tamma-desktop).
 
-
-How to run Tamma and configure its behaviour: the two operating modes and their entry points, the CLI commands, the per-repo `.tamma/config.json`, convention templates, the prompt-override store, provider/platform and KB/RAG configuration, and BYOK (bring-your-own-key).
+How to configure the hosted Tamma: the per-repo `.tamma/config.json`, convention templates, the prompt-override store, provider/platform and KB/RAG configuration, and BYOK (bring-your-own-key).
 
 Related: [Installation & Setup](Installation) · [API Reference](API-Reference) · [Architecture](Architecture) · [Prompt Store (Epic 27)](Epics/Epic-27-Prompt-Store).
 
-## Operating modes
+## How Tamma runs
 
-Tamma runs in exactly one of two modes, settled at process start. The mode decides who the **principal** is (who owns prompts, providers, secrets) and what RBAC applies.
-
-| Mode | Entry point(s) | Principal | RBAC | Tenancy |
-|------|----------------|-----------|------|---------|
-| **single-user** | `tamma start` (engine), `tamma server` (HTTP) | The sole user | none — the user owns everything | one user per instance |
-| **saas** | `tamma api` (GitHub App auth), or the `tamma-api` container | The tenant (org) | `tenant_owner` / `tenant_admin` / `member` | many tenants per instance |
-
-### Mode detection (C# API)
-
-`TammaModeProvider.Resolve(IConfiguration)` settles the mode once, for the process lifetime:
-
-1. Explicit `Tamma:Mode` wins — `"saas"` → SaaS; `"single-user"` (also `singleuser` / `single_user`) → SingleUser; any other value throws.
-2. Otherwise inferred **SaaS** if `Tamma:TenantSharedSecret` is set **or** the `ControlPlane` connection string is set.
-3. Default: **SingleUser**.
-
-> Design rule for any tenant-aware feature: answer "in single-user mode, who owns this?" **and** "in SaaS mode, who owns this?" separately. The C# type is `TammaMode { SingleUser, SaaS }`. (This is distinct from the TypeScript CLI's `TammaConfig.mode` = `standalone | orchestrator | worker`, which selects the CLI *process role*, not the principal model.)
-
-## CLI commands
-
-The CLI binary is `tamma` (from `packages/cli`). Commands (from `packages/cli/src/index.tsx`):
-
-| Command | Purpose | Key options |
-|---------|---------|-------------|
-| `tamma start` | Start the Tamma engine (single-user). | `--config`, `--dry-run`, `--approval cli\|auto`, `--once`, `-i/--interactive`, `--mode interactive\|service`, `--verbose`, `--debug` |
-| `tamma server` | Start the single-user HTTP server. | `--port 3001`, `--host 127.0.0.1` |
-| `tamma api` | Start the API in **SaaS** mode (GitHub App auth). Spawns the C# `Tamma.Api.dll` (located via `TAMMA_API_BINARY`, or `apps/tamma-elsa/src/Tamma.Api/bin/{Release,Debug}/net8.0/`, else `dotnet run`). | `--port 3100`, `--host 0.0.0.0`, `--private-key-path` |
-| `tamma init` | Scaffold `.tamma/config.json` in the current repo. | `--full-stack`, `--force` |
-| `tamma status` | Show engine status. | |
-| `tamma process-issue` | Process a single issue (CI / worker). | `--issue`, `--installation-id` |
-| `tamma execute-agent` | Run one agent request (invoked by the C# `LocalExecutor`). | `--request`, `--output`, `--repo-dir` |
-| `tamma upgrade` | Self-upgrade. | |
+The hosted Tamma is the `tamma-api` and Elsa engine containers (see [Installation](Installation)). There is one mode: every request belongs to a **tenant** (an organisation). Tenant roles are `tenant_owner`, `tenant_admin` and `member`; owners and admins change settings, members read them. Work starts from the GitHub App (issue assigned or labelled) or from the dashboard; there is no server-side CLI.
 
 ## Per-repo config: `.tamma/config.json`
 
-Each repository customises Tamma via `.tamma/config.json`. The schema is `IRepoConfig` (`packages/shared/src/types/repo-config.ts`); the CLI loads it through `loadRepoConfig()` in `packages/cli/src/config.ts`. All fields are optional.
+Each repository customises Tamma via `.tamma/config.json` on its default branch. The engine reads it through `GET /api/engine/repo-config?repo=owner/name` (`EngineEndpoints.GetRepoConfig`), which fetches the file through the tenant's Git platform and returns `{}` when no platform is reachable. All fields are optional.
 
 | Field | Type | Purpose |
 |-------|------|---------|
@@ -54,15 +23,13 @@ Each repository customises Tamma via `.tamma/config.json`. The schema is `IRepoC
 | `conventions` | `string` | **Project coding conventions injected into every LLM prompt via `{{conventions}}`.** |
 | `github` | object | `issueLabels[]`, `excludeLabels[]`, `botUsername`. |
 
-`IRepoRoleConfig` (per role): `provider` (required — a key into `providers.json`), `model?`, `allowedTools?[]`, `maxBudgetUsd?`, `systemPrompt?`, `providerPrompts?`.
+`IRepoRoleConfig` (per role): `provider` (required — a provider key such as `anthropic` or `openai`), `model?`, `allowedTools?[]`, `maxBudgetUsd?`, `systemPrompt?`, `providerPrompts?`.
 
-Config resolution is layered (lowest → highest precedence): **defaults → `~/.tamma/providers.json` → `.tamma/config.json` → environment variables → CLI flags**. A legacy `tamma.config.json` (with top-level `github`/`agent`/`mode`) is still honoured with a deprecation warning.
+Values not set in the file fall back to the tenant's settings and then to system defaults.
 
 ### The `conventions` field and `{{conventions}}`
 
 The `conventions` string is rendered into every LLM prompt through the `{{conventions}}` template variable (the per-cell prompt files under `Tamma.Api/Prompts/` embed a `## Conventions\n{{conventions}}` block; `LlmCallWorkflow` supplies the resolved value). You typically start from a **convention template** (below), customise it, and paste it into `conventions`.
-
-> Server-side note: the C# engine's `GET /api/engine/repo-config` reader is currently a **stub returning `{configured: false}`**. The `conventions` string is still resolved for prompts through the convention store / the callback JSON that `ReadRepoConventionsActivity` parses.
 
 ## Convention templates
 
@@ -100,7 +67,7 @@ POST       /api/admin/conventions/{role}/{action}/reset
 
 ## Prompt-override store
 
-Tamma ships immutable **system default** prompts as repo files — `apps/tamma-elsa/src/Tamma.Api/Prompts/{role}/{action}.md` (one per taxonomy cell, front matter carrying variables/enableTools/maxTokens/version) plus `Prompts/{role}/_system.md` role identity preambles — embedded in the binary and loaded at startup (fail-loud on any drift between files and the taxonomy). You override them per mode. Data model:
+Tamma ships immutable **system default** prompts as repo files — `apps/tamma-elsa/src/Tamma.Api/Prompts/{role}/{action}.md` (one per taxonomy cell, front matter carrying variables/enableTools/maxTokens/version) plus `Prompts/{role}/_system.md` role identity preambles — embedded in the binary and loaded at startup (fail-loud on any drift between files and the taxonomy). Tenants override them. Data model:
 
 ```
 System defaults (shipped, immutable):
@@ -109,8 +76,7 @@ System defaults (shipped, immutable):
   └── role+action templates        (good defaults per eligible cell)
 
 Overrides (Postgres `prompt_overrides`):
-  ├── single-user mode → keyed by user_id
-  └── saas mode        → keyed by tenant_id (owner/admin edit; members read-only)
+  └── keyed by tenant_id (owner/admin edit; members read-only)
 ```
 
 **Roles (8, from `AgentRole`):** `developer`, `tester`, `security`, `devops`, `architect`, `product_owner`, `senior_developer`, `tech_writer`.
@@ -119,9 +85,7 @@ Overrides (Postgres `prompt_overrides`):
 
 ### Resolution order
 
-Single-user, for `(userId, role, action)`: user override → system role+action default → **error** (never falls back to empty/plain). System prompt `(userId, role)`: user override → system default.
-
-SaaS, for `(tenantId, role, action)`: tenant override → system role+action default → error. No per-user layer — members see the tenant admin's resolved prompt without edit access.
+For `(tenantId, role, action)`: tenant override → system role+action default → error. No per-user layer — members see the tenant admin's resolved prompt without edit access.
 
 ### Endpoints
 
@@ -137,13 +101,12 @@ PUT/DELETE /api/prompts/system/{role}            # role-system-prompt override (
 POST /api/prompts/{role}/{action}/render         # render with variables
 ```
 
-RBAC: reads require `SettingsView`; writes require `PromptManage` (in SaaS = `tenant_owner`/`tenant_admin`; members get 403). There is **no** generic `GET /api/prompts/defaults/:action` (action-only) route — that tier was removed; resolution is override → system default → error.
+RBAC: reads require `SettingsView`; writes require `PromptManage` (`tenant_owner`/`tenant_admin`; members get 403). There is **no** generic `GET /api/prompts/defaults/:action` (action-only) route — that tier was removed; resolution is override → system default → error.
 
 ## Provider & platform configuration
 
 ### AI providers
 
-- **TypeScript / CLI:** `~/.tamma/providers.json` (`IProvidersConfig` — `providers: Record<name, {apiKey?, defaultModel?, baseUrl?, timeoutSeconds?}>`, plus `maxBudgetUsd?`, `permissionMode?`), loaded by `loadProvidersConfig()`.
 - **C# API (`appsettings.json`):** `Anthropic:ApiKey` / `Anthropic:Model` (default `claude-sonnet-4-20250514`) / `Anthropic:UseMock`; `GitHub:Token` / `Owner` / `Repo` / `ApiBaseUrl`; the connection strings (`DefaultConnection`, `TammaDb`, `TammaAppDb`, `ControlPlane`); plus `Elsa`, `Engine:CallbackUrl`, `Jira`, `Dashboard`, `TammaServer`.
 - **Provider cost entity** (`Tamma.Data/Entities/Provider.cs`): platform-global, keyed by canonical `Key` (`anthropic`, `openai`, `google`, `openrouter`, `local`, `claude-code`), with `AuthModel` (`api-key` | `cli-token`) and `Status` (`active` | `retired`). Only `api-key` providers are SaaS-eligible.
 
@@ -167,7 +130,7 @@ The compose-level knobs (`INTELLIGENCE_EMBEDDING_PROVIDER/MODEL/BASE_URL`) are d
 
 ## BYOK — bring your own key
 
-In SaaS, a tenant can register its own AI-provider API keys instead of billing against the platform key. BYOK is **tenant-scoped only** (no per-user layer, mirroring the prompt store); response bodies never contain the raw key (reveal-once metadata only).
+A tenant can register its own AI-provider API keys instead of billing against the platform key. BYOK is **tenant-scoped only** (no per-user layer, mirroring the prompt store); response bodies never contain the raw key (reveal-once metadata only).
 
 ```
 GET    /api/v1/agents/providers                              # list configured BYOK providers (metadata only)
@@ -180,8 +143,7 @@ DELETE /api/v1/agents/providers/{provider}/credential        # remove → fall b
 
 **Gating** (`SaaSProviderGate`, step 1 of `POST /api/v1/llm/call`):
 
-- **single-user** → hard no-op / allow (no lookup, no event).
-- **saas** → the provider must be `AuthModel == "api-key"` (a `cli-token` or unknown provider → 400), and the tenant must be entitled (`ITenantProviderEntitlement`), else 403.
+- The provider must be `AuthModel == "api-key"` (a `cli-token` or unknown provider → 400), and the tenant must be entitled (`ITenantProviderEntitlement`), else 403.
 
 Third-party integration credentials (Jira, e-mail) follow the same reveal-once pattern under `/api/v1/integrations/{jira|email}/credential` (`PlatformsManage`).
 
