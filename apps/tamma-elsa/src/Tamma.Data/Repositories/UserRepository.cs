@@ -17,6 +17,18 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         return user;
     }
 
+    public async Task<User> CreateAsync(User user, Func<Guid, PlatformEvent> firstEvent)
+    {
+        user.Email = EmailNormalizer.Normalize(user.Email);
+        user.CreatedAt = DateTime.UtcNow;
+        user.UpdatedAt = DateTime.UtcNow;
+        if (user.Id == Guid.Empty) user.Id = Guid.NewGuid();
+        db.Users.Add(user);
+        db.PlatformEvents.Add(firstEvent(user.Id));
+        await db.SaveChangesAsync();
+        return user;
+    }
+
     public async Task<User?> GetByIdAsync(Guid id)
         => await db.Users.FirstOrDefaultAsync(u => u.Id == id);
 
@@ -305,7 +317,7 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
         await db.SaveChangesAsync();
     }
 
-    public async Task<int?> ReclaimUnverifiedAccountForGitHubAsync(Guid id, long githubId, string githubLogin)
+    public async Task<int?> ReclaimUnverifiedAccountForGitHubAsync(Guid id, long githubId, string githubLogin, PlatformEvent acceptance)
     {
         var user = await db.Users.FirstOrDefaultAsync(u => u.Id == id);
         if (user is null) return null;
@@ -344,6 +356,7 @@ public class UserRepository(ControlPlaneDbContext db) : IUserRepository
             .ToListAsync();
         foreach (var reset in resets) reset.ConsumedAt = now;
 
+        db.PlatformEvents.Add(acceptance);
         await db.SaveChangesAsync();
         return tokens.Count;
     }

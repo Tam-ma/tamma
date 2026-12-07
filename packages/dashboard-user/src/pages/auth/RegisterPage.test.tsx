@@ -37,6 +37,27 @@ describe('RegisterPage', () => {
     expect(screen.getByLabelText(/email/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/password/i)).toBeInTheDocument();
     expect(
+      screen.getByRole('link', { name: /terms of service/i }),
+    ).toHaveAttribute('href', 'https://tamma.dev/terms');
+    expect(
+      screen.getByRole('link', { name: /privacy policy/i }),
+    ).toHaveAttribute('href', 'https://tamma.dev/privacy');
+  });
+
+  it('blocks both sign-up paths until the terms box is ticked', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValue(new Response('', { status: 401 }));
+
+    renderWithRouter();
+    await screen.findByLabelText(/name/i);
+
+    expect(screen.getByRole('button', { name: /create account/i })).toBeDisabled();
+    expect(screen.getByRole('button', { name: /sign up with github/i })).toBeDisabled();
+    expect(screen.queryByRole('link', { name: /sign up with github/i })).toBeNull();
+
+    await userEvent.click(screen.getByRole('checkbox', { name: /i agree/i }));
+
+    expect(screen.getByRole('button', { name: /create account/i })).toBeEnabled();
+    expect(
       screen.getByRole('link', { name: /sign up with github/i }),
     ).toHaveAttribute('href', '/oauth2/start?rd=%2F');
   });
@@ -65,6 +86,7 @@ describe('RegisterPage', () => {
     await userEvent.type(screen.getByLabelText(/name/i), 'Alice');
     await userEvent.type(screen.getByLabelText(/email/i), 'a@b.com');
     await userEvent.type(screen.getByLabelText(/password/i), 'secret123');
+    await userEvent.click(screen.getByRole('checkbox', { name: /i agree/i }));
     await userEvent.click(screen.getByRole('button', { name: /create account/i }));
 
     await waitFor(() => {
@@ -80,6 +102,7 @@ describe('RegisterPage', () => {
       email: 'a@b.com',
       password: 'secret123',
       displayName: 'Alice',
+      acceptTerms: true,
     });
   });
 });

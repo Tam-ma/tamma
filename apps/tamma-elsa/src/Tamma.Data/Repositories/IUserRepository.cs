@@ -5,6 +5,13 @@ namespace Tamma.Data.Repositories;
 public interface IUserRepository
 {
     Task<User> CreateAsync(User user);
+
+    /// <summary>
+    /// Creates the user and its first platform event (built from the new user id) in one
+    /// transaction, so the account never exists without that event (e.g. the Terms/Privacy
+    /// acceptance record).
+    /// </summary>
+    Task<User> CreateAsync(User user, Func<Guid, PlatformEvent> firstEvent);
     Task<User?> GetByIdAsync(Guid id);
     Task<User?> GetByEmailAsync(string email);
     Task<User?> GetByGitHubIdAsync(long githubId);
@@ -101,7 +108,9 @@ public interface IUserRepository
     /// missing, already verified, already linked to GitHub or deactivated.
     /// Returns the number of refresh tokens revoked otherwise.
     /// </summary>
-    Task<int?> ReclaimUnverifiedAccountForGitHubAsync(Guid id, long githubId, string githubLogin);
+    /// <para><paramref name="acceptance"/> (the new owner's Terms/Privacy acceptance) is saved in
+    /// the same transaction as the reclaim.</para>
+    Task<int?> ReclaimUnverifiedAccountForGitHubAsync(Guid id, long githubId, string githubLogin, PlatformEvent acceptance);
 
     /// <summary>Targeted update of the <c>last_active_at</c> timestamp.</summary>
     Task UpdateLastActiveAsync(Guid id);
