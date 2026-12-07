@@ -126,12 +126,23 @@ public class SingleIssueCycleSafetyTests
         // Story 40-2: the agent-failure leg is TddResultOk=False (Received, success=false).
         HasEdge("TddResultOk", "IncrementTask", "False").Should().BeFalse(
             "a failed TDD task must NOT advance the loop silently (the false-success hole)");
-        HasEdge("TddResultOk", "DispatchTddRetry", "False").Should().BeTrue(
+        HasEdge("TddResultOk", "TddStoppedOnMissingTool", "False").Should().BeTrue();
+        HasEdge("TddStoppedOnMissingTool", "DispatchTddRetry", "False").Should().BeTrue(
             "a failed TDD task must route through tdd-with-debug-retry");
         HasEdge("TddForTask", "TddResultOk", "Received").Should().BeTrue();
 
         // Success still advances.
         HasEdge("TddResultOk", "IncrementTask", "True").Should().BeTrue();
+    }
+
+    [Test]
+    public void TddStoppedOnAMissingProgram_EndsTheTask_NotADebugRetry()
+    {
+        // Port of tamma-desktop #538: the person was already asked once (or chose stop, or
+        // never answered). A debug retry would run the agent again and ask again.
+        HasEdge("TddStoppedOnMissingTool", "TddWaitEscalate", "True").Should().BeTrue();
+        ReachableFromPort("TddStoppedOnMissingTool", "True").Should().NotContain("DispatchTddRetry")
+            .And.Contain("ReportError", "the cycle fails loud");
     }
 
     [Test]

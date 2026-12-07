@@ -434,8 +434,15 @@ public class SingleIssueCycleRoutingTests
             .Should().BeFalse(
                 "a failed TDD task must NOT advance the loop silently (the false-success hole)");
 
+        // A failure that is not a missing-program stop (port of tamma-desktop #538, which
+        // already asked the person) goes to the bounded tdd-with-debug-retry sub-workflow.
         _flowchart.Connections.Any(c =>
             c.Source.Activity.Id == "TddResultOk" &&
+            c.Source.Port == "False" &&
+            WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "TddStoppedOnMissingTool")
+            .Should().BeTrue();
+        _flowchart.Connections.Any(c =>
+            c.Source.Activity.Id == "TddStoppedOnMissingTool" &&
             c.Source.Port == "False" &&
             WorkflowTestHelper.ResolvedTargetId(_flowchart, c) == "DispatchTddRetry")
             .Should().BeTrue(

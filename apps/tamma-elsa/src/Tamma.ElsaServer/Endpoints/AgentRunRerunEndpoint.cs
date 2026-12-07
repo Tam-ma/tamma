@@ -29,7 +29,11 @@ public static class AgentRunRerunEndpoint
         string? BranchName,
         string? SessionId,
         // The person who asked, derived by Tamma.Api from the caller. Recorded, never trusted.
-        string? RequestedBy);
+        string? RequestedBy,
+        // The answer to a missing-program question (skip | alternative | stop; Tamma.Api checks
+        // it), and the person's words for an alternative. A plain re-run sends neither.
+        string? Answer = null,
+        string? Note = null);
 
     public static async Task<IResult> Rerun(
         [FromBody] RerunRequest request,
@@ -73,6 +77,8 @@ public static class AgentRunRerunEndpoint
 
         var input = new Dictionary<string, object>();
         if (!string.IsNullOrWhiteSpace(request.RequestedBy)) input["requestedBy"] = request.RequestedBy!;
+        if (!string.IsNullOrWhiteSpace(request.Answer)) input["answer"] = request.Answer!;
+        if (!string.IsNullOrWhiteSpace(request.Note)) input["note"] = request.Note!;
         try
         {
             await client.RunInstanceAsync(

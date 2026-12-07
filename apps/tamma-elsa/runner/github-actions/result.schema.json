@@ -264,8 +264,8 @@
     },
     "failure_kind": {
       "type": ["string", "null"],
-      "enum": ["quota_exhausted", "rate_limited", "model_unavailable", "agent_failed", null],
-      "description": "Why the agent stopped, for a run whose agent did not succeed; null otherwise. quota_exhausted (usage limit or credits), rate_limited and model_unavailable are provider limits: the runner then tries to commit the work so far as partial (trailer Tamma-Partial) and push it, so it may have been pushed; check commit_sha and hygiene. agent_failed is any other agent failure; nothing is pushed."
+      "enum": ["quota_exhausted", "rate_limited", "model_unavailable", "missing_tool", "agent_failed", null],
+      "description": "Why the agent stopped, for a run whose agent did not succeed; null otherwise. quota_exhausted (usage limit or credits), rate_limited and model_unavailable are provider limits: the runner then tries to commit the work so far as partial (trailer Tamma-Partial) and push it, so it may have been pushed; check commit_sha and hygiene. missing_tool: the agent needed a program it could not install (error_message is \"missing-tool: <program> — <why>\"); nothing is pushed. agent_failed is any other agent failure; nothing is pushed."
     },
     "phases": {
       "type": ["array", "null"],

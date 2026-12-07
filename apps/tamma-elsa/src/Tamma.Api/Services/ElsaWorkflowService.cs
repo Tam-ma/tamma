@@ -541,7 +541,8 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
 
     /// <inheritdoc />
     public async Task<MergeApprovalResumeResult> RerunAgentRunAsync(
-        string? tenantId, string repository, string branchName, string sessionId, string? requestedBy)
+        string? tenantId, string repository, string branchName, string sessionId, string? requestedBy,
+        string? answer, string? note)
     {
         _logger.LogInformation("Re-running held agent run for session {SessionId}", LogSanitizer.Clean(sessionId));
 
@@ -554,8 +555,12 @@ public partial class ElsaWorkflowService : IElsaWorkflowService
             repository,
             branchName,
             sessionId,
-            // Server-derived acting identity, recorded on AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED.
+            // Server-derived acting identity, recorded on AGENT_RUN.PROVIDER_LIMIT.REDISPATCHED
+            // and AGENT_RUN.MISSING_TOOL.ANSWERED.
             requestedBy,
+            // The answer to a missing-program question, when the hold is one.
+            answer,
+            note,
         };
 
         var response = await _httpClient.PostAsJsonAsync("/elsa/api/agent-runs/rerun", payload, JsonOptions);

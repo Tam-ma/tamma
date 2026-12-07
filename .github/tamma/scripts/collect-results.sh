@@ -191,14 +191,15 @@ esac
 
 # ── Failure kind ─────────────────────────────────────────────────────────
 # run-claude-code.sh writes .tamma/failure-kind when the agent stops: a provider
-# limit (quota_exhausted, rate_limited, model_unavailable) or anything else
-# (agent_failed). Reported only for a run whose agent did not succeed, and only
-# as one of those four words; otherwise null.
+# limit (quota_exhausted, rate_limited, model_unavailable), a program the agent
+# could not install (missing_tool) or anything else (agent_failed). Reported only
+# for a run whose agent did not succeed, and only as one of those five words;
+# otherwise null.
 FAILURE_KIND=""
 if [ "$AGENT_OUTCOME" != "success" ] && [ -f "${TAMMA_DIR}/failure-kind" ]; then
   FAILURE_KIND="$(head -c 40 "${TAMMA_DIR}/failure-kind" | tr -dc 'a-z_')"
   case "$FAILURE_KIND" in
-    (quota_exhausted|rate_limited|model_unavailable|agent_failed) : ;;
+    (quota_exhausted|rate_limited|model_unavailable|missing_tool|agent_failed) : ;;
     (*) FAILURE_KIND="" ;;
   esac
 fi
@@ -516,7 +517,7 @@ else
   safe_task="$(printf '%s' "$TASK" | tr -cd 'A-Za-z0-9._-')"
   safe_provider="$(printf '%s' "$PROVIDER" | tr -cd 'A-Za-z0-9._-')"
   safe_sha="$(printf '%s' "$COMMIT_SHA" | tr -cd '0-9a-f')"
-  # FAILURE_KIND is one of four fixed words or empty (checked above).
+  # FAILURE_KIND is one of five fixed words or empty (checked above).
   failure_kind_json=null
   [ -z "$FAILURE_KIND" ] || failure_kind_json="\"${FAILURE_KIND}\""
   # AGENT_MODEL passed the model-id check above: no quote or backslash in it.

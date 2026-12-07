@@ -143,10 +143,13 @@ public interface IElsaWorkflowService
     /// <c>agent-rerun-{tenant}-{repo}-{branch}-{session}</c> bookmark (the caller's own tenant
     /// folded in, so another tenant's held run is not found) and dispatches the task again.
     /// A 404 (nothing held) is <see cref="MergeApprovalResumeResult.GateNotFound"/>.
-    /// <paramref name="requestedBy"/> is the server-derived caller, recorded on the event.
+    /// <paramref name="requestedBy"/> is the server-derived caller, recorded on the event. The
+    /// same hold answers a missing-program question: <paramref name="answer"/> is skip,
+    /// alternative or stop (null for a plain re-run), <paramref name="note"/> the person's words.
     /// </summary>
     Task<MergeApprovalResumeResult> RerunAgentRunAsync(
-        string? tenantId, string repository, string branchName, string sessionId, string? requestedBy);
+        string? tenantId, string repository, string branchName, string sessionId, string? requestedBy,
+        string? answer, string? note);
 
     /// <summary>
     /// Story 3.7 — resume the design-proposal workflow's human review gate. Forwards to the

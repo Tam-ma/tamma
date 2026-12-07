@@ -551,8 +551,17 @@ public static class AdlEndpoints
     // ================================================================
 
     /// <summary>Which held run to re-run: the task's repository, branch and session, as on its
-    /// <c>AGENT_RUN.PROVIDER_LIMIT.ESCALATED</c> event.</summary>
-    public sealed record AgentRunRerunRequest(string Repository, string BranchName, string SessionId);
+    /// <c>AGENT_RUN.PROVIDER_LIMIT.ESCALATED</c> or <c>AGENT_RUN.MISSING_TOOL.ASKED</c> event.
+    /// For a missing-program question, <c>Answer</c> is skip (skip the checks that need the
+    /// program), alternative (do it another way, in the person's words: <c>Note</c>) or stop.</summary>
+    public sealed record AgentRunRerunRequest(
+        string Repository, string BranchName, string SessionId, string? Answer = null, string? Note = null);
+
+    private static readonly HashSet<string> AllowedMissingToolAnswers =
+        new(StringComparer.OrdinalIgnoreCase) { "skip", "alternative", "stop" };
+
+    /// <summary>The longest note accepted. The engine keeps the first 1,000 characters, on one line.</summary>
+    public const int MaxRerunNoteChars = 4000;
 
     /// <summary>Route: <c>POST /api/adl/agent-run/rerun</c>.</summary>
     public static async Task<IResult> RerunAgentRun(
@@ -567,13 +576,19 @@ public static class AdlEndpoints
         if (string.IsNullOrWhiteSpace(req.Repository) || string.IsNullOrWhiteSpace(req.BranchName)
             || string.IsNullOrWhiteSpace(req.SessionId))
             return Results.BadRequest(new { error = "repository, branchName and sessionId are required" });
+        var answer = string.IsNullOrWhiteSpace(req.Answer) ? null : req.Answer.Trim().ToLowerInvariant();
+        if (answer is not null && !AllowedMissingToolAnswers.Contains(answer))
+            return Results.BadRequest(new { error = "answer must be skip, alternative or stop" });
+        if (req.Note is { Length: > MaxRerunNoteChars })
+            return Results.BadRequest(new { error = $"note must be at most {MaxRerunNoteChars} characters" });
 
         var tenantId = tenantContext.TenantId?.ToString();
         var requestedBy = ResolveApprover(principal);
 
         try
         {
-            var result = await elsa.RerunAgentRunAsync(tenantId, req.Repository, req.BranchName, req.SessionId, requestedBy);
+            var result = await elsa.RerunAgentRunAsync(
+                tenantId, req.Repository, req.BranchName, req.SessionId, requestedBy, answer, req.Note);
             if (result.GateNotFound)
                 return Results.NotFound(new
                 {

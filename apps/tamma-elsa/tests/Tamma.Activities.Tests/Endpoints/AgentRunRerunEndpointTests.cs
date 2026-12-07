@@ -76,8 +76,9 @@ public class AgentRunRerunEndpointTests
             }).ToList());
     }
 
-    private Task<IResult> Call(string? tenant = Tenant, string? session = Session, string? requestedBy = "user-7") =>
-        AgentRunRerunEndpoint.Rerun(new AgentRunRerunEndpoint.RerunRequest(tenant, Repo, Branch, session, requestedBy),
+    private Task<IResult> Call(string? tenant = Tenant, string? session = Session, string? requestedBy = "user-7",
+        string? answer = null, string? note = null) =>
+        AgentRunRerunEndpoint.Rerun(new AgentRunRerunEndpoint.RerunRequest(tenant, Repo, Branch, session, requestedBy, answer, note),
             _bookmarks.Object, _runtime.Object, NullLoggerFactory.Instance, CancellationToken.None);
 
     private static int? StatusOf(IResult r) => (r as IStatusCodeHttpResult)?.StatusCode;
@@ -94,6 +95,27 @@ public class AgentRunRerunEndpointTests
         _ran.Input!["requestedBy"].Should().Be("user-7");
         _bookmarks.Verify(b => b.DeleteAsync(It.Is<BookmarkFilter>(f => f.BookmarkId == "bm-1"), It.IsAny<CancellationToken>()),
             Times.Once, "the held run is claimed before it runs, so two requests dispatch once");
+    }
+
+    [Test]
+    public async Task The_persons_answer_about_a_missing_program_reaches_the_run()
+    {
+        Held(Name(), "bm-1");
+
+        StatusOf(await Call(answer: "alternative", note: "Use miniflare.")).Should().Be(200);
+
+        _ran!.Input!["answer"].Should().Be("alternative");
+        _ran.Input["note"].Should().Be("Use miniflare.");
+    }
+
+    [Test]
+    public async Task A_plain_rerun_sends_no_answer()
+    {
+        Held(Name(), "bm-1");
+
+        StatusOf(await Call()).Should().Be(200);
+
+        _ran!.Input!.Should().NotContainKeys("answer", "note");
     }
 
     [Test]
