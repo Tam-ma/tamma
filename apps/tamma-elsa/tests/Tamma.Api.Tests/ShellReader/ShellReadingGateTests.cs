@@ -102,6 +102,75 @@ public sealed class ShellReadingGateTests
     }
 
     [Test]
+    public void AShellAtTheTopOfTheDial_NeverCoversAFailedOrOpaqueReading()
+    {
+        // The shell itself is a person's (101). A reading at 101 must still become the opaque
+        // effect, so a grant or a remembered answer for the shell never covers it.
+        var gate = Gate(AutonomyDial.Max, new Dictionary<string, int> { ["tool:shell_execute"] = AutonomyDial.AlwaysHuman });
+        var shell = Shell(gate, AutonomyDial.Max);
+        shell.MinAutonomy.Should().Be(AutonomyDial.AlwaysHuman);
+
+        foreach (var reading in new[] { ShellReading.Failed("timeout"), Reading("shell.opaque", 101), Reading("git.push.force", 101) })
+        {
+            var decision = ShellReadingGate.Apply(gate, shell, reading, AutonomyDial.Max);
+            decision.ActionKey!.Value.Ns.Should().Be(ActionNamespace.Effect, reading.ActionId);
+            decision.MinAutonomy.Should().Be(AutonomyDial.AlwaysHuman);
+        }
+    }
+
+    [Test]
+    public void TheReadersOwnActions_AreEffects_EvenAtOrBelowTheShellsLevel_AndNeverBelowIt()
+    {
+        var gate = Gate(95, new Dictionary<string, int> { ["tool:shell_execute"] = 90, ["effect:fs.read.outside"] = 85 });
+
+        var decision = ShellReadingGate.Apply(gate, Shell(gate, 95), Reading("fs.read.outside", 80), 95);
+
+        decision.ActionKey!.Value.ToWire().Should().Be("effect:fs.read.outside");
+        decision.MinAutonomy.Should().Be(90, "never below the shell's own level");
+        decision.IsDenied.Should().BeFalse();
+    }
+
+    [Test]
+    public void APolicyRefusalOfTheReadingsAction_Stands()
+    {
+        var gate = new RefusingGate(new ActionKey(ActionNamespace.Effect, "fs.read.outside"));
+
+        var decision = ShellReadingGate.Apply(gate, Shell(Gate(95), 95), Reading("fs.read.outside", 60), 95);
+
+        decision.Reason.Should().Be(AutonomyGateEvaluator.ReasonDisabled);
+        decision.IsDenied.Should().BeTrue();
+    }
+
+    [Test]
+    public void BreakGlass_DoesNotSkipTheReading_AndIsKept()
+    {
+        var breakGlass = BreakGlassState.Engaged(DateTimeOffset.UtcNow.AddHours(1), "outage");
+        var gate = Gate(AutonomyDial.Max);
+        var shell = new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, new ActionKey(ActionNamespace.Tool, "shell_execute"), 80,
+            AutonomyDial.Max, AutonomyGateEvaluator.ReasonBreakGlassBypass, breakGlass);
+
+        var opaque = ShellReadingGate.Apply(gate, shell, ShellReading.Failed("timeout"), AutonomyDial.Max);
+        var run = ShellReadingGate.Apply(gate, shell, Reading("git.push", 90), AutonomyDial.Max);
+
+        opaque.IsDenied.Should().BeTrue();
+        opaque.Reason.Should().Be(AutonomyGateEvaluator.ReasonAlwaysHuman);
+        opaque.BreakGlass.Should().Be(breakGlass);
+        run.IsDenied.Should().BeFalse();
+        run.Reason.Should().Be(AutonomyGateEvaluator.ReasonBreakGlassBypass);
+        run.BreakGlass.Should().Be(breakGlass);
+    }
+
+    private sealed class RefusingGate(ActionKey refused) : IToolLoopAutonomyGate
+    {
+        public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson) => throw new NotSupportedException();
+        public ToolLoopGateDecision Evaluate(string toolName, string? argumentsJson, int dial) => throw new NotSupportedException();
+        public ToolLoopGateDecision EvaluateAction(ActionKey key, int dial) =>
+            key == refused
+                ? new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, key, 50, dial, AutonomyGateEvaluator.ReasonDisabled)
+                : new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, key, 5, dial, AutonomyGateEvaluator.ReasonAutomated);
+    }
+
+    [Test]
     public void APolicyRefusalOfTheShell_IsNeverTurnedIntoAnythingElse()
     {
         var gate = Gate(70);

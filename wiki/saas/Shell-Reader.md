@@ -7,7 +7,8 @@ Tamma reads each shell command the runner's agent wants to run, so that `ls` and
 `apps/tamma-elsa/shell-reader.lock` holds the pinned version and, for each platform, the release asset's URL, its SHA-256, and the SHA-256 of the `tamma-shell-reader` binary inside it.
 
 - **linux-x64** is the production platform: the API image is built on `ubuntu-latest` with no other platform. **linux-arm64** is optional.
-- **Image build.** `apps/tamma-elsa/scripts/fetch-shell-reader.sh` downloads the asset into `/opt/tamma/shell-reader/`. The build fails when either SHA-256 differs from the lock, or when the URL is not a tamma-desktop release asset.
+- **Grammar.** Each line of the lock is empty, a `#` comment, or `key=value` with no spaces (key `[a-z0-9._-]+`, value `[A-Za-z0-9.:/_+-]*`). The fetch script refuses any other line. The API reads the same grammar and treats a lock that breaks it as pinned with no hash, so it fails closed.
+- **Image build.** `apps/tamma-elsa/scripts/fetch-shell-reader.sh` downloads the asset into `/opt/tamma/shell-reader/`, over HTTPS only. The build fails when either SHA-256 differs from the lock, when the archive's `tamma-shell-reader` is not a plain file, or when the URL is not exactly `https://github.com/Tam-ma/tamma-desktop/releases/download/<tag>/<file>.tar.gz`.
 - **CI.** The `deploy-env-check` workflow runs the same script and `ci/test-shell-reader-lock.sh` on every pull request.
 - **API start.** The lock is embedded in the API. The API checks the binary's SHA-256 against it before every start of the reader.
 
@@ -34,16 +35,18 @@ The `context` comes from the runner (1.23.0+). With each tool approval the hook 
 
 `ShellReadingGate` applies a reading in these steps:
 
-1. **Only raises.** A reading at or below the shell's own level for the tenant changes nothing. My call, for this first version: the tenant's shell setting stays the floor.
-2. **Above the shell's level.** The call becomes one of these actions:
-   - `shell.opaque`, also used for Desktop's `unknown`;
+1. **A policy refusal stands.** A shell call the tenant's policy turns off, limits to roles, or can't read is refused as before; the reading changes nothing.
+2. **An ordinary command at or below the shell's level** (`shell.run`, below 101) stays the shell call, decided as before the reader. My call, for this first version: a reading only raises a call, and the tenant's shell setting stays the floor.
+3. **Everything else becomes an effect.** That covers a reading above the shell's level, a reader that failed, and any of the reader's own actions, even at or below the shell's level:
+   - `shell.opaque`, also used for Desktop's `unknown` and for every failure;
    - `shell.invalid`;
    - `shell.oversize`;
    - `fs.read.outside`;
    - `secret.read`, for Desktop's `fs.read.secrets`;
    - `shell.run`, for any other id, with Desktop's id recorded beside it.
-3. **Its level** is the higher of that action's level for the tenant and the reading's level. Desktop's 101 is a person's at every dial, 100 included.
-4. **A person's answer.** A raised call is an effect, so a person's yes covers one call (a single-use grant) and is never remembered.
+4. **Its level** is the highest of the shell's level for the tenant, that action's level for the tenant, and the reading's level. Desktop's 101 is a person's at every dial, 100 included. A policy refusal of that action stands.
+5. **A person's answer.** As an effect, a person's yes covers one call (a single-use grant) and is never remembered. A grant or a remembered answer for the shell never covers it.
+6. **Break-glass** (a never-loaded policy run on shipped defaults) does not skip the reading. The decision keeps its break-glass state and is graded the same way.
 
 ## Failing closed
 
@@ -53,9 +56,9 @@ Once a reader is pinned, every failure makes the call `shell.opaque` at 101, a p
 |---|---|
 | `missing` | the binary is not there |
 | `hash_mismatch` | its SHA-256 is not the lock's |
-| `lock_incomplete` | the lock has no binary hash for this platform |
+| `lock_incomplete` | the lock has no binary hash for this platform, or a line breaks the lock's grammar |
 | `start_failed`, `bad_start`, `start_timeout` | the process did not start, or gave no ready line within 3 s |
-| `busy`, `timeout` | the reading took more than 100 ms, queueing included |
+| `busy`, `timeout` | the reading took more than 100 ms, queueing included (`busy`: the wait used the budget, so nothing was sent and the process stays) |
 | `exited`, `bad_answer` | the process stopped, or its answer is not the contract's |
 | `reader_error` | the reader refused the command |
 
