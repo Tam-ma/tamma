@@ -979,6 +979,70 @@ public class ManagedAgentTests
     // setup helpers
     // -------------------------------------------------------------------
 
+    // ── port of Desktop #540: weak models and models too small for the prompt ──
+
+    private ManagedAgent SutWithSettings(IProviderSettingsStore settings) => new(
+        _gate.Object, _budget.Object, _resolver.Object, _credentials.Object,
+        _runner.Object, _pricing.Object, _markup, _usage, _events,
+        NullLogger<ManagedAgent>.Instance, providerSettings: settings);
+
+    private void SetupGateDeny() =>
+        _gate.Setup(g => g.InspectAsync(It.IsAny<ProviderGateContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProviderGateDecision(false, ProviderGateOutcome.SaasProviderNotAllowed, "past the model check", null, 400));
+
+    [Test]
+    public async Task AWeakModelNobodyNamed_IsRefusedBeforeTheGate_SoTheChainMovesOn()
+    {
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "qwen2.5:7b");
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer", "implement"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(Tamma.Core.Providers.ModelStanding.WeakerModelOnly);
+        run.HttpStatusCode.Should().Be(422, "non-transient, so the workflow moves to its next provider");
+        _gate.VerifyNoOtherCalls();
+        _events.TypeCount(AgentRunEventTypes.Failed).Should().Be(1);
+        System.Text.Json.JsonDocument.Parse(_events.Appended.Single(e => e.Type == AgentRunEventTypes.Failed).Data!)
+            .RootElement.GetRawText().Should().Contain(Tamma.Core.Providers.ModelStanding.WeakerModelOnly);
+    }
+
+    [Test]
+    public async Task AWeakModelTheCallAskedFor_Runs()
+    {
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "qwen2.5:7b");
+        SetupGateDeny();
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer") with { Model = "qwen2.5:7b" });
+
+        run.FailureCode.Should().Be(AgentRunFailureCodes.SaasProviderNotAllowed, "the model check let it through");
+    }
+
+    [Test]
+    public async Task AWeakModelTheTenantSetForTheProvider_Runs()
+    {
+        var tenant = Guid.NewGuid();
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "qwen2.5:7b");
+        SetupGateDeny();
+        var settings = new Mock<IProviderSettingsStore>();
+        settings.Setup(s => s.TryGetModel("ollama", tenant)).Returns("qwen2.5:7b");
+
+        var run = await SutWithSettings(settings.Object).RunAsync(Req(tenant, "developer"));
+
+        run.FailureCode.Should().Be(AgentRunFailureCodes.SaasProviderNotAllowed, "the person's choice stands");
+    }
+
+    [Test]
+    public async Task APromptLargerThanTheModelsWindow_IsRefused()
+    {
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "llama3.3:70b");
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer") with { Prompt = new string('x', 40_000) });
+
+        run.FailureCode.Should().Be(Tamma.Core.Providers.ModelStanding.ContextTooSmall);
+        run.HttpStatusCode.Should().Be(422);
+        _gate.VerifyNoOtherCalls();
+    }
+
     private static ManagedAgentRequest Req(Guid? tenantId, string role, string? action = null) => new()
     {
         TenantId = tenantId,

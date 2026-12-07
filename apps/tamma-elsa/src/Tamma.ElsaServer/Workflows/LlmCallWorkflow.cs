@@ -639,6 +639,8 @@ public class LlmCallWorkflow : WorkflowBase
                     Name = "Record Reviewer Provider",
                     AuthorProvider = new(context => avoidProviderVar.Get(context) ?? ""),
                     ProviderUsed = new(context => SafeDeserialize<LlmCallWorkflowOutput>(workflowOutputVar.Get(context))?.SuccessfulProvider ?? ""),
+                    ModelUsed = new(context => SafeDeserialize<LlmCallWorkflowOutput>(workflowOutputVar.Get(context)) is { } o
+                        ? o.ModelResolved ?? o.ModelUsed ?? "" : ""),
                     ProviderChain = new(context => providerChainVar.Get(context) is ICollection<string> c ? c.ToList() : new List<string>()),
                     TenantId = new(context => tenantIdVar.Get(context) ?? ""),
                     IssueId = new(context => issueIdVar.Get(context) ?? ""),
