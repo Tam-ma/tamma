@@ -7,6 +7,10 @@
 #   dotnet-test-run.sh workflow-exec  the full-runtime Elsa workflow suites in
 #                                     Tamma.Activities.Tests (NUnit category
 #                                     WorkflowExecution, ~1.5 min); `other` skips them
+#   dotnet-test-run.sh cycle-reentry  SingleIssueCycleCrashReEntryTests in
+#                                     Tamma.Activities.Tests (category CycleReEntry,
+#                                     ~6 min: each test drives the whole cycle);
+#                                     `other` skips it
 #
 # Run from apps/tamma-elsa, after a Release build. Kept from the old single job:
 #   * --blame-hang: a test host that will not exit is named and its threads
@@ -26,7 +30,7 @@
 # whose failure must fail the job check their exit status explicitly.
 set -uo pipefail
 
-mode="${1:?usage: dotnet-test-run.sh other | workflow-exec | api <shard> <total>}"
+mode="${1:?usage: dotnet-test-run.sh other | workflow-exec | cycle-reentry | api <shard> <total>}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 logs=/tmp/test-logs
 mkdir -p "$logs"
@@ -67,9 +71,10 @@ case "$mode" in
         # runner busy with 16 minutes of API-test containers. On an idle slice
         # docker answers, the full engine E2E starts, and it hung the job.
         Tamma.Platforms.IntegrationTests) continue ;;
-        # Its full-runtime workflow suites run in the `workflow-exec` slice.
+        # Its full-runtime workflow suites run in the `workflow-exec` slice and
+        # the whole-cycle crash re-entry suite in `cycle-reentry`.
         Tamma.Activities.Tests)
-          run_project "$proj" --filter "TestCategory!=WorkflowExecution"
+          run_project "$proj" --filter "TestCategory!=WorkflowExecution&TestCategory!=CycleReEntry"
           continue ;;
       esac
       run_project "$proj"
@@ -77,6 +82,9 @@ case "$mode" in
     ;;
   workflow-exec)
     run_project tests/Tamma.Activities.Tests/ --filter "TestCategory=WorkflowExecution"
+    ;;
+  cycle-reentry)
+    run_project tests/Tamma.Activities.Tests/ --filter "TestCategory=CycleReEntry"
     ;;
   api)
     shard="${2:?shard index required}"
