@@ -489,6 +489,23 @@ public class RunnerContractTests
         check[1].Runs.Should().HaveCount(AgentExactCheck.MaxRuns);
     }
 
+    [Test]
+    public void ExactCheck_ReadsTheHashesForReuse()
+    {
+        var sha = new string('a', 64);
+        var check = AgentResultArtifactParser.ParseResultJson(ExampleWith("exact_check", $$"""
+            [{"id":"ASK-2.1","outcome":"proven","places":1,"cap_hit":false,"runs":[],"reused":true,"text_sha256":"{{sha}}",
+              "files":[{"path":"src/a.js","sha256":"{{sha}}"},{"path":"src/b.js","sha256":"ABC"},{"path":"","sha256":"{{sha}}"}]},
+             {"id":"ASK-2.2","outcome":"proven","text_sha256":"not a hash"}]
+            """))!.ExactCheck!;
+        check[0].Reused.Should().BeTrue();
+        check[0].TextSha256.Should().Be(sha);
+        check[0].Files.Should().Equal(new AgentExactFile("src/a.js", sha));
+        check[1].TextSha256.Should().BeNull();
+        check[1].Files.Should().BeEmpty();
+        check[1].Reused.Should().BeFalse();
+    }
+
     [TestCase("null")]
     [TestCase("{}")]
     [TestCase("[]")]

@@ -145,6 +145,44 @@ new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
 run_review '{"baseBranch":"main"}' || fail "a review without exact strings should pass, got: $(error_text)"
 [ ! -e "${WORK}/tmp/tamma-exact-check.json" ] || fail "no exact strings should write no check"
 
+# 9. Reuse (Desktop: mutation runs happen once). The check records the string's
+#    hash and every changed file that holds it, with the file's hash. A later
+#    verify run gets that verdict back as "previous" and keeps it, running no
+#    test, while those files are unchanged.
+new_review "export const msg = \"${STRING}\";" "shows the move|${STRING}"
+run_review "$(plan_for "$STRING")"
+FIRST="$(cat "${WORK}/tmp/tamma-exact-check.json" 2>/dev/null)"
+HOLDERS="$(printf '%s' "$FIRST" | jq -c '.[0].files' 2>/dev/null)"
+APP_SHA="$(shasum -a 256 "${WORK}/p/src/app.js" | cut -d' ' -f1)"
+TEST_SHA="$(shasum -a 256 "${WORK}/p/tests/app.test.js" | cut -d' ' -f1)"
+TEXT_SHA="$(printf '%s' "$STRING" | shasum -a 256 | cut -d' ' -f1)"
+[ "$HOLDERS" = "$(jq -cn --arg a "$APP_SHA" --arg t "$TEST_SHA" '[{path: "src/app.js", sha256: $a}, {path: "tests/app.test.js", sha256: $t}]')" ] \
+  || fail "the check should list the changed files holding the string, code and tests: ${HOLDERS}"
+[ "$(printf '%s' "$FIRST" | jq -r '.[0].text_sha256')" = "$TEXT_SHA" ] || fail "the check should carry the string's hash"
+[ "$(printf '%s' "$FIRST" | jq -r '.[0].reused')" = false ] || fail "a measured check is not reused"
+with_previous() { # $1 = previous outcome, $2 = files
+  jq -cn --arg s "$STRING" --arg o "$1" --argjson f "$2" \
+    '{baseBranch: "main", exactStrings: [{id: "ASK-1.1", item: "ASK-1", text: $s,
+      previous: {outcome: $o, places: 1, cap_hit: false, files: $f}}]}'
+}
+run_review "$(with_previous proven "$HOLDERS")"
+check "reused" '.[0].outcome == "proven" and .[0].reused == true and .[0].runs == [] and .[0].places == 1'
+grep -q 'Tests (exact' "${WORK}/p/.tamma/agent.log" && fail "a reused verdict must run no test"
+run_review "$(with_previous not_proven "$HOLDERS")"
+check "a reused gap" '.[0].outcome == "not_proven" and .[0].reused == true'
+
+# 10. A file holding the string changed (or a new one holds it): measured again.
+CHANGED="$(jq -cn --arg t "$TEST_SHA" '[{path: "src/app.js", sha256: ("0" * 64)}, {path: "tests/app.test.js", sha256: $t}]')"
+run_review "$(with_previous proven "$CHANGED")"
+check "changed file" '.[0].outcome == "proven" and .[0].reused == false and (.[0].runs | length) == 3'
+ONLY_CODE="$(jq -cn --arg a "$APP_SHA" '[{path: "src/app.js", sha256: $a}]')"
+run_review "$(with_previous proven "$ONLY_CODE")"
+check "new holder" '.[0].reused == false and (.[0].runs | length) == 3'
+
+# 11. A verdict that says nothing about the code (the tests could not run) is not reused.
+run_review "$(with_previous not_measured "$HOLDERS")"
+check "not measured is measured again" '.[0].reused == false and .[0].outcome == "proven"'
+
 # 8. The workflow step runs the branch's code, so it holds no secret.
 STEP="$(awk '/- name: Check exact strings/ {on = 1; print; next} on && /^      - name:/ {exit} on {print}' "${HERE}/../tamma-agent.yml")"
 printf '%s' "$STEP" | grep -q -- '--exact-check' || fail "tamma-agent.yml should run the check in its own step"

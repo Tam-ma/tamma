@@ -325,7 +325,13 @@ public sealed record AgentExactCheck(
     [property: System.Text.Json.Serialization.JsonPropertyName("outcome")] string Outcome,
     [property: System.Text.Json.Serialization.JsonPropertyName("places")] int Places,
     [property: System.Text.Json.Serialization.JsonPropertyName("capHit")] bool CapHit,
-    [property: System.Text.Json.Serialization.JsonPropertyName("runs")] IReadOnlyList<AgentExactRun> Runs)
+    [property: System.Text.Json.Serialization.JsonPropertyName("runs")] IReadOnlyList<AgentExactRun> Runs,
+    // SHA-256 of the string (runner 1.17.0+), so a later verify run can find this verdict.
+    [property: System.Text.Json.Serialization.JsonPropertyName("textSha256")] string? TextSha256 = null,
+    // The changed files that hold the string, tests included, with their hashes (runner 1.17.0+).
+    [property: System.Text.Json.Serialization.JsonPropertyName("files")] IReadOnlyList<AgentExactFile>? Files = null,
+    // The last verdict was kept without a test run: the files holding the string did not change.
+    [property: System.Text.Json.Serialization.JsonPropertyName("reused")] bool Reused = false)
 {
     public static readonly IReadOnlyList<string> Outcomes = new[] { "proven", "not_proven", "no_literal", "baseline_failing", "not_measured" };
 
@@ -340,7 +346,18 @@ public sealed record AgentExactCheck(
 
     /// <summary>Most failing test names kept per run.</summary>
     public const int MaxNames = 20;
+
+    /// <summary>Most files holding the string kept.</summary>
+    public const int MaxFiles = 50;
+
+    /// <summary>Longest file path kept.</summary>
+    public const int MaxPathChars = 512;
 }
+
+/// <summary>A changed file that holds an exact string, and the SHA-256 of its bytes.</summary>
+public sealed record AgentExactFile(
+    [property: System.Text.Json.Serialization.JsonPropertyName("path")] string Path,
+    [property: System.Text.Json.Serialization.JsonPropertyName("sha256")] string Sha256);
 
 /// <summary>
 /// One change and test run: <see cref="Place"/> (1–3), <see cref="Point"/> (<c>first</c>,

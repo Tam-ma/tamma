@@ -198,14 +198,15 @@ rm -f "$CHECK"
 # exact_check: entries pass through in a fixed shape; a bad id is dropped, an
 # unknown outcome is not_measured, names are redacted and capped.
 EXACT="${WORK}/tamma-exact-check.json"
-printf '[{"id":"ASK-2.1","outcome":"proven","places":1,"cap_hit":false,"runs":[{"place":1,"point":"first","caught":true,"failing_count":1,"failing":["k=sk-collect-secret-123"],"ms":40,"extra":1}],"text":"Moved."},{"id":"rm -rf","outcome":"proven"},{"id":"AC-1.1","outcome":"great","places":9,"runs":"x"}]' > "$EXACT"
+printf '[{"id":"ASK-2.1","outcome":"proven","places":1,"cap_hit":false,"runs":[{"place":1,"point":"first","caught":true,"failing_count":1,"failing":["k=sk-collect-secret-123"],"ms":40,"extra":1}],"text":"Moved.","text_sha256":"%s","files":[{"path":"src/a.js","sha256":"%s"},{"path":"src/b.js","sha256":"nothex"}],"reused":true},{"id":"rm -rf","outcome":"proven"},{"id":"AC-1.1","outcome":"great","places":9,"runs":"x","text_sha256":"ABC"}]' "$(printf '%064d' 1)" "$(printf '%064d' 2)" > "$EXACT"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_EXACT_CHECK_FILE="$EXACT" \
   ANTHROPIC_API_KEY=sk-collect-secret-123 TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) \
   || fail "collect-results.sh exited non-zero (exact check)"
 "$REAL_JQ" -e '.exact_check | length == 2
     and .[0] == {id: "ASK-2.1", outcome: "proven", places: 1, cap_hit: false,
-                 runs: [{place: 1, point: "first", caught: true, failing_count: 1, failing: ["k=[redacted]"], ms: 40}]}
-    and .[1] == {id: "AC-1.1", outcome: "not_measured", places: 0, cap_hit: false, runs: []}' "$RESULT" >/dev/null \
+                 runs: [{place: 1, point: "first", caught: true, failing_count: 1, failing: ["k=[redacted]"], ms: 40}],
+                 text_sha256: ("0" * 63 + "1"), files: [{path: "src/a.js", sha256: ("0" * 63 + "2")}], reused: true}
+    and .[1] == {id: "AC-1.1", outcome: "not_measured", places: 0, cap_hit: false, runs: [], text_sha256: null, files: [], reused: false}' "$RESULT" >/dev/null \
   || fail "the exact check should pass through in shape: $("$REAL_JQ" -c '.exact_check' "$RESULT")"
 printf '[]\n[]\n' > "$EXACT"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_EXACT_CHECK_FILE="$EXACT" \

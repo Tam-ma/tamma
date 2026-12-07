@@ -66,6 +66,56 @@ public class ExactStringsTests
 
     private static readonly ExactString Moved = new("ASK-2.1", "ASK-2", "Moved.");
 
+    // ── Reuse: the mutation runs happen once (Desktop #574) ──
+
+    [Test]
+    public void TheStringsHash_IsTheRunnersHash()
+        // printf '%s' 'Moved.' | shasum -a 256 — the runner hashes the same UTF-8 bytes.
+        => ExactStrings.Sha256("Moved.").Should().Be("12206c35411a5e107b28d7644fbaa2b6fdff4c8c4f668acb8c63d9d20c91d163");
+
+    private static string VerdictData(string outcome, string? sha = null, string files = "[{\"path\":\"src/a.js\",\"sha256\":\"" + "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa" + "\"}]")
+        => $$"""{"id":"ASK-2.1","outcome":"{{outcome}}","places":1,"capHit":true,"textSha256":"{{sha ?? ExactStrings.Sha256("Moved.")}}","files":{{files}},"reused":false}""";
+
+    [TestCase("proven")]
+    [TestCase("not_proven")]
+    [TestCase("no_literal")]
+    public void AVerdictAboutTheCode_CanBeKept(string outcome)
+    {
+        var v = ExactStrings.ReadVerdict(VerdictData(outcome))!;
+        v.Should().BeEquivalentTo(new { Outcome = outcome, Places = 1, CapHit = true, TextSha256 = ExactStrings.Sha256("Moved.") });
+        v.Files.Should().Equal(("src/a.js", new string('a', 64)));
+    }
+
+    [Test]
+    public void AVerdictThatCannotBeKept_IsNotRead()
+    {
+        ExactStrings.ReadVerdict(VerdictData("not_measured")).Should().BeNull("the tests could not run: that says nothing about the code");
+        ExactStrings.ReadVerdict(VerdictData("baseline_failing")).Should().BeNull();
+        ExactStrings.ReadVerdict(VerdictData("proven", sha: "abc")).Should().BeNull();
+        ExactStrings.ReadVerdict(VerdictData("proven", files: "null")).Should().BeNull("without the files there is nothing to compare");
+        ExactStrings.ReadVerdict(VerdictData("proven", files: "[{\"path\":\"a\",\"sha256\":\"x\"}]")).Should().BeNull();
+        ExactStrings.ReadVerdict("not json").Should().BeNull();
+    }
+
+    [Test]
+    public void ThePlan_GetsTheNewestVerdictPerString_AndDropsAnyOtherPrevious()
+    {
+        var plan = """{"baseBranch":"main","exactStrings":[{"id":"ASK-2.1","text":"Moved.","previous":{"outcome":"proven"}},{"id":"ASK-2.2","text":"Other","previous":{"outcome":"proven"}}]}""";
+        var newest = ExactStrings.ReadVerdict(VerdictData("not_proven"))!;
+        var older = ExactStrings.ReadVerdict(VerdictData("proven"))!;
+        using var doc = JsonDocument.Parse(ExactStrings.WithPrevious(plan, new[] { newest, older }));
+        var strings = doc.RootElement.GetProperty("exactStrings");
+        var previous = strings[0].GetProperty("previous");
+        previous.GetProperty("outcome").GetString().Should().Be("not_proven");
+        previous.GetProperty("cap_hit").GetBoolean().Should().BeTrue();
+        previous.GetProperty("files")[0].GetProperty("sha256").GetString().Should().Be(new string('a', 64));
+        strings[1].TryGetProperty("previous", out _).Should().BeFalse("only a recorded verdict is sent");
+        ExactStrings.WithPrevious("""{"a":1}""", new[] { newest }).Should().Be("""{"a":1}""");
+        ExactStrings.HasExactStrings(plan).Should().BeTrue();
+        ExactStrings.HasExactStrings("""{"exactStrings":[]}""").Should().BeFalse();
+        ExactStrings.HasExactStrings("not json").Should().BeFalse();
+    }
+
     [Test]
     public void AStringTheRunnerProved_LeavesTheVerifiersResult()
     {

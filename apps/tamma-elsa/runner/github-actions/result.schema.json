@@ -179,12 +179,28 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
-        "required": ["id", "outcome", "places", "cap_hit", "runs"],
+        "required": ["id", "outcome", "places", "cap_hit", "runs", "text_sha256", "files", "reused"],
         "properties": {
           "id": { "type": "string", "pattern": "^[A-Za-z]{1,16}-[0-9]{1,6}[.][0-9]{1,4}$" },
           "outcome": { "type": "string", "enum": ["proven", "not_proven", "no_literal", "baseline_failing", "not_measured"] },
           "places": { "type": "integer", "minimum": 0, "maximum": 3 },
           "cap_hit": { "type": "boolean" },
+          "text_sha256": { "type": ["string", "null"], "pattern": "^[0-9a-f]{64}$", "description": "SHA-256 of the string (runner 1.17.0+), so a later verify run can find this verdict." },
+          "files": {
+            "type": "array",
+            "maxItems": 50,
+            "description": "Every file the change added or changed, tests included, that holds the string, with the SHA-256 of its bytes (runner 1.17.0+).",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["path", "sha256"],
+              "properties": {
+                "path": { "type": "string", "maxLength": 512 },
+                "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+              }
+            }
+          },
+          "reused": { "type": "boolean", "description": "The last verdict was kept without a test run: it was proven, not_proven or no_literal, and the files holding the string are unchanged (runner 1.17.0+)." },
           "runs": {
             "type": "array",
             "maxItems": 9,

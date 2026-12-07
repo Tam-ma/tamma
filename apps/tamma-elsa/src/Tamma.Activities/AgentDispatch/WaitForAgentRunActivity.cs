@@ -705,6 +705,10 @@ public class WaitForAgentRunActivity : Activity, ITammaActivity
                     ["places"] = x.Places,
                     ["capHit"] = x.CapHit,
                     ["runs"] = x.Runs,
+                    // For reuse: the next verify run keeps this verdict while these files are unchanged.
+                    ["textSha256"] = x.TextSha256,
+                    ["files"] = x.Files ?? Array.Empty<AgentExactFile>(),
+                    ["reused"] = x.Reused,
                 });
             row.Status = AgentRunTestEventTypes.StatusFor(x);
             TammaEventEmitter.Emit(context, this, _logger, row);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tamma-runner-version: 1.16.0
+# tamma-runner-version: 1.17.0
 #
 # Tamma runner — result collection (story 40-1, AC3/AC5).
 #
@@ -395,9 +395,11 @@ printf '%s' "$TEST_CHECK_JSON" > "${INPUT_DIR}/test_check.json"
 
 # ── Exact strings (run-claude-code.sh --exact-check, review runs) ─────────
 # $RUNNER_TEMP/tamma-exact-check.json: one entry per string id, with its
-# outcome word and the runs that changed it. Only the known words, ids shaped
-# like AC-1.1, at most 3 places and 9 runs, and at most 20 names of at most 200
-# characters per run get through; anything else is null. Withheld with the
+# outcome word and the runs that changed it, the string's hash, the files that
+# hold it (with their hashes) and whether the verdict was kept from the last
+# check. Only the known words, ids shaped like AC-1.1, hex hashes, at most 3
+# places, 9 runs, 50 files and 20 names of at most 200 characters per run get
+# through; anything else is null. Withheld with the
 # workspace details. The tests run the branch's code, so it is advisory.
 EXACT_CHECK_FILE="${TAMMA_EXACT_CHECK_FILE:-${RUNNER_TEMP:+${RUNNER_TEMP}/tamma-exact-check.json}}"
 exact_check_json() {
@@ -415,7 +417,13 @@ exact_check_json() {
               | { place: (.place | count(3)), point: (.point | word(["first", "last", "inner"])),
                   caught: (.caught == true), failing_count: (.failing_count | count(1000000)),
                   failing: (if (.failing | type) == "array" then [.failing[] | strings | .[0:200]][0:20] else [] end),
-                  ms: (.ms | count(86400000)) } ][0:9] } ]
+                  ms: (.ms | count(86400000)) } ][0:9],
+            text_sha256: (if (.text_sha256 | type) == "string" and (.text_sha256 | test("^[0-9a-f]{64}$")) then .text_sha256 else null end),
+            files: [ (if (.files | type) == "array" then .files else [] end)[]
+              | select(type == "object" and (.path | type) == "string" and (.path | length) <= 512
+                       and (.sha256 | type) == "string" and (.sha256 | test("^[0-9a-f]{64}$")))
+              | {path, sha256} ][0:50],
+            reused: (.reused == true) } ]
       | .[0:50]
     end'
 }

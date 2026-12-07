@@ -223,8 +223,21 @@ public static class AgentResultArtifactParser
                         failing.Count > AgentExactCheck.MaxNames ? failing.Take(AgentExactCheck.MaxNames).ToList() : failing,
                         Whole(r, "ms", int.MaxValue)));
                 }
+            var files = new List<AgentExactFile>();
+            if (x.TryGetProperty("files", out var fs) && fs.ValueKind == JsonValueKind.Array)
+                foreach (var f in fs.EnumerateArray())
+                {
+                    if (files.Count >= AgentExactCheck.MaxFiles) break;
+                    if (f.ValueKind == JsonValueKind.Object && ReadString(f, "path") is { Length: > 0 and <= AgentExactCheck.MaxPathChars } path
+                        && ReadString(f, "sha256") is { } sha && Sha256Hex.IsMatch(sha))
+                        files.Add(new AgentExactFile(path, sha));
+                }
+            var textSha = ReadString(x, "text_sha256");
             checks.Add(new AgentExactCheck(id, outcome, Whole(x, "places", AgentExactCheck.MaxPlaces),
-                x.TryGetProperty("cap_hit", out var cap) && cap.ValueKind == JsonValueKind.True, runs));
+                x.TryGetProperty("cap_hit", out var cap) && cap.ValueKind == JsonValueKind.True, runs,
+                textSha is not null && Sha256Hex.IsMatch(textSha) ? textSha : null,
+                files,
+                x.TryGetProperty("reused", out var reused) && reused.ValueKind == JsonValueKind.True));
         }
         return checks.Count == 0 ? null : checks;
 
@@ -232,6 +245,9 @@ public static class AgentResultArtifactParser
             => obj.TryGetProperty(name, out var n) && n.ValueKind == JsonValueKind.Number
                 && n.TryGetInt32(out var v) && v >= 0 && v <= max ? v : 0;
     }
+
+    private static readonly System.Text.RegularExpressions.Regex Sha256Hex =
+        new("^[0-9a-f]{64}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
 
     private static readonly System.Text.RegularExpressions.Regex ExactId =
         new(@"^[A-Za-z]{1,16}-[0-9]{1,6}\.[0-9]{1,4}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
