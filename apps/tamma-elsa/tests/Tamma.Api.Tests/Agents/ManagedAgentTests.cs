@@ -508,9 +508,59 @@ public class ManagedAgentTests
         var data = System.Text.Json.JsonDocument.Parse(held.Data!).RootElement;
         data.GetProperty("failureCode").GetString().Should().Be(code);
         data.GetProperty("changedTools").EnumerateArray().Select(t => t.GetString()).Should().Equal("file_write", "shell_execute");
-        data.GetProperty("reason").GetString().Should().Contain("not run again on another provider");
+        data.GetProperty("reason").GetString().Should().Contain("not run again on this or another provider")
+            .And.Contain("needs checking");
         System.Text.Json.JsonDocument.Parse(held.Tags!).RootElement.GetProperty("tenantId").GetString().Should().NotBeNullOrEmpty();
+        _events.Appended.Select(e => e.Type).Should().ContainInOrder(AgentRunEventTypes.FailoverHeld, AgentRunEventTypes.Failed);
     }
+
+    // A runner throw after a change (network error, bad reply) is held the same way.
+    [Test]
+    public async Task RunAsync_AThrowAfterAChange_IsNotFailedOver()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerThrows(new ToolLoopFailedAfterChangeException(new[] { "file_write" }, new HttpRequestException("reset")));
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(AgentRunFailureCodes.ProviderError);
+        run.NoFailover.Should().BeTrue();
+        run.ChangedTools.Should().Equal("file_write");
+        _events.TypeCount(AgentRunEventTypes.FailoverHeld).Should().Be(1);
+        AssertExactlyOneTerminalFailed();
+    }
+
+    // HttpClient's own timeout is a TaskCanceledException while the caller's token is not
+    // cancelled: it is a failed call with a record, not an aborted request.
+    [Test]
+    public async Task RunAsync_ARunnerTimeout_IsAFailedCall_NotAnAbortedRequest()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        SetupRunnerThrows(new TaskCanceledException("The request was canceled due to the configured HttpClient.Timeout"));
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(AgentRunFailureCodes.ProviderError);
+        run.NoFailover.Should().BeFalse();
+        AssertExactlyOneTerminalFailed();
+    }
+
+    private void SetupRunnerThrows(Exception error) =>
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(error);
 
     [Test]
     public async Task RunAsync_AFailureAfterOnlyReads_MayFailOver()

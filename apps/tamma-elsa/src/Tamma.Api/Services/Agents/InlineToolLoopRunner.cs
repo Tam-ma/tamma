@@ -172,11 +172,24 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         };
 
         var changedTools = new List<string>();
-        var (response, _, turns, exhausted, contentValid, repairTurns, repairHistory) =
-            await AgenticToolLoop(
+        (NormalizedLlmResponse Response, int TotalTokens, int Turns, bool Exhausted,
+            bool? ContentValid, int RepairTurns, IReadOnlyList<RepairTurnRecord> RepairHistory) loopOut;
+        try
+        {
+            loopOut = await AgenticToolLoop(
                 provider, providerConfig, model, messages,
                 maxTokens, temperature, tools, loopConfig, registryOverride: null,
                 correlationId, repair, trailContext, changedTools, ct);
+        }
+        catch (Exception ex) when (changedTools.Count > 0
+            && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+        {
+            // Port of tamma-desktop #598: a throw after a tool that may change something ran
+            // (a network error, a timeout, a bad reply) must still say which tools ran, so the
+            // caller never runs the call again on this or another provider.
+            throw new ToolLoopFailedAfterChangeException(changedTools.ToArray(), ex);
+        }
+        var (response, _, turns, exhausted, contentValid, repairTurns, repairHistory) = loopOut;
 
         return new InlineToolLoopResult
         {
@@ -363,9 +376,10 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     /// (<see cref="ToolChangeRisk"/>; port of tamma-desktop #598).</summary>
     private static void NoteChange(List<string> changedTools, string toolName, string? argumentsJson)
     {
-        if (ToolChangeRisk.MayChange(toolName, argumentsJson) && !changedTools.Contains(toolName))
+        var name = string.IsNullOrWhiteSpace(toolName) ? "unknown" : toolName.Trim();
+        if (ToolChangeRisk.MayChange(name, argumentsJson) && !changedTools.Contains(name, StringComparer.OrdinalIgnoreCase))
         {
-            changedTools.Add(toolName);
+            changedTools.Add(name);
         }
     }
 

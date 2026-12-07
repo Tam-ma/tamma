@@ -383,9 +383,11 @@ public sealed class ManagedAgent : IManagedAgent
                     trailContext: ToTrailContext(ctx, iteration: 0),
                     ct).ConfigureAwait(false);
             }
-            catch (OperationCanceledException) { throw; }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
             catch (Exception ex)
             {
+                // A timeout inside the runner (HttpClient's own) is a failed call, not a
+                // cancelled request: only the caller's cancellation is rethrown.
                 // An unexpected runner throw is still a typed run record (not lost).
                 // CREDENTIAL SAFETY (load-bearing): the request-scoped key is on the
                 // providerConfig handed to the runner, so a misbehaving runner COULD
@@ -399,7 +401,8 @@ public sealed class ManagedAgent : IManagedAgent
                     ctx.Provider, ctx.Role, ctx.CorrelationId, ctx.TenantId);
                 return await FailTerminalAsync(ctx, sw, AgentRunFailureCodes.ProviderError,
                     "provider call failed", httpStatus: 0,
-                    inTok: 0, outTok: 0, toolLoopTokens: 0, turns: 0, exhausted: false, ct)
+                    inTok: 0, outTok: 0, toolLoopTokens: 0, turns: 0, exhausted: false, ct,
+                    changedTools: (ex as ToolLoopFailedAfterChangeException)?.ChangedTools)
                     .ConfigureAwait(false);
             }
 

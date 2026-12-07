@@ -113,6 +113,13 @@ internal static class MediatedLlmText
             var reason = !string.IsNullOrEmpty(response.FailureReason)
                 ? response.FailureReason
                 : response.FailureCode ?? "LLM call failed";
+            if (response.NoFailover)
+            {
+                var tools = response.ChangedTools is { Count: > 0 } t ? string.Join(", ", t) : "a tool";
+                throw new InvalidOperationException(
+                    $"call-LLM failed after running {tools}, which may have changed something, so the call "
+                    + $"is not run again on this or another provider; check its result. {reason}");
+            }
             throw new InvalidOperationException($"call-LLM failed: {reason}");
         }
 

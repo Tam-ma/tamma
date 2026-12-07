@@ -174,6 +174,36 @@ public class LlmCallWorkflowExecutionTests
     }
 
     [Test]
+    public async Task ARefusalThenAFailureAfterAChange_SaysCheckTheResult_AndKeepsBothAttempts()
+    {
+        var api = new FakeLlmApi()
+            .Script("ollama", Fail(422, failureCode: "WEAKER_MODEL_ONLY", reason: "name it in the provider settings"))
+            .Script("anthropic", Fail(503, noFailover: true, changedTools: ["shell_execute"]))
+            .Script("openai", Ok("must not be reached"));
+
+        var output = await RunAsync(api, chain: ["ollama", "anthropic", "openai"]);
+
+        output["success"].Should().Be(false);
+        api.CallsTo("openai").Should().Be(0);
+        var workflowOutput = JsonSerializer.Deserialize<LlmCallWorkflowOutput>((string)output["workflowOutput"])!;
+        workflowOutput.ErrorMessage.Should().Contain("shell_execute").And.Contain("check its result");
+        workflowOutput.Diagnostics.Select(d => d.ProviderName).Should().Equal("ollama", "anthropic");
+    }
+
+    [Test]
+    public async Task AFailureAfterOnlyReads_IsRetried_AndMovesToTheNextProvider()
+    {
+        var api = new FakeLlmApi()
+            .Script("anthropic", Fail(503), Fail(503), Fail(503))
+            .Script("openai", Ok("ok"));
+
+        var output = await RunAsync(api, chain: ["anthropic", "openai"]);
+
+        output["providerUsed"].Should().Be("openai");
+        api.CallsTo("anthropic").Should().Be(3);
+    }
+
+    [Test]
     public async Task SuccessAfterFailover_KeepsTheFailedAttemptsInTheDiagnostics()
     {
         var api = new FakeLlmApi()
