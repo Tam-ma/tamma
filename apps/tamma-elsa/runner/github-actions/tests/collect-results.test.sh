@@ -121,18 +121,45 @@ rm -f "${TAMMA_DIR}/failure-kind"
 
 # phases: each step's start mark becomes a duration; collect is added and lasts
 # until the result is written. No marks file -> null; a bad line -> null.
+# The script reads the clock twice: its collect mark, then the end. The test
+# fixes the clock with a date shim, so the durations are exact and a runner
+# clock that steps back cannot fail it.
 PHASES="${WORK}/tamma-phases"
-now_s="$(date +%s)"
+CLOCK_S=1700000100
+mkdir -p "${WORK}/bin-clock" "${WORK}/bin-clock-back"
+cat > "${WORK}/bin-clock/date" <<CLOCK
+#!/usr/bin/env bash
+case "\$1" in
+  +%s%3N) echo ${CLOCK_S}000 ;;
+  +%s) echo ${CLOCK_S} ;;
+  *) PATH="${PATH}" exec date "\$@" ;;
+esac
+CLOCK
+# A clock stepped back 1 ms between the two readings.
+cat > "${WORK}/bin-clock-back/date" <<CLOCK
+#!/usr/bin/env bash
+case "\$1" in
+  +%s%3N) if [ -f '${WORK}/clock-read' ]; then echo $((CLOCK_S * 1000 - 1)); else : > '${WORK}/clock-read'; echo ${CLOCK_S}000; fi ;;
+  +%s) echo ${CLOCK_S} ;;
+  *) PATH="${PATH}" exec date "\$@" ;;
+esac
+CLOCK
+chmod +x "${WORK}/bin-clock/date" "${WORK}/bin-clock-back/date"
 printf 'setup %s000\nprepare %s000\nagent %s000\npush %s000\n' \
-  "$((now_s - 100))" "$((now_s - 90))" "$((now_s - 60))" "$((now_s - 5))" > "$PHASES"
-(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
+  "$((CLOCK_S - 100))" "$((CLOCK_S - 90))" "$((CLOCK_S - 60))" "$((CLOCK_S - 5))" > "$PHASES"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin-clock:${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (phases)"
 [ "$("$REAL_JQ" -c '[.phases[].phase]' "$RESULT")" = '["setup","prepare","agent","push","collect"]' ] \
   || fail "phases did not list setup, prepare, agent, push, collect: $("$REAL_JQ" -c '.phases' "$RESULT")"
-[ "$("$REAL_JQ" -c '[.phases[0:3][].ms]' "$RESULT")" = '[10000,30000,55000]' ] \
+[ "$("$REAL_JQ" -c '[.phases[].ms]' "$RESULT")" = '[10000,30000,55000,5000,0]' ] \
   || fail "phase durations are wrong: $("$REAL_JQ" -c '.phases' "$RESULT")"
-"$REAL_JQ" -e '.phases[3].ms >= 5000 and .phases[4].ms >= 0' "$RESULT" >/dev/null \
-  || fail "push and collect durations are wrong: $("$REAL_JQ" -c '.phases' "$RESULT")"
+# The clock stepped back between the collect mark and the end: phases null, the result complete.
+printf 'setup %s000\npush %s000\n' "$((CLOCK_S - 100))" "$((CLOCK_S - 5))" > "$PHASES"
+rm -f "${WORK}/clock-read"
+(cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin-clock-back:${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
+  TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (clock back)"
+[ "$("$REAL_JQ" -r '.phases' "$RESULT")" = "null" ] || fail "a clock stepped back must make phases null"
+[ "$("$REAL_JQ" -r '.success' "$RESULT")" = "true" ] || fail "a clock stepped back must not break the result"
 printf 'setup 1700000000000\nagent; rm -rf / 1700000001000\n' > "$PHASES"
 (cd "${WORK}/run" && env -u GH_TOKEN PATH="${WORK}/bin:${PATH}" TAMMA_DIR="$TAMMA_DIR" TAMMA_PHASES_FILE="$PHASES" \
   TAMMA_AGENT_OUTCOME=success bash "$COLLECT" >/dev/null 2>&1) || fail "collect-results.sh exited non-zero (bad phases)"
