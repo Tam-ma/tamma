@@ -87,6 +87,13 @@ public sealed record LlmCallResponse
     /// success or when no HTTP call was made.</summary>
     public int? HttpStatusCode { get; init; }
 
+    /// <summary>Port of tamma-desktop #598 — the call failed after its tool loop ran a tool
+    /// that may change something: the engine runs it again on no provider.</summary>
+    public bool NoFailover { get; init; }
+
+    /// <summary>The tools that may have changed something before the failure.</summary>
+    public IReadOnlyList<string> ChangedTools { get; init; } = Array.Empty<string>();
+
     /// <summary>Story 39-9 (AC3) — the KEY-FREE content-validation block. Present when
     /// a document validator ran (the produce dispatch supplied a <c>documentType</c>);
     /// <c>null</c> otherwise (the default for the 30+ existing dispatchers). Story 39-6

@@ -319,7 +319,7 @@ public sealed class CatalogDefaultToolLoopAutonomyGate : IToolLoopAutonomyGate
         }
     }
 
-    private static string? TryReadSubcommand(string? argumentsJson)
+    internal static string? TryReadSubcommand(string? argumentsJson)
     {
         if (string.IsNullOrWhiteSpace(argumentsJson)) return null;
         try

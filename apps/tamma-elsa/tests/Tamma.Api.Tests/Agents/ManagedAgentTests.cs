@@ -474,6 +474,69 @@ public class ManagedAgentTests
         AssertExactlyOneTerminalFailed();
     }
 
+    // Port of tamma-desktop #598 (rounds 2-3): a call that failed after a tool that may
+    // change something ran is never run again on another provider; the event says why.
+    [TestCase(503, "Anthropic API error 503: overloaded", "PROVIDER_ERROR")]
+    [TestCase(429, "Anthropic API error 429: {\"error\":{\"type\":\"insufficient_quota\"}}", "QUOTA_EXHAUSTED")]
+    public async Task RunAsync_AFailureAfterAChange_IsNotFailedOver_AndTheEventSaysWhy(int status, string message, string code)
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InlineToolLoopResult
+            {
+                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = status, ErrorMessage = message },
+                Turns = 1,
+                ChangedTools = new[] { "file_write", "shell_execute" },
+            });
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(code, "the failure keeps its own code");
+        run.NoFailover.Should().BeTrue();
+        run.ChangedTools.Should().Equal("file_write", "shell_execute");
+        AssertExactlyOneTerminalFailed();
+        var held = _events.Appended.Single(e => e.Type == AgentRunEventTypes.FailoverHeld);
+        var data = System.Text.Json.JsonDocument.Parse(held.Data!).RootElement;
+        data.GetProperty("failureCode").GetString().Should().Be(code);
+        data.GetProperty("changedTools").EnumerateArray().Select(t => t.GetString()).Should().Equal("file_write", "shell_execute");
+        data.GetProperty("reason").GetString().Should().Contain("not run again on another provider");
+        System.Text.Json.JsonDocument.Parse(held.Tags!).RootElement.GetProperty("tenantId").GetString().Should().NotBeNullOrEmpty();
+    }
+
+    [Test]
+    public async Task RunAsync_AFailureAfterOnlyReads_MayFailOver()
+    {
+        SetupResolve(Guid.NewGuid(), "anthropic", "claude-sonnet-4");
+        SetupGateAllow();
+        SetupBudgetWithin();
+        SetupCredential(CredentialSource.Platform);
+        _runner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<LlmProviderConfig>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<int>(),
+                It.IsAny<double>(), It.IsAny<IReadOnlyList<ResolvedTool>?>(), It.IsAny<bool>(),
+                It.IsAny<ToolLoopConfig>(), It.IsAny<string>(), It.IsAny<RepairRingPlan?>(),
+                It.IsAny<AgentTrailContext?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new InlineToolLoopResult
+            {
+                Response = new NormalizedLlmResponse { Success = false, HttpStatusCode = 503, ErrorMessage = "overloaded" },
+                Turns = 2,
+            });
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.NoFailover.Should().BeFalse();
+        _events.TypeCount(AgentRunEventTypes.FailoverHeld).Should().Be(0);
+    }
+
     // Port of tamma-desktop #561/#573: requested, resolved and reported are never filled
     // from each other.
     [TestCase("claude-sonnet-4-20250514")]

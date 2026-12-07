@@ -188,6 +188,34 @@ public class InlineToolLoopRunnerTests
             .Should().Be(Tamma.Core.Text.ProviderLimitKind.RateLimited);
     }
 
+    // Port of tamma-desktop #598 (rounds 2-3): the loop records each tool it ran that
+    // may change something (not read-only in the action catalog), so a call that fails
+    // after one is never run again on another provider.
+    [TestCase("file_write", "{\"path\":\"a.txt\",\"content\":\"x\"}", true)]
+    [TestCase("shell_execute", "{\"command\":\"ls\"}", true)]
+    [TestCase("git_operations", "{\"subcommand\":\"push\"}", true)]
+    [TestCase("git_operations", "{\"subcommand\":\"status\"}", false)]
+    [TestCase("file_read", "{\"path\":\"a.txt\"}", false)]
+    public async Task RunAsync_AToolThatMayChangeSomething_IsRecordedBeforeAFailure(string tool, string args, bool changes)
+    {
+        var turn1 = BuildAnthropicToolUseResponse(
+            "working", new() { ("tc-1", tool, System.Text.Json.JsonDocument.Parse(args).RootElement) }, 10, 5);
+        var handler = new ThenFailHandler(turn1, HttpStatusCode.ServiceUnavailable);
+        var executor = ToolMock(tool, (id, _) => Task.FromResult(new ToolExecutionResult(id, tool, true, "ok", 1)));
+        var registry = new ToolExecutorRegistry(new[] { executor.Object }, NullLogger<ToolExecutorRegistry>.Instance);
+        var runner = NewRunner(FactoryFor(handler), registry);
+        var tools = new List<ResolvedTool> { new() { Name = tool, Description = tool } };
+
+        var result = await runner.RunAsync(
+            "anthropic", Config(), Model, "system", "user", 4096, 0.7,
+            tools, enableToolLoop: true, new ToolLoopConfig(), "corr-598", repair: null, trailContext: null, CancellationToken.None);
+
+        result.Response.Success.Should().BeFalse();
+        executor.Verify(e => e.ExecuteAsync("tc-1", It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Once);
+        if (changes) result.ChangedTools.Should().Equal(tool);
+        else result.ChangedTools.Should().BeEmpty("a read changes nothing, so another provider may run the call");
+    }
+
     // ─────────────────────────────────────────────────────────────────────
     // Helpers
     // ─────────────────────────────────────────────────────────────────────
@@ -279,6 +307,24 @@ public class InlineToolLoopRunnerTests
                 Content = new StringContent(body, System.Text.Encoding.UTF8, "application/json")
             };
         }
+    }
+
+    /// <summary>Returns <paramref name="first"/>, then the given non-success status.</summary>
+    private sealed class ThenFailHandler(string first, HttpStatusCode status) : HttpMessageHandler
+    {
+        private int _calls;
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(_calls++ == 0
+                ? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(first, System.Text.Encoding.UTF8, "application/json")
+                }
+                : new HttpResponseMessage(status)
+                {
+                    Content = new StringContent("overloaded", System.Text.Encoding.UTF8, "application/json")
+                });
     }
 
     /// <summary>Always returns the given non-success status.</summary>

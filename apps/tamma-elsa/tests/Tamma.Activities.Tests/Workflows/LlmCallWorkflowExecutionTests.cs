@@ -154,6 +154,25 @@ public class LlmCallWorkflowExecutionTests
         api.CallsTo("ollama").Should().Be(1, "a refusal is not retried");
     }
 
+    // Port of tamma-desktop #598 (rounds 2-3): a call whose tool loop ran a tool that may
+    // change something, then failed, is not retried and not run on another provider.
+    [Test]
+    public async Task AFailureAfterAChange_IsNotRetried_AndNoOtherProviderRuns()
+    {
+        var api = new FakeLlmApi()
+            .Script("anthropic", Fail(503, noFailover: true, changedTools: ["file_write"]), Ok("must not be reached"))
+            .Script("openai", Ok("must not be reached"));
+
+        var output = await RunAsync(api, chain: ["anthropic", "openai"]);
+
+        output["success"].Should().Be(false);
+        api.CallsTo("anthropic").Should().Be(1, "a retry would run the changes again");
+        api.CallsTo("openai").Should().Be(0, "another provider would start the work over on a changed workspace");
+        var workflowOutput = JsonSerializer.Deserialize<LlmCallWorkflowOutput>((string)output["workflowOutput"])!;
+        workflowOutput.ErrorMessage.Should().Contain("file_write").And.Contain("not run again");
+        workflowOutput.Diagnostics.Should().ContainSingle(d => d.NoFailover && d.ChangedTools!.SequenceEqual(new[] { "file_write" }));
+    }
+
     [Test]
     public async Task SuccessAfterFailover_KeepsTheFailedAttemptsInTheDiagnostics()
     {
@@ -312,13 +331,16 @@ public class LlmCallWorkflowExecutionTests
         modelReported = "test-model",
     };
 
-    private static object Fail(int status, int promptTokens = 0, string failureCode = "UPSTREAM", string? reason = null) => new
+    private static object Fail(int status, int promptTokens = 0, string failureCode = "UPSTREAM", string? reason = null,
+        bool noFailover = false, string[]? changedTools = null) => new
     {
         success = false,
         httpStatusCode = status,
         usage = new { promptTokens, completionTokens = 0, totalTokens = promptTokens },
         failureCode,
         failureReason = reason ?? $"upstream said {status}",
+        noFailover,
+        changedTools = changedTools ?? Array.Empty<string>(),
     };
 
     private static object Raw(HttpStatusCode status) => status;

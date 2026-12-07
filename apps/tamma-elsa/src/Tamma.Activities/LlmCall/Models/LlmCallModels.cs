@@ -163,6 +163,14 @@ public class ProviderAttemptDiagnostic
     /// <summary>Whether this attempt was skipped due to budget exhaustion.</summary>
     public bool BudgetExhausted { get; set; }
 
+    /// <summary>Port of tamma-desktop #598 — this attempt failed after its tool loop ran a
+    /// tool that may change something (<see cref="ChangedTools"/>): the call is not retried
+    /// and no other provider runs it.</summary>
+    public bool NoFailover { get; set; }
+
+    /// <summary>The tools that may have changed something before the failure, or null.</summary>
+    public List<string>? ChangedTools { get; set; }
+
     /// <summary>
     /// Story 32-3 (AC4) — where the provider API key came from for this attempt:
     /// <c>"byok"</c> (the tenant's own key) or <c>"platform"</c> (the

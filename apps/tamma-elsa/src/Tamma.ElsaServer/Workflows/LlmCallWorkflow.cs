@@ -422,7 +422,10 @@ public class LlmCallWorkflow : WorkflowBase
                     {
                         Id = "SkipIfSucceeded",
                         Name = "Already Succeeded?",
-                        Condition = new(context => successVar.Get(context)),
+                        // Port of tamma-desktop #598: after a failure that followed a change,
+                        // no other provider runs the call either.
+                        Condition = new(context => successVar.Get(context)
+                            || HeldAfterChange(diagnosticsListVar.Get(context)) is not null),
                         Then = WithLabel(new Sequence { Id = "SkipNoop", Name = "Skip (No-op)", Activities = { /* skip */ } }, "Skip (No-op)"),
                         Else = WithLabel(new Sequence
                         {
@@ -616,10 +619,13 @@ public class LlmCallWorkflow : WorkflowBase
                 // Port of Desktop #540: a model Tamma refused says why and how to use it anyway.
                 var refused = diagnostics.FirstOrDefault(d => d.FailureCode == DiagnosticFailureCodes.ModelRefused
                                                               && !string.IsNullOrWhiteSpace(d.ErrorMessage));
+                var held = diagnostics.FirstOrDefault(d => d.NoFailover);
                 var output = new LlmCallWorkflowOutput
                 {
                     Success = false,
-                    ErrorMessage = refused is null
+                    ErrorMessage = held is not null
+                        ? HeldMessage(held)
+                        : refused is null
                         ? "All providers in the chain failed"
                         : $"All providers in the chain failed. {refused.ErrorMessage}",
                     TotalDurationMs = diagnostics.Sum(d => d.DurationMs),
@@ -864,6 +870,8 @@ public class LlmCallWorkflow : WorkflowBase
                 {
                     var diag = JsonSerializer.Deserialize<ProviderAttemptDiagnostic>(diagJson);
                     if (diag == null) return false;
+                    // Port of tamma-desktop #598: a retry would run the changes again.
+                    if (diag.NoFailover) return false;
                     var code = diag.HttpStatusCode;
                     return code == 429 || code == 502 || code == 503 || code == 504 || code == 0;
                 }
@@ -1029,6 +1037,18 @@ public class LlmCallWorkflow : WorkflowBase
     // ================================================================
     // Helper methods (static, used in expression lambdas)
     // ================================================================
+
+    /// <summary>The attempt that failed after a change (port of tamma-desktop #598), or null.</summary>
+    internal static ProviderAttemptDiagnostic? HeldAfterChange(string? diagnosticsJson)
+        => DeserializeList<ProviderAttemptDiagnostic>(diagnosticsJson).FirstOrDefault(d => d.NoFailover);
+
+    /// <summary>Why the chain stopped at <paramref name="held"/>, in plain words.</summary>
+    internal static string HeldMessage(ProviderAttemptDiagnostic held)
+    {
+        var tools = held.ChangedTools is { Count: > 0 } t ? string.Join(", ", t) : "a tool";
+        return $"{held.ProviderName} failed after running {tools}, which may have changed something, "
+            + $"so the call is not run again on this or another provider; check its result. {held.ErrorMessage}".TrimEnd();
+    }
 
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {

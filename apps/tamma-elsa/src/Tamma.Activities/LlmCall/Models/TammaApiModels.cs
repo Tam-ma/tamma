@@ -236,6 +236,13 @@ public sealed record LlmCallApiResponse
     [JsonPropertyName("failureReason")] public string? FailureReason { get; init; }
     [JsonPropertyName("httpStatusCode")] public int? HttpStatusCode { get; init; }
 
+    /// <summary>Port of tamma-desktop #598 — the call failed after its tool loop ran a tool
+    /// that may change something: it is run again on no provider.</summary>
+    [JsonPropertyName("noFailover")] public bool NoFailover { get; init; }
+
+    /// <summary>The tools that may have changed something before the failure.</summary>
+    [JsonPropertyName("changedTools")] public IReadOnlyList<string>? ChangedTools { get; init; }
+
     /// <summary>Story 39-9 (AC3) — the KEY-FREE content-validation block. Mirrors
     /// <c>Tamma.Api.Services.Agents.ContentValidationDto</c>. Null when no validator
     /// ran (additive — old readers ignore it).</summary>

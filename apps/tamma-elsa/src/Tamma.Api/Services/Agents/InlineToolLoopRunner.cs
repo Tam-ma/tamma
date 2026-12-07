@@ -171,11 +171,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             new() { Role = "user", Content = userPrompt }
         };
 
+        var changedTools = new List<string>();
         var (response, _, turns, exhausted, contentValid, repairTurns, repairHistory) =
             await AgenticToolLoop(
                 provider, providerConfig, model, messages,
                 maxTokens, temperature, tools, loopConfig, registryOverride: null,
-                correlationId, repair, trailContext, ct);
+                correlationId, repair, trailContext, changedTools, ct);
 
         return new InlineToolLoopResult
         {
@@ -191,6 +192,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             ContentValid = contentValid,
             RepairTurns = repairTurns,
             RepairHistory = repairHistory,
+            ChangedTools = changedTools,
         };
     }
 
@@ -211,11 +213,12 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
     {
         ArgumentNullException.ThrowIfNull(messages);
 
+        var changedTools = new List<string>();
         var (response, _, turns, exhausted, contentValid, repairTurns, repairHistory) =
             await AgenticToolLoop(
                 provider, providerConfig, model, messages,
                 maxTokens, temperature, tools, loopConfig, registryOverride,
-                correlationId, repair: null, trailContext, ct);
+                correlationId, repair: null, trailContext, changedTools, ct);
 
         // Append the final assistant text turn so the caller-owned persistent
         // session transcript retains the agent's answer across turns.
@@ -238,6 +241,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             ContentValid = contentValid,
             RepairTurns = repairTurns,
             RepairHistory = repairHistory,
+            ChangedTools = changedTools,
         };
     }
 
@@ -337,6 +341,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             string workflowInstanceId,
             RepairRingPlan? repair,
             AgentTrailContext? trailContext,
+            List<string> changedTools,
             CancellationToken cancellationToken)
     {
         var deferredRecords = new List<Task>();
@@ -344,13 +349,23 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
         {
             return await AgenticToolLoopCore(
                 providerName, providerConfig, model, messages, maxTokens, temperature, tools, loopConfig,
-                registryOverride, workflowInstanceId, repair, trailContext, deferredRecords, cancellationToken)
+                registryOverride, workflowInstanceId, repair, trailContext, deferredRecords, changedTools, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch
         {
             await DrainRecordsAsync(deferredRecords).ConfigureAwait(false);
             throw;
+        }
+    }
+
+    /// <summary>Record <paramref name="toolName"/> once when the call may change something
+    /// (<see cref="ToolChangeRisk"/>; port of tamma-desktop #598).</summary>
+    private static void NoteChange(List<string> changedTools, string toolName, string? argumentsJson)
+    {
+        if (ToolChangeRisk.MayChange(toolName, argumentsJson) && !changedTools.Contains(toolName))
+        {
+            changedTools.Add(toolName);
         }
     }
 
@@ -387,6 +402,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
             RepairRingPlan? repair,
             AgentTrailContext? trailContext,
             List<Task> deferredRecords,
+            List<string> changedTools,
             CancellationToken cancellationToken)
     {
         var activeRegistry = registryOverride ?? _toolRegistry;
@@ -867,6 +883,13 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                             .ConfigureAwait(false);
                     }
 
+                    // Port of tamma-desktop #598: each tool that may change something is
+                    // recorded before it runs, so a failure after it is never run again.
+                    foreach (var tc in validForExecution)
+                    {
+                        NoteChange(changedTools, tc.ToolName, tc.ArgumentsJson);
+                    }
+
                     var parallelResults = await _parallelExecutor.ExecuteToolsInParallelAsync(
                         validForExecution.ToArray(), activeRegistry, loopConfig.ToolTimeoutMs,
                         workflowInstanceId, step,
@@ -975,6 +998,7 @@ public sealed class InlineToolLoopRunner : IInlineToolLoopRunner
                                     cancellationToken);
                                 toolCts.CancelAfter(loopConfig.ToolTimeoutMs);
 
+                                NoteChange(changedTools, toolCall.ToolName, toolCall.ArgumentsJson);
                                 result = await activeRegistry.ExecuteAsync(
                                     toolCall.Id, toolCall.ToolName, toolCall.ArgumentsJson, toolCts.Token);
                                 toolSw.Stop();
