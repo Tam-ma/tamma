@@ -95,6 +95,7 @@ internal static class OrchestratorTestHarness
         public List<DomainEvent> EmittedEvents { get; } = new();
         public List<(Guid SessionId, string DecisionJson, string Channel)> ResumeCalls { get; } = new();
         public List<(Guid TenantId, GuidanceReply Reply)> GuidanceReplies { get; } = new();
+        public List<(Guid TenantId, AgentConversationMessage Message)> SentToUsers { get; } = new();
 
         public Mock<IEventRepository> Events { get; } = new();
         public Mock<IElsaWorkflowService> Elsa { get; } = new();
@@ -178,6 +179,11 @@ internal static class OrchestratorTestHarness
                 onGuidanceReply: (tid, reply, _) =>
                 {
                     GuidanceReplies.Add((tid, reply));
+                    return Task.CompletedTask;
+                },
+                sendToUser: (tid, message, _) =>
+                {
+                    SentToUsers.Add((tid, message));
                     return Task.CompletedTask;
                 });
         }
