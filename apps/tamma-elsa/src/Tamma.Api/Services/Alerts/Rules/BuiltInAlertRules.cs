@@ -113,7 +113,7 @@ public static class BuiltInAlertRules
             BuiltInKey: "secret-revealed",
             Name: "secret-revealed",
             Description:
-                "A secret's value was revealed to a person ({secretRef}). " +
+                "A secret's value was revealed to a person (tenant {tenantId}). " +
                 "Confirm the reveal was expected.",
             Severity: AlertSeverity.Warning,
             EventType: "SECRET.REVEAL",
