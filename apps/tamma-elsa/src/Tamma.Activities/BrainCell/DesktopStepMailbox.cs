@@ -290,7 +290,8 @@ public static class DesktopEventLedger
         string? answeredBy = null,
         string? outcome = null,
         string? reasonCode = null,
-        string? origin = null)
+        string? origin = null,
+        long? waitedMs = null)
     {
         var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
         var now = time.GetUtcNow();
@@ -324,11 +325,41 @@ public static class DesktopEventLedger
         if (outcome is not null) data["outcome"] = outcome;
         if (reasonCode is not null) data["reasonCode"] = reasonCode;
         if (origin is not null) data["origin"] = origin;
+        // How long the wait lasted: the event stream only (the Desktop ledger shape is unchanged).
+        if (waitedMs is not null) data["waitedMs"] = waitedMs;
 
+        AddToEventStream(context, $"BRAIN.{kind.ToUpperInvariant()}",
+            outcome is "escalated" or "halted" ? "warning" : "info", now, stageId ?? toStage, data);
+    }
+
+    /// <summary>
+    /// Writes one event to the tenant's event stream only (not the run ledger Desktop reads),
+    /// e.g. <see cref="BrainWaitEvents"/>.
+    /// </summary>
+    public static void EmitToEventStream(
+        ActivityExecutionContext context, string eventType, string? stageId, IReadOnlyDictionary<string, object?> data,
+        string status = "info")
+    {
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        AddToEventStream(context, eventType, status, time.GetUtcNow(), stageId, new Dictionary<string, object?>(data));
+    }
+
+    /// <summary>Milliseconds since <paramref name="startedAtMs"/> (0 or less = not known → null).</summary>
+    public static long? WaitedMs(ActivityExecutionContext context, long startedAtMs)
+    {
+        if (startedAtMs <= 0) return null;
+        var time = context.GetService<TimeProvider>() ?? TimeProvider.System;
+        return Math.Max(0, time.GetUtcNow().ToUnixTimeMilliseconds() - startedAtMs);
+    }
+
+    private static void AddToEventStream(
+        ActivityExecutionContext context, string eventType, string status, DateTimeOffset now, string? stage,
+        Dictionary<string, object?> data)
+    {
         var tammaEvent = new TammaEvent
         {
-            EventType = $"BRAIN.{kind.ToUpperInvariant()}",
-            Status = outcome is "escalated" or "halted" ? "warning" : "info",
+            EventType = eventType,
+            Status = status,
             Timestamp = now.UtcDateTime,
             ActivityId = context.Activity.Id,
             ActivityName = context.Activity.Name ?? context.Activity.Type,
@@ -337,7 +368,7 @@ public static class DesktopEventLedger
             Tags = new Dictionary<string, object?>
             {
                 ["component"] = "brain-cell",
-                ["stage"] = stageId ?? toStage ?? string.Empty,
+                ["stage"] = stage ?? string.Empty,
             },
         };
 
