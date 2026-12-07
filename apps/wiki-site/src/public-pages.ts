@@ -90,7 +90,6 @@ export const publicPages = [
   // Shared
   'Home',
   'Roadmap',
-  'Privacy',
   'Contributing',
   // SaaS wiki
   'saas/Home',

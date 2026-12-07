@@ -177,10 +177,6 @@ export default function Sidebar({ mobileOpen = false, onCloseMobile }: SidebarPr
         <NavLink to="/contributing" className="hover:text-zinc-400 transition-colors">
           Contributing
         </NavLink>
-        <span className="mx-2">·</span>
-        <NavLink to="/privacy" className="hover:text-zinc-400 transition-colors">
-          Privacy
-        </NavLink>
       </div>
     </aside>
   );
