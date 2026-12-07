@@ -1,0 +1,44 @@
+# Orchestrator Agent
+
+Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/OrchestratorAgentInstance.cs`). It reads one inbox and answers four kinds of message: acceptance requests, escalations, guidance questions from workflows, and chat from tenant users. Every answer and every tool call is an event on the tenant's stream.
+
+## The inbox
+
+- Escalations, guidance questions and chat run one at a time, in order.
+- Acceptance turns run on one worker beside the inbox loop, in the order they arrive, so a long acceptance never holds an escalation or a guidance question behind it. An acceptance item is acknowledged when its turn finishes; one that fails stays unacknowledged and is delivered again.
+- The acceptance turn works on a copy of the conversation. Its new messages are added to the conversation when it ends. It reads the config again under the turn lock, so it runs on the current model.
+- When the agent stops (idle eviction or shutdown), it waits for a running acceptance turn to finish. While a turn runs, the agent does not count as idle.
+
+## When the model changes
+
+The Orchestrator's provider or model can change through `ORCHESTRATOR.CONFIG.UPDATED` or the config resolver's fallback. Before the first turn on the new model, the agent builds a handoff and puts it at the top of the conversation, after the system prompt. It holds, in this order:
+
+1. The context (the stream bootstrap: accepted plans, open work).
+2. The conversation history (kept in the session as it was).
+3. A fresh snapshot of recent `ORCHESTRATOR.`, `APPROVAL.`, `ESCALATION.`, `DOCUMENT.` and `TASK.` events.
+4. Each open dispatched workflow (the newest 20): its Elsa status, current activity and variables (where it is), and the task it was started with. Statuses are read in parallel, each for at most 3 seconds.
+5. Each open assignment: its latest `TASK.ASSIGNED` is newer than its latest `TASK.COMPLETED`, by document, or by issue when it has no document. A document completed and then routed again is open again.
+
+The handoff says nothing was restarted, and that the model should continue each open item and answer any waiting message. It is sized to the new model's session budget: every open item's line is always listed first, and the context and events are cut before any open item. A finished workflow is left out; a workflow whose status cannot be read in time is listed as unknown. Values that look like credentials are redacted.
+
+Each user chat gets its own handoff on its next turn, because a chat user may be allowed to see less than the tenant. An open item in a repository the user can read (the same repository-access check the chat's tools make) gets its full entry: where it is, its initial task, the assignment. Any other item, and one whose repository is not known, gets only its line (name, id, status). A chat handoff has no context and no tenant events. Dispatch records carry the workflow's `repository` for this; an assignment's repository comes from its `repo` tag, its `repoKey`, or its issue id. A new user chat always starts with the stream bootstrap.
+
+The agent records `ORCHESTRATOR.SESSION.HANDED_OFF` with `fromModel`, `toModel`, `openWorkflows`, `openAssignments`, `userChats` and `chars`. If the handoff cannot be built, it records `ORCHESTRATOR.SESSION.HANDOFF_FAILED` (`fromModel`, `toModel`, `error`), the turn runs without it, and the next turn tries again.
+
+`ORCHESTRATOR.SESSION.STARTED` and `REHYDRATED` record the model the agent last ran on (`modelKey`). After an idle eviction or a restart, the agent reads it back, so a model change made while it was not running is still handed over on its first turn.
+
+## Events
+
+| Event | When | Tags and data |
+|---|---|---|
+| `ORCHESTRATOR.TOOL.INVOKED` | Each tool call | Tags gain `workflowInstanceId` and `documentId` when a successful call names one (plain ids of up to 64 characters) |
+| `ORCHESTRATOR.WORKFLOW.DISPATCHED` | `workflow_control` started a workflow; recorded before `TOOL.INVOKED` | Tag `workflowInstanceId`; data `workflowName`, `repository`, `initialTask` (the dispatch input, or the whole arguments when there is none, credentials redacted, up to 4000 characters), `correlationId` |
+| `ORCHESTRATOR.SESSION.HANDED_OFF` | First turn on a new provider or model | See above |
+| `ORCHESTRATOR.SESSION.HANDOFF_FAILED` | The handoff could not be built | See above |
+
+A new model finds everything about one dispatched workflow by its `workflowInstanceId` tag.
+
+## Known gaps
+
+- The daily spend cap is checked before each acceptance turn, and one other turn may run beside it, so the cap can be passed by one turn.
+- Open workflows are found from `ORCHESTRATOR.WORKFLOW.DISPATCHED`, so a workflow dispatched before this event existed is not listed.

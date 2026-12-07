@@ -82,7 +82,7 @@ Common tags (not every event sets every tag):
 | `tenantId` | Tenant (defence-in-depth; the row column is authoritative) | Drain + services |
 | `userId` | Acting user (single-user / audit) | Auth + audit emitters |
 | `correlationId` | Groups every event of one workflow run (a.k.a. workflow-instance id) | Agent trail + workflows |
-| `workflowInstanceId` | Elsa workflow instance | Engine drain |
+| `workflowInstanceId` | Elsa workflow instance | Engine drain; Orchestrator tool calls and dispatches ([Orchestrator Agent](Orchestrator-Agent)) |
 | `activityId` / `activityName` | Emitting activity | Engine drain |
 | `status` | `started` / `success` / `error` / `partial` | Engine drain (from `TammaEvent.Status`) |
 | `emittedAt` | Engine emit time (ISO 8601) — store clock lives in `CreatedAt` | Engine drain |
