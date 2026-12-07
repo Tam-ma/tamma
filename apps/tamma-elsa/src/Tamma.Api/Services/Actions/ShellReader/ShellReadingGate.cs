@@ -6,22 +6,30 @@ namespace Tamma.Api.Services.Actions.ShellReader;
 
 /// <summary>
 /// Puts the shell reader's reading of a command into the gate's decision for that shell call.
-/// A reading only raises the call (my call, for this first version): at or below the shell's own
-/// level for the tenant, the decision stands as before the reader. Above it, the call is graded
-/// as the reading's action (<see cref="EffectFor"/>) at the higher of that action's level for the
-/// tenant and the reading's level, so a tenant setting can raise it further but never lower it
-/// under the reading. Desktop's 101 is <see cref="AutonomyDial.AlwaysHuman"/>: no dial allows it.
-/// A raised call is an effect, so a person's yes covers one call (a single-use grant) and is never
-/// remembered.
+/// A reading only raises the call (my call, for this first version):
+/// <list type="bullet">
+///   <item><description>an ordinary command (<c>shell.run</c>) read at or below the shell's own
+///   level for the tenant stays the shell call, decided as before the reader;</description></item>
+///   <item><description>anything else (a reading above the shell's level, a reader that failed,
+///   or one of the reader's own actions: <c>shell.opaque</c>, <c>shell.invalid</c>,
+///   <c>shell.oversize</c>, <c>fs.read.outside</c>, <c>secret.read</c>) is graded as that effect
+///   (<see cref="EffectFor"/>) at the highest of the shell's level, the effect's level for the
+///   tenant and the reading's level. As an effect, a person's yes covers one call (a single-use
+///   grant), and no grant or remembered answer for the shell covers it.</description></item>
+/// </list>
+/// Desktop's 101 is <see cref="AutonomyDial.AlwaysHuman"/>: no dial allows it. A refusal by
+/// policy (turned off, limited to roles, an unreadable policy) stands as it is. Break-glass does
+/// not skip the reading: the decision keeps its break-glass state and is graded the same way.
 /// </summary>
 public static class ShellReadingGate
 {
-    /// <summary>The gate reasons of an ordinary dial decision, the only ones a reading changes.</summary>
+    /// <summary>The gate reasons of a dial decision, the only refusals a reading grades again.</summary>
     private static readonly HashSet<string> DialReasons = new(StringComparer.Ordinal)
     {
         AutonomyGateEvaluator.ReasonAutomated,
         AutonomyGateEvaluator.ReasonBelowMinAutonomy,
         AutonomyGateEvaluator.ReasonAlwaysHuman,
+        AutonomyGateEvaluator.ReasonBreakGlassBypass,
     };
 
     /// <summary>
@@ -49,21 +57,27 @@ public static class ShellReadingGate
         ArgumentNullException.ThrowIfNull(gate);
         ArgumentNullException.ThrowIfNull(shell);
         ArgumentNullException.ThrowIfNull(reading);
-        // A policy refusal, an unreadable policy or a break-glass decision is not a dial
-        // decision: the reading never turns it into anything else.
-        if (!DialReasons.Contains(shell.Reason) || shell.IsBreakGlassBypass) return shell;
+        // A refusal by policy (off, roles, an unreadable policy) is not a dial decision: it stands.
+        if (shell.IsDenied && !DialReasons.Contains(shell.Reason)) return shell;
 
         var readingLevel = LevelOf(reading);
-        if (readingLevel <= (shell.MinAutonomy ?? AutonomyDial.Min)) return shell;
+        var shellLevel = shell.MinAutonomy ?? AutonomyDial.Min;
+        var effect = EffectFor(reading.ActionId);
+        if (!reading.IsFailed && effect == ExternalEffect.ShellRun
+            && readingLevel < AutonomyDial.AlwaysHuman && readingLevel <= shellLevel)
+            return shell;
 
-        var key = new ActionKey(ActionNamespace.Effect, EffectFor(reading.ActionId).ToWire());
+        var key = new ActionKey(ActionNamespace.Effect, effect.ToWire());
         var action = gate.EvaluateAction(key, dial);
-        if (!DialReasons.Contains(action.Reason) || action.IsBreakGlassBypass) return action;
+        if (action.IsDenied && !DialReasons.Contains(action.Reason)) return action;
 
-        var level = Math.Max(action.MinAutonomy ?? AutonomyDial.Min, readingLevel);
+        var level = Math.Max(Math.Max(action.MinAutonomy ?? AutonomyDial.Min, readingLevel), shellLevel);
+        var breakGlass = action.BreakGlass ?? shell.BreakGlass;
         return CatalogDefaultToolLoopAutonomyGate.IsAutomated(level, dial)
-            ? new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, key, level, dial, AutonomyGateEvaluator.ReasonAutomated)
+            ? new ToolLoopGateDecision(ToolLoopGateOutcome.Allowed, key, level, dial,
+                breakGlass is null ? AutonomyGateEvaluator.ReasonAutomated : AutonomyGateEvaluator.ReasonBreakGlassBypass, breakGlass)
             : new ToolLoopGateDecision(ToolLoopGateOutcome.Denied, key, level, dial,
-                level == AutonomyDial.AlwaysHuman ? AutonomyGateEvaluator.ReasonAlwaysHuman : AutonomyGateEvaluator.ReasonBelowMinAutonomy);
+                level == AutonomyDial.AlwaysHuman ? AutonomyGateEvaluator.ReasonAlwaysHuman : AutonomyGateEvaluator.ReasonBelowMinAutonomy,
+                breakGlass);
     }
 }
