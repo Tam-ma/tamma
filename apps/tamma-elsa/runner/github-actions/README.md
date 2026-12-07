@@ -433,8 +433,12 @@ default) is two turns of the agent (port of tamma-desktop #553):
 1. **Red.** The agent gets the instructions plus "Step 1 of 2: red": write the
    failing tests for the plan slice first, change only tests and the smallest
    stubs they need, and leave them failing.
-2. **Green.** The same session is resumed with "Step 2 of 2: green", which lists
-   the test files red wrote. The agent makes them pass by changing the code.
+2. **Green.** A fresh session (port of tamma-desktop #522) gets the whole
+   instructions again plus "Step 2 of 2: green", which lists the test files red
+   wrote. The agent makes them pass by changing the code. Resuming red's session
+   would pile red's turns on top of green's own inputs until the session
+   compacts and drops them. Red's second turn (after a refusal) is the same
+   step, so it resumes red's session.
 
 Between the turns, the runner lists the test files red added or changed (since
 the commit the run started from) and hashes each one whole, with line ends made

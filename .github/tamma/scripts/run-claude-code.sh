@@ -1485,14 +1485,19 @@ if runs_red_then_green; then
   RED_LIST="$(printf '%s\n' "$RED_TESTS" | sed -n 's/^[^ ]*  /- /p')"
   echo "Red wrote $(printf '%s' "$RED_LIST" | grep -c '^- ' || true) test file(s); green may not change them." >> "$LOG"
 
+  # Green starts a fresh session (port of tamma-desktop #522): resuming red's
+  # session piles red's turns on top of green's own inputs until the session
+  # compacts and drops them. Its prompt carries the whole instructions and
+  # names the tests red froze. Red's second turn is the same step, so it
+  # resumes red's session.
   GREEN_PROMPT="${AGENT_HOME}/green.md"
   {
-    # A resumed session already holds the instructions; a fresh one needs them.
-    [ -n "$RED_SESSION" ] || { cat "${TAMMA_DIR}/INSTRUCTIONS.md"; echo; }
+    cat "${TAMMA_DIR}/INSTRUCTIONS.md"
+    echo
     echo "## Step 2 of 2: green"
     echo
     if [ -n "$RED_TESTS" ]; then
-      echo "The tests written in step 1 define done:"
+      echo "Step 1 (red) ran in an earlier session. The tests it wrote define done:"
       echo "$RED_LIST"
       echo
       echo "Make them pass by changing the code. Do not change these test files: the runner checks them, and a run that changed one fails."
@@ -1503,7 +1508,7 @@ if runs_red_then_green; then
     echo "Then follow the instructions above: run the repo's tests and make them pass, and do not commit."
   } > "$GREEN_PROMPT"
   echo "Step 2 of 2: green." >> "$LOG"
-  run_turn "$GREEN_PROMPT" "$RED_SESSION"
+  run_turn "$GREEN_PROMPT"
 
   # Before anything else, even a provider-limit stop (whose work would be
   # pushed as partial): a run whose green changed red's tests fails, and
