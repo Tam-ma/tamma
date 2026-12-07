@@ -9,6 +9,10 @@ Each tenant has one Orchestrator Agent (`Tamma.Api/Services/Orchestrator/Orchest
 - The acceptance turn works on a copy of the conversation. Its new messages are added to the conversation when it ends. It reads the config again under the turn lock, so it runs on the current model.
 - When the agent stops (idle eviction or shutdown), it waits for a running acceptance turn to finish. While a turn runs, the agent does not count as idle.
 
+## A weak or too-small model stops the turn
+
+An Orchestrator turn never runs on a weak model nobody named, nor on one the conversation does not fit (port of tamma-desktop #540, same rules as the [LLM call](Workflow-LLM-Call)). The turn fails before any provider call with `WEAKER_MODEL_ONLY` or `CONTEXT_TOO_SMALL` and a message that says how to go on: name the model in the Orchestrator config or the provider settings, or add a stronger provider. A failed acceptance turn escalates to a person; it is never retried on that model by itself. A model the tenant set for the Orchestrator (not the shipped default), or for the provider, always runs (`ToolLoopTurnRunner.cs`).
+
 ## When the model changes
 
 The Orchestrator's provider or model can change through `ORCHESTRATOR.CONFIG.UPDATED` or the config resolver's fallback. Before the first turn on the new model, the agent builds a handoff and puts it at the top of the conversation, after the system prompt. It holds, in this order:

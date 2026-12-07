@@ -979,6 +979,97 @@ public class ManagedAgentTests
     // setup helpers
     // -------------------------------------------------------------------
 
+    // ── port of Desktop #540: weak models and models too small for the prompt ──
+
+    private ManagedAgent SutWithSettings(IProviderSettingsStore settings) => new(
+        _gate.Object, _budget.Object, _resolver.Object, _credentials.Object,
+        _runner.Object, _pricing.Object, _markup, _usage, _events,
+        NullLogger<ManagedAgent>.Instance, providerSettings: settings);
+
+    private void SetupGateDeny() =>
+        _gate.Setup(g => g.InspectAsync(It.IsAny<ProviderGateContext>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProviderGateDecision(false, ProviderGateOutcome.SaasProviderNotAllowed, "past the model check", null, 400));
+
+    [Test]
+    public async Task AWeakModelNobodyNamed_IsRefusedBeforeTheGate_SoTheChainMovesOn()
+    {
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "qwen2.5:7b");
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer", "implement"));
+
+        run.Success.Should().BeFalse();
+        run.FailureCode.Should().Be(Tamma.Core.Providers.ModelStanding.WeakerModelOnly);
+        run.HttpStatusCode.Should().Be(422, "non-transient, so the workflow moves to its next provider");
+        _gate.VerifyNoOtherCalls();
+        _events.TypeCount(AgentRunEventTypes.Failed).Should().Be(1);
+        var failedTags = System.Text.Json.JsonDocument.Parse(_events.Appended.Single(e => e.Type == AgentRunEventTypes.Failed).Tags!).RootElement;
+        failedTags.GetProperty("failureCode").GetString().Should().Be(Tamma.Core.Providers.ModelStanding.WeakerModelOnly);
+        failedTags.TryGetProperty("tenantId", out _).Should().BeTrue();
+    }
+
+    [Test]
+    public async Task AWeakModelTheCallAskedFor_Runs()
+    {
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "qwen2.5:7b");
+        SetupGateDeny();
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer") with { Model = "qwen2.5:7b" });
+
+        run.FailureCode.Should().Be(AgentRunFailureCodes.SaasProviderNotAllowed, "the model check let it through");
+    }
+
+    [Test]
+    public async Task AWeakModelTheTenantSetForTheProvider_Runs()
+    {
+        var tenant = Guid.NewGuid();
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "qwen2.5:7b");
+        SetupGateDeny();
+        var settings = new Mock<IProviderSettingsStore>();
+        settings.Setup(s => s.TryGetModel("ollama", tenant)).Returns("qwen2.5:7b");
+
+        var run = await SutWithSettings(settings.Object).RunAsync(Req(tenant, "developer"));
+
+        run.FailureCode.Should().Be(AgentRunFailureCodes.SaasProviderNotAllowed, "the person's choice stands");
+    }
+
+    [Test]
+    public async Task AWeakModelTheTenantsOwnAgentNames_Runs()
+    {
+        // Review of #675: a tenant's private agent config is the person's choice too.
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "qwen2.5:7b", source: "tenant-private");
+        SetupGateDeny();
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer"));
+
+        run.FailureCode.Should().Be(AgentRunFailureCodes.SaasProviderNotAllowed, "the tenant's own agent names it");
+    }
+
+    [Test]
+    public async Task ALocalProviderWithNoModelOfItsOwn_IsRefused_NotRunOnAnotherProvidersModel()
+    {
+        // Review of #675: the workflow moved to ollama, which has no default; the role's Claude
+        // model is not ollama's, so ollama counts as having no model and is refused.
+        SetupResolve(Guid.NewGuid(), provider: "anthropic", model: "claude-sonnet-4-20250514");
+        _runner.Setup(r => r.GetDefaultModel("ollama", It.IsAny<Guid?>())).Returns("");
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer") with { Provider = "ollama" });
+
+        run.FailureCode.Should().Be(Tamma.Core.Providers.ModelStanding.WeakerModelOnly);
+        _gate.VerifyNoOtherCalls();
+    }
+
+    [Test]
+    public async Task APromptLargerThanTheModelsWindow_IsRefused()
+    {
+        SetupResolve(Guid.NewGuid(), provider: "ollama", model: "llama3.3:70b");
+
+        var run = await _sut.RunAsync(Req(Guid.NewGuid(), "developer") with { Prompt = new string('x', 40_000) });
+
+        run.FailureCode.Should().Be(Tamma.Core.Providers.ModelStanding.ContextTooSmall);
+        run.HttpStatusCode.Should().Be(422);
+        _gate.VerifyNoOtherCalls();
+    }
+
     private static ManagedAgentRequest Req(Guid? tenantId, string role, string? action = null) => new()
     {
         TenantId = tenantId,
@@ -989,7 +1080,7 @@ public class ManagedAgentTests
         Params = new LlmCallParams { MaxTokens = 4096, Temperature = 0.7 },
     };
 
-    private void SetupResolve(Guid agentId, string provider, string model)
+    private void SetupResolve(Guid agentId, string provider, string model, string source = "system-public")
     {
         _resolver
             .Setup(r => r.ResolveForRoleAsync("developer", It.IsAny<string?>(), It.IsAny<CancellationToken>()))
@@ -1005,7 +1096,7 @@ public class ManagedAgentTests
                 SystemPrompt = "You are a developer.",
                 AgentId = agentId,
                 AgentVersion = 7,
-                Source = "system-public",
+                Source = source,
             });
     }
 

@@ -104,7 +104,8 @@ public sealed class ManagedAgent : IManagedAgent
         IAgentTrailEmitter? trail = null,
         Tamma.Api.Services.Streaming.ILlmRunStreamBus? runStreamBus = null,
         IOptions<RepairRingOptions>? repairOptions = null,
-        Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? toolRegistry = null)
+        Tamma.Activities.LlmCall.Tools.IToolExecutorRegistry? toolRegistry = null,
+        Tamma.Api.Services.Providers.IProviderSettingsStore? providerSettings = null)
     {
         _gate = gate ?? throw new ArgumentNullException(nameof(gate));
         _budget = budget ?? throw new ArgumentNullException(nameof(budget));
@@ -136,7 +137,12 @@ public sealed class ManagedAgent : IManagedAgent
         // in the API host so production always resolves real schemas. See
         // ToResolvedTools for why the absence of this was a live defect.
         _toolRegistry = toolRegistry;
+        // Optional (port of Desktop #540): tells whether the tenant named the model for
+        // the provider. Absent ⇒ only a model the call asked for counts as named.
+        _providerSettings = providerSettings;
     }
+
+    private readonly Tamma.Api.Services.Providers.IProviderSettingsStore? _providerSettings;
 
     /// <inheritdoc />
     public async Task<AgentRunResult> RunAsync(ManagedAgentRequest request, CancellationToken ct = default)
@@ -227,6 +233,30 @@ public sealed class ManagedAgent : IManagedAgent
             ctx.Model = ResolveModel(request, resolved, ctx.Provider);
             ctx.AgentId = resolved.AgentId;
             ctx.Version = resolved.AgentVersion ?? 0;
+
+            // ── 1a. (port of Desktop #540) a model nobody named runs only when it is not
+            //     weak and the prompt fits it. Both refusals are non-transient, so the
+            //     workflow's chain moves on to its next provider, never to a weak model. ──
+            if (!IsNamedModel(request, resolved, ctx.Provider, ctx.Model))
+            {
+                // A provider with no model of its own (a local runner with no default) borrowed
+                // the role's model, which is another provider's: check it as having none.
+                var ownModel = IsBorrowedModel(request, resolved, ctx.Provider) ? null : ctx.Model;
+                if (Tamma.Core.Providers.ModelStanding.IsWeak(ctx.Provider, ownModel))
+                    return await FailAsync(ctx, sw, Tamma.Core.Providers.ModelStanding.WeakerModelOnly,
+                        Tamma.Core.Providers.ModelStanding.WeakMessage(ctx.Provider, ctx.Model ?? ""),
+                        httpStatus: Tamma.Core.Providers.ModelStanding.RefusalHttpStatus, ct).ConfigureAwait(false);
+
+                var needed = Tamma.Core.Providers.ModelStanding.Needed(
+                    Tamma.Activities.LlmCall.Tools.TokenEstimator.EstimateTokens(resolved.SystemPrompt)
+                    + Tamma.Activities.LlmCall.Tools.TokenEstimator.EstimateTokens(request.Prompt),
+                    request.Params.MaxTokens);
+                var window = Tamma.Core.Providers.ModelStanding.WindowOf(ctx.Provider, ctx.Model);
+                if (needed > window)
+                    return await FailAsync(ctx, sw, Tamma.Core.Providers.ModelStanding.ContextTooSmall,
+                        Tamma.Core.Providers.ModelStanding.ContextMessage(ctx.Provider, ctx.Model ?? "", needed, window),
+                        httpStatus: Tamma.Core.Providers.ModelStanding.RefusalHttpStatus, ct).ConfigureAwait(false);
+            }
 
             // ── 2. gate (32-4) — on the resolved provider name (fail-closed) ──
             ProviderGateDecision gate;
@@ -985,6 +1015,39 @@ public sealed class ManagedAgent : IManagedAgent
         // descriptor defaults for this tenant's runs.
         var providerDefault = _runner.GetDefaultModel(chosenProvider, request.TenantId);
         return string.IsNullOrWhiteSpace(providerDefault) ? resolved.Model : providerDefault;
+    }
+
+    /// <summary>True when <see cref="ResolveModel"/> fell back to the role's model because the
+    /// chosen provider has no model of its own.</summary>
+    private bool IsBorrowedModel(ManagedAgentRequest request, ResolvedAgentConfig resolved, string chosenProvider)
+        => string.IsNullOrWhiteSpace(request.Model)
+           && !string.Equals(chosenProvider, resolved.Provider, StringComparison.OrdinalIgnoreCase)
+           && string.IsNullOrWhiteSpace(_runner.GetDefaultModel(chosenProvider, request.TenantId));
+
+    /// <summary>
+    /// Port of Desktop #540: the person's choice stands. A model the call asked for, the one
+    /// the tenant set for this provider, or the one the tenant's own agent config names (when
+    /// this call runs on that agent's provider), is never refused for being weak or too small.
+    /// </summary>
+    private bool IsNamedModel(ManagedAgentRequest request, ResolvedAgentConfig resolved, string provider, string? model)
+    {
+        if (!string.IsNullOrWhiteSpace(request.Model)) return true;
+        if (string.IsNullOrWhiteSpace(model)) return false;
+        if (resolved.Source.StartsWith("tenant-", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(provider, resolved.Provider, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(model, resolved.Model, StringComparison.OrdinalIgnoreCase))
+            return true;
+        if (_providerSettings is null) return false;
+        try
+        {
+            return string.Equals(_providerSettings.TryGetModel(provider, request.TenantId), model,
+                StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Provider settings unreadable for {Provider}; the model counts as not named", provider);
+            return false;
+        }
     }
 
     /// <summary>
