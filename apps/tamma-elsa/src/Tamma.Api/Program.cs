@@ -3209,7 +3209,8 @@ actionsPolicy.MapPost("/authorizations/{id:guid}/decide", ActionAuthorizationEnd
 actionsPolicy.MapGet("/approval-memory", ActionAuthorizationEndpoints.ListApprovalMemory);
 // The shell commands Tamma could not read (port of tamma-desktop #584's watch query): names
 // only, per tenant. A read, so it rides the group's AuthenticatedAny.
-actionsPolicy.MapGet("/unread-shell", UnreadShellEndpoints.List);
+actionsPolicy.MapGet("/unread-shell", UnreadShellEndpoints.List)
+    .RequireRateLimiting("ConfigRead");
 actionsPolicy.MapDelete("/approval-memory/{id:guid}", ActionAuthorizationEndpoints.RemoveApprovalMemory)
     .RequireAuthorization("ActionsManage")
     .Governs(new ActionKey(ActionNamespace.Effect, ExternalEffect.GovernanceApprovalMemoryRemove.ToWire()));

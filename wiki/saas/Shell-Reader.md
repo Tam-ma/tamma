@@ -62,7 +62,7 @@ After a timeout or a bad answer the process is stopped, because its late answer 
 
 ## Recorded
 
-The runner channel's received event for each tool approval carries `reading`: the action, the level, the routing kind, the failure, and for each part the program, subcommand, action, level, what raised it and the opaque cause. It never carries the command.
+The runner channel's received event for each tool approval carries `reading`: the action, the level, the routing kind, the failure, and for each part the program, subcommand, action, level, the reader's reason (only when it is a plain name), what raised it and the opaque cause. It never carries the command.
 
 ## The commands Tamma can't read
 
@@ -74,9 +74,9 @@ A shell decision is listed when:
 - a part is one of the reader's placeholders (`<unread>`, `<invalid>`, `<size>`, `<dynamic>`, `<grammar_rejected>`); or
 - the reader failed (listed as `(the reader failed: <code>)`).
 
-Decisions are grouped by shape: each part's program and subcommand, and for a listed part `=action(cause)`. The records hold no command text, so the list shows names only.
+Decisions are grouped by shape: each part's program and subcommand, and for a listed part `=action(cause)`, where the cause is the opaque cause, else what raised the part, else the reader's reason. The records hold no command text, so the list shows names only.
 
-The answer has `shellDecisions` (every read shell call in the window), `watched` (listed calls per action), `shapes` (action, shape, count, last seen) and `scanned`. It reads the most recent 10,000 runner messages; `truncated` is true when the window held more.
+The answer has `shellDecisions` (every read shell call in the window), `watched` (listed calls per action), `shapes` (action, shape, count, last seen) and `scanned`. The window is applied in the query, and the list reads at most the window's 10,000 most recent runner messages; `truncated` is true when the window held more. The route has the `ConfigRead` rate limit.
 
 ## What comes next
 

@@ -71,19 +71,20 @@ public static class UnreadShellReport
         (Text(part, "actionId") is { } a && WatchedActions.Contains(a))
         || (Text(part, "command") is { } c && Placeholders.Contains(c));
 
-    /// <summary><c>program[ subcommand]</c>, plus <c>=action(cause)</c> when the part is watched.</summary>
+    /// <summary><c>program[ subcommand]</c>, plus <c>=action(cause)</c> when the part is watched; the cause is the opaque cause, else what raised it, else the reader's reason.</summary>
     private static string ShapeOf(JsonElement part)
     {
         var name = Text(part, "command") ?? "?";
         if (Text(part, "subcommand") is { Length: > 0 } sub) name += " " + sub;
         if (IsWatchedPart(part))
-            name += $"={Text(part, "actionId") ?? "?"}({Text(part, "opaqueCause") ?? Text(part, "raisedBy") ?? ""})";
+            name += $"={Text(part, "actionId") ?? "?"}({Text(part, "opaqueCause") ?? Text(part, "raisedBy") ?? Text(part, "reason") ?? ""})";
         return name;
     }
 
     /// <summary>The <c>record.reading</c> object of a tool-approval message, or null.</summary>
-    private static JsonElement? ReadingOf(string data)
+    private static JsonElement? ReadingOf(string? data)
     {
+        if (string.IsNullOrWhiteSpace(data)) return null;
         try
         {
             using var doc = JsonDocument.Parse(data);
@@ -101,6 +102,7 @@ public static class UnreadShellReport
         }
     }
 
+    /// <summary>A non-empty string field, else null (an empty string counts as absent, as in Desktop's script).</summary>
     private static string? Text(JsonElement obj, string name) =>
-        obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+        obj.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s ? s : null;
 }

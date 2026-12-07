@@ -614,6 +614,7 @@ public class EventRepository(
         }
 
         var rows = await query
+            .AsNoTracking()
             .OrderByDescending(e => e.SequenceNumber)
             .Take(limit)
             .ToListAsync();
